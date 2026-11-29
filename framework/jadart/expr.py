@@ -44,6 +44,7 @@ from .cfg import (build_cfg, structure, negate_cond, label_targets, _cond_text, 
                   _UNSIGNED, cond_of, cut_goto, flat, flat_rows, TOO_DEEP, TRAPS, _target,
                   entry_reach, UNREACHED, cut_off, dominator_forest, dom_numbers,
                   second_reach, strong_components, past_trap, _cond_for, checks_into,
+                  exit_names, jump_name_ok,
                   _conditions_from_the_block_before, LoopNest, _CCS)
 
 # ── operand / register plumbing ─────────────────────────────────────────────
@@ -414,6 +415,11 @@ _ASYNC_RETURN_STUBS = frozenset({"ReturnAsync", "ReturnAsyncNotFuture",
                                  "ReturnAsyncStar"})
 
 
+#: The shared stubs a class's allocation stub jumps to: each allocates by the tags in
+#: x2 and hands the instance back in the result register (`Lifter._alloc_tail`).
+_ALLOC_TAILS = frozenset(("AllocateObject", "AllocateObjectParameterized"))
+
+
 def _async_return(mn: str, note: str) -> bool:
     """Whether the row is an async function's return: a jump to one of the stubs it
     returns through, which reads the result register as a `ret` does (#462)."""
@@ -460,6 +466,16 @@ def _classify_stub(name: str):
         t = base[len("Allocate"):]
         return ("alloc", _ALLOC_TYPE.get(t, t))
     return ("keep", base)
+
+
+def _jump_name(name: str) -> str:
+    """The name of a code address as a jump to it prints it: a VM stub's without the
+    `_iso_stub_` and the `Stub` the snapshot wraps it in, which is how a call to one
+    spells it and why no body holds the raw prefix, and any other name as it is."""
+    if "_iso_stub_" not in name:
+        return name
+    m = _STUB_RE.search(name)
+    return m.group(1) if m else name.replace("_iso_stub_", "")
 
 
 #: cache miss marker, so a memoised None is distinguishable from an absent entry
@@ -4988,6 +5004,8 @@ class Lifter:
         self._async_returns = frozenset(
             blk.exit_target for blk in blocks.values()
             if blk.insns and blk.exit_target >= 0 and _async_return(*blk.insns[-1][1::2]))
+        #: Where the body leaves the function to, address -> the name `disasm` gives it.
+        self._exit_names = exit_names(blocks)
         #: The names this body minted for such a result, name -> AllocSite. Keyed by TEXT,
         #: which is sound because `_mint` hands each name out once per lift and the only
         #: line that assigns one is the `new` that produced it, so `t7` means that object
@@ -6399,6 +6417,37 @@ class Lifter:
             if got is not None:
                 v = _off_role(got[0], self.fp_at.get(self._here, 0), False, None)
         return v.wide if narrow and v.wide is not None else v
+
+    def _alloc_tail(self, st: State):
+        """The AllocSite of this range where the range is a class's allocation stub and
+        nothing else, or None.
+
+        Such a stub builds the new instance's tags in x2 and jumps to the shared stub
+        that allocates by them, so the instance comes back to this range's caller in the
+        result register: 916 ranges on each fixture, 687 through `AllocateObjectStub`
+        and 229 through `AllocateObjectParameterizedStub` on the clean one. It is said
+        only where all of this holds. The Code's owner is a Class whose id and size the
+        tags word carries (`recover_allocations`, which gives the site). The range is
+        one block that ends in a `b` to one of those two stubs. Every row before the
+        jump is a `mov` or a `movk` into x2, so the link register and the stack are the
+        caller's and the shared stub returns to the caller. And the value the walk
+        holds in x2 at the jump is the site's word. A body that does anything else
+        keeps its `goto` (#359)."""
+        site = self.allocs.get(self.entry)
+        if site is None or len(self.blocks) != 1:
+            return None
+        *build, (_a, mn, _op, note) = self.blocks[self.entry].insns
+        m = _STUB_RE.search(note) if mn == "b" and "_iso_stub_" in note else None
+        if m is None or m.group(1) not in _ALLOC_TAILS:
+            return None
+        for _a, bmn, bop, _n in build:
+            ops = _split_ops(bop)
+            if bmn not in ("mov", "movz", "movk") or not ops or canon(ops[0]) != "x2":
+                return None
+        v = st.reg.get("x2")
+        if v is None or v.prec != P_ATOM or not _INT_LITERAL.match(v.text):
+            return None
+        return site if int(v.text, 0) == site.tags else None
 
     def _sub(self, pc_offset: int) -> str:
         """A range with no name, as every other surface names it (disasm.sub_label)."""
@@ -12163,11 +12212,24 @@ class Lifter:
                         # An async function's return, through the stub that completes
                         # its future with the result register (#462).
                         out.append(pad + f"return {st.get(_T.ret_int).text};")
+                    elif s[1] < 0:
+                        out.append(pad + "goto <unresolved>;")
+                    elif (site := self._alloc_tail(st)) is not None:
+                        # The whole of a class's allocation stub: what a `bl` to this
+                        # range prints at the call, said where the range is printed.
+                        self.called.append((site.name, "alloc", s[1]))
+                        out.append(pad + f"return new {site.name}();")
                     else:
-                        if s[1] >= 0:
-                            self.called.append((self._sub(s[1]), "tail", s[1]))
-                        out.append(pad + (f"goto {self._sub(s[1])};" if s[1] >= 0
-                                          else "goto <unresolved>;"))
+                        # By the name `disasm` prints beside the jump, a stub's as a
+                        # call to it spells it. It printed `sub_0x...` for a stub the
+                        # row named (#359). The cut name is asked again what the whole
+                        # one was: `_iso_stub_L_0x1018Stub` cuts to a label's spelling
+                        # and `_iso_stub_` to nothing.
+                        to = _jump_name(self._exit_names.get(s[1], ""))
+                        if not jump_name_ok(to):
+                            to = self._sub(s[1])
+                        self.called.append((to, "tail", s[1]))
+                        out.append(pad + f"goto {to};")
                 else:
                     out.append(pad + cut_goto(s[1], self.show))  # inside this function
                 falls = alive = False

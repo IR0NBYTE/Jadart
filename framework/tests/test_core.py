@@ -27851,9 +27851,15 @@ def test_lift_json_lists_each_callee_with_its_kind_address_and_count():
     [s] = f["strings"]
     assert s["pool"] == "0xf470" and s["text"].startswith('"Widgets that mix ')
     assert s["text"] in "\n".join(f["body"])
-    # a tail branch to another range
+    # a tail branch to another range, by the name the body prints for it (#359)
+    f = _lift_json("0x29d64c")
+    assert f["body"] == ["goto Resume;"], f["body"]
+    assert f["calls"] == [{"name": "Resume", "kind": "tail",
+                           "va": 0x2d32a8}], f["calls"]
+    # a class's allocation stub: the class, and the shared stub it allocates through
     f = _lift_json("0x137250")
-    assert f["calls"] == [{"name": "sub_0x2d43e4", "kind": "tail",
+    assert f["body"] == ["return new Matrix4();"], f["body"]
+    assert f["calls"] == [{"name": "Matrix4", "kind": "alloc",
                            "va": 0x2d43e4}], f["calls"]
     # neither: both fields are there, empty
     f = _lift_json("benchWithdraw")
@@ -29960,7 +29966,7 @@ def test_an_async_function_returns_what_it_hands_its_return_stub():
     assert _async_lift([("mov", "x0, x22"), ("b", "#0x400")]) == ["goto sub_0x400;"]
     assert _async_lift([("mov", "x0, x22"),
                         ("b", "#0x400", "  ; -> _iso_stub_AllocateArrayStub")]) == [
-        "goto sub_0x400;"]
+        "goto AllocateArray;"]
     # And only a jump is a return: a call to the stub comes back.
     assert _async_lift([("mov", "x0, x22"), ("bl", "#0x400", _RETURN_ASYNC),
                         ("ret", "")]) == ["return ReturnAsync(...);"]
@@ -30980,7 +30986,7 @@ def test_a_frame_around_the_call_on_a_slow_path_hides_no_other_row():
                    "x20.field_0x18 = t0;", "return x0;"], got
     for old, new, text in (("mov x29, x15", "mov x12, x15", "var t0 = SP;"),
                            ("mov x15, x29", "mov x12, x29", "var t0 = FP;"),
-                           ("bl SOVF", "b SOVF", "goto sub_0x9000;")):
+                           ("bl SOVF", "b SOVF", "goto StackOverflow;")):
         got = _lift_485(_CUT_509 % (_FRAMED_509 % "SOVF").replace(old, new))
         assert text in got, (old, got)
     # A push of x12 where FP's is prints nothing, and is not the frame's all the same.
@@ -31124,7 +31130,7 @@ def test_a_write_barrier_is_cut_only_where_its_rows_are_the_barrier():
                     "stur x17, [x20, #0x17]\nret\n")
     assert "if ((x16 & (HEAP >>> 32)) == 0) {" in got, got
     got = _lift_485("mov x12, #7\n" + _BARRIER_509 % "b WB\n" + _STORE_509)
-    assert "goto sub_0x9000;" in got, got
+    assert "goto WriteBarrierWrappers;" in got, got
     # A branch past more than the call: the rows it skips and the call there print.
     got = _lift_485("mov x12, #7\ntst x16, x28, lsr #32\nb.eq LF\nbl WB\nLA:\n"
                     + _STORE_509 + "LF:\nbl CALL\nb LA\n")
@@ -31523,6 +31529,208 @@ def test_every_lift_hands_the_return_resolver_the_snapshot(monkeypatch, tmp_path
         with pytest.raises(Seen) as seen:
             ask()
         assert seen.value.args == (True,)
+
+
+# --- a jump out of a function, by the name disasm gives its target (#359) ---
+
+#: The rows a class's allocation stub opens with, which build the new instance's tags
+#: in x2, the word they build, and the note of the jump to the stub that allocates by it.
+_BUILD_359 = (("mov", "x2, #0x311c"), ("movk", "x2, #0x3b, lsl #16"))
+_TAGS_359 = 0x3b311c
+_ALLOC_359 = "  ; -> _iso_stub_AllocateObjectStub"
+
+
+def _site_359(at=0x1000, **kw):
+    """The map that says the range at `at` is the allocation stub of `Matrix4`."""
+    from jadart.fields import AllocLayout, AllocSite
+    says = dict(class_ref=1, name="Matrix4", fields={}, instance_size=0x10,
+                tags=_TAGS_359)
+    return AllocLayout(by_pc={at: AllocSite(**{**says, **kw})})
+
+
+def test_a_jump_out_of_a_function_prints_the_name_disasm_gives_its_target():
+    """A range that ends in a jump to a runtime stub printed the target by address,
+    `goto sub_0x2d43e4;`, beside a row `disasm` notes with the stub's name. Both tiers
+    now print the name the note holds: tier 2 as the note has it, which is how it
+    prints the row of a call, and tier 3 without the `_iso_stub_` and the `Stub`, which
+    is how it prints a call to a stub. The list of calls names it the same way (#359)."""
+    from jadart.cfg import render_function
+    from jadart.expr import lift_function
+    for name, terse in (("_iso_stub_ResumeStub", "Resume"),
+                        ("_iso_stub_RangeErrorSharedWithoutFPURegsStub", "RangeError"),
+                        ("_iso_stub_Odd", "Odd"), ("Foo.bar", "Foo.bar")):
+        rows = _noted_509([("mov", "x3, x22"), ("b", "#0x9000", "  ; -> " + name)],
+                          0x1000)
+        two = [ln.strip() for ln in render_function(rows, show=None)]
+        assert two == ["mov x3, x22", f"goto {name};"], two
+        body = lift_function(rows)
+        assert [ln.strip() for ln in body] == [f"goto {terse};"], list(body)
+        assert body.calls == ((terse, "tail", 0x9000, 1),), body.calls
+        # Under a condition as well, where a row carries the note.
+        rows = _noted_509([("cmp", "x1, x2"), ("b.eq", "#0x9000", "  ; -> " + name),
+                           ("ret", "")], 0x1000)
+        assert f"goto {name};" in [ln.strip() for ln in render_function(rows, show=None)]
+        assert f"goto {terse};" in [ln.strip() for ln in lift_function(rows)]
+
+
+def test_a_jump_to_an_address_disasm_does_not_name_keeps_its_address():
+    """The other half, which holds before and after: a jump whose row has no note goes
+    to an address nothing names, and prints it as every surface prints such an address
+    (#359)."""
+    from jadart.cfg import render_function
+    from jadart.expr import lift_function
+    for note in ("", "  ; -> "):
+        rows = _noted_509([("mov", "x3, x22"), ("b", "#0x9000", note)], 0x1000)
+        assert render_function(rows, show=None)[-1].strip() == "goto sub_0x9000;", note
+        body = lift_function(rows)
+        assert [ln.strip() for ln in body] == ["goto sub_0x9000;"], (note, list(body))
+        assert body.calls == (("sub_0x9000", "tail", 0x9000, 1),), body.calls
+
+
+def test_a_name_that_reads_as_something_else_is_not_printed_at_a_jump():
+    """A name comes out of the file. A function a stranger named `L_0x1018` would print
+    `goto L_0x1018;`, a jump to a label of the body, and one named `sub_0x5000` another
+    address. Only a plain dotted name in ASCII that does not begin as one of the
+    printer's own two spellings is printed at a jump, and any other keeps the address.
+    Tier 3 asks again after it cuts a stub's name, which can cut to a label or to
+    nothing (#359)."""
+    from jadart.cfg import render_function
+    from jadart.expr import lift_function
+
+    def both(name):
+        rows = _noted_509([("mov", "x3, x22"), ("b", "#0x9000", "  ; -> " + name)],
+                          0x1000)
+        body = lift_function(rows)
+        assert body.calls[0][0] == body[-1].strip()[len("goto "):-1], body.calls
+        return render_function(rows, show=None)[-1].strip(), body[-1].strip()
+
+    for name in ("L_0x1018", "sub_0x5000", "sub_0xABCD", "0x5000", "<unresolved>",
+                 "a b", "x;y", "Foo.bar; //", "L_0x1018;", "9lives", "f(x)", "",
+                 "L_0x1018.", "L_0x1018.a", "sub_0x5000.x", "L_0x1018~", "L_0x1018@1",
+                 "L_0x1018$", "L_0x1018g", "get:x", "<anonymous closure>",
+                 "\uff2c_0x1018", "caf\u00e9"):
+        assert both(name) == ("goto sub_0x9000;",) * 2, name
+    for name in ("Foo.bar", "_onPressed@19445826", "match~", "$async", "L_0x", "sub_0"):
+        assert both(name) == (f"goto {name};",) * 2, name
+    for name, terse in (("_iso_stub_L_0x1018Stub", "L_0x1018"), ("_iso_stub_", ""),
+                        ("_iso_stub_sub_0x5000Stub", "sub_0x5000"),
+                        ("_iso_stub_L_0x1018.aStub", "L_0x1018.a"),
+                        ("x_iso_stub_L_0x1018", "xL_0x1018")):
+        want = "goto sub_0x9000;" if terse != "xL_0x1018" else "goto xL_0x1018;"
+        assert both(name) == (f"goto {name};", want), (name, terse)
+
+
+def test_rows_built_by_hand_do_not_raise_where_a_jump_is_named():
+    """Rows `annotate` cannot write, which a caller of the library can: a row with no
+    operands before the jump of an allocation stub, and a note that is not text on a
+    row that leaves the function. Both print the jump (#359)."""
+    from jadart.cfg import render_function
+    from jadart.expr import lift_function
+    jump = ("b", "#0x9000", _ALLOC_359)
+    for row in (("mov", ""), ("movk", ""), ("mov", "   "), ("mov", ",")):
+        got = _lift_noted((row, jump), allocs=_site_359())
+        assert got[-1] == "goto AllocateObject;", (row, got)
+    for note in (None, b"  ; -> x"):
+        rows = [(0x1000, "cbz", "x1, #0x9000", note), (0x1004, "ret", "", "")]
+        for lines in (render_function(rows, show=None), lift_function(rows)):
+            assert "goto sub_0x9000;" in [ln.strip() for ln in lines], (note, lines)
+        rows = [(0x1000, "mov", "x3, x22", ""), (0x1004, "b", "#0x9000", note)]
+        assert render_function(rows, show=None)[-1].strip() == "goto sub_0x9000;", note
+
+
+def test_a_class_allocation_stub_prints_the_class_it_allocates():
+    """A class's allocation stub is three rows: the tags of the new instance into x2 and
+    a jump to the shared stub that allocates by them. It printed `goto sub_0x2d43e4;`
+    and nothing else, 916 ranges on each fixture. Where the Code's owner is a class
+    whose id the tags carry, the range prints what a call to it prints, as its return
+    (#359)."""
+    from jadart.expr import lift_function
+    for stub in ("AllocateObject", "AllocateObjectParameterized"):
+        jump = ("b", "#0x9000", f"  ; -> _iso_stub_{stub}Stub")
+        rows = _noted_509(_BUILD_359 + (jump,), 0x1000)
+        body = lift_function(rows, allocs=_site_359())
+        assert [ln.strip() for ln in body] == ["return new Matrix4();"], list(body)
+        assert body.calls == (("Matrix4", "alloc", 0x9000, 1),), body.calls
+    # The tags built in w2 are the same word, and one `mov` builds a short one.
+    rows = (("mov", "w2, #0x311c"), ("movk", "w2, #0x3b, lsl #16"),
+            ("b", "#0x9000", _ALLOC_359))
+    assert _lift_noted(rows, allocs=_site_359()) == ["return new Matrix4();"]
+    rows = (("mov", "x2, #0x311c"), ("b", "#0x9000", _ALLOC_359))
+    assert _lift_noted(rows, allocs=_site_359(tags=0x311c)) == ["return new Matrix4();"]
+
+
+def test_a_range_that_is_more_than_an_allocation_stub_keeps_its_goto():
+    """What `return new Matrix4();` rests on, each piece taken away in turn: the owner
+    that names the class, the word in x2, the stub jumped to, and rows that leave the
+    link register and the stack as the caller set them. Without any one of them the
+    range prints the jump, by the stub's name (#359)."""
+    jump = ("b", "#0x9000", _ALLOC_359)
+    goto, new = "goto AllocateObject;", "return new Matrix4();"
+    assert _lift_noted(_BUILD_359 + (jump,), allocs=_site_359()) == [new]
+    # No owner says so: no map, a map for another range, a site with no tags word, and
+    # a site whose word is another one.
+    assert _lift_noted(_BUILD_359 + (jump,)) == [goto]
+    for allocs in (_site_359(at=0x2000), _site_359(tags=None),
+                   _site_359(tags=_TAGS_359 + 0x1000)):
+        assert _lift_noted(_BUILD_359 + (jump,), allocs=allocs) == [goto], allocs
+    # x2 holds another word at the jump, or no word the rows say.
+    for build in ((("mov", "x2, #0x311c"), ("movk", "x2, #0x3c, lsl #16")),
+                  (("mov", "x2, #0x311c"),), (("mov", "x2, x5"),), ()):
+        assert _lift_noted(build + (jump,), allocs=_site_359()) == [goto], build
+    # Another stub, a function, and an address with no name.
+    for note, text in (("  ; -> _iso_stub_AllocateArrayStub", "goto AllocateArray;"),
+                       ("  ; -> _iso_stub_AllocateObjectSlowStub",
+                        "goto AllocateObjectSlow;"),
+                       ("  ; -> AllocateObject", "goto AllocateObject;"),
+                       ("", "goto sub_0x9000;")):
+        got = _lift_noted(_BUILD_359 + (("b", "#0x9000", note),), allocs=_site_359())
+        assert got == [text], (note, got)
+    # A row that is not part of the tags: one that sets the link register, one that
+    # moves the stack with x2 as its operand, one that writes another register, a call.
+    for row in (("mov", "x30, x5"), ("str", "x2, [x15, #-8]!"), ("mov", "x1, x5"),
+                ("bl", "#0x400", "  ; -> foo")):
+        got = _lift_noted(_BUILD_359 + (row, jump), allocs=_site_359())
+        assert got[-1] == goto and new not in got, (row, got)
+    # The jump under a condition: where it is not taken the range runs on.
+    got = _lift_noted(_BUILD_359 + (("b.eq", "#0x9000", _ALLOC_359),), allocs=_site_359())
+    assert goto in got and new not in got, got
+    # Rows past the jump, which no path from the entry reaches: a second set of the same
+    # rows that changes the link register first must not read as the stub the first is.
+    got = _lift_noted(_BUILD_359 + (jump,) + _BUILD_359 + (("mov", "x30, x5"), jump),
+                      allocs=_site_359())
+    assert new not in got and goto in got, got
+
+
+def test_the_fixtures_allocation_stubs_print_their_class():
+    """On the clean fixture the snapshot names 921 allocation stubs. 916 are the three
+    rows that jump to a shared stub and print the class; the other five reach the slow
+    stub through a thread slot and print as they did. Tier 2 names the stub in its
+    jump (#359)."""
+    if not _capstone_available():
+        _skip("  SKIP test_the_fixtures_allocation_stubs_print_their_class (no capstone)")
+    from jadart.cfg import render_function
+    from jadart.disasm import (load_instructions, disassemble_range,
+                               function_name_by_pc, build_pool_map, rebaser)
+    from jadart.expr import lift_function
+    from jadart.fields import lift_tables
+    image, fr, _ = load_instructions(CLEAN)
+    p2n, pm = function_name_by_pc(image, fr), build_pool_map(fr)
+    allocs = lift_tables(image, fr, True)[1]
+    by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
+    assert len(allocs.by_pc) == 921
+    printed = named = 0
+    for pc, site in allocs.by_pc.items():
+        ann = _ann(image, disassemble_range(image, by_pc[pc]), p2n, pm)
+        body = [ln.strip() for ln in lift_function(ann, pm, allocs=allocs,
+                                                   show=rebaser(image))]
+        if body == [f"return new {site.name}();"]:
+            printed += 1
+            two = render_function(ann, show=rebaser(image))[-1].strip()
+            named += two in ("goto _iso_stub_AllocateObjectStub;",
+                             "goto _iso_stub_AllocateObjectParameterizedStub;")
+        else:
+            assert body[-1].startswith("br x4"), (hex(pc), body)
+    assert (printed, named) == (916, 916), (printed, named)
 
 
 if __name__ == "__main__":

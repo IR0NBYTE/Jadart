@@ -86,7 +86,8 @@ class Block:
     #: whose target is outside [lo, hi) has no successor block to point at, and dropping
     #: it left the reader with a body that simply stopped, or ran on into whatever block
     #: the structurer happened to place next: 997 such sites on the clean fixture.
-    #: Recording the address lets the renderer say `goto sub_0x...` instead of nothing.
+    #: Recording the address lets the renderer say `goto sub_0x...` instead of nothing,
+    #: or the name `disasm` gives that address where it gives one (`exit_names`).
     exit_target: int = -1
     #: "return" or "jump" when the last instruction leaves the function some other way
     #: than a direct branch: arm32's `pop {fp, pc}` or `ldr pc, [r4, #3]`, say. cexit
@@ -1584,6 +1585,44 @@ def render_function(rows, *, exits=None, cut_end=None, indent="  ", depth=1,
         return flat(rows, indent, depth, show=show, cut_end=cut_end)
 
 
+#: What a jump out of a function may print for its target in place of the address: a
+#: plain dotted name in ASCII, which is what every stub's is, with the `@` of a private
+#: name and the `~` of one a signature gave.
+_JUMP_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$@.~]*\Z")
+#: How such a name must not begin, because the printer writes these itself: a label
+#: inside the function and a range with no name. The start is enough to turn a name
+#: down, as `L_0x1018.a` reads as the label to anyone who stops at the dot.
+_OWN_NAME = re.compile(r"(?:L|sub)_0x[0-9a-fA-F]")
+
+
+def jump_name_ok(name: str) -> bool:
+    """Whether `goto <name>;` says where a jump out of the function goes. A name comes
+    out of the file, and one a stranger chose can read as something else on that line:
+    a function named `L_0x1018` or `L_0x1018.a` as a jump to a label of this body,
+    `sub_0x5000` as another address, one with a `;` or a space in it as more than a
+    jump. Such a name is not printed there and the jump keeps the address (#359)."""
+    return bool(_JUMP_NAME.match(name)) and not _OWN_NAME.match(name)
+
+
+def exit_names(blocks) -> dict:
+    """Where a block of `blocks` leaves the function to, address -> the name `disasm`
+    prints for it. It is read off the note of the row that jumps there, which `annotate`
+    writes only where a range starts at that address, so the jump prints the one name
+    `disasm` prints beside it and both tiers print the same one. It printed
+    `sub_0x...` beside a row that named the stub (#359). An address with no note, or
+    with a name `jump_name_ok` turns down, is not in the map and keeps that spelling."""
+    out = {}
+    for blk in blocks.values():
+        if blk.exit_target >= 0 and blk.insns:
+            note = blk.insns[-1][3]
+            if not isinstance(note, str) or "-> " not in note:
+                continue
+            name = note.split("-> ", 1)[1].strip()
+            if jump_name_ok(name):
+                out[blk.exit_target] = name
+    return out
+
+
 def cut_goto(addr: int, show) -> str:
     """The jump to `addr`, in the part of this function the instruction cut left out: an
     address inside it, and not the `sub_0x...` that names another function (#70)."""
@@ -1592,7 +1631,8 @@ def cut_goto(addr: int, show) -> str:
             f"  // TRUNCATED: past the instruction cut")
 
 
-def render(blocks, stmts, indent="  ", depth=1, labels=None, done=None, *, show) -> list:
+def render(blocks, stmts, indent="  ", depth=1, labels=None, done=None, *, show,
+           names=None) -> list:
     """The structured statements as lines. `show` prints an instruction's operand,
     rebaser(image) from disasm so that a code address reads as a virtual address, as in
     `disasm`; it is required, and None prints the operand as capstone did. Only the
@@ -1600,6 +1640,8 @@ def render(blocks, stmts, indent="  ", depth=1, labels=None, done=None, *, show)
     from."""
     if labels is None:
         labels, done = label_targets(stmts), set()
+    if names is None:
+        names = exit_names(blocks)      # once, and handed down to every nested call
     pad = indent * depth
     out = []
 
@@ -1620,17 +1662,19 @@ def render(blocks, stmts, indent="  ", depth=1, labels=None, done=None, *, show)
         elif s[0] == "if":
             _, cond, then, els = s
             out.append(f"{pad}if ({cond}) {{")
-            out.extend(render(blocks, then, indent, depth + 1, labels, done, show=show))
+            out.extend(render(blocks, then, indent, depth + 1, labels, done, show=show,
+                              names=names))
             if els:
                 out.append(f"{pad}}} else {{")
                 out.extend(render(blocks, els, indent, depth + 1, labels, done,
-                                  show=show))
+                                  show=show, names=names))
             out.append(f"{pad}}}")
         elif s[0] == "loop":
             _, header, body = s
             label(header)
             out.append(f"{pad}while (true) {{")
-            out.extend(render(blocks, body, indent, depth + 1, labels, done, show=show))
+            out.extend(render(blocks, body, indent, depth + 1, labels, done, show=show,
+                              names=names))
             out.append(f"{pad}}}")
         elif s[0] == "break":
             out.append(f"{pad}break;")
@@ -1655,6 +1699,7 @@ def render(blocks, stmts, indent="  ", depth=1, labels=None, done=None, *, show)
                 # every later `L_0x..:` in this body print nothing while its goto stayed
                 # (#66).
                 sub = getattr(show, "label", None)
-                name = sub(s[1]) if sub is not None else f"sub_0x{s[1]:x}"
+                name = names.get(s[1]) or (
+                    sub(s[1]) if sub is not None else f"sub_0x{s[1]:x}")
                 out.append(f"{pad}goto {name};")
     return out
