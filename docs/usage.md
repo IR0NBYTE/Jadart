@@ -301,7 +301,8 @@ body, never from reading the text back.
 `calls` has one entry per callee, in the order it first appears. `count` is the number of
 times the body calls it, given only where that is more than once. `kind` is `direct`,
 `alloc` (an allocation stub or site), `stub` (a runtime stub: `throw`, `rethrow`,
-`NullCastError` and the like), `tail` (the `goto sub_0x...` a body leaves by), `virtual`
+`NullCastError` and the like), `tail` (the `goto` a body leaves by, under the name the
+body prints: a stub's, a function's, or `sub_0x...` for an address with none), `virtual`
 (a dispatch, named by its selector as printed: `build`, `sel_0xf0a`, a getter `field`, a
 setter `field=`) or `indirect` (a call through a value, named by the expression it calls,
 or by its register in a body printed flat). An entry whose callee is a code range in this
@@ -315,8 +316,8 @@ takes it. A String the lifter loaded but no line prints is not listed.
 
 ```
 $ jadart lift libapp.so benchFetchToken -j | jq -c '.functions[0] | {calls, strings}'
-{"calls":[{"name":"sub_0x15765c","kind":"direct","va":1406556}, ...
-{"name":"sub_0x157164","kind":"tail","va":1405284}],
+{"calls":[{"name":"InitAsync","kind":"stub","va":1406556}, ...
+{"name":"_interpolate@0150898","kind":"direct","va":1298772}],
 "strings":[{"text":"\"FLUBENCH{async_marker}:\"","pool":"0x96f8"}]}
 ```
 

@@ -232,6 +232,28 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A jump out of a function names the stub it goes to (#359).** A range that ends in a
+  `b` to a runtime stub printed `goto sub_0x2d43e4;`, the stub by its address, beside a
+  row that `disasm` notes with the stub's name. Both tiers now take the name from that
+  note. Tier 2 prints it as the note has it, `goto _iso_stub_ResumeStub;`, and tier 3 as
+  it spells a stub at a call, `goto Resume;`. An address with no note prints as it did.
+  A name comes out of the file, so one is printed at a jump only where it is a plain
+  dotted name in ASCII that does not begin as a spelling the printer writes itself: a
+  function a stranger named `L_0x1018` would read as a jump to a label of the body, and
+  it keeps the address. The common case is a class's allocation stub: three rows that
+  build the new instance's tags in x2 and jump to `AllocateObjectStub` or
+  `AllocateObjectParameterizedStub`. Tier 3 now prints such a range as what it does,
+  `return new Matrix4();`. It says so only where the Code's owner is a class whose id
+  and size the tags word carries, the walk holds that word in x2 at the jump, and no row
+  before the jump does anything but build it. Any other body keeps its `goto`. Of the
+  273,863 ranges of the nine binaries 25,097 change, one line each: 24,943 allocation
+  stubs print their class, and 154 jumps print `CallClosureNoSuchMethod` (145) or
+  `Resume` (9). No `goto sub_0x...` line is left in the nine. In `lift -j` the `calls`
+  entry of such a jump carries the name the body prints, and an allocation stub's entry
+  is `alloc` with the class where it was `tail` with the address. A conditional branch
+  out of a function has no note in `disasm` and still prints the address; the nine
+  binaries hold none.
+
 - **A slow path is cut only where its rows are the stub call (#509).** The lifter took
   `ldr x16, [x26, #0x48]`, `cmp x15, x16`, `b.ls` for a stack check and blanked the
   three rows without reading where the branch went. The rows there were then

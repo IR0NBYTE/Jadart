@@ -348,6 +348,9 @@ class AllocSite:
     name: str                 # the owner class's name, as printed
     fields: dict              # byte offset -> field name, the owner's FULL map
     instance_size: int        # bytes, the bound an access off this result must respect
+    #: The tags word the stub's own rows build for the new instance, the one whose class
+    #: id and size were checked against the owner. None for a site built by hand.
+    tags: "int | None" = None
 
 
 @dataclass
@@ -544,7 +547,7 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
         out.by_pc[pc] = AllocSite(
             class_ref=owner, name=name,
             fields={} if not m else {off: fi.name for off, fi in m.items()},
-            instance_size=size)
+            instance_size=size, tags=tags)
     if out.disagreed:
         return AllocLayout(stubs=out.stubs, confirmed=out.confirmed,
                            unreadable=out.unreadable, ambiguous=out.ambiguous,
