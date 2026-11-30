@@ -232,6 +232,32 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A type testing stub hands back four registers and no other (#510).** `mov x3, #7`, a
+  call to a type testing stub and a store of x3 printed the 7, where the CPU stores what
+  the stub left in x3. The stub gives back the instance, the type and the two type
+  argument vectors, x0, x8, x2 and x1, and the compiler counts on no other register
+  across it, the FPU registers included (`TypeTestABI` and
+  `AssertAssignableInstr::MakeLocationSummary`, the same from 2.19.6 to 3.13.0 on arm64
+  and arm). The walk forgot there only a register that still read as an argument. It now
+  forgets every register a call may write but those four, and one that is read again
+  reads as a name no row sets, `var t0;`. What a loop is told the stub may write is the
+  same list, and the loop anchor guard of #505 passes over such a stub. An FPU register
+  is lost only where a row past the stub reads it: liveness counts the 0.0 compiled code
+  makes, `eor v0.16b, v0.16b, v0.16b`, as a read of the register, and going by liveness
+  alone gave a name no line read in 143 ranges of the nine binaries. On 1,297 crafted
+  programs run on an arm64 CPU the states a sound value contradicts go from 1,504 to 202
+  and the agreeing ones from 6,647 to 11,529; no program has more of the first. Of the
+  273,863 ranges of the nine binaries 116 change and none is in error. No line of them
+  reads a name no row sets but a write to another name. In 35 an argument read through
+  the arguments descriptor in x4 is named before the stub, where it was spelled at its
+  use after it. In 63 a name written back on leaving a loop past the stub is written
+  from the bare register, 127 lines, which is the write nothing reads of #491. 39 change
+  only in names no line reads. Left as it was: x0 after the stub prints bare though the
+  stub keeps it; a q register read after the stub prints bare, as after any call; a
+  register a stub in a loop loses reads bare past a join with an arm that sets it, which
+  main does with any call in the loop (#504, #506 and #507 are the family); and a read
+  past a second stub in the same block prints the bare register.
+
 - **A jump out of a function names the stub it goes to (#359).** A range that ends in a
   `b` to a runtime stub printed `goto sub_0x2d43e4;`, the stub by its address, beside a
   row that `disasm` notes with the stub's name. Both tiers now take the name from that

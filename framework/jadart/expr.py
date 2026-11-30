@@ -133,6 +133,14 @@ _FP_VIEW_RE = re.compile(r"^[dvqhb](3[01]|[12]\d|\d)(?:\.\w+(?:\[\d+\])?|\[\d+\]
 #: What `eor` of a register with itself, or `movi #0`, zeroes the whole double in.
 _ZEROED = re.compile(r"(v(3[01]|[12]\d|\d)\.(16b|8b|2d))|d(3[01]|[12]\d|\d)")
 
+
+def _zeroes(op: str) -> bool:
+    """Whether the operands of an `eor` are the 0.0 compiled code makes: one vector
+    register three times, under a spelling the walk prints as `0.0` (`_ZEROED`)."""
+    ops = [o.strip() for o in _split_ops(op)]
+    return len(ops) == 3 and len(set(ops)) == 1 and bool(_ZEROED.fullmatch(ops[0]))
+
+
 #: A lane insert's destination lane: `v0.d[1]`, `v0.s[2]`, `v0.b[9]`.
 _LANE_RE = re.compile(r"\.([dshb])\[(\d+)\]\s*$")
 
@@ -2163,13 +2171,16 @@ def _call_forgets(mn: str, note: str) -> frozenset:
     `_clobber_call` forgets, except at a stub `_classify_stub` says gives the file back,
     where it is LR and what any stub may write without saving it: x16 and x17
     (`_STUB_SCRATCH`), and the d registers of `_CALL_CLOBBERS` at a stub whose name says
-    `WithoutFPURegs`, which keeps no FPU register (#508). A type-testing stub loses
-    more, but only some of the time."""
+    `WithoutFPURegs`, which keeps no FPU register (#508). A type-testing stub is one of
+    those by its kind and gives back four registers only, so there it is the volatile
+    set but for `_TTS_KEEPS` (#510)."""
     stub = _stub_of(note) if mn == "bl" else None
     if stub is not None and stub[0] == "suppress":
         got = {_T.ret_int, _lr()} | _STUB_SCRATCH
-        if "WithoutFPURegs" in note:
-            # Read here and not bound at import: arm32 rebinds it.
+        # `_CALL_CLOBBERS` is read here and not bound at import: arm32 rebinds it.
+        if "TypeTest" in note:
+            got |= _CALL_CLOBBERS - _TTS_KEEPS
+        elif "WithoutFPURegs" in note:
             got |= {r for r in _CALL_CLOBBERS if r[0] == "d"}
         return frozenset(got)
     return _CALL_CLOBBERS | {_T.ret_int}
@@ -2186,15 +2197,13 @@ def _stub_defs(note: str, defs):
     dropped, or forgotten at its exit, the name the first loop gave it went too (#485).
 
     At such a stub it is `_call_forgets`, the walk's list, with x16, x17 and, at a stub
-    that keeps no FPU register, the d registers, and what a type-testing stub does not
-    hand back as well (`_TTS_LOSES`): the walk forgets those on some paths and not on
-    every one, and a set of what MAY be written has to hold them. Asked by
-    `Lifter._block_defs` and by liveness, for a row whose note has `_iso_stub_`."""
+    that keeps no FPU register, the d registers, and at a type-testing stub all that it
+    does not hand back. Asked by `Lifter._block_defs` and by liveness, for a row whose
+    note has `_iso_stub_`."""
     stub = _stub_of(note)
     if stub is None or stub[0] != "suppress":
         return defs
-    got = _call_forgets("bl", note)
-    return got | _TTS_LOSES if "TypeTest" in note else got
+    return _call_forgets("bl", note)
 
 
 def _stub_kills(note: str, de: int) -> int:
@@ -3217,12 +3226,17 @@ def _flags_read(insns) -> frozenset:
 _A64_CLOBBERS = frozenset({f"x{i}" for i in range(15)} | {"x16", "x17", "x30"}
                           | {f"d{i}" for i in range(31)})
 _CALL_CLOBBERS = _A64_CLOBBERS
-#: What a type-testing stub does not hand back: every volatile general register but the
-#: four TypeTestABI::kPreservedAbiRegisters names (constants_arm64.h, 3.12.2). Wider than
-#: kNonPreservedAbiRegisters on purpose, which lists the registers one release's stubs
-#: happen to use; the four it keeps are the claim.
-_TTS_LOSES = frozenset(r for r in _A64_CLOBBERS
-                       if r[0] == "x" and r not in ("x0", "x1", "x2", "x8", "x30"))
+#: What a type-testing stub hands back: the instance, the type and the two type-argument
+#: vectors, R0, R8, R2 and R1 on arm64 and on arm32 alike (TypeTestABI::
+#: kPreservedAbiRegisters, constants_arm64.h and constants_arm.h, the same four from
+#: 2.19.6 to 3.13.0). The compiler counts on no other: where it calls one it reserves
+#: every other register it may allocate, and the FPU registers with them, since the
+#: stub "can potentially clobber any CPU register" and the FPU ones where its slow path
+#: enters the runtime (AssertAssignableInstr::MakeLocationSummary, il_arm64.cc and
+#: il_arm.cc, the same from 2.19.6 to 3.13.0). So what the walk forgets at one is the
+#: volatile set but for these (`_call_forgets`), wider than kNonPreservedAbiRegisters,
+#: which lists what one release's stubs happen to use.
+_TTS_KEEPS = frozenset(("x0", "x1", "x2", "x8", "r0", "r1", "r2", "r8"))
 #: What any stub may write that the stub does not save: x16 and x17, IP0 and IP1, which
 #: the AArch64 procedure call standard lets every callee, and a veneer on the way to it,
 #: use without saving. A stub that gives the file back saves the registers Dart allocates
@@ -5099,6 +5113,8 @@ class Lifter:
         self._live_after = 0
         #: (call reads, live in, live out) per block; see _printed_liveness.
         self._printed = None
+        #: Row address -> what a row past it reads; see _fpu_read_ahead.
+        self._read_ahead = None
         #: {call address: _call_plan's answer}, filled a block at a time by _call_reads.
         self._plans: dict = {}
         #: The block being lifted and the index of the instruction in it; see _reads_next.
@@ -5514,6 +5530,19 @@ class Lifter:
         The name is declared at the top of the body and gets no line here: the stub
         prints nothing, and a `var` that was all an arm held left it empty once hoisted,
         `if (x17 < x19) {` and `} else {`."""
+        # An FPU register liveness calls live here may be read by no row: the 0.0
+        # compiled code makes, `eor v0.16b, v0.16b, v0.16b`, counts as a read of the
+        # register it zeroes, 414 times on the clean fixture. Compiled code holds no
+        # FPU value across a stub that loses them, so every such register would take
+        # a name there and carry it to the next join in lines no line reads: 143
+        # ranges of the nine binaries. One that no row reads is left as it is, and
+        # nothing prints what it held (`_fpu_read_ahead`, #510).
+        fpu = frozenset(r for r in gone
+                        if r[0] == "d" and self._live_after & _reg_mask((r,)))
+        if fpu:
+            read = self._fpu_read_ahead(_reg_mask(fpu))
+            gone = frozenset(r for r in gone
+                             if r not in fpu or read & _reg_mask((r,)))
         touched = (set(st.reg) | set(st.elem) | set(st.poolbase) | set(st.pair)
                    | set(st.pair.values()) | set(self.alias))
         for r in sorted(r for r in touched if r in gone
@@ -5527,6 +5556,58 @@ class Lifter:
             self.raw_names.add(name)
             st.reg[r] = V(name, P_ATOM)
             st.lost.discard(r)
+
+    def _fpu_read_ahead(self, want: int) -> int:
+        """Of the FPU registers in the mask `want`, those a row past the one being
+        walked reads before every path there writes them again.
+
+        What `_live_after` says, but for the one row that reads nothing and is counted
+        as a read: `eor` of a vector register with itself, which the walk prints as
+        `0.0`. A stub ahead writes what `_stub_kills` says and no more, so a read past
+        one that keeps the FPU registers is a read. A `ret` reads the register it
+        hands back and not both (`_ret_use`): past a zeroing on another path, d0 took a
+        name at the stub for a `ret` that hands back x0, in 19 ranges of the nine
+        binaries. A call prints no FPU register (`_call_reads` lists `ARG_REGS` only),
+        and a path that leaves the function prints none either, so neither is a read.
+
+        One backward pass over the function, made the first time a stub asks and kept
+        with each row's answer. Asked only where a stub loses an FPU register that
+        liveness calls live, which on compiled code is where the zeroing made it so;
+        walked afresh at each stub, a crafted function of 4,000 of them took 173 s."""
+        if self._read_ahead is None:
+            use, dfn, rows = {}, {}, {}
+            for b, blk in self.blocks.items():
+                u = d = 0
+                row = rows[b] = []
+                for (a, mn, op, note) in blk.insns:
+                    de, us = _def_use_masks(mn, op)
+                    if mn == "eor" and _zeroes(op):
+                        us = 0
+                    elif mn == "ret":
+                        us = self._ret_use(a, us)
+                    elif mn == "bl" and "_iso_stub_" in note:
+                        de = _stub_kills(note, de)
+                    row.append((de, us))
+                    u |= us & ~d
+                    d |= de
+                use[b], dfn[b] = u, d
+            live_in: dict = {}
+
+            def step(b):
+                lo = 0
+                for s in self.blocks[b].succ:
+                    lo |= live_in.get(s, 0)
+                return use[b] | (lo & ~dfn[b])
+            self._backward(step, live_in, 0)
+            after = self._read_ahead = {}
+            for b, blk in self.blocks.items():
+                live = _or_all(live_in.get(s, 0) for s in blk.succ)
+                for k in range(len(blk.insns) - 1, -1, -1):
+                    de, us = rows[b][k]
+                    after[blk.insns[k][0]] = live
+                    live = us | (live & ~de)
+        got = self._read_ahead.get(self._here)
+        return want if got is None else want & got
 
     def _pin_call(self, st: State, dying=None) -> list:
         """Name every live value that READS MEMORY, before a call that may rewrite it.
@@ -9123,13 +9204,12 @@ class Lifter:
             if stub is not None:                # a VM runtime stub, not a source call
                 kind, label = stub
                 if kind == "suppress":
-                    # These are the stubs that give the registers back. The shared
-                    # stack-overflow and write-barrier entries exist precisely to spill the
-                    # volatile set and restore it (`stub_code_compiler_arm64.cc`,
-                    # GenerateSharedStub / kWriteBarrierWrappers), and a type-test stub
-                    # preserves everything but its own answer. Suppressing the CALL while
-                    # clobbering as though it happened would forget the whole loop body a
-                    # header stack check sits in front of, for a call that provably keeps it.
+                    # These are the stubs that print nothing. The shared stack-overflow
+                    # and write-barrier entries exist precisely to spill the volatile set
+                    # and restore it (`stub_code_compiler_arm64.cc`, GenerateSharedStub /
+                    # kWriteBarrierWrappers). Suppressing the CALL while clobbering as
+                    # though it happened would forget the whole loop body a header stack
+                    # check sits in front of, for a call that provably keeps it.
                     # All but LR, which the `bl` itself writes (#162), and what
                     # `_stub_defs` says any stub may write: x16 and x17, which the
                     # stub need not save, and the d registers at one whose name says
@@ -9137,28 +9217,12 @@ class Lifter:
                     # the 7 where the stub had left its own value (#508).
                     # x0 is the result's, set above.
                     st.forget(_lr())
+                    # A type-testing stub gives back four registers and not the
+                    # file (`_TTS_KEEPS`), and `_call_forgets` holds the rest. The walk
+                    # forgot there only a register that still read as an argument, so
+                    # `mov x3, #7`, the stub, and a store of x3 printed the 7 (#510).
                     self._stub_clobber(
                         st, _call_forgets(mn, note) - {_T.ret_int, _lr()})
-                    if "TypeTest" in name:
-                        # ...and a type-testing stub gives back four registers, not
-                        # the file: the instance, the type and the two type-argument
-                        # vectors, x0, x8, x2 and x1 (constants_arm64.h, TypeTestABI::
-                        # kPreservedAbiRegisters). x3, x5, x6 and x7 are its cache and its
-                        # internals (kNonPreservedAbiRegisters), and all four are
-                        # argument registers. One still spelled by its entry name would
-                        # go on reading as the argument past a stub that overwrote it, and
-                        # so would one the body copied an entry name into, `mov x5, x2`,
-                        # or reloaded one into from a frame slot, so all of those are
-                        # recorded. The compiler reloads what it needs after one, so no
-                        # body on either fixture reads such a register there; a crafted
-                        # body can (#255). What the walk holds in the other registers the
-                        # stub loses is left as it was: forgetting all of it changes 637
-                        # lines on the two fixtures, none of them a read past the stub.
-                        ent = self._entry_word
-                        for r in sorted((set(self.alias) | set(st.reg)) & _TTS_LOSES):
-                            if r not in st.reg or (ent is not None
-                                                   and ent.search(st.reg[r].text)):
-                                st.forget(r)
                     return []
                 # Read before the call's clobber, as `exc` is: the function and the
                 # context are in registers the stub is free to destroy.
@@ -12320,14 +12384,16 @@ class Lifter:
     def _stub_leaks(self) -> bool:
         """Whether a register is live after a call to a stub that may write it, other
         than the result register and LR: x16 and x17 at any stub that gives the file
-        back, the d registers at one that keeps no FPU register, and what a type
-        testing stub loses (#510). The walk forgets x16, x17 and those d registers at
-        a stub in line (#508), but a stack check's slow path is cut and never walked,
-        so a register its stub may write that is live after it still refuses the
-        anchor: the label the slow path comes back to would read the value from before
-        the stub. Compiled code holds nothing in such a register there, and no loop
-        that asks in the nine binaries has one; a crafted function does. The liveness
-        is `_printed_liveness`, a block's rows walked back from its end."""
+        back, and the d registers at one that keeps no FPU register. The walk forgets
+        x16, x17 and those d registers at a stub in line (#508), but a stack check's
+        slow path is cut and never walked, so a register its stub may write that is
+        live after it still refuses the anchor: the label the slow path comes back to
+        would read the value from before the stub. Compiled code holds nothing in such
+        a register there, and no loop that asks in the nine binaries has one; a crafted
+        function does. A type testing stub is passed over: it is never on a cut path,
+        and the walk forgets in line all that it loses, so a register live after one
+        refused the anchor for nothing (#510). The liveness is `_printed_liveness`, a
+        block's rows walked back from its end."""
         reads, _live_in, live_out = self._printed_liveness()
         for b, blk in self.blocks.items():
             insns = blk.insns
@@ -12338,7 +12404,7 @@ class Lifter:
                 a, mn, op, note = insns[i]
                 de, us = _def_use_masks(mn, op)
                 if mn == "bl" and "_iso_stub_" in note:
-                    may = _stub_defs(note, None)
+                    may = None if "TypeTest" in note else _stub_defs(note, None)
                     if may is not None and live & _reg_mask(
                             may - {_T.ret_int, _lr()}):
                         return True
