@@ -9295,7 +9295,8 @@ def _cast_rows(cid=5, head=(), tail=(), after_ret=(),
                stub="-> _iso_stub_DefaultTypeTestStub"):
     """`x2 = x1.field_0x14`, then `x1 as Box`: an inline class-id check that jumps past
     the type-testing stub at 0x400, the Type loaded into x8 off the pool, the stub, and
-    after the join `tail`, then both values stored where the body prints them.
+    after the join `tail`, then both values stored where the body prints them, through
+    x20, which the stub does not lose (#510).
     `after_ret` is code no path from the entry reaches. A call to a specialised stub
     carries no name, `stub=""`, as on the fixtures."""
     rows = list(head) + [("ldur", "x2, [x1, #0x13]"), ("mov", "x0, x1"),
@@ -9304,7 +9305,7 @@ def _cast_rows(cid=5, head=(), tail=(), after_ret=(),
     join = (len(rows) + 4) * 4
     rows += [("b.eq", f"#{join:#x}"), ("ldr", "x8, [x27, #0x10]"),
              ("ldr", "x3, [x27, #0x18]"), ("bl", "#0x400", stub)]
-    return rows + list(tail) + [("stur", "x2, [x6, #7]"), ("stur", "x5, [x6, #0xf]"),
+    return rows + list(tail) + [("stur", "x2, [x20, #7]"), ("stur", "x5, [x20, #0xf]"),
                                 ("ret", "")] + list(after_ret)
 
 
@@ -9330,8 +9331,8 @@ def test_a_cast_names_the_fields_of_the_value_it_let_through():
     # the very same slot keeps its offset (#240).
     after = [("ldur", "x5, [x0, #0x13]")]
     out = _cast_body(_cast_rows(tail=after), _cast_layout())
-    assert "x6.field_0x8 = x1.field_0x14;" in out, out
-    assert "x6.field_0x10 = x0.next;" in out, out
+    assert "x20.field_0x8 = x1.field_0x14;" in out, out
+    assert "x20.field_0x10 = x0.next;" in out, out
     # A cid no instance can have, an abstract class's, is no counterexample, and nor is
     # one the class table leaves unused above the VM's own.
     for cid in (9, 30):
@@ -9447,11 +9448,11 @@ def test_a_cast_on_each_path_names_the_value_the_join_holds():
         rows += second + [("b.eq", "#0x48"), ("ldr", "x8, [x27, #0x10]"),
                           ("bl", "#0x400", "-> _iso_stub_DefaultTypeTestStub")]
         assert len(rows) == 18, len(rows)
-        return rows + [("ldur", "x5, [x0, #0x13]"), ("stur", "x5, [x6, #7]"),
+        return rows + [("ldur", "x5, [x0, #0x13]"), ("stur", "x5, [x20, #7]"),
                        ("ret", "")]
 
     both = _cast_body(body(cast(("ldur", "x2, [x1, #0x1b]"), 6)), _cast_layout())
-    assert "x6.field_0x8 = " in both and ".next;" in both, both
+    assert "x20.field_0x8 = " in both and ".next;" in both, both
     one = _cast_body(body([("ldur", "x2, [x1, #0x1b]"), ("mov", "x0, x2"),
                            ("ldur", "x4, [x0, #-1]"), ("ubfx", "x4, x4, #0xc, #0x14"),
                            ("cmp", "x4, #7")]), _cast_layout())
@@ -21468,10 +21469,11 @@ def test_a_name_holds_only_while_the_register_holds_what_it_came_in_with():
     code = "\n".join(ln for ln in body.splitlines() if not ln.strip().startswith("//"))
     assert "return x1.field_0x8;" in body and "this" not in code, body
     # A type-testing stub hands back x0, x1, x2 and x8 and nothing else
-    # (TypeTestABI::kPreservedAbiRegisters), so x5 after one is not the argument.
+    # (TypeTestABI::kPreservedAbiRegisters), so x5 after one is not the argument: it
+    # is a name no row sets (#510).
     body = lift([("bl", "#0x100", "  ; -> _iso_stub_DefaultTypeTestStub"),
                  ("ldur", "x0, [x5, #7]"), ("ret", "")])
-    assert body == "  return x5.field_0x8;", body
+    assert body == "  var t0;\n  return t0.field_0x8;", body
     body = lift([("bl", "#0x100", "  ; -> _iso_stub_DefaultTypeTestStub"),
                  ("ldur", "x0, [x1, #7]"), ("ldur", "x3, [x2, #7]"),
                  ("add", "x0, x0, x3"), ("ret", "")])
@@ -21484,7 +21486,7 @@ def test_a_name_holds_only_while_the_register_holds_what_it_came_in_with():
                         ("ldur", "x5, [x29, #-8]"), tts], "x5"),
                       ([("mov", "x3, x1"), tts], "x3")):
         body = lift(rows + [("ldur", f"x0, [{reg}, #7]"), ("ret", "")])
-        assert body.endswith(f"  return {reg}.field_0x8;"), body
+        assert body.endswith("  return t0.field_0x8;") and "  var t0;" in body, body
     # A box-or-tag check is lifted down its fast path, and the Mint path it cuts calls a
     # stub whose fast path uses x1 as its temporary (AllocateMintABI::kTempReg), so x1
     # past the join is not `this`.
@@ -28222,12 +28224,26 @@ def test_a_register_a_loop_wrote_keeps_its_name_in_a_loop_with_a_stack_check():
     # The write barrier's stub gives the registers back as well.
     assert _lift_485(first + _second_485(_STORE_485, slow="WB")) == want
     # A type-testing stub hands back x0, x1, x2 and x8 and no more: x2 keeps the name,
-    # and x12 is still one the second loop may have changed.
+    # and x12 is still one the second loop may have changed. The second loop's count
+    # in x5 is one it loses, so the check it stands under prints, and past it the
+    # count is a name no row sets (#510).
     got = _lift_485(_FIRST_485 % "mov x2, #7"
                     + _second_485("stur x2, [x8, #0x17]\n", slow="TTS"))
-    assert got == ["var t0 = x2;"] + want[1:], got
+    assert got[:2] == ["var t2;", "var t3;"] and got[2:9] == ["var t0 = x2;"] + want[1:7]
+    assert got[9:] == ["t2 = 0;", "while (true) {", "var t4 = t2;",
+                       "if (SP u<= THR.field_0x48) {", "t4 = t3;", "}", "if (t4 < 1) {",
+                       "x8.field_0x18 = t0;", "} else {", "t2 = t4;", "break;", "}",
+                       "t2 = t4 + 1;", "}", "return x0;"], got
+    # x12 is one the stub loses. The second loop carries the name the first one set,
+    # and past the check the store reads it, a name no row sets on the slow path. It
+    # read the bare x12, the first loop's write gone with it.
     got = _lift_485(first + _second_485(_STORE_485, slow="TTS"))
-    assert "x8.field_0x18 = x12;" in got and "var t0 = x12;" not in got, got
+    assert "var t0 = x12;" in got and "var t2 = t0;" in got, got
+    at = got.index("if (SP u<= THR.field_0x48) {")
+    assert got[at - 2:at + 4] == ["var t6 = t2;", "var t7 = t3;",
+                                  "if (SP u<= THR.field_0x48) {", "t6 = t4;",
+                                  "t7 = t5;", "}"], got
+    assert "x8.field_0x18 = t6;" in got and "x8.field_0x18 = x12;" not in got, got
 
 
 def test_a_register_a_loop_wrote_keeps_its_name_after_a_loop_with_a_stack_check():
@@ -28591,16 +28607,18 @@ def test_a_loop_whose_check_s_slow_path_does_more_than_call_the_stub_prints_it()
     assert not any(ln.startswith(("L_0x", "goto ")) for ln in got), got
 
 
-def test_guard_a_loop_past_a_stub_that_may_write_a_live_register_reads_registers():
-    """A guard (#505). A type testing stub may write what it does not hand back, here
-    x5, and the walk keeps x5 across it (#510). Compiled code holds nothing there.
-    Where a function does, the loop's count, a name read under the label is the value
-    from before the stub: wrong on an arm64 CPU in 38 of 40 states. The registers are
-    read there as before. The rows with the count in x17 moved to their own tests,
-    since the walk forgets x17 at a write barrier in line (#508) and past a stack
-    check it cut (#509)."""
+def test_a_loop_count_past_a_type_testing_stub_reads_a_name_no_row_sets():
+    """The counting loop with a type testing stub between its two sums. The stub may
+    write what it does not hand back, here the count in x5 and the sum in x6, and the
+    walk kept both across it, so a #505 guard stood here that kept the loop reading
+    registers under its label. The walk forgets them at the stub now: the loop reads
+    its names, and what it carries round is the count and the sum the stub left, names
+    no row sets (#510)."""
     got = _lift_485(_checks_485(_count_505(5, row="bl TTS\n")))
-    assert not _named_505(got, 5), got
+    at = got.index("while (true) {")
+    assert got[:2] == ["var t2;", "var t3;"], got
+    assert got[at:at + 5] == ["while (true) {", "L_0x1018:", "if (t0 >= x19) break;",
+                              "t0 = t2 + 1;", "t1 = t3;"], got
 
 
 def test_a_loop_count_in_x17_past_a_cut_stack_check_reads_a_name_no_row_sets():
@@ -31731,6 +31749,155 @@ def test_the_fixtures_allocation_stubs_print_their_class():
         else:
             assert body[-1].startswith("br x4"), (hex(pc), body)
     assert (printed, named) == (916, 916), (printed, named)
+
+
+# --- what a type testing stub hands back (#510) ---
+
+def test_a_type_testing_stub_hands_back_four_registers_and_no_other():
+    """A type testing stub gives back the instance, the type and the two type argument
+    vectors, x0, x8, x2 and x1, and may leave anything in every other register a call
+    may write. The walk forgot there only a register that still read as an argument,
+    so a value set in x3 before the stub printed as kept after it, a 7 where the CPU
+    stores what the stub left. Every such register now reads after the stub as a name
+    no row sets (#510)."""
+    lost = ["var t0;", "x20.field_0x18 = t0;", "return x0;"]
+    for r in ("x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x12", "x13", "x14",
+              "x16", "x17"):
+        got = _lift_485(f"mov {r}, #7\nbl TTS\nstur {r}, [x20, #23]\nret\n")
+        assert got == lost, (r, got)
+    # Whatever the register held: a sum, a field, a copy of an argument, its own
+    # value at the entry.
+    for row in ("add x3, x2, #1", "ldur x3, [x2, #7]", "mov x3, x2", ""):
+        got = _lift_485(row + "\nbl TTS\nstur x3, [x20, #23]\nret\n")
+        assert got == lost, (row, got)
+    # The FPU registers go with them: the stub's slow path enters the runtime.
+    got = _lift_485("ldur d1, [x2, #7]\nbl TTS\nstur d1, [x20, #23]\nret\n")
+    assert got == lost, got
+    got = _lift_485("scvtf d2, x3\nbl TTS\nfadd d0, d2, d2\nret\n")
+    assert got == ["var t0;", "return t0 + t0;"], got
+    # Two of them are two names.
+    got = _lift_485("mov x3, #7\nmov x5, #9\nbl TTS\nstur x3, [x20, #23]\n"
+                    "stur x5, [x20, #31]\nret\n")
+    assert got == ["var t0;", "var t1;", "x20.field_0x18 = t0;",
+                   "x20.field_0x20 = t1;", "return x0;"], got
+    # The stub on one path only: the name is written where that path joins the other.
+    got = _lift_485("mov x3, #7\ncbz x1, L1\nbl TTS\nL1:\nstur x3, [x20, #23]\nret\n")
+    assert got == ["var t0;", "var t1 = 7;", "if (x1 != 0) {", "t1 = t0;", "}",
+                   "x20.field_0x18 = t1;", "return x0;"], got
+    # Round a loop: the store on the first trip is the 7 and on a later one is not.
+    got = _lift_485("and x2, x2, #3\nmov x3, #7\nmov x1, #0\nL1:\ncmp x1, x2\nb.ge L2\n"
+                    "stur x3, [x20, #23]\nbl TTS\nadd x1, x1, #1\nb L1\nL2:\nret\n")
+    assert "var t1 = 7;" in got and "x20.field_0x18 = t1;" in got, got
+    assert "t1 = t2;" in got and "x20.field_0x18 = 7;" not in got, got
+
+
+def test_a_type_testing_stub_keeps_what_it_hands_back_and_no_other_stub_changes():
+    """The other half, which holds before and after: x1, x2 and x8 come back from a type
+    testing stub as they went in, a register set again after the stub is the new value
+    with no name declared for the old one, and a stack overflow stub or a write barrier
+    still gives back x3 (#510)."""
+    kept = ["x20.field_0x18 = 7;", "return x0;"]
+    for r in ("x1", "x2", "x8"):
+        got = _lift_485(f"mov {r}, #7\nbl TTS\nstur {r}, [x20, #23]\nret\n")
+        assert got == kept, (r, got)
+    got = _lift_485("mov x3, #9\nbl TTS\nmov x3, #7\nstur x3, [x20, #23]\nret\n")
+    assert got == kept, got
+    for stub in ("SOVF", "SOVFF", "WB", "AWB"):
+        got = _lift_485(f"mov x3, #7\nbl {stub}\nstur x3, [x20, #23]\nret\n")
+        assert got == kept, (stub, got)
+
+
+def test_the_walk_and_the_loop_sets_read_one_list_at_a_type_testing_stub():
+    """What the walk forgets at a type testing stub and what a loop is told the stub
+    may write were two lists, and the walk's was the shorter. Both are `_call_forgets`
+    now: the registers a call may write but for the four the stub hands back, on arm64
+    and under arm32's names (#510)."""
+    import jadart.expr as E
+    tts = "  ; -> _iso_stub_DefaultTypeTestStub"
+    got = E._call_forgets("bl", tts)
+    assert E._stub_defs(tts, frozenset(("x0",))) == got
+    assert got == (E._A64_CLOBBERS - {"x1", "x2", "x8"}), sorted(got)
+    assert {"x3", "x7", "x14", "x16", "x17", "d0", "d30", "x0", "x30"} <= got
+    for other in ("  ; -> _iso_stub_StackOverflowSharedWithFPURegsStub",
+                  "  ; -> _iso_stub_WriteBarrierWrappersStub"):
+        assert E._call_forgets("bl", other) == {"x0", "x30", "x16", "x17"}, other
+    with E.use_target(E.ARM32):
+        got = E._call_forgets("bl", tts)
+        assert {"r3", "r9", "r12", "d0", "d7", "r0", "r14"} <= got, sorted(got)
+        assert not got & {"r1", "r2", "r8"}, sorted(got)
+
+
+def test_an_fpu_register_is_lost_at_a_stub_only_where_a_row_reads_it():
+    """A type testing stub loses the FPU registers too, and one that is read after it
+    reads as a name no row sets. Liveness alone cannot say which is read: the 0.0
+    compiled code makes, `eor v1.16b, v1.16b, v1.16b`, counts as a read of the register
+    it zeroes, so a double left in d1 before the stub took a name there that no line
+    read. The rows past the stub are asked, and the zeroing is no read (#510)."""
+    zero = "eor v1.16b, v1.16b, v1.16b\n"
+    load, store = "ldur d1, [x2, #7]\n", "stur d1, [x20, #23]\nret\n"
+    # Zeroed before any row reads it, on every path: nothing is named.
+    for src in (load + "bl TTS\n" + zero + store,
+                load + "cbz x1, L1\nbl TTS\nL1:\n" + zero + store):
+        assert _lift_485(src) == ["x20.field_0x18 = 0.0;", "return x0;"], src
+    # Zeroed in the stub's own block: the stub gives it no name there, so the one name
+    # the join takes is the first.
+    got = _lift_485(load + "cbz x1, L1\nbl TTS\n" + zero + "L1:\n" + store)
+    assert got == ["var t0;", "if (x1 != 0) {", "t0 = 0.0;", "} else {",
+                   "t0 = x2.field_0x8;", "}", "x20.field_0x18 = t0;", "return x0;"], got
+    # Zeroed on one path and read on the other.
+    got = _lift_485(load + "bl TTS\ncbz x1, L1\n" + zero + "L1:\n" + store)
+    assert got == ["var t0;", "var t1 = t0;", "if (x1 != 0) {", "t1 = 0.0;", "}",
+                   "x20.field_0x18 = t1;", "return x0;"], got
+    # Read past a second stub, in a later block, that keeps the FPU registers.
+    got = _lift_485(load + "bl TTS\ncbz x1, L1\nmov x5, #1\nL1:\nbl SOVFF\n" + store)
+    assert got == ["var t0;", "x20.field_0x18 = t0;", "return x0;"], got
+    # Read by a loop past the stub.
+    got = _lift_485(load + "bl TTS\nL1:\ncbz x1, L2\nstur d1, [x20, #23]\nb L1\n"
+                    "L2:\nret\n")
+    assert got[0] == "var t0;" and "x20.field_0x18 = t0;" in got, got
+    assert "x2.field_0x8" not in " ".join(got), got
+    # A `ret` that hands back d0 reads it. One that hands back x0 does not, though a
+    # path to it goes round the zeroing that liveness takes for a read.
+    assert _lift_485("ldur d0, [x2, #7]\nbl TTS\nret\n") == ["var t0;", "return t0;"]
+    got = _lift_485("ldur d0, [x2, #7]\nstur d0, [x20, #31]\ncbz x1, L1\nbl TTS\nL1:\n"
+                    "cbz x2, L2\neor v0.16b, v0.16b, v0.16b\nstur d0, [x20, #23]\n"
+                    "L2:\nmov x0, x22\nret\n")
+    assert got == ["x20.field_0x20 = x2.field_0x8;", "if (x2 != 0) {",
+                   "x20.field_0x18 = 0.0;", "}", "return NULL;"], got
+
+
+def test_the_rows_past_a_stub_are_read_once_however_many_stubs_ask():
+    """Each stub that loses an FPU register asks which rows past it read the register.
+    Walked afresh for each one, a crafted function of 4,000 stubs with the zeroing at
+    its end took 173 s where main takes 0.4 s. The rows are read once for the function
+    and the answer kept: the zeroing row is looked at one time, whatever the number of
+    stubs (#510)."""
+    import jadart.expr as E
+    seen, real = [], E._zeroes
+    E._zeroes = lambda op: (seen.append(op), real(op))[1]
+    try:
+        for n in (50, 300):
+            del seen[:]
+            stubs = "".join(f"cbz x1, L{k}\nbl TTS\nL{k}:\n" for k in range(n))
+            got = _lift_485("ldur d1, [x2, #7]\n" + stubs + "eor v1.16b, v1.16b, v1.16b\n"
+                            "stur d1, [x20, #23]\nret\n")
+            assert got == ["x20.field_0x18 = 0.0;", "return x0;"], (n, got[:4])
+            assert len(seen) == 1, (n, len(seen))
+    finally:
+        E._zeroes = real
+
+
+def test_guard_a_loop_past_a_type_testing_stub_reads_its_names():
+    """A guard, which holds before and after. A loop is lifted from its header only
+    where no stub may write a register that is live after it and that the walk does
+    not forget (#505). A type testing stub loses the FPU registers, and counted there
+    a register read after one, here d1, would make the counting loop past it read
+    registers under its label. The walk forgets at the stub all that it loses, so the
+    stub is passed over and the loop reads its names (#510)."""
+    got = " ".join(_lift_485("bl TTS\nfmov d1, d1\n" + _checks_485(_count_505(5))))
+    m = re.search(r"if \((t\d) >= x19\) break; (t\d) \+= 1; (t\d) \+= 3; \}", got)
+    assert m and m.group(1) == m.group(2) != m.group(3), got
+    assert f"return {m.group(3)} + {m.group(1)};" in got, got
 
 
 if __name__ == "__main__":
