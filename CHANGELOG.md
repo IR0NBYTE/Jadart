@@ -232,6 +232,25 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call that hands back a record of two fields names both (#502).** A Dart function
+  whose return type is a record of two fields hands them back unboxed, the first in x0
+  and the second in x1 (kPairOfTagged). The lifter named x0 alone, so a caller reading
+  x1 read it as a register the call destroyed, `var t6;` with no value, and the callee
+  printed `return a0 << 1;` for `benchMakePair`, the second value dropped. The call now
+  keeps its one name and the two read as its fields, `t7.$1` and `t7.$2`, and such a
+  function prints `return (a0 << 1, a1);`, or `return t0;` where it hands a callee's
+  two values straight on. A call hands back two where a row past it reads x1 before
+  anything writes it again, in its block, past a branch or past a stub that gives the
+  registers back, and its callee is a Dart function's code that has a `ret`: one a
+  Function owns, one whose Function the build dropped, or one nothing owns, as on an
+  obfuscated build, which keeps a Code object for anything but a function. A function
+  returns both where a direct caller reads x1 that way, past the write barrier of a
+  store of the first value too, where a caller hands both straight on and a caller
+  further out reads x1, or where a caller of another implementation of its selector
+  does, which speaks for a direct call to it as well. A join takes `t7.$1` for a name
+  the lifter minted, so an arm that ends in such a call gives the join its value. On
+  both fixtures performLayout reads both values `_distributeSpace` hands back, and
+  declares no name it never sets.
 - **A type testing stub hands back four registers and no other (#510).** `mov x3, #7`, a
   call to a type testing stub and a store of x3 printed the 7, where the CPU stores what
   the stub left in x3. The stub gives back the instance, the type and the two type

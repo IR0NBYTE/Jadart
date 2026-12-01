@@ -109,6 +109,12 @@ SP go into another register, or reads past the slots the count names, the read s
 frame read, `var t0 = FP.field_0x10;`, and the signature is what it was. So does a read
 in code a catch entry reaches, since the runtime writes the slots back as it unwinds.
 
+**A call that hands back two values.** A function whose return type is a record of two
+fields hands them back unboxed, in two registers, and a call to it reads as one name
+with two fields, `t0.$1` and `t0.$2`. They are in the order the VM lays the fields out,
+positional first and then named by name, since the field names are not in the snapshot.
+Such a function prints `return (a, b);`.
+
 **Reading a frame slot.** A load from the frame that the lifter cannot answer prints the
 read it is, under a name: `var t0 = (FP - 8).field_0x0;`. The address is the base
 expression, and `.field_0x0` is the read at it. The frame is no heap object, so its
