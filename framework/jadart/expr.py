@@ -255,6 +255,10 @@ class Target:
     #: kSubtypeTestCacheResultReg`: null where the cache had no entry, else true or
     #: false. "" where the lifter does not read the stub's answer (#490).
     stc_result: str = ""
+    #: Where a call leaves the second of two values it hands back, kSecondReturnReg: a
+    #: function returning a record of two fields returns them unboxed in R0 and R1
+    #: (kPairOfTagged, FlowGraph::ReturnRepresentationOf), #502.
+    ret_second: str = ""
 
     @property
     def pairs(self) -> bool:
@@ -291,6 +295,8 @@ ARM64 = Target(
     incoming_from_fp=0x10, word=8,
     # R7, in constants_arm64.h from 2.19.6 to 3.15.0 (#490).
     stc_result="x7",
+    # R1, constants_arm64.h:611 at 3.6.2 (#502).
+    ret_second="x1",
     # The AOT_ offsets of the PRODUCT ARM64 blocks of runtime_offsets_extracted.h at
     # 2.19.6, 3.12.2 and 3.13.0, for the classes DataOffsetFor names there. Compressed,
     # all three: Array, OneByteString, TwoByteString and Record at 0x10, TypeArguments
@@ -1918,6 +1924,9 @@ class State:
 #: as opposed to a machine register or a source-level name. It is spelled only in the
 #: printed body, so dropping it loses the only statement that says what the value is.
 _MINTED_RE = re.compile(r"t\d+")
+#: That, or one of the two values a call it names handed back, `t0.$1` and `t0.$2`
+#: (#502): they too are spelled only in the printed body.
+_OF_MINTED_RE = re.compile(r"t\d+(?:\.\$[12])?")
 #: What can be found inside a minted name (`Lifter._pin_mem`).
 _IN_MINTED = re.compile(r"t?\d*")
 #: A double literal. The instruction that made it (`fmov #`, the `eor` zeroing idiom)
@@ -3248,6 +3257,8 @@ _NO_REGS = frozenset()
 _RET_USES = frozenset({"x0", "d0"})
 #: The two instructions that leave a value behind for a later statement to read.
 _CALLS = frozenset({"bl", "blr", "blx"})
+#: Whether an operand string names x1 or w1, the second value a call hands back (#502).
+_NAMES_X1 = re.compile(r"\b[xw]1\b").search
 #: Sentinel for "this block has no call, so nothing needs a liveness answer".
 _NO_LIVE = object()
 
@@ -5203,6 +5214,8 @@ class Lifter:
         #: the first time an access goes through FP, and the row being stepped.
         self._fp_lost_set = None
         self._here = None
+        #: What the block being walked hands on live, for `_second_read` (#502).
+        self._block_out = 0
         #: {temp number: the block its declaration stands in}, and the block lifted last,
         #: for the goto join in `walk`.
         self._anchor: dict = {}
@@ -5450,8 +5463,109 @@ class Lifter:
         #: which of them have their double read (_d0_result_reads).
         self.callees = None
         self._d0_calls = None
+        #: () -> bool, whether this function hands back two values, x0 and x1, a
+        #: record of two fields unboxed (#502); and the answer, once asked. False with
+        #: no question to ask, so ordinary code makes no call to find that out.
+        self.pair = None
+        self._pair = False
+        self._table_two: dict = {}      # callee -> `_tabled`'s answer
 
-    def _clobber_call(self, st: State, result: str = None):
+    def _pairs(self) -> bool:
+        """Whether this function's `ret` hands back x1 beside x0 (#502). Asked at every
+        `ret` and by liveness, so the answer is kept."""
+        if self._pair is None:
+            self._pair = bool(self.pair()) if self.pair is not None else False
+        return self._pair
+
+    def _handed_back(self, first: str, reg: str, get) -> str:
+        """What a `return` prints for `first`, the value in `reg`: itself, or, where
+        this function hands back two values and `reg` is x0, the record of it and what
+        `get` reads x1 as, `(a, b)`. A pair a callee handed back and this function
+        hands straight on, `t0.$1` and `t0.$2`, is `t0` (#502)."""
+        if reg != _T.ret_int or not self._pairs():
+            return first
+        second = get(_T.ret_second).text
+        if first.endswith(".$1") and second == first[:-3] + ".$2":
+            return first[:-3]
+        return f"({first}, {second})"
+
+    def _two(self, target) -> bool:
+        """Whether the call at hand, a direct `bl` to `target` or a call through the
+        dispatch table where `target` is None, hands back two values. The resolver's
+        callers speak for a function it knows. For one whose callers it cannot see, a
+        dispatch call, or a site past the bounds of its index, a read of x1 past the
+        call speaks: compiled code never reads a register a call destroyed, so a row
+        that reads x1 before anything writes it again reads what the call handed
+        back, in this block or past a branch, and so does the `ret` of a function that
+        itself hands back two (#502). Not where the resolver says the callee is no
+        Dart function or never returns (`may_pair`): what follows such a call is not
+        its continuation. arm64 only. Where only that read speaks, a call whose
+        double is read, or whose callee returns one, comes back alone, in d0."""
+        if _T is not ARM64:
+            return False
+        res = self.callees
+        pair = getattr(res, "pair", None)
+        if pair is not None and target is not None:
+            if pair(target):
+                return True
+            may = getattr(res, "may_pair", None)
+            if may is None or not may(target):
+                return False
+            if self._tabled(target):
+                return True
+        if not self._second_read():
+            return False
+        return target is None or not self._fp_back(target)
+
+    def _tabled(self, target) -> bool:
+        """Whether the dispatch table says the function at `target` hands back two
+        values: another implementation of its selector does, and a call through the
+        table reads the same registers whatever it lands on. Its direct callers may
+        each read the first value alone, and then none of them says it (#502)."""
+        got = self._table_two.get(target)
+        if got is None:
+            by = getattr(self.callees, "pair_by_table", None)
+            got = self._table_two[target] = bool(
+                by is not None and by(target, self.selectors))
+        return got
+
+    def _second_read(self) -> bool:
+        """Whether a row past the one being walked reads x1 before every path there
+        writes it again, as the machine reads and writes it: a later call prints its
+        arguments and reads none of them, a stub writes what `_stub_kills` says and no
+        more, and the `ret` of a function that hands back two values reads x1. The
+        rows left in this block answer where one of them reads or writes x1. Where
+        none does and the block hands x1 on live, `_fpu_read_ahead`'s pass over the
+        function answers, which is seldom asked (#502)."""
+        reg = _T.ret_second
+        insns = self._insns
+        for i in range(self._at + 1, len(insns)):
+            _a, mn, op, note = insns[i]
+            if mn == "ret":
+                return self._pair is not False and self._pairs()
+            if mn in _CALLS:
+                if mn == "bl" and "_iso_stub_" in note and not (
+                        _stub_kills(note, -1) & _reg_mask((reg,))):
+                    continue                # a stub that gives x1 back
+                return reg in _def_use(mn, op)[1]       # `blr x1` reads it first
+            if not _NAMES_X1(op):
+                continue
+            de, us = _def_use(mn, op)
+            if reg in us:
+                return True
+            if reg in de:
+                return False
+        mask = _reg_mask((reg,))
+        return bool(self._block_out & mask and self._fpu_read_ahead(mask))
+
+    def _fp_back(self, target) -> bool:
+        """Whether the `bl` at hand to `target` hands back a double: its d0 is read,
+        or the resolver says the callee returns d0."""
+        res = self.callees
+        return bool(self._d0_read(self._insns[self._at][0])
+                    or (callable(res) and res(target) == _T.ret_fp))
+
+    def _clobber_call(self, st: State, result: str = None, two: bool = False):
         """Forget every value a call destroys.
 
         `_CALL_CLOBBERS` already says what a call takes with it, kDartVolatileCpuRegs,
@@ -5508,6 +5622,9 @@ class Lifter:
         # the ABI lets a call write, and d0 is left as it is at every call whose result
         # is in x0 (#490).
         rets = ({result, _T.ret_fp} if result else {_T.ret_int, _T.ret_fp}) - {None}
+        if two:
+            # x1 is the call's second value, `_result`'s to name as well (#502).
+            rets.add(_T.ret_second)
         out = []
         for r in sorted(_CALL_CLOBBERS - rets):
             if not (self._live_after & _reg_mask((r,))):
@@ -6063,12 +6180,18 @@ class Lifter:
         so d0 looked live up to it in a function that returns `NULL`, and every join on
         the way took a phi for it that nothing reads."""
         got = self._returned()
+        # A function that hands back two values reads x1 at its `ret` too, whatever
+        # branch answers it, or the write of the second value is dead (#502).
+        two = (_reg_mask((_T.ret_second,))
+               if self._pair is not False and self._pairs() else 0)
         if not got:
             # d0 is never written, or nothing decides it and a `ret` on d0 prints the
             # bare register, which reads no value: x0 is the one it prints a value of.
-            return _reg_mask((_T.ret_int,))
+            return _reg_mask((_T.ret_int,)) | two
         reg = got.get(addr)
-        return _reg_mask((reg,)) if reg else us
+        if reg == _T.ret_fp:
+            return _reg_mask((reg,))
+        return (_reg_mask((reg,)) if reg else us) | two
 
     def _printed_liveness(self) -> tuple:
         """({block: _call_reads}, live in, live out): each block's live registers as
@@ -6644,7 +6767,8 @@ class Lifter:
                 return False
         return False
 
-    def _result(self, st: State, expr: str, reg: str = None, alloc=None) -> list:
+    def _result(self, st: State, expr: str, reg: str = None, alloc=None,
+                two: bool = False) -> list:
         """Emit a call, and give its result a name when anything reads it.
 
         `bl f` leaves the result in x0, and the lifter used to say so by putting the bare
@@ -6673,7 +6797,24 @@ class Lifter:
         `alloc` is the AllocSite of a per-class allocation stub, recorded against the name
         so a field loaded off the new object can be named (#240). Against a NAME only:
         where nothing reads the result the register keeps its own spelling, and
-        attributing a class to a bare `x0` would outlive the one value it is true of."""
+        attributing a class to a bare `x0` would outlive the one value it is true of.
+
+        `two` says the call hands back two values, x0 and x1, a record of two fields
+        unboxed (#502). The call keeps one name and the two read as its fields, `t0.$1`
+        and `t0.$2`, so the line is the `var t0 = f();` every later pass reads, and the
+        name is given where either is read."""
+        if two:
+            reg = _T.ret_int
+            # `_second_read` beside liveness: a row's liveness takes every `bl` after
+            # it for one that destroys x1, and a stub that gives registers back does
+            # not, so x1 read past a write barrier was no read to it.
+            if (self._live_after & _reg_mask((reg, _T.ret_second))
+                    or self._second_read()):
+                name, decl = self._mint(st, expr)
+                self.results.add(name)
+                st.set(reg, V(f"{name}.$1", P_POST))
+                st.set(_T.ret_second, V(f"{name}.$2", P_POST))
+                return [decl]
         if reg is None:
             fp = self._d0_read(self._insns[self._at][0]) or self._reads_next(_T.ret_fp)
             reg = (_T.ret_fp if fp and not self._live_after & _reg_mask((_T.ret_int,))
@@ -9181,7 +9322,11 @@ class Lifter:
                 # a spilled double named returned the field (#64). The register it would
                 # be is all this says.
                 return [f"return {_T.ret_fp};"]
-            return [f"return {g(reg or st.result).text};"]
+            reg = reg or st.result
+            got = g(reg).text
+            if self._pair is not False:
+                got = self._handed_back(got, reg, g)
+            return [f"return {got};"]
 
         # calls
         if mn == "bl":
@@ -9262,7 +9407,8 @@ class Lifter:
             # reason, one step further: it renames what SURVIVES the call, and doing it
             # earlier would rename the arguments too.
             pins = self._pin_call(st)
-            pins += self._clobber_call(st)
+            two = site is None and self._two(target)
+            pins += self._clobber_call(st, two=two)
             # An allocation enters the runtime on its slow path, so it keeps the ordinary
             # call's invalidation rather than the register-preserving treatment a named
             # stub gets: the only thing that changes here is what the line says.
@@ -9275,7 +9421,7 @@ class Lifter:
             # prints its receiver as the base of the call (`x.foo(...)`) so listing it
             # again would show it twice; a direct call has no base, so argument zero is
             # the receiver and leaving it out would silently shorten the list.
-            return pins + self._result(st, f"{call}({args})")
+            return pins + self._result(st, f"{call}({args})", two=two)
         if mn in ("blr", "blx"):
             tgt = canon(ops[0]) if ops else None
             tgt_val = st.reg.get(tgt) if tgt else None
@@ -9297,12 +9443,15 @@ class Lifter:
                 base = _wrap(held, P_POST) if held is not None else None
                 pins = self._pin_call(st)   # after the receiver is read, and before it dies
                 # after the receiver is read; it is x0 as often as not
-                pins += self._clobber_call(st)
+                # Not a setter's: it hands nothing back (#502).
+                two = (not (named and base and named.startswith("set:"))
+                       and self._two(None))
+                pins += self._clobber_call(st, two=two)
                 if named and base and named.startswith(("get:", "set:")):
                     prop = named.split(":", 1)[1]       # an accessor, not a call, in source
                     self.called.append((prop if named[0] == "g" else prop + "=",
                                         "virtual", None))
-                    return pins + (self._result(st, f"{base}.{prop}")
+                    return pins + (self._result(st, f"{base}.{prop}", two=two)
                                    if named.startswith("get:")
                                    else [f"{base}.{prop} = ...;"])
                 sel = (named if named
@@ -9311,9 +9460,9 @@ class Lifter:
                 shown = stack_args if stack_args is not None else "..."
                 self.called.append((sel, "virtual", None))
                 if base:
-                    return pins + self._result(st, f"{base}.{sel}({shown})")
+                    return pins + self._result(st, f"{base}.{sel}({shown})", two=two)
                 return pins + [ln + "   // virtual dispatch"
-                               for ln in self._result(st, f"{sel}({shown})")]
+                               for ln in self._result(st, f"{sel}({shown})", two=two)]
             # indirect call through an object field / closure: show what we call through
             shown = stack_args if stack_args is not None else "..."
             # `tgt_val` was read off the state before this point, so the callee register is
@@ -11165,6 +11314,7 @@ class Lifter:
         fp_lost, raw = self._fp_lost_set, self.raw
         if insns:
             after, m = [0] * len(insns), self._liveout.get(addr, 0)
+            self._block_out = m
             more = self._printed_liveness()[0].get(addr, {})
             for k in range(len(insns) - 1, -1, -1):
                 after[k] = m
@@ -11809,8 +11959,8 @@ class Lifter:
             # further down that a loop brings back round is in `phi_shown`, from the
             # walk before.
             if (va.prec >= P_POST and vb.prec >= P_POST
-                    and not _MINTED_RE.fullmatch(va.text)
-                    and not _MINTED_RE.fullmatch(vb.text)
+                    and not _OF_MINTED_RE.fullmatch(va.text)
+                    and not _OF_MINTED_RE.fullmatch(vb.text)
                     and any(v.text == r and (pre.text != r or r in writes(k))
                             for k, v in enumerate((va, vb)))):
                 if r not in self._printed_regs and r not in self.phi_shown:
@@ -11827,7 +11977,7 @@ class Lifter:
                     if pair is None or pair[1] != r:
                         continue
                     if w.text == r or (
-                            w.prec >= P_POST and not _MINTED_RE.fullmatch(w.text)
+                            w.prec >= P_POST and not _OF_MINTED_RE.fullmatch(w.text)
                             and (pre.text not in (r, v.text) or r in writes(k))
                             and r not in self._printed_regs
                             and r not in self.phi_shown):
@@ -14056,6 +14206,10 @@ def make_arity_resolver(image):
 #: longer than that is not counted either: 119 on 3.4.4, 355 in immich.
 _AFTER_CALL = 16
 _MAX_SITES = 256
+#: How many rows of a caller `_reads_second` reads from one call before it says
+#: nothing, `_AFTER_CALL` at a time: the second value is read an instruction or two
+#: on, or past the write barrier of a store of the first.
+_SECOND_ROWS = 64
 
 
 def _read_after_call(rows):
@@ -14078,6 +14232,60 @@ def _read_after_call(rows):
             return None
         gone |= defs
     return None
+
+
+def _reads_second(row_at, pc, keeps=None, hands_on=None):
+    """Whether the code after a call reads x1, kSecondReturnReg, before anything writes
+    it, on some way on from the call: `pc` is the row after the `bl` and `row_at(pc)`
+    the (mnemonic, operands) at an address, None past the caller's code or past the
+    rows it reads. Compiled code never reads a register a call destroyed, so a read
+    there is a read of the second value the callee hands back, and one such caller
+    says the callee returns a record of two fields unboxed (#502).
+
+    The ways on are the ones the lifter reads from the same call
+    (`Lifter._second_read`), so the caller that prints `t0.$2` and the callee that
+    prints `return (a, b);` agree. A conditional branch is followed both ways and a
+    jump to where it goes, `bl f; cbz x0, L; ...; L: mov x2, x1`. A `bl` that `keeps`
+    says gives x1 back is read past: the write barrier of `o.a = t.$1`, before the
+    store of `t.$2`. Any other call, an indirect jump, a trap or a row that does not
+    decode says nothing. At a `ret` the callee's x1 goes on to the caller's own
+    callers, and `hands_on()` says whether those read it."""
+    from .disasm import UNDECODABLE
+    reg = ARM64.ret_second
+    work, seen = [pc], set()
+    while work:
+        pc = work.pop()
+        while pc not in seen:
+            seen.add(pc)
+            row = row_at(pc)
+            if row is None:
+                break
+            mn, op = row
+            if mn == "ret":
+                if hands_on is not None and hands_on():
+                    return True
+                break
+            if mn == "bl":
+                if keeps is None or not keeps(op):
+                    break
+                pc += 4
+                continue
+            defs, uses = _def_use(mn, op)
+            if reg in uses:
+                return True             # `blr x1` too: it reads it before it calls
+            if reg in defs or mn == "br" or mn in TRAPS or mn == UNDECODABLE:
+                break
+            if mn == "b":
+                pc = _target(op)
+                continue
+            if cond_of(mn) or mn in _CONDB:
+                work.append(_target(op))
+            pc += 4
+    return False
+
+
+#: `ret`, the one word every Dart function's code hands back through on arm64.
+_A64_RET = 0xD65F03C0
 
 
 def _callee_rows(image, dis, names) -> list:
@@ -14222,8 +14430,143 @@ def make_return_resolver(image, fr=None):
                     return None
         return next(iter(votes)) if votes else None
 
+    fns: list = []              # the refs of fr.functions, once `may_pair` asks
+    can: dict = {}              # range -> may_pair's answer
+    two: dict = {}              # range -> pair's answer
+    direct: dict = {}           # range -> read_after's answer
+
+    def may_pair(pc):
+        """Whether the function covering `pc` can hand back two values at all (#502):
+        its code is a Dart function's, which a VM stub's is not, and it has a `ret`.
+        A function that never returns is followed by code that is not its
+        continuation, the trap `_read_after_call` describes for d0, so what a caller
+        reads after it says nothing. Without `fr` every range is a function's."""
+        k = covering(pc)
+        if k is None:
+            return False
+        if k not in can:
+            cr = ranges[k]
+            ok = True
+            if fr is not None:
+                if not fns:
+                    # A Function the build dropped and kept the code of leaves a Smi
+                    # of its class id as the owner (`WeakSerializationReference::New(
+                    # owner, Smi::New(owner.GetClassId()))`, precompiler.cc,
+                    # drop_function): 185 ranges of the obfuscated fixture.
+                    cid = next((c for (_lo, _hi, c, name) in getattr(fr, "spans", ())
+                                if name == "FunctionCid"), None)
+                    smis = getattr(fr, "smi_values", None) or {}
+                    fns.append(frozenset(t[0] for t in fr.functions)
+                               | frozenset(r for r, v in smis.items() if v == cid))
+                # A Function owns it, or it has no Code object at all: a build that
+                # discards them discards only a Dart function's (Precompiler::
+                # DiscardCodeObjects, precompiler.cc:2984 at 3.6.2), and on an
+                # obfuscated build that is nearly every function there is.
+                ok = cr.owner_ref < 0 or cr.owner_ref in fns[0]
+            if ok:
+                text = image.text
+                lo = cr.pc_offset
+                hi = min(len(text), lo + (cr.size or 0))
+                word = _A64_RET.to_bytes(4, "little")
+                j = text.find(word, lo, hi)
+                while j >= 0 and (j - lo) % 4:
+                    j = text.find(word, j + 1, hi)
+                ok = j >= 0
+            can[k] = ok
+        return can[k]
+
+    def rows_of(caller):
+        """`_reads_second`'s `row_at` over range `caller`: its rows by address, read
+        `_AFTER_CALL` at a time from where the walk comes to, `_SECOND_ROWS` in all."""
+        lo, hi, rows = starts[caller], end_of(caller), {}
+
+        def row_at(pc):
+            if pc not in rows:
+                if pc is None or not lo <= pc < hi or len(rows) >= _SECOND_ROWS:
+                    return None
+                n = min(_AFTER_CALL, (hi - pc) // 4)
+                for (a, mn, op) in disassemble_range(
+                        image, CodeRange(pc, n * 4, -1), max_insns=n):
+                    rows.setdefault(a, (mn, op))
+            return rows.get(pc)
+        return row_at
+
+    def keeps_second(op):
+        """Whether the `bl` with operands `op` calls a VM stub that gives x1 back, as
+        the lifter has it (`_stub_kills`). Without `fr` no call is a stub's."""
+        if fr is None:
+            return False
+        if not names:
+            names.append(function_name_by_pc(image, fr))
+        t = _target(op)
+        k = covering(t) if t is not None else None
+        name = names[0].get(starts[k]) if k is not None else None
+        return bool(name) and not (
+            _stub_kills("-> " + name, -1) & _reg_mask((ARM64.ret_second,)))
+
+    def read_after(k):
+        """(whether a direct `bl` to range `k` is followed by a read of x1, the
+        callers that hand its x1 straight on to their own), read once."""
+        if k not in direct:
+            if not sites:
+                sites.append(index())
+            got, on = False, {}
+            for w_at in sites[0].get(k, ()):
+                site = w_at * 4
+                caller = covering(site)
+                if caller is not None and _reads_second(
+                        rows_of(caller), site + 4, keeps_second,
+                        lambda c=caller: on.setdefault(c)):
+                    got = True
+                    break
+            direct[k] = (got, () if got else tuple(on))
+        return direct[k]
+
+    def pair(pc):
+        """Whether the function covering `pc` hands back two values, x0 and x1: it may
+        (may_pair) and some direct `bl` to it is followed by a read of x1 before
+        anything writes it (_reads_second). One caller is proof. So is one that hands
+        both straight on, `bl f` and then its `ret`, where a caller of its own reads
+        x1 after calling it, through however many such functions the two values
+        pass on the way (#502)."""
+        k = covering(pc)
+        if k is None or not may_pair(pc):
+            return False
+        if k not in two:
+            # Out from `k` through the functions that hand its x1 on, `via` saying how
+            # each was come to. One of them read by a caller makes a pair of every
+            # function on the way to it; none read, and none of them is one.
+            via, work, hit = {k: None}, [k], None
+            while work and hit is None:
+                c = work.pop()
+                got, on = read_after(c)
+                if got:
+                    hit = c
+                for d in on:
+                    if d not in via and two.get(d, True) and may_pair(starts[d]):
+                        via[d] = c
+                        work.append(d)
+            if hit is None:
+                two.update(dict.fromkeys(via, False))
+            while hit is not None:
+                two[hit] = True
+                hit = via[hit]
+        return two[k]
+
+    def pair_by_table(pc, selectors):
+        """Whether some other implementation of the selector the function at `pc` sits
+        under hands back two values (pair). A call through the table reads the same
+        registers whatever function it lands on (#502)."""
+        peers = getattr(selectors, "peers", None)
+        if peers is None or covering(pc) is None:
+            return False
+        return any(pair(p) for p in peers(pc, _MAX_SITES))
+
     of.code_d0 = code_d0
     of.by_table = by_table
+    of.may_pair = may_pair
+    of.pair = pair
+    of.pair_by_table = pair_by_table
     return of
 
 
@@ -15958,6 +16301,18 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                     counted = was
         return lifter, lines
 
+    known_pair: list = []
+
+    def pairs():
+        """Whether this function hands back two values (#502): its callers read x1, or
+        the callers of another implementation of its selector do. Asked once for every
+        walk."""
+        if not known_pair:
+            by = getattr(returns, "pair_by_table", None)
+            known_pair.append(bool(returns.pair(ann[0][0]) or (
+                by is not None and selectors and by(ann[0][0], selectors))))
+        return known_pair[0]
+
     def walk_once(keep, carry, join_phi, printed_prior, hoist, phi_shown, doubt=()):
         lifter = Lifter(blocks, pool_map=pool_map, receiver=receiver, arity=arity,
                         dispatch=dispatch, selectors=selectors, entry=entry,
@@ -15988,6 +16343,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
             by_table = getattr(returns, "by_table", None)
             if by_table is not None and selectors:
                 lifter.table = lambda: by_table(ann[0][0], selectors)
+            if getattr(returns, "pair", None) is not None:
+                lifter.pair, lifter._pair = pairs, None
         lifter.labels = labels
         lifter.joinable, lifter.orphans, lifter.rejoined = joinable, orphans, rejoined
         lifter.roots, lifter.placed, lifter.second = g.roots, frozenset(placed), second

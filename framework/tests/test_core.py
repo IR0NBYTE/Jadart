@@ -14592,17 +14592,17 @@ def test_a_join_reads_no_name_only_some_of_its_paths_set():
                   ("add", "x10, x11, #1"), ("b", "#0x18"), ("add", "x10, x11, #2")],
                  [("stur", "x19, [x1, #0x17]"), ("stur", "x10, [x1, #0x1f]"),
                   ("ret", "")])
-    # x1 is the call's to clobber like any other volatile register, so the base is the
-    # name the call declares for it rather than a bare x1 that read as the entry value
-    # (#176). The point is the two names made above the branches, the result and the phi,
-    # which the join still reads; their numbers move with the declarations minted first.
+    # x1 read past the call is what the call handed back in it, the second field of
+    # its result (#502), and not a bare x1 that read as the entry value (#176). The
+    # point is the two names made above the branches, the result and the phi, which
+    # the join still reads; their numbers move with the declarations minted first.
     joined = "\n".join(body)
     res = re.search(r"var (t\d+) = sub_0x900\(\.\.\.\);", joined)
     phi = re.search(r"\b(t\d+) = t\d+ \+ 1;", joined)
     assert res and phi, body
-    base = re.fullmatch(r"(t\d+)\.field_0x18 = %s;" % res.group(1), body[-3])
-    assert base, body
-    assert body[-2] == f"{base.group(1)}.field_0x20 = {phi.group(1)};", body
+    base = f"{res.group(1)}.$2"
+    assert body[-3] == f"{base}.field_0x18 = {res.group(1)}.$1;", body
+    assert body[-2] == f"{base}.field_0x20 = {phi.group(1)};", body
     body = ahead([("mov", "x8, #0"), ("add", "x8, x8, #1"), ("cmp", "x8, x13"),
                   ("b.lt", "#0x4")], [("stur", "x8, [x1, #7]"), ("ret", "")])
     assert body[-2] == "x1.field_0x8 = t0;", body
@@ -15056,11 +15056,12 @@ def test_a_copy_of_thr_is_the_thread_only_while_every_way_in_holds_it():
                 ("ldr", "x3, [x4, #0x20]"), ("ldr", "x4, [x3, #0x430]"),
                 ("stur", "x4, [x19, #7]"), ("ret", "")])
     assert got[0] == "x19.field_0x8 = THR.field_0x688.field_0x21.field_0x431;", got
-    # Clobbered: x1 is volatile, so after the call it holds a value nobody knows.
+    # Clobbered: x1 is volatile, so after the call it holds what the call handed back
+    # there, its second value (#502), and not the thread.
     got = lift([("mov", "x1, x26"), ("bl", "#0x100"), ("ldr", "x9, [x1, #0x7d0]"),
                 ("stur", "x9, [x19, #7]"), ("ret", "")])
     store = next(ln for ln in got if ln.startswith("x19.field_0x8 = "))
-    assert re.fullmatch(r"x19\.field_0x8 = t\d+\.field_0x7d1;", store), got
+    assert re.fullmatch(r"x19\.field_0x8 = t\d+\.\$2\.field_0x7d1;", store), got
 
     # A join keeps it where both arms copy the thread, and not where one copies x1.
     def join(other):
@@ -15736,11 +15737,13 @@ def test_a_frame_slot_past_the_displacement_is_its_own_slot():
     got = lift([("stur", "x2, [x29, #-0x160]"), ("mov", "x17, #-0x158"),
                 ("bl", "#0x100"), ("str", "x1, [x29, x17]"), ("mov", "x17, #-0x160"),
                 ("ldr", "x0, [x29, x17]")])
-    assert re.fullmatch(r"str x1, \[x29, x17\]   // x1 holds t\d+, x17 holds t\d+",
-                        got[3]), got
+    # x1 read past the call is the second value it hands back (#502).
+    raw = next(ln for ln in got if ln.startswith("str x1, "))
+    assert re.fullmatch(r"str x1, \[x29, x17\]   // x1 holds t\d+\.\$2, x17 holds t\d+",
+                        raw), got
     assert "0x158" not in "\n".join(got), got
-    m = re.fullmatch(r"var (t\d+) = \(FP - 0x160\)\.field_0x0;", got[4])
-    assert m and got[5] == f"return {m.group(1)};", got
+    m = re.fullmatch(r"var (t\d+) = \(FP - 0x160\)\.field_0x0;", got[-2])
+    assert m and got[-1] == f"return {m.group(1)};", got
     # ...and the 5 is gone with it: the call declares what it left in x17, where a bare
     # x17 read as the value the function came in with (#176).
     got = lift([("mov", "x17, #5"), ("bl", "#0x100"), ("mov", "x0, x17")])
@@ -23893,8 +23896,10 @@ def test_an_inline_allocation_makes_an_object_pointer_and_nothing_else_does():
             ([load, ("str", "x0, [x26, #0x50]"), tag, store], "t0.field_0x1 = x2;"),
             ([load, bump, ("str", "w1, [x26, #0x50]"), tag, store],
              "t0.field_0x1 = x2;"),
-            # a call between the load and the store back may have moved top
-            ([load, bump, ("bl", "#0x1000"), back, tag, store], "t2.field_0x1 = t1;"),
+            # a call between the load and the store back may have moved top; x1 past
+            # it is the second value the call hands back (#502)
+            ([load, bump, ("bl", "#0x1000"), back, tag, store],
+             "t1.$1.field_0x1 = t0;"),
             # the start was written before the tag, or tagged with something else
             ([load, bump, back, ("mov", "x0, x7"), tag, store], "x7.field_0x1 = x2;"),
             ([load, bump, back, ("add", "x0, x0, #2"), store], "t0.field_0x2 = x2;"),
@@ -24343,8 +24348,10 @@ def test_a_store_finds_the_spellings_it_covers_as_its_pattern_did():
 
 #: Python calls made in jadart's own code to lift `_ordinary_346`'s forty bodies, as
 #: recorded when #346 took the lift back to what it cost: 60,408 before it. Moved only
-#: by a change that means to make ordinary code cost more, and says so.
-_CALLS_346 = 58032
+#: by a change that means to make ordinary code cost more, and says so. #502 adds 64:
+#: each call asks whether it hands back a second value in x1, and the rows left in
+#: its block that name x1 say.
+_CALLS_346 = 58096
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
@@ -27907,11 +27914,10 @@ def test_a_join_of_two_moves_has_a_name_the_lines_after_it_read():
         named + ["return sub_0x100(t0, 9);"]
     assert _lift_rows(join + [("add", "x3, x2, #1"), ("mov", "x1, x3")] + call
                       + [("ret", "")], **two) == named + ["return sub_0x100(t0 + 1, 9);"]
-    # x1 past the call is the call's to clobber, so the return reads the name the call
-    # declares for it, as it did; the argument is the join's.
+    # x1 past the call is the second value the call hands back (#502), so the return
+    # reads that; the argument is the join's.
     assert _lift_rows(join + [("mov", "x1, x2")] + call + [("mov", "x0, x1"),
-                      ("ret", "")], **two) == named + [
-        "var t1;", "sub_0x100(t0, 9);", "return t1;"]
+                      ("ret", "")], **two) == named + ["return sub_0x100(t0, 9).$2;"]
     assert _lift_rows(join + [("mov", "x0, x2"), ("ret", "")]) == named + ["return t0;"]
     # One way in writes nothing: the name starts as what the register came in with.
     assert _lift_rows([("cbz", "x5, #0x8"), ("mov", "x2, x6"), ("mov", "x0, x2"),
@@ -29586,10 +29592,11 @@ def test_a_closure_context_is_read_from_the_register_its_stub_takes_it_in():
     # A symbol table spells the stub with a prefix, and it is the same stub.
     assert _closure_lift(rows, stub="  ; -> stub _iso_stub_AllocateClosureStub") == [
         "return new Closure(_onTap@77, NULL);"]
-    # A register a call left unknown is not the context.
+    # A register a call wrote is not the context the function came in with: x1 past
+    # the call is the second value it hands back (#502).
     assert _closure_lift([("bl", "#0x300"), ("mov", "x2, x1"),
                           ("ldr", "x1, [x27, #0x20]")])[-1] == (
-        "return new Closure(_onTap@77, ...);")
+        "return new Closure(_onTap@77, t0.$2);")
 
 
 def test_closure_functions_reads_each_function_slot_and_bounds_its_code_index():
@@ -31899,6 +31906,524 @@ def test_guard_a_loop_past_a_type_testing_stub_reads_its_names():
     assert m and m.group(1) == m.group(2) != m.group(3), got
     assert f"return {m.group(3)} + {m.group(1)};" in got, got
 
+
+def _pair_502(pair=(), may=None):
+    """A return resolver that knows nothing of which register a call's result is read
+    from, and says the functions at `pair` hand back two values and those at `may`,
+    every one where it is None, can."""
+    def res(pc):
+        return None
+    res.pair = lambda pc: pc in pair
+    res.may_pair = (lambda pc: pc in may) if may is not None else (lambda pc: True)
+    return res
+
+
+def _lift_502(src, returns=None):
+    """Tier 3 of `src` as `_rows_485` reads it, `bl CALL` landing at 0x9000."""
+    return _lift_noted(_rows_485(src), 0x1000, returns=returns)
+
+
+def _unset_502(body):
+    """The names of `body` declared with no value that no line sets but a line reads."""
+    out = []
+    for ln in body:
+        m = re.fullmatch(r"var (t\d+);", ln.strip())
+        if not m:
+            continue
+        name = m.group(1)
+        sets = any(re.match(rf"\s*{name} [-+*/|&^]?= ", other) for other in body)
+        reads = any(re.search(rf"\b{name}\b", other) for other in body if other != ln)
+        if reads and not sets:
+            out.append(name)
+    return out
+
+
+def test_a_call_that_hands_back_two_values_reads_the_second_as_a_field_of_it():
+    """A function returning a record of two fields hands them back unboxed, the first
+    in x0 and the second in x1 (kPairOfTagged). The call named x0 only, and x1 took
+    the name a register the call destroyed is given: `var t0;` with no value, read
+    on the next line. The call keeps one name and the two read as its fields, `.$1`
+    and `.$2`, where a row past it reads x1 before anything writes it (#502)."""
+    got = _lift_502("bl CALL\nmov x3, x1\nstur x3, [x20, #23]\nret\n")
+    assert got == ["var t0 = foo(...);", "x20.field_0x18 = t0.$2;",
+                   "return t0.$1;"], got
+    assert not _unset_502(got), got
+    # Both read: one name, two fields.
+    got = _lift_502("bl CALL\nmov x3, x1\nmov x4, x0\nstur x3, [x20, #23]\n"
+                    "stur x4, [x20, #31]\nmov x0, x22\nret\n")
+    assert got == ["var t0 = foo(...);", "x20.field_0x18 = t0.$2;",
+                   "x20.field_0x20 = t0.$1;", "return NULL;"], got
+    # Only the second read: the name is still given, and folds into its one reader.
+    got = _lift_502("bl CALL\nstur x1, [x20, #23]\nmov x0, x22\nret\n")
+    assert got == ["x20.field_0x18 = foo(...).$2;", "return NULL;"], got
+    # A call through x1 reads it before it calls.
+    got = _lift_502("bl CALL\nblr x1\nret\n")
+    assert got == ["var t0 = foo(...);", "return t0.$2(...);"], got
+    # The rows are read as arm64 spells x1, so another target's call is not asked.
+    import types
+    from jadart.expr import ARM32, Lifter, use_target
+    with use_target(ARM32):
+        assert not Lifter._two(types.SimpleNamespace(callees=None), None)
+
+
+def test_the_callers_a_resolver_reads_say_a_call_hands_back_two_values():
+    """Where the resolver says the callee hands back two values, the first is `.$1`
+    even where nothing in this function reads the second, and a read of x1 past a
+    label is the second value, which nothing in the block says (#502)."""
+    two = _pair_502({0x9000})
+    got = _lift_502("bl CALL\nstur x0, [x20, #23]\nmov x0, x22\nret\n", two)
+    assert got == ["x20.field_0x18 = foo(...).$1;", "return NULL;"], got
+    src = ("bl CALL\ncbz x2, L1\nmov x3, #1\nL1:\nstur x1, [x20, #23]\nmov x0, x22\n"
+           "ret\n")
+    got = _lift_502(src, two)
+    assert got == ["x20.field_0x18 = foo(...).$2;", "return NULL;"], got
+    # A callee the resolver says can hand back two, read in the block: a site its
+    # index does not reach. One it says cannot, a stub's code, is read as before.
+    src = "bl CALL\nmov x3, x1\nstur x3, [x20, #23]\nmov x0, x22\nret\n"
+    got = _lift_502(src, _pair_502((), {0x9000}))
+    assert got == ["x20.field_0x18 = foo(...).$2;", "return NULL;"], got
+    got = _lift_502(src, _pair_502((), ()))
+    assert got == ["var t0;", "foo(...);", "x20.field_0x18 = t0;", "return NULL;"], got
+    # The second value handed straight to the next call as its argument: that call
+    # prints it, and so the first call is named though no row reads x0 or x1.
+    rows = [("bl", "#0x9000", "  ; -> foo"), ("bl", "#0xa000", "  ; -> bar"),
+            ("stur", "x0, [x20, #23]"), ("ret", "")]
+    got = _lift_noted(rows, returns=two, arity=lambda pc: 1 if pc == 0xa000 else 0)
+    assert got == ["var t0 = foo();", "var t1 = bar(t0.$2);", "x20.field_0x18 = t1;",
+                   "return t1;"], got
+    # The dispatch table speaks for a callee too: another implementation of its
+    # selector hands back two, so this one does, though no direct caller of it reads
+    # the second.
+    from jadart.dispatch import Selectors
+    table = Selectors({0x40: "split"})
+    by_table = _pair_502()
+    by_table.pair_by_table = lambda pc, sel: sel is table and pc == 0x9000
+    rows = _rows_485("bl CALL\nstur x0, [x20, #23]\nmov x0, x22\nret\n")
+    got = _lift_noted(rows, 0x1000, returns=by_table, selectors=table)
+    assert got == ["x20.field_0x18 = foo(...).$1;", "return NULL;"], got
+    got = _lift_noted(rows, 0x1000, returns=by_table)
+    assert got == ["x20.field_0x18 = foo(...);", "return NULL;"], got
+    # Not for a callee that cannot hand back two, whatever the table places beside it.
+    by_table.may_pair = lambda pc: False
+    got = _lift_noted(rows, 0x1000, returns=by_table, selectors=table)
+    assert got == ["x20.field_0x18 = foo(...);", "return NULL;"], got
+
+
+def test_a_join_names_the_first_of_two_values_a_call_on_one_arm_handed_back():
+    """One arm of an `if` ends in a call that hands back two values and the other
+    lost x0 at a stub. A join declines a name where an arm lost the register, but not
+    where the other arm holds a name the lifter minted, and `t0.$1` was no such name
+    to it: the store past the join read a bare x0 and the call's value went nowhere.
+    It is spelled only in the printed body, as the name is (#502)."""
+    head = "stp x29, x30, [x15, #-16]!\nmov x29, x15\ncbz x2, LA\n"
+    tail = "LJ:\nstur x0, [x20, #31]\nmov x15, x29\nldp x29, x30, [x15], #16\nret\n"
+    call, stub, two = "bl CALL\n", "mov x0, #6\nbl TTS\n", _pair_502({0x9000})
+    got = _lift_502(head + call + "b LJ\nLA:\n" + stub + tail, two)
+    assert got == ["var t1;", "if (x2 != 0) {", "var t0 = foo(...);", "t1 = t0.$1;",
+                   "} else {", "t1 = x0;", "}", "x20.field_0x20 = t1;",
+                   "return t1;"], got
+    # The call on the other arm.
+    got = _lift_502(head + stub + "b LJ\nLA:\n" + call + tail, two)
+    assert got == ["var t1;", "if (x2 != 0) {", "t1 = x0;", "} else {",
+                   "var t0 = foo(...);", "t1 = t0.$1;", "}", "x20.field_0x20 = t1;",
+                   "return t1;"], got
+
+
+def test_guard_a_read_of_x1_that_is_not_a_second_value_reads_as_before():
+    """What #502 leaves as it was: a stub's call followed by a read of x1, a call whose
+    x1 is written before it is read, and a call whose x1 the next call destroys."""
+    got = _lift_502("bl MINT1\nmov x3, x1\nstur x3, [x20, #23]\nret\n")
+    assert got == ["var t0;", "var t1 = new int();", "x20.field_0x18 = t0;",
+                   "return t1;"], got
+    got = _lift_502("bl CALL\nmov x1, #7\nstur x1, [x20, #23]\nret\n")
+    assert got == ["var t0 = foo(...);", "x20.field_0x18 = 7;", "return t0;"], got
+    got = _lift_502("bl CALL\nbl MINT1\nstur x1, [x20, #23]\nret\n")
+    assert got == ["foo(...);", "var t0;", "var t1 = new int();",
+                   "x20.field_0x18 = t0;", "return t1;"], got
+    # A call whose double is read hands back that double and no second value.
+    fp = _pair_502()
+    fp.code_d0 = lambda pc: True
+    got = _lift_502("bl CALL\nstur d0, [x20, #7]\nstur x1, [x20, #15]\nmov x0, x22\n"
+                    "ret\n", fp)
+    assert got == ["var t0;", "x20.field_0x8 = foo(...);", "x20.field_0x10 = t0;",
+                   "return NULL;"], got
+
+
+def test_a_read_of_x1_past_a_branch_or_a_stub_that_keeps_it_is_the_second_value():
+    """Compiled code never reads a register a call destroyed, so a row that reads x1
+    before anything writes it again reads what the call handed back, wherever the row
+    is: past a branch, where the block the call is in says nothing, and past a stub
+    that gives the registers back, which a row's liveness takes for a call that
+    destroys them. The second of two calls in a row is the one whose x1 is read
+    (#502)."""
+    src = ("bl CALL\ncbz x2, L1\nmov x3, #1\nL1:\nstur x1, [x20, #23]\nmov x0, x22\n"
+           "ret\n")
+    assert _lift_502(src) == ["x20.field_0x18 = foo(...).$2;", "return NULL;"]
+    for stub in ("WB", "TTS", "SOVF"):
+        got = _lift_502(f"bl CALL\nbl {stub}\nstur x1, [x20, #23]\nmov x0, x22\nret\n")
+        assert got == ["x20.field_0x18 = foo(...).$2;", "return NULL;"], (stub, got)
+    got = _lift_502("bl CALL\nbl CALL\nstur x1, [x20, #23]\nmov x0, x22\nret\n")
+    assert got == ["foo(...);", "x20.field_0x18 = foo(...).$2;", "return NULL;"], got
+    # Both arms of a branch call, and the join reads what either handed back.
+    src = ("cbz x2, L1\nbl CALL\nb L2\nL1:\nbl CALL\nL2:\nstur x1, [x20, #23]\n"
+           "mov x0, x22\nret\n")
+    got = _lift_502(src)
+    assert not _unset_502(got) and sum(".$2" in ln for ln in got) == 2, got
+
+
+def test_the_rows_after_a_call_say_whether_its_caller_reads_a_second_value():
+    """What the resolver reads after each `bl`: a read of x1 before anything writes
+    it, on any way on from the call, as the lifter reads the same call. Both ways of
+    a conditional branch are walked and a jump to where it goes, and a `bl` to a stub
+    that gives x1 back is read past. Another call, an indirect jump, a trap, a row
+    that does not decode and the end of the caller say nothing, and a `ret` asks
+    whether the caller hands x1 on to its own callers (#502)."""
+    from jadart.disasm import UNDECODABLE
+    from jadart.expr import _reads_second
+
+    def reads(*rows, **kw):
+        return _reads_second({4 * i: r for i, r in enumerate(rows)}.get, 0, **kw)
+    read, write = ("mov", "x3, x1"), ("mov", "x1, x2")
+    assert reads(read)
+    assert reads(("mov", "x3, x0"), ("ldur", "x2, [x1, #7]"))
+    assert reads(("cbz", "x1, #0x10"))
+    assert reads(("blr", "x1"))                  # read before the call it makes
+    assert not reads(write, read)
+    assert not reads(("mov", "x3, x10"), ("mov", "x4, x11"))
+    # Down the way a branch falls through, the way it takes, and where a jump goes.
+    assert reads(("tbnz", "w0, #4, #0x10"), read)
+    assert reads(("cbz", "x0, #0x8"), write, read)
+    assert reads(("b.eq", "#0x8"), write, read)
+    assert reads(("b", "#0x8"), write, read)
+    assert not reads(("b", "#0x8"), read, write)
+    assert not reads(("cbz", "x0, #0x8"), write, write, read)
+    # Round a loop once.
+    assert not reads(("mov", "x3, x0"), ("cbz", "x0, #0x0"), ("b", "#0x0"))
+    # A stub that gives x1 back is read past, and no other call is.
+    kept = {"keeps": lambda op: op == "#0x100"}
+    assert reads(("bl", "#0x100"), read, **kept)
+    assert not reads(("bl", "#0x200"), read, **kept)
+    assert not reads(("bl", "#0x100"), read)
+    for stop in (("blr", "x9"), ("br", "x9"), ("brk", "#0"), ("hlt", "#0"),
+                 (UNDECODABLE, "")):
+        assert not reads(stop, read), stop
+    # A `ret` hands x1 on where nothing wrote it, and what follows it is not read.
+    assert not reads(("ret", ""), read)
+    assert reads(("mov", "x3, x0"), ("ret", ""), hands_on=lambda: True)
+    assert not reads(("mov", "x3, x0"), ("ret", ""), hands_on=lambda: False)
+    assert not reads(write, ("ret", ""), hands_on=lambda: True)
+
+
+def _image_502(words, ranges):
+    """An image of `words`, {address: instruction word} over nops, cut into `ranges`,
+    (start, size, owner ref) each."""
+    import types
+    from jadart.disasm import CodeRange
+    text = [0xD503201F] * (max(a + n for a, n, _o in ranges) // 4)
+    for at, w in words.items():
+        text[at // 4] = w
+    return types.SimpleNamespace(
+        arch=None, text=b"".join(w.to_bytes(4, "little") for w in text),
+        all_ranges=[CodeRange(a, n, o) for a, n, o in ranges])
+
+
+def test_the_resolver_reads_a_second_value_the_ways_the_lifter_does(monkeypatch):
+    """The caller that prints `t0.$2` and the callee that prints `return (a, b);` are
+    read off the same rows, so they agree: a second value read past the write barrier
+    of a store of the first, past a jump, some rows on, or by the callers of a
+    function that hands both straight on. The rows outside the caller are another
+    function's, a call to anything but a stub that keeps x1 destroys it, and a stub
+    that hands a callee's x1 on is no function whose callers speak (#502)."""
+    _needs_capstone()
+    import types
+    import jadart.disasm
+    from jadart.expr import make_return_resolver
+
+    def bl(pc, to):
+        return 0x94000000 | (((to - pc) >> 2) & 0x3FFFFFF)
+
+    def b(pc, to):
+        return 0x14000000 | (((to - pc) >> 2) & 0x3FFFFFF)
+    NOP, RET, READ, WRITE = 0xD503201F, 0xD65F03C0, 0xAA0103E3, 0xAA0203E1
+    F, WB, G, J, M, P, Q, R, S, T, U, V = (0x40 * i for i in range(12))
+    words, ranges = {}, []
+
+    def put(at, code, owner=7):
+        for i, w in enumerate(code):
+            words[at + 4 * i] = w
+        ranges.append((at, 4 * len(code), owner))
+    for at in (F, G, J, M, P, Q, R, S, T, U, V):
+        put(at, [NOP, RET])
+    put(WB, [NOP, NOP, RET], owner=9)                     # a stub: no Function owns it
+    put(0x400, [bl(0x400, F), bl(0x404, WB + 4), READ, RET])
+    put(0x440, [bl(0x440, G), RET])                       # hands G's two straight on
+    put(0x480, [bl(0x480, 0x440), READ, RET])             # to this one, which reads
+    put(0x4c0, [bl(0x4c0, J)])                            # ends at the `bl`
+    put(0x4c4, [READ, RET])
+    put(0x500, [bl(0x500, M), bl(0x504, P), READ, RET])
+    put(0x540, [bl(0x540, Q), b(0x544, 0x54c), WRITE, READ, RET])
+    put(0x580, [bl(0x580, R), RET])                       # hands R's on to no reader
+    put(0x5c0, [bl(0x5c0, S), RET], owner=9)              # a stub hands S's on
+    put(0x600, [bl(0x600, 0x5c0), READ, RET])
+    put(0x640, [bl(0x640, T), b(0x644, 0x4c4)])           # jumps out of itself
+    put(0x680, [bl(0x680, U)] + [NOP] * 18 + [READ, RET])
+    put(0x700, [bl(0x700, V)] + [NOP] * 70 + [READ, RET])
+    # X's two pass through two functions to the one that reads them. A ring of
+    # functions handing each other's on is no pair, and is one where a reader is.
+    X, Y, Z, RA, RB, RC, RD = 0x900, 0x940, 0x980, 0xa00, 0xa40, 0xa80, 0xac0
+    put(X, [NOP, RET])
+    put(Y, [bl(Y, X), RET])
+    put(Z, [bl(Z, Y), RET])
+    put(0x9c0, [bl(0x9c0, Z), READ, RET])
+    put(RA, [bl(RA, RB), RET])
+    put(RB, [bl(RB, RA), RET])
+    put(RC, [bl(RC, RD), RET])
+    put(RD, [bl(RD, RC), RET])
+    put(0xb00, [bl(0xb00, RD), READ, RET])
+    # Two functions hand KK's on. The second is read, and the first is read only
+    # through a third: found a pair by the second, KK says nothing of the first.
+    KK, HA, HB, HC = 0xb40, 0xb80, 0xbc0, 0xc00
+    put(KK, [NOP, RET])
+    put(HA, [bl(HA, KK), RET])
+    put(HB, [bl(HB, KK), RET])
+    put(HC, [bl(HC, HA), RET])
+    put(0xc40, [bl(0xc40, HB), READ, RET])
+    put(0xc80, [bl(0xc80, HC), READ, RET])
+    ranges.sort()
+    fr = types.SimpleNamespace(functions=[(7, 0, 0, 0)])
+    stub = {WB: "_iso_stub_WriteBarrierWrappersStub", P: "bar"}
+    monkeypatch.setattr(jadart.disasm, "function_name_by_pc", lambda image, fr: stub)
+    res = make_return_resolver(_image_502(words, ranges), fr)
+    assert res.pair(F)                    # past the write barrier, entered past its start
+    assert res.pair(0x440) and res.pair(G)        # read by a caller, and handed on
+    assert not res.pair(J)                # the read is the next function's
+    assert not res.pair(M)                # `bar` destroyed x1 before the read
+    assert res.pair(Q)                    # past a jump
+    assert not res.pair(R) and not res.pair(0x580)
+    assert not res.pair(S)                # what a stub's callers read says nothing
+    assert not res.pair(T)                # the jump leaves the caller
+    assert res.pair(U)                    # 19 rows on
+    assert not res.pair(V)                # 71 rows on is past what is read
+    assert res.pair(X) and res.pair(Y) and res.pair(Z)
+    assert not res.pair(RA) and not res.pair(RB)
+    assert res.pair(RC) and res.pair(RD)
+    assert res.pair(KK) and res.pair(HA) and res.pair(HC)
+    # Whichever is asked first.
+    again = make_return_resolver(_image_502(words, ranges), fr)
+    assert again.pair(RD) and again.pair(RC) and again.pair(Z) and again.pair(X)
+    assert not again.pair(RB) and not again.pair(RA) and not again.pair(R)
+    # Without the snapshot's names no call is known for a stub's.
+    assert not make_return_resolver(_image_502(words, ranges)).pair(F)
+    # A stub that does not give x1 back destroys it like any call.
+    stub[WB] = "_iso_stub_AllocateMintStub"
+    assert not make_return_resolver(_image_502(words, ranges), fr).pair(F)
+
+
+def test_a_dispatch_call_that_hands_back_two_values_reads_the_second_as_a_field():
+    """A call through the dispatch table reads the same registers whatever it lands
+    on, and the rows after it reading x1 say it hands back two values (#502)."""
+    got = _lift_noted(_DISPATCH_358 + [("mov", "x3, x1"), ("stur", "x3, [x20, #23]"),
+                                       ("mov", "x0, x22"), ("ret", "")])
+    assert got == ["x20.field_0x18 = x1.sel_0x40(...).$2;", "return NULL;"], got
+    got = _lift_noted(_DISPATCH_358 + [("stur", "x0, [x20, #23]"), ("mov", "x0, x22"),
+                                       ("ret", "")])
+    assert got == ["x20.field_0x18 = x1.sel_0x40(...);", "return NULL;"], got
+    # A getter hands back what its function does. A setter hands back nothing, so x1
+    # read after one is a register the call destroyed, with the name that says so.
+    from jadart.dispatch import Selectors
+    tail = [("mov", "x3, x1"), ("stur", "x3, [x20, #23]"), ("mov", "x0, x22"),
+            ("ret", "")]
+    got = _lift_noted(_DISPATCH_358 + tail, selectors=Selectors({0x40: "get:value"}))
+    assert got == ["x20.field_0x18 = x1.value.$2;", "return NULL;"], got
+    got = _lift_noted(_DISPATCH_358 + tail, selectors=Selectors({0x40: "set:value"}))
+    assert got == ["var t0;", "x1.value = ...;", "x20.field_0x18 = t0;",
+                   "return NULL;"], got
+    # A call through the table with no receiver to print.
+    got = _lift_noted(_DISPATCH_358[2:] + tail)
+    assert got == ["var t0 = dispatch(...);   // virtual dispatch",
+                   "x20.field_0x18 = t0.$2;", "return NULL;"], got
+
+
+def test_a_function_that_hands_back_two_values_returns_both():
+    """benchMakePair, `(int, String) benchMakePair(int id, String name) => (id, name)`,
+    is `mov x0, x1; mov x1, x2; lsl x2, x0, #1; mov x0, x2; ret` and printed `return
+    a0 << 1;`: the second value was dropped. Where the function hands back two, its
+    `ret` reads x1 too, so a value written there is live up to it on every path, and
+    the return prints both (#502)."""
+    me = _pair_502({0x1000})
+    got = _lift_502("mov x0, x1\nmov x1, x2\nlsl x2, x0, #1\nmov x0, x2\nret\n", me)
+    assert got == ["return (x1 << 1, x2);"], got
+    # Live up to the `ret`: the two arms each write x1, and the join takes a name.
+    src = "cbz x3, L1\nmov x1, #1\nb L2\nL1:\nmov x1, #2\nL2:\nmov x0, x22\nret\n"
+    got = _lift_502(src, me)
+    assert got == ["var t0;", "if (x3 != 0) {", "t0 = 1;", "} else {", "t0 = 2;", "}",
+                   "return (NULL, t0);"], got
+    assert _lift_502(src) == ["return NULL;"]
+    # A load the next row overwrites the field of is named before the store.
+    got = _lift_502("ldur x1, [x2, #7]\nstur xzr, [x2, #7]\nmov x0, x22\nret\n", me)
+    assert got == ["var t0 = x2.field_0x8;", "x2.field_0x8 = 0;",
+                   "return (NULL, t0);"], got
+    # A function that writes d0 has the register of each `ret` decided, and one
+    # decided for x0 reads x1 beside it all the same. One decided for d0 hands back
+    # that double: the two values are x0 and x1.
+    join = "cbz x4, L1\nmov x1, #1\nb L2\nL1:\nmov x1, #2\nL2:\n"
+    got = _lift_502("scvtf d0, x3\nstur d0, [x20, #7]\n" + join + "mov x0, x22\nret\n",
+                    me)
+    assert got == ["x20.field_0x8 = x3.toDouble();", "var t0;", "if (x4 != 0) {",
+                   "t0 = 1;", "} else {", "t0 = 2;", "}", "return (NULL, t0);"], got
+    got = _lift_502(join + "scvtf d0, x3\nret\n", me)
+    assert got == ["return x3.toDouble();"], got
+    # No direct caller, as for a function only the dispatch table reaches: the callers
+    # of another implementation of its selector say it, where the table is at hand.
+    from jadart.dispatch import Selectors
+    table = Selectors({0x40: "split"})
+
+    def peers(pc):
+        return None
+    peers.pair = lambda pc: False
+    peers.pair_by_table = lambda pc, sel: sel is table and pc == 0x1000
+    rows = _rows_485("mov x0, x1\nmov x1, x2\nlsl x2, x0, #1\nmov x0, x2\nret\n")
+    got = _lift_noted(rows, 0x1000, returns=peers, selectors=table)
+    assert got == ["return (x1 << 1, x2);"], got
+    assert _lift_noted(rows, 0x1000, returns=peers) == ["return x1 << 1;"]
+
+
+def test_a_function_that_hands_on_a_callees_two_values_returns_the_call():
+    """Two values a callee handed back and this function hands straight on are the
+    callee's record, `return t0;`, which folds into the call. Swapped, they are two
+    (#502)."""
+    both = _pair_502({0x1000, 0x9000})
+    assert _lift_502("bl CALL\nret\n", both) == ["return foo(...);"]
+    # The `ret` of a function that hands back two reads x1, and that is the read
+    # that says a callee nothing else speaks for handed it back.
+    assert _lift_502("bl CALL\nret\n", _pair_502({0x1000})) == ["return foo(...);"]
+    got = _lift_502("bl CALL\nret\n", _pair_502({0x1000}, ()))
+    assert got == ["var t0;", "var t1 = foo(...);", "return (t1, t0);"], got
+    got = _lift_502("bl CALL\nmov x5, x0\nmov x0, x1\nmov x1, x5\nret\n", both)
+    assert got == ["var t0 = foo(...);", "return (t0.$2, t0.$1);"], got
+
+
+def test_the_resolver_says_which_functions_hand_back_two_values():
+    """On the clean fixture: benchMakePair's callers read x1 after the call, and so do
+    `_distributeSpace`'s, the call performLayout printed as `var t6;` beside it. A
+    function whose callers read x0 alone, a stub and an address in no function hand
+    back one. A stub's code is no Dart function's, so it cannot hand back two (#502)."""
+    _needs_capstone()
+    import types
+    from jadart.disasm import load_instructions
+    from jadart.expr import make_return_resolver
+    image, fr, _hdr = load_instructions(CLEAN)
+    at = image.anchor_va
+    res = make_return_resolver(image, fr)
+    make_pair, distribute, overflow = 0xb7f5c, 0x6f4d0, 0x19ebf0
+    assert res.pair(make_pair) and res.pair(distribute)
+    assert res.may_pair(make_pair)
+    assert not res.pair(0x2c30d0 - at)            # Rect.topRight: its callers read x0
+    assert not res.pair(overflow) and not res.may_pair(overflow)
+    assert make_return_resolver(image).may_pair(overflow)    # no snapshot: no stubs
+    assert not res.pair(len(image.text) + 64) and not res.may_pair(len(image.text) + 64)
+    peers = types.SimpleNamespace(peers=lambda pc, n: [make_pair])
+    assert res.pair_by_table(0x2c30d0 - at, peers)
+    assert not res.pair_by_table(make_pair, types.SimpleNamespace(peers=lambda pc, n: []))
+    assert not res.pair_by_table(len(image.text) + 64, peers)       # in no function
+
+
+def test_a_function_with_no_ret_hands_back_no_second_value():
+    """A function that never returns is followed by code that is not its continuation,
+    so a read of x1 after a call to it is no second value. One with a `ret`, read the
+    same way, hands back two (#502)."""
+    _needs_capstone()
+    import types
+    from jadart.disasm import CodeRange
+    from jadart.expr import make_return_resolver
+
+    def bl(pc, to):
+        return 0x94000000 | (((to - pc) >> 2) & 0x3FFFFFF)
+    RET, NOP, BRK, MOV_X3_X1 = 0xD65F03C0, 0xD503201F, 0xD4200000, 0xAA0103E3
+    words = [NOP] * 0x100
+    for at, w in ((0x00, BRK), (0x04, NOP),                           # A, no `ret`
+                  (0x40, bl(0x40, 0x00)), (0x44, MOV_X3_X1), (0x48, RET),   # calls A
+                  (0x80, NOP), (0x84, RET),                           # B
+                  (0xc0, bl(0xc0, 0x80)), (0xc4, MOV_X3_X1), (0xc8, RET)):  # calls B
+        words[at // 4] = w
+    made_up = types.SimpleNamespace(
+        arch=None, text=b"".join(w.to_bytes(4, "little") for w in words),
+        all_ranges=[CodeRange(0x00, 8, -1), CodeRange(0x40, 12, -1),
+                    CodeRange(0x80, 8, -1), CodeRange(0xc0, 12, -1)])
+    res = make_return_resolver(made_up)
+    assert not res.may_pair(0x00) and not res.pair(0x00)
+    assert res.may_pair(0x80) and res.pair(0x80)
+    # With a snapshot, a range a Function owns is a function's, and so is one with no
+    # Code object, which a build keeps for anything but a function. A range something
+    # else owns is a stub's.
+    fr = types.SimpleNamespace(functions=[(7, 0, 0, 0)])
+    made_up.all_ranges[2] = CodeRange(0x80, 8, 7)
+    res = make_return_resolver(made_up, fr)
+    assert res.pair(0x80) and res.may_pair(0xc0)
+    made_up.all_ranges[2] = CodeRange(0x80, 8, 9)
+    res = make_return_resolver(made_up, fr)
+    assert not res.may_pair(0x80) and not res.pair(0x80)
+    # A Function the build dropped and kept the code of leaves a Smi of its class id
+    # as the owner, so that range is a function's too. A Smi of another class id is
+    # what a dropped owner of another kind leaves.
+    spans = [(30, 40, 5, "ClassCid"), (40, 50, 7, "FunctionCid")]
+    fr = types.SimpleNamespace(functions=[(7, 0, 0, 0)], smi_values={21: 7, 22: 5},
+                               spans=spans)
+    made_up.all_ranges[2] = CodeRange(0x80, 8, 21)
+    assert make_return_resolver(made_up, fr).pair(0x80)
+    made_up.all_ranges[2] = CodeRange(0x80, 8, 22)
+    assert not make_return_resolver(made_up, fr).may_pair(0x80)
+    # The four bytes of a `ret` across two words are no `ret`.
+    words[0x80 // 4:0x88 // 4] = [0x03C0201F, 0xD503D65F]
+    made_up.text = b"".join(w.to_bytes(4, "little") for w in words)
+    assert RET.to_bytes(4, "little") in made_up.text[0x80:0x88]
+    assert not make_return_resolver(made_up).may_pair(0x80)
+
+
+def test_a_build_that_discards_code_objects_names_both_values_too():
+    """An obfuscated build keeps no Code object for an ordinary function, so nothing
+    owns its range: 6,421 of the 8,188 on the obfuscated fixture. Only a Dart
+    function's Code is discarded (Precompiler::DiscardCodeObjects), so such a range is
+    a function's, and a call to it that hands back two values names both. Asked for a
+    Function as owner, no call on that build handed back two (#502)."""
+    _needs_capstone()
+    from jadart.disasm import function_name_by_pc, load_instructions
+    from jadart.expr import make_return_resolver
+    image, fr, _hdr = load_instructions(OBF)
+    at = image.anchor_va
+    res = make_return_resolver(image, fr)
+    distribute, make_pair, layout = 0x5f8f0, 0xa2258, 0x5f230
+    owner = {cr.pc_offset: cr.owner_ref for cr in image.all_ranges}
+    assert owner[distribute] == -1 and owner[make_pair] == -1
+    assert res.pair(distribute) and res.pair(make_pair)
+    names = function_name_by_pc(image, fr)
+    stub = next(pc for pc, n in names.items()
+                if n and "StackOverflowSharedWithoutFPURegs" in n)
+    assert owner[stub] >= 0 and not res.may_pair(stub) and not res.pair(stub)
+    # 185 more keep their Code and lost the Function that owned it, which leaves a
+    # Smi of the Function class id as the owner. Those are functions as well: the
+    # 141 of them with a `ret` may hand back two.
+    dropped = [pc for pc, ref in owner.items() if fr.smi_values.get(ref) == 7]
+    assert len(dropped) == 185 and sum(map(res.may_pair, dropped)) == 141
+    body = jadart.decompile(OBF, hex(layout + at))[0]["body"]
+    assert not _unset_502(body) and any(".$2" in ln for ln in body), body
+    assert jadart.decompile(OBF, hex(make_pair + at))[0]["body"] == [
+        "return (a0 << 1, a1);"]
+
+
+def test_performlayout_reads_both_values_distributespace_hands_back():
+    """End to end on the clean fixture: performLayout reads both values
+    `_distributeSpace` hands back and declares no name it reads and never sets, and
+    benchMakePair returns its record of two (#502)."""
+    _needs_capstone()
+    body = jadart.decompile(CLEAN, "0x1a5890")[0]["body"]
+    lines = body.splitlines() if isinstance(body, str) else list(body)
+    assert not _unset_502(lines), _unset_502(lines)
+    text = "\n".join(lines)
+    assert ".$1" in text and ".$2" in text, text
+    body = jadart.decompile(CLEAN, "0x1ee9dc")[0]["body"]
+    text = body if isinstance(body, str) else "\n".join(body)
+    assert re.search(r"return \(.+, .+\);", text), text
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
