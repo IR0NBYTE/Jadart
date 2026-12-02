@@ -23628,7 +23628,7 @@ def test_a_store_through_a_pointer_read_out_of_the_thread_or_the_frame_names_ele
     assert lift(*read, ("sub", "x10, x29, #0x20"), ("str", "x1, [x10, #0x18]"),
                 ret) == ["(FP - 32).field_0x18 = x1;", "return x13[x8];"]
     assert lift(*read, ("str", "x1, [x27, #0x40]"), ret) == [
-        "PP.field_0x40 = x1;", "return x13[x8];"]
+        "pool_0x40 = x1;", "return x13[x8];"]
 
 
 #: An inline allocation as `_addr_facts` proves one: the top loaded from the thread,
@@ -32940,6 +32940,142 @@ def test_a_call_whose_x4_holds_no_descriptor_still_declines_what_it_cannot_list(
                                                ("bl", "#0x100")], pool,
                      _callee_358(2, ("x1", "x2"))) == [
         "return sub_0x100(7, 9, left: NULL, top: NULL, right: NULL);"]
+
+
+
+def test_a_store_to_a_pool_slot_is_spelled_as_a_load_of_it():
+    """A read and a write of one object pool slot printed two names. The load
+    of slot 0x27b0 is `pool_0x27b0`, and the store back to it printed as a field
+    of the pool register, `PP.field_0x27b0 = t0;`, so a reader, or a search for
+    either, took them for two things. The store is spelled as the load is, near
+    and in a pair (#366)."""
+    body = _lift_485("""
+        ldr x0, [x27, #0x27b0]
+        cbnz x0, LD
+        bl CALL
+        str x0, [x27, #0x27b0]
+        LD:
+        ret
+    """)
+    assert "if (pool_0x27b0 == 0) {" in body and "pool_0x27b0 = t0;" in body, body
+    body = _lift_485("""
+        stp x1, x2, [x27, #0x40]
+        stur xzr, [x27, #0x50]
+        ldp x3, x4, [x27, #0x40]
+        stur x3, [x5, #7]
+        stur x4, [x5, #0xf]
+        ret
+    """)
+    assert body[:5] == ["pool_0x40 = x1;", "pool_0x48 = x2;", "pool_0x50 = 0;",
+                        "x5.field_0x8 = pool_0x40;", "x5.field_0x10 = pool_0x48;"], body
+
+
+def test_a_store_to_a_far_pool_slot_is_spelled_as_a_load_of_it():
+    """A slot past the reach of one `ldr` is stored through a base, `add x16,
+    x27, #9, lsl #12; str x0, [x16, #0x828]`. The load of it printed the slot,
+    `pool_0x9828`, and the store a field of the base one byte past it,
+    `pool_base_0x9000.field_0x829`, the bias of a tagged object that the pool
+    does not have. Spelled as the load is, in a pair too (#366)."""
+    body = _lift_485("""
+        add x0, x27, #9, lsl #12
+        ldr x0, [x0, #0x828]
+        cbnz x0, LD
+        bl CALL
+        add x16, x27, #9, lsl #12
+        str x0, [x16, #0x828]
+        LD:
+        ret
+    """)
+    assert "if (pool_0x9828 == 0) {" in body and "pool_0x9828 = t0;" in body, body
+    body = _lift_485("""
+        add x16, x27, #2, lsl #12
+        stp x1, x2, [x16, #0x40]
+        ret
+    """)
+    assert body[:2] == ["pool_0x2040 = x1;", "pool_0x2048 = x2;"], body
+
+
+def test_an_address_further_into_the_pool_is_an_address_of_its_slot():
+    """`add x16, x27, #1, lsl #12; add x16, x16, #0xdc8; ldp x30, x5, [x16]`
+    loads slot 0x1dc8 to call through it, as nine calls on each fixture do. Only
+    the first add was known as a way into the pool, so the second was a sum and
+    the load a field of it: `(pool_base_0x1000 + 0xdc8).field_0x1(...)`, one
+    byte past the slot. Each add off a pool address is one too (#366)."""
+    body = _lift_485("""
+        add x16, x27, #1, lsl #12
+        add x16, x16, #0xdc8
+        ldp x30, x5, [x16]
+        blr x30
+        ret
+    """)
+    assert body == ["return pool_0x1dc8(...);"], body
+    body = _lift_485("""
+        add x16, x27, #1, lsl #12
+        add x16, x16, #0xdc8
+        str x1, [x16]
+        add x17, x27, #1, lsl #12
+        add x17, x17, #0x100
+        add x17, x17, #8
+        ldr x0, [x17, #8]
+        ret
+    """)
+    assert body == ["pool_0x1dc8 = x1;", "return pool_0x1110;"], body
+
+
+def test_a_store_to_a_pool_slot_names_a_live_load_of_it_and_nothing_else():
+    """The store was a field of `PP`, so the load of the slot it writes, which
+    prints `pool_0x40`, did not read as the same bytes: a value loaded before the
+    store printed after it as the slot, which then holds what was stored. And a
+    far store was a field of an object at the base, so a live field read at the
+    same offset of any object was named for it, where the pool holds no Dart
+    object and no field or element is written. The load of the slot is named,
+    near, far and under either word of a 16-byte store, and a field read is not
+    (#366)."""
+    for base, slot in (("x27", "pool_0x40"), ("x16", "pool_0x2040")):
+        body = _lift_485(f"""
+            add x16, x27, #2, lsl #12
+            ldr x2, [{base}, #0x40]
+            str x1, [{base}, #0x40]
+            stur x2, [x5, #7]
+            ret
+        """)
+        assert body[:3] == [f"var t0 = {slot};", f"{slot} = x1;",
+                            "x5.field_0x8 = t0;"], body
+    body = _lift_485("""
+        ldr x2, [x27, #0x48]
+        str q0, [x27, #0x40]
+        stur x2, [x6, #7]
+        ret
+    """)
+    assert body[:3] == ["var t0 = pool_0x48;", "pool_0x40 = q0;",
+                        "x6.field_0x8 = t0;"], body
+    body = _lift_485("""
+        ldur x2, [x5, #0x3f]
+        add x16, x27, #2, lsl #12
+        str x1, [x16, #0x40]
+        stur x2, [x6, #7]
+        ret
+    """)
+    assert body[:2] == ["pool_0x2040 = x1;", "x6.field_0x8 = x5.field_0x40;"], body
+
+
+def test_a_register_index_off_the_pool_is_no_slot():
+    """`ldr x0, [x27, x1]` reads the word x1 bytes into the pool, which no row
+    names, and printed as slot 0, `pool_0x0`, while the store at the same
+    address printed `PP[x1]`. Off a far base the same load printed the base's
+    own slot. Each is the element at its index, read and write alike (#366)."""
+    body = _lift_485("""
+        ldr x0, [x27, x1]
+        str x2, [x27, x1]
+        ret
+    """)
+    assert body == ["var t0 = PP[x1];", "PP[x1] = x2;", "return t0;"], body
+    body = _lift_485("""
+        add x16, x27, #1, lsl #12
+        ldr x0, [x16, x1]
+        ret
+    """)
+    assert body == ["return pool_base_0x1000[x1];"], body
 
 
 if __name__ == "__main__":

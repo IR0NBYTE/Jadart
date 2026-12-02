@@ -9628,6 +9628,21 @@ class Lifter:
                     edge = (self._elem_lo or None) if elems else None
                     tgt, also, anywhere = elem, (), elems and edge is None
                     since, only = None, ()
+                elif _T.roles.get(base) == "PP" or base in st.poolbase:
+                    # A slot of the object pool, near or far. Spelled as a load of it
+                    # is, `pool_0x27b0`, where it printed `PP.field_0x27b0`, and a far
+                    # one `pool_base_0x9000.field_0x829`, one byte past the slot as a
+                    # field of an object is. So the store did not name a live load of
+                    # the slot it writes, and that load printed the value written. It
+                    # holds no Dart object: no field or element read is written here.
+                    # A slot the store's bytes reach into is another spelling of the
+                    # write, a sixteen-byte store writing two (#366).
+                    w = _access_width(mn, reg)
+                    slot = d + st.poolbase.get(base, 0)
+                    tgt = V(f"pool_0x{slot:x}", P_ATOM)
+                    also = tuple(f"pool_0x{k:x}" for k in range(slot & ~7, slot + w, 8)
+                                 if k != slot)
+                    anywhere, elems, edge, since, only = False, False, None, None, ()
                 else:
                     w = _access_width(mn, reg)
                     # `_rebase` and not `_byte_off`: a displacement below the base goes
@@ -9831,11 +9846,13 @@ class Lifter:
             if mn in ("ldp", "ldpsw") and len(ops) >= 3:
                 second = (canon(ops[1]), disp + _access_width(mn, ops[1]))
             words = [(dst, disp)] + ([second] if second else [])
-            if _T.roles.get(base) == "PP":                   # unresolved ObjectPool entry
+            # Not with a register for an index: `[x27, x1]` is no slot the rows name,
+            # and it printed as slot 0 (#366).
+            if _T.roles.get(base) == "PP" and index is None:   # unresolved pool entry
                 for r, d in words:
                     st.set(r, self._pool_slot(r, d, ops))
                 return []
-            if base in st.poolbase:              # far load: add base, then ldr off it
+            if base in st.poolbase and index is None:     # far load: add, then ldr
                 # Both offsets before either register is written, which can be the base.
                 offs = [(r, st.poolbase[base] + d) for r, d in words]
                 for r, off in offs:
@@ -10039,6 +10056,15 @@ class Lifter:
                 # resolves as a pool constant instead of rendering as a field read on the
                 # PP register. A register offset off PP is not this pattern and must not
                 # claim a base, or the ldr resolves to an unrelated pool entry.
+                st.set(dst, V(f"pool_base_0x{imm:x}", P_ATOM))
+                st.poolbase[dst] = imm
+                return []
+            if b in st.poolbase and imm is not None:
+                # Further into the pool: `add x16, x27, #1, lsl #12; add x16, x16,
+                # #0xdc8; ldp x30, x5, [x16]` loads slot 0x1dc8, which printed as
+                # `(pool_base_0x1000 + 0xdc8).field_0x1`, a field one byte past it of
+                # an object at that address (#366).
+                imm += st.poolbase[b]
                 st.set(dst, V(f"pool_base_0x{imm:x}", P_ATOM))
                 st.poolbase[dst] = imm
                 return []
