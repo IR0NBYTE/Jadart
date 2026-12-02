@@ -32425,6 +32425,321 @@ def test_performlayout_reads_both_values_distributespace_hands_back():
     text = body if isinstance(body, str) else "\n".join(body)
     assert re.search(r"return \(.+, .+\);", text), text
 
+
+
+_LOOP_507 = """
+    L1:
+    ldur x4, [x3, #0xf]
+    cmp x7, x4
+    b.ge LA
+    cmp x7, x5
+    b.ge LB
+    add x7, x7, #1
+    mov x2, x4
+    b L1
+"""
+
+
+def test_a_loop_carries_a_register_only_its_exits_read():
+    """x2 is set above the loop and by a `mov` on its back edge, and read only where
+    the loop is left: one exit printed past the loop, one placed as a section, both
+    copying it into the name of the join they go to. The loop writes it with no
+    line, so it was not carried, and both copies read `t1 = x2;`, the x2 the
+    function came in with, where the CPU stores the field read above the loop or on
+    the last trip (soft on 40 of 40 entry states). `?` would be right too (#507)."""
+    body = _lift_485("""
+        ldur x2, [x3, #7]
+        mov x7, #0
+    """ + _LOOP_507 + """
+        LJ:
+        stur x4, [x3, #0x17]
+        ret
+        LA:
+        mov x4, x2
+        b LJ
+        LB:
+        mov x4, x2
+        b LJ
+    """)
+    assert not re.search(r"\bx2\b", "\n".join(body)), body
+    assert "var t0 = x3.field_0x8;" in body and "t0 = x3.field_0x10;" in body, body
+    assert body.count("t2 = t0;") == 2 and "x3.field_0x18 = t2;" in body, body
+
+
+def test_a_read_the_walk_that_names_a_join_prints_has_the_loop_carry_it():
+    """Only the exit printed past the loop reads x2, into the name of a join that is
+    reached by a goto as well. The first walk has no name for the join and prints no
+    copy, so it finds nothing to carry; the walk that names the join prints the
+    copy and records the read, and one more walk carries x2. That last walk ran
+    only where the first had carried something (#507)."""
+    body = _lift_485("""
+        ldur x2, [x3, #7]
+        mov x7, #0
+    """ + _LOOP_507 + """
+        LJ:
+        stur x4, [x3, #0x17]
+        ret
+        LA:
+        mov x4, x2
+        b LJ
+        LB:
+        mov x4, x7
+        b LJ
+    """)
+    assert not re.search(r"\bx2\b", "\n".join(body)), body
+    assert "t0 = x3.field_0x10;" in body and "t2 = t0;" in body, body
+    assert body[body.index("L_0x1038:") + 1] == "t2 = t1;", body
+
+
+def test_a_section_a_loop_exit_goes_to_has_the_loop_carry_what_it_reads():
+    """Only the exit placed as a section reads x2, and a later loop counts in x2
+    before the section is printed. A section's lines are read against the marks the
+    statement before it left, and the later loop had taken x2's away, so `t1 = x2;`
+    in the section went unseen and the first loop did not carry x2. The goto out of
+    the loop records the read itself, as a throw printed in place does (#507)."""
+    body = _lift_485("""
+        ldur x2, [x3, #7]
+        mov x7, #0
+    """ + _LOOP_507 + """
+        LJ:
+        stur x4, [x3, #0x17]
+        mov x2, #0
+        L9:
+        cmp x2, x5
+        b.ge L10
+        add x2, x2, #1
+        b L9
+        L10:
+        stur x2, [x3, #0x27]
+        ret
+        LA:
+        mov x4, x7
+        b LJ
+        LB:
+        mov x4, x2
+        b LJ
+    """)
+    assert not re.search(r"\bx2\b", "\n".join(body)), body
+    assert "var t0 = x3.field_0x8;" in body and "t0 = x3.field_0x10;" in body, body
+    assert body[body.index("L_0x1050:") + 1] == "t2 = t0;", body
+
+
+def test_an_exit_that_swaps_has_the_loop_carry_the_register_it_dropped():
+    """The loop carries x2 and sets x4 by a `mov` it never reads; its exit swaps the
+    two through x16. Past the swap x2 is spelled `x4`, a copy of the register the
+    loop dropped, and the join name of x2 read `t3 = x4;`, the x4 from before the
+    loop, where the CPU stores the field the last trip read. The record of such a
+    read asked only for the join name's own register (#507)."""
+    body = _lift_485("""
+        ldur x2, [x3, #7]
+        ldur x4, [x3, #0xf]
+        cbz x6, LE
+        mov x7, #0
+        L1:
+        cmp x7, x5
+        b.ge LX
+        stur x2, [x3, #0x1f]
+        ldur x9, [x3, #0x17]
+        add x2, x2, x9
+        mov x4, x9
+        add x7, x7, #1
+        b L1
+        LX:
+        mov x16, x4
+        mov x4, x2
+        mov x2, x16
+        b LJ
+        LE:
+        mov x4, #0
+        mov x2, #0
+        LJ:
+        stur x2, [x3, #0x27]
+        stur x4, [x3, #0x2f]
+        ret
+    """)
+    assert not re.search(r"\bx[24]\b", "\n".join(body)), body
+    assert "var t1 = x3.field_0x10;" in body and "t1 = x3.field_0x18;" in body, body
+    assert "t3 = t1;" in body and "t4 = t0;" in body, body
+
+
+def test_an_exit_to_a_block_other_ways_reach_has_the_loop_carry_what_it_reads():
+    """The loop leaves by a goto to a block the function also reaches without
+    entering the loop. Such a block starts from what every way in agrees on, so the
+    register the loop set by a `mov` read bare there, `x3.field_0x18 = x2;`, the x2
+    the function came in with, on the way out of the loop as well. The goto records
+    the read whatever the other ways in hold, the loop carries x2, and the two ways
+    in each set the join's name (#507)."""
+    body = _lift_485("""
+        cbz x6, LJ
+        mov x7, #0
+        L1:
+        ldur x4, [x3, #0xf]
+        cmp x7, x4
+        b.ge LA
+        cmp x7, x5
+        b.ge LJ
+        add x7, x7, #1
+        mov x2, x4
+        b L1
+        LA:
+        stur x7, [x3, #0x1f]
+        ret
+        LJ:
+        stur x2, [x3, #0x17]
+        ret
+    """)
+    assert "var t0 = x2;" in body and "t0 = x3.field_0x10;" in body, body
+    assert body[body.index("goto L_0x1030;") - 1] == "t2 = t0;", body
+    assert body[body.index("L_0x1030:") - 1] == "t2 = x2;", body
+    assert body[body.index("L_0x1030:") + 1] == "x3.field_0x18 = t2;", body
+
+
+def test_a_chain_of_loops_carries_what_each_hands_the_next():
+    """Three loops in a row: the first sets x8 by a `mov`, the second copies x8 into
+    x11 on its back edge, the third copies x11 into x2, and only the exits of the
+    third read x2. Each walk shows one loop more: carrying x2 prints `t4 = x11;`,
+    the first line to read what the second loop dropped, and carrying x11 prints the
+    read of x8. One walk after the first stopped at the second loop, which read
+    `t1 = x8;` (#507)."""
+    body = _lift_485("""
+        ldur x8, [x3, #7]
+        mov x9, #0
+        L0:
+        ldur x10, [x3, #0x1f]
+        cmp x9, x6
+        b.ge L0X
+        add x9, x9, #1
+        mov x8, x10
+        b L0
+        L0X:
+        ldur x11, [x3, #0x27]
+        mov x9, #0
+        LM:
+        cmp x9, x5
+        b.ge LMX
+        add x9, x9, #1
+        mov x11, x8
+        b LM
+        LMX:
+        ldur x2, [x3, #0x2f]
+        mov x7, #0
+    """ + _LOOP_507.replace("mov x2, x4", "mov x2, x11") + """
+        LJ:
+        stur x4, [x3, #0x17]
+        ret
+        LA:
+        mov x4, x2
+        b LJ
+        LB:
+        mov x4, x2
+        b LJ
+    """)
+    assert not re.search(r"\bx(2|8|11)\b", "\n".join(body)), body
+    assert "t0 = x3.field_0x20;" in body and "t2 = t0;" in body, body
+    assert "t4 = t2;" in body and body.count("t6 = t4;") == 2, body
+    # Five loops take four such walks, and that many are made: no register of the
+    # chain reads bare.
+    regs, rows = ["x8", "x11", "x12", "x13", "x2"], []
+    for j, r in enumerate(regs):
+        rows += [f"ldur {r}, [x3, #{7 + 8 * j:#x}]", "mov x9, #0", f"L{j}:"]
+        rows += ["ldur x10, [x3, #0x5f]"] * (j == 0)
+        rows += ["cmp x9, x5", f"b.ge L{j}X", "add x9, x9, #1",
+                 f"mov {r}, {regs[j - 1] if j else 'x10'}", f"b L{j}", f"L{j}X:"]
+    body = _lift_485("\n".join(rows + ["stur x2, [x3, #0x67]", "ret"]))
+    assert not re.search(r"\bx(2|8|11|12|13)\b", "\n".join(body)), body
+    assert sum(ln.startswith("while") for ln in body) == 5, body
+
+
+def test_a_goto_out_of_a_later_loop_carries_what_an_earlier_one_dropped():
+    """The first loop sets x11 by a `mov` and is left at its foot. A second loop
+    leaves by a goto to a block the function also reaches past both loops, and
+    that block stores x11. The second loop never wrote x11, so no loop the goto
+    leaves had forgotten it, and the store read `x3.field_0x50 = x11;`, the x11
+    from before the first loop. The mark the first loop left on the register
+    says what it is, and the goto records the read from that (#507)."""
+    body = _lift_485("""
+        cbz x6, LS
+        ldur x11, [x3, #7]
+        mov x7, #0
+        L0:
+        ldur x4, [x3, #0xf]
+        cmp x7, x5
+        b.ge L0X
+        add x7, x7, #1
+        mov x11, x4
+        b L0
+        L0X:
+        mov x7, #0
+        L1:
+        ldur x4, [x3, #0x17]
+        cmp x7, x5
+        b.ge L1X
+        tbnz x4, #2, LS
+        add x7, x7, #1
+        b L1
+        L1X:
+        stur x7, [x3, #0x47]
+        ret
+        LS:
+        stur x11, [x3, #0x4f]
+        ret
+    """)
+    assert "var t0 = x3.field_0x8;" in body and "t0 = x3.field_0x10;" in body, body
+    assert body[body.index("goto L_0x1048;") - 1] == "t3 = t0;", body
+    assert body[body.index("L_0x1048:") - 1] == "t3 = x11;", body
+    assert body[body.index("L_0x1048:") + 1] == "x3.field_0x50 = t3;", body
+
+
+def test_a_chain_whose_last_copy_nothing_reads_carries_no_name():
+    """Four loops hand a register on by a `mov`, and the exit of the last copies
+    its register into one nothing reads. The machine reads it there, so each
+    loop is carried in turn, and none of the names says anything: no line reads
+    the last, only the write of the last reads the one before, and so on up the
+    chain. The step that takes away a name nothing reads ran once and left the
+    rest. It runs until none is left, and the counters are the only names
+    (#507)."""
+    regs, rows = ["x8", "x11", "x13", "x2"], []
+    for j, r in enumerate(regs):
+        rows += [f"ldur {r}, [x3, #{7 + 8 * j:#x}]", "mov x7, #0", f"L{j}:"]
+        rows += ["ldur x10, [x3, #0x6f]"] * (j == 0)
+        rows += ["cmp x7, x5", f"b.ge L{j}X"]
+        rows += ["ldur x4, [x3, #0x67]", "tbnz x4, #1, LB"] * (j == 3)
+        rows += ["add x7, x7, #1", f"mov {r}, {regs[j - 1] if j else 'x10'}",
+                 f"b L{j}", f"L{j}X:"]
+    body = _lift_485("\n".join(rows + ["stur x7, [x3, #0x77]", "ret", "LB:",
+                                       "mov x10, x2", "ret"]))
+    names = [ln for ln in body if re.match(r"(var )?t\d+ ", ln)]
+    assert names == [f"{d}t{k}{op};" for k in range(4)
+                     for d, op in (("var ", " = 0"), ("", " += 1"))], body
+
+
+def test_a_goto_records_only_what_its_target_reads_of_the_loop_it_leaves():
+    """The cost, counted and not timed. A goto out of an inner loop to a block of
+    the outer one leaves the first and stays in the second. What it puts on record
+    is for the loop it leaves, and of what its target reads. Recorded for the loop
+    it stays in as well, or for a register the target does not read, a loop
+    carried a name no line read and the step that takes such names away took it
+    out again: the same body, one walk later (#507)."""
+    import jadart.expr as expr
+    rows = [("mov", "x9, #2"), ("mov", "x10, #3"), ("umulh", "x7, x6, x1"),
+            ("cmp", "x10, #1"), ("b.eq", "#0x24"), ("sub", "x10, x10, #1"),
+            ("tbz", "x10, #63, #0x8"), ("b", "#0x28"), ("ret", ""),
+            ("stur", "x7, [x2, #95]"), ("sub", "x9, x9, #1"),
+            ("tbz", "x9, #63, #0x4"), ("ret", "")]
+    init, made = expr.Lifter.__init__, [0]
+
+    def counted_init(self, *args, **kw):
+        made[0] += 1
+        return init(self, *args, **kw)
+    expr.Lifter.__init__ = counted_init
+    try:
+        body = _lift_noted(rows, 0)
+    finally:
+        expr.Lifter.__init__ = init
+    assert made[0] == 3, made[0]
+    assert "x2.field_0x60 = x7;" in body, body
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

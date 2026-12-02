@@ -10536,7 +10536,10 @@ class Lifter:
         it says. Most of those nothing reads; `_lift_function` keeps the ones read."""
         preds = self._preds.get(addr, ())
         if len(preds) != 1:
-            return []                       # _reenter starts from nothing here anyway
+            # _reenter starts from nothing here anyway: what this way in holds bare
+            # the target reads bare, whatever the other ways in hold.
+            self._goto_lost(addr, st)
+            return []
         left = self._exit.get(preds[0])
         if isinstance(st.src, frozenset) and preds[0] in st.src and left is not None:
             got = left.copy()
@@ -10562,6 +10565,7 @@ class Lifter:
                     del got.elem[k]
         else:
             got = st.copy()
+        self._goto_lost(addr, got)
         moves = _mentions(moved)
         now = {}
         for n in sorted(moved, reverse=True):
@@ -10696,11 +10700,43 @@ class Lifter:
         loop still has to carry the register: a join-phi (see _join_write) reads a name
         written on each edge in, and the goto's write-back gives it the loop-carried value
         rather than the bare register the loop forgot at its header (#123)."""
+        for header, hit in self._goto_out(addr):
+            self.exit_hazards.setdefault(header, set()).update(hit)
+
+    def _goto_lost(self, addr, got: State) -> None:
+        """Put on record (`lost_reads`) each register a loop this goto leaves forgot at
+        its header, an exit hazard there (`_note_goto`), where the loop's own
+        instructions write it, the target at `addr` reads it and `got`, the state the
+        target starts from, still holds it as its bare name. The target is a section
+        printed later, and the marks its lines are read against (`_lost_spelled`) are
+        the ones the statement before the section left, not this loop's: where a
+        later loop or an outer one had taken the register's mark away, `t48 = x2;` in
+        the section read the register the loop set on its back edge, nothing recorded
+        it, and the loop never carried it (#507). Its own instructions, as for the
+        mark the end of the loop leaves: one only a call in the loop clobbers has no
+        value a name could hold. Asked of the state the target starts from and not
+        of the walk, where the two differ: right after a loop the walk has dropped
+        what this path still names, and a name for it there would be one nothing
+        reads."""
+        hit = set()
+        for header, regs in self._goto_out(addr):
+            hit |= regs & self._region_written(header)
+        # So too what an earlier loop wrote and its exit dropped (`State.opaque`): a
+        # goto out of a later loop is the way such a register reaches a block the
+        # walk does not run into, and no loop this goto leaves had forgotten it.
+        if got.opaque:
+            hit |= _mask_regs(self._livein.get(addr, 0)) & got.opaque
+        self.lost_reads.update(r for r in hit if got.get(r).text == r)
+
+    def _goto_out(self, addr):
+        """(header, registers) for each loop a goto to `addr` leaves: the registers the
+        loop forgot at its header that the target reads. Not for a loop the goto stays
+        in (`_note_goto`)."""
         live = _mask_regs(self._livein.get(addr, 0))
         for header, _names, _copied in self._carrying:
             hit = live & self._unset.get(header, {}).keys()
             if hit and addr not in self._trip_body(header):
-                self.exit_hazards.setdefault(header, set()).update(hit)
+                yield header, hit
 
     def _leaves_loop(self, addr) -> bool:
         """True when a goto to `addr` jumps out of the loop currently being walked."""
@@ -11832,10 +11868,14 @@ class Lifter:
         own = len(pad)
         for ln in out[at:]:
             if ln.startswith(pad) and ln[own:own + 1] != " ":
-                for r in _REG_RE.findall(ln):
-                    r = canon(r)
-                    if r in lost:
-                        self.lost_reads.add(r)
+                self._lost_text(ln, lost)
+
+    def _lost_text(self, text: str, lost) -> None:
+        """Record in `lost_reads` each register of `lost` that `text` spells."""
+        for r in _REG_RE.findall(text):
+            r = canon(r)
+            if r in lost:
+                self.lost_reads.add(r)
 
     def _lost_in(self, text: str, st: State) -> str:
         """`text`, a condition, with `?` where it spells as itself a register a loop
@@ -12045,14 +12085,19 @@ class Lifter:
                              else f"{pad}var {name} = {pre.text};")
             for (lines, v), assign, g, arm in zip(arms, sets, gone, (a, b)):
                 if assign:
-                    lines.append(pad2 + self._assign(V(name, P_ATOM),
-                                                     V(r, P_ATOM) if g else v))
-                    # A register a loop in the arm wrote and its exit dropped, set
-                    # bare to the name, reads as the value the function came in with,
-                    # as a line that spells it does (`_lost_spelled`): on record, so
-                    # the next walk has the loop carry it out (#481).
-                    if (g or v.text == r) and r in arm.opaque:
-                        self.lost_reads.add(r)
+                    line = pad2 + self._assign(V(name, P_ATOM), V(r, P_ATOM) if g else v)
+                    lines.append(line)
+                    # The line just written is no statement's own, so nothing reads it
+                    # for a register a loop in the arm wrote and its exit dropped
+                    # (`_lost_spelled`): set bare to the name, such a register reads
+                    # as the value the function came in with, so it is on record
+                    # here and the next walk has the loop carry it out (#481). Every
+                    # register the line spells, as for any other line: an exit that
+                    # swaps two leaves the dropped one's name in the other, `t72 =
+                    # x4;` for the join name of x3, with its mark moved to `stale`
+                    # (#507).
+                    if arm.opaque or arm.stale:
+                        self._lost_text(line, arm.opaque | arm.stale)
         return named, decls, any(entered.values()), held
 
     def _phi_name(self, st: State, r: str) -> str:
@@ -16095,6 +16140,11 @@ def _args_kept(blocks, raw, stack) -> bool:
     return True
 
 
+#: How many walks `_lift_function` makes to carry what the walk before it showed a
+#: loop dropped: one for each loop in a chain that hands a register on by a `mov`.
+_CARRY_WALKS = 4
+
+
 def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                    fields=None, show=None, cut_end=None, returns=None,
                    allocs=None, mono=None, casts=None, compressed=None,
@@ -16482,26 +16532,39 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # read a register an earlier loop wrote and dropped: `t2 = t1 ^ x7;` in the
         # second loop of three once it carries x10, where the first writes x7. Only
         # this walk could see that read, so it runs once more with those carried too.
-        if carry:
+        # So too where the first walk carried nothing: a join it could not name yet is
+        # written by this one, `t1 = x2;` past a loop that sets x2 by a `mov` on its
+        # back edge and reads it nowhere, and that line is the first to spell the
+        # register the loop dropped. Asked only under `if carry:`, the read was on
+        # record and no walk came to carry it (#507).
+        # And that walk's new lines may read what a loop further up dropped, the
+        # second of three loops that each set by a `mov` what the next one copies, so
+        # it is asked again, `_CARRY_WALKS` times at most.
+        for _ in range(_CARRY_WALKS):
             shown = printed | lifter.lost_reads
             more = {h: carry.get(h, frozenset())
                     | (r & (printed if h in lifter.exit_unsure else shown))
                     for h, r in lifter.exit_hazards.items()}
             more = {h: r for h, r in more.items() if r - carry.get(h, frozenset())}
-            if more:
-                carry = {**carry, **more}
-                lifter = lines = None
-                lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist,
-                                     phi_shown)
+            if not more:
+                break
+            carry = {**carry, **more}
+            lifter = lines = None
+            lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist, phi_shown)
         # A name the code after the loop does not print, its only reader a call that
         # prints `(...)`, says nothing, and the walk goes back to the bare register.
         # Asked of the lines once for every loop's names, not once a loop: a row of
         # loops that each carry one read them all again for each (#468).
-        dead = _never_read(lines, {n for names in lifter.carry_names.values()
-                                   for n in names})
-        unread = {h: frozenset(r for n, r in names.items() if n in dead)
-                  for h, names in lifter.carry_names.items()}
-        if any(unread.values()):
+        # As often as names were carried by the walks above: the one reader of a
+        # name may be the write of another this step takes away, the last loop of a
+        # chain whose exit copies its register where nothing reads the copy.
+        for _ in range(_CARRY_WALKS):
+            dead = _never_read(lines, {n for names in lifter.carry_names.values()
+                                       for n in names})
+            unread = {h: frozenset(r for n, r in names.items() if n in dead)
+                      for h, names in lifter.carry_names.items()}
+            if not any(unread.values()):
+                break
             carry = {h: r - unread.get(h, frozenset()) for h, r in carry.items()}
             carry = {h: r for h, r in carry.items() if r}
             lifter = lines = None
