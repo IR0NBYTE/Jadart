@@ -5269,6 +5269,9 @@ class Lifter:
         #: The stack checks' slow paths strip_boilerplate took the branch to; see
         #: _quiet.
         self.slow_paths: frozenset = frozenset()
+        #: The rows the slow paths that print nothing (`Block.idle`) and printed a label
+        #: before #423 come back to.
+        self.idle_backs: frozenset = frozenset()
         #: What the rows strip_boilerplate hid at a stack check or a write barrier, and
         #: the stub they call, may write, by the address of the last row it blanked
         #: there (`_check_writes`). The walk steps none of them (`_lift_block`).
@@ -12248,6 +12251,13 @@ class Lifter:
                 if join and alive:
                     out.extend(pad + ln
                                for ln in self._join_write(s[1], st, "", src=came))
+                # The row a slow path laid out after a throw comes back to printed a
+                # label, and prints none now (#423). A name no block that dominates it
+                # anchors is dropped there as at the label: kept, a loop whose names the
+                # walk cannot trust (#505) read them on every trip, `if (t2 != NULL)`
+                # where the CPU reloads the next node.
+                if s[1] in self.idle_backs:
+                    _forget_temps(st, lambda k: self._unset_at(k, s[1]))
                 label(s[1])
                 if not alive:
                     self._reenter(s[1], st)
@@ -15897,6 +15907,14 @@ def _tier3_graph(ann, cut_end, mono):
                               ends=_path_ends(stripped))
     if not blocks:
         return None
+    # A stack check's slow path is one `_check_writes` read as the stub call and the
+    # branch back to the row after the check, and nothing else, so the block it starts
+    # holds none but those rows. It stays out wherever it sits, as it does after a
+    # `ret`: laid out after a throw, the step past the trap placed it, and it printed
+    # as a label and a goto back, with a label on the row it went back to (#423).
+    for at in slow:
+        if at in blocks:
+            blocks[at].idle = True
     raw = {t[0]: t[1:3] for t, s in zip(ann, stripped) if s[1:3] != t[1:3]}
     _fold_frame_offsets(blocks, entry, raw)
     # Every block, as tier 2 places them (#67): what no edge reaches goes after the body,
@@ -16251,6 +16269,15 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # The sections no edge leads into start at the first label `structure` placed past
     # what the entry reaches, under its note, and those past a trap are among the body's.
     placed = entry_reach(blocks, entry)
+    # Where each slow path the step past a trap used to place comes back to, its `b`'s
+    # one successor: the rows that printed a label before #423. One laid out after a
+    # `ret` never did, and the names a loop holds there are kept as they were.
+    idle_backs = frozenset()
+    if slow:
+        past = {blocks[a].insns[-1][0] + 4 for a in placed
+                if blocks[a].ends_path and blocks[a].insns}
+        idle_backs = frozenset(blocks[b].succ[0] for b in slow if b in past
+                               and blocks[b].insns[-1][1] == "b" and blocks[b].succ)
     tail = next((i for i, s in enumerate(stmts)
                  if s[0] == "label" and s[1] not in placed), len(stmts))
     if tail and stmts[tail - 1][0] == "note":
@@ -16465,6 +16492,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.slot_more = slot_more[0]
         lifter.show = show
         lifter.slow_paths = frozenset(slow)
+        lifter.idle_backs = idle_backs
         lifter.cut_writes = g.writes
         lifter.frame_meets = meets
         lifter.frame_moves = moves

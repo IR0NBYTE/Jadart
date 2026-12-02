@@ -232,6 +232,23 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A stack check's slow path after a throw prints no label and no goto (#423).** The
+  slow path is a call to the overflow stub and a branch back to the row after the
+  check. Laid out after a `ret` it printed nothing, but after a throw the step that
+  places the code past a trap placed it too, and it printed as a label holding only a
+  goto back, which put a label on the row it went back to as well:
+  `throwWithStackTrace` ended in `L_0x35e4: goto L_0x35d8;`. Such a path now stays out
+  wherever it sits, in each shape the check is cut for (the stub that keeps the FPU
+  registers, a frame pushed around the call, the stub called through the thread, where
+  it printed `throw THR.field_0x240(...);`). A slow path that does anything else is
+  printed as before. On the clean fixture goto targets fall from 2913 to 2064 and
+  labels holding only a goto from 864 to 15, the same on obf; 637 ranges change on
+  each, 564 and 552 of them by the labels and gotos alone. In the rest the row the
+  path came back to no longer meets a state that knows nothing, so a frame slot read
+  there reads the name it holds, `this` for `(FP - 16).field_0x0`. Where a label
+  stood, a name no block that dominates the row anchors is still dropped there, as it
+  was at the label: a loop whose names cannot be anchored (#505) would read them on
+  every trip where the CPU reloads the next node. After a `ret` nothing is dropped.
 - **A pool slot prints one name, read or written (#366).** The load of a slot of the
   object pool prints `pool_0x27b0`, and the store back to it printed as a field of the
   pool register, `PP.field_0x27b0 = t1;`, so `__getRootIsolateToken` on the clean
