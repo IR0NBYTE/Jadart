@@ -232,6 +232,24 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A loop carries a register only its exits read (#507).** A loop that sets a register
+  by a `mov` on its back edge prints no line for the write, and where the loop reads
+  it nowhere it was not carried under a name. Its exits then read the register bare:
+  three of them in fluffychat's `findMatches` printed `t55 = x2;`, the x2 from before
+  the loop, where the CPU holds what the last trip left. A loop carries such a
+  register where a bare read of it past the loop is on record, and the read was lost
+  in three places. The walk that names a join is the first to print the copy into it,
+  and one more walk was made only where the first had carried something, and one at
+  most: a chain of loops that each hand a register to the next by a `mov` takes a
+  walk for each, and up to four are made now. An exit placed as a section was read
+  against the marks of whatever statement came before the section, and one to a block
+  other ways reach was not read at all, so the goto out of the loop now records the
+  read itself, for a register the loop's own instructions write and the target reads,
+  and for one an earlier loop dropped.
+  And the line a join writes into an arm was read for the join's own register only,
+  where an exit that swaps two registers leaves the dropped one's name in the other:
+  it is read as any other line is. The loop now prints `var t0 = x3.field_0x8;` above
+  it, `t0 = x3.field_0x10;` at the foot of the trip and `t2 = t0;` at each exit.
 - **A call that hands back a record of two fields names both (#502).** A Dart function
   whose return type is a record of two fields hands them back unboxed, the first in x0
   and the second in x1 (kPairOfTagged). The lifter named x0 alone, so a caller reading
