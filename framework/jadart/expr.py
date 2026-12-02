@@ -12281,6 +12281,18 @@ class Lifter:
                         # much, so what goes is exactly the values that read memory.
                         for r, v in sorted(st.reg.items()):
                             if v.text != r and self._reads_mem(v.text):
+                                # ...and one the code after reads is named on every
+                                # way in, as a register the ways in disagree about is.
+                                if r in phis:
+                                    self._join_bound.add((s[1], r))
+                                    st.reg[r] = V(self._join_named(s[1], r, st), P_ATOM)
+                                    st.elem.pop(r, None)
+                                    st.poolbase.pop(r, None)
+                                    st._unpair(r)
+                                    st.lost.discard(r)
+                                    continue
+                                if r in live:
+                                    self._join_phi_set[s[1]].add(r)
                                 st.forget(r)
                         st.elem.clear()
                 blines, bfalls = self._lift_block(s[1], st)
@@ -12709,11 +12721,27 @@ class Lifter:
             out += self._role_stale(st, role, live, keep=carried)
         # A call stores wherever its callee does, which is `_writes_heap`'s own
         # over-approximation reached by the other door.
-        if self._writes_heap(trip) or self._any_block(
-                self._call_blocks, self._calls_in, trip):
+        above = self._loop_before
+        read = -1
+        if not (self._writes_heap(trip) or self._any_block(
+                self._call_blocks, self._calls_in, trip)):
+            # No trip stores, and a way on from the loop still may. A label a block of
+            # the loop jumps to, that a store reaches by another way, drops every value
+            # spelled as a read of memory (`walk`, the heap's meet), and the rows under
+            # it read the register: `return t1 + x11;`, x11 a field read above the
+            # loop. Named here, before the ways part, the read is one name on each of
+            # them. Only for a label every way into passes these lines: at any other
+            # the name would be set on some ways in and not the rest (#506).
+            read = 0
+            if above is not None and (self.labels if self.joinable is None
+                                      else self.joinable):
+                for j in self._exit_joins(trip):
+                    if self._dominates(above, j):
+                        read |= self._meet_reads(j)
+        if read:
             for key in sorted(st.reg):
                 v = st.reg[key]
-                if v.text == key or not live & _reg_mask((key,)):
+                if v.text == key or not live & read & _reg_mask((key,)):
                     continue                  # its own name, or nothing reads it again
                 if not self._reads_mem(v.text):
                     continue
@@ -12735,6 +12763,31 @@ class Lifter:
                 self._anchor[int(m.group(2)[1:])] = self._loop_before
                 self._decl_leaned.add(int(m.group(2)[1:]))
         return out
+
+    def _exit_joins(self, nodes) -> frozenset:
+        """The labels a block of `nodes` jumps to whose meet drops a read of memory
+        (`_meet_reads`). A loop's body is folded up the nest as `_any_block` folds
+        it, so N nested loops do not ask it of N * N / 2 blocks (#332)."""
+        if self._nested:
+            got = self._fold(nodes, "exit_joins", self._block_joins, _union)
+            if got is not None:
+                return got
+        return _union(map(self._block_joins, nodes))
+
+    def _block_joins(self, b) -> frozenset:
+        """_exit_joins of block `b` alone."""
+        return frozenset(s for s in self.blocks[b].succ if self._meet_reads(s))
+
+    def _meet_reads(self, addr) -> int:
+        """The registers, as a mask, live into `addr` that every way in agrees on,
+        where `addr` is a label one of whose ways in stores to the heap: the ones
+        `walk` forgets there when their value is spelled as a read of memory. Asked
+        of a label only, as that meet is made at no other block, and `_join_kill` of
+        every block a loop jumps to would walk the loop once for each."""
+        if addr not in (self.labels if self.joinable is None else self.joinable):
+            return 0
+        kill, _mem, heap = self._join_kill(addr)
+        return self._livein.get(addr, 0) & ~_reg_mask(tuple(kill)) if heap else 0
 
     def _render_loop(self, header, body, st: State, indent, depth):
         pad = indent * depth
