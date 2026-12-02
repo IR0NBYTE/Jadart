@@ -232,6 +232,23 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call lists its arguments when x4 holds an ordinary value (#426).** A call whose
+  x4 was written anywhere but from a descriptor's pool slot was taken to carry an
+  arguments descriptor that could not be read, and printed `(...)`:
+  `_queueFromTimeoutEvent` keeps a local in x4 across a static call that takes two
+  registers, and printed `remove(...)` where it had printed `remove(t3, t4)`. The
+  compiler loads x4 only for a callee whose prologue reads it, and a callee that
+  never reads x4 before it writes it cannot see what x4 holds, so such a call is now
+  one handed no descriptor and keeps every reason that call has to print `(...)`. On
+  the clean fixture 44 of the 224 calls declined this way change, 41 of them from
+  `(...)` to a full list, 40 the same list as before the descriptor rule and one more
+  complete. Each changed site's callee was walked again: it reads no x4, no incoming
+  stack word and no register past the list. Of the rest, 136 are indirect calls,
+  runtime calls with an argument count in x4 and dispatch calls; 34 allocate and print
+  `new` either way; and 10 write a register past the last their callee reads and one a
+  double, which a call handed no descriptor declines too. The obfuscated fixture
+  changes the same way.
+
 - **A read of memory is kept under a name past a label a store reaches (#506).** At a
   label a store reaches by some way, the lifter drops every value spelled as a read
   of memory, since the store may have changed what that text means on one way in.

@@ -5860,6 +5860,20 @@ class Lifter:
         known = target is not None
         ent = getattr(ar, "entry", None)
         ent = ent(target) if ent is not None and known else None
+        if (desc is not None and ent is not None and not ent[1]
+                and desc not in self.pool_descs):
+            # x4 holds no descriptor read from the pool. The compiler loads
+            # ARGS_DESC_REG only for a callee whose prologue reads it, one with
+            # optional parameters or type arguments, and leaves x4 as it is for the
+            # rest (flow_graph_compiler_arm64.cc, EmitOptimizedStaticCall:
+            # Function::PrologueNeedsArgumentsDescriptor). A callee that writes x4
+            # before it reads it, or never reads it, cannot see what x4 holds, so it
+            # is no argument and the call is one handed none. A callee that does read
+            # it keeps x4 as a descriptor it cannot read, whatever its count says, and
+            # so does a target no range covers, which is not known: `...`.
+            # `_queueFromTimeoutEvent` keeps a local in x4 across `remove(t3, t4)`,
+            # which printed `remove(...)` (#426).
+            desc = None
         if desc is not None:
             return self._plan_desc(desc, cpu, fpu, words, conv,
                                    ent[0] if ent is not None else ())
