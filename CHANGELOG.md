@@ -232,6 +232,21 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A pool slot prints one name, read or written (#366).** The load of a slot of the
+  object pool prints `pool_0x27b0`, and the store back to it printed as a field of the
+  pool register, `PP.field_0x27b0 = t1;`, so `__getRootIsolateToken` on the clean
+  fixture seemed to test one thing and set another. A store through a far base was
+  worse, `pool_base_0x9000.field_0x829`, one byte past the slot, and an address one more
+  `add` into the pool was a sum the load was a field of: `(pool_base_0x1000 +
+  0xdc8).field_0x1(...)`. Each is now the slot as a load spells it, `pool_0x27b0`,
+  `pool_0x9828` and `pool_0x1dc8(...)`, as every load and `ffi` name a slot. On each
+  fixture 102 lines change, 34 near stores, 59 far ones and 9 calls, and no other
+  line, and neither fixture prints `PP.field_0x` or `pool_base_0x` any more.
+  Because the store did not read as the slot, a load of the slot from before it
+  printed after it as the slot, the value stored, and a far store named a field read
+  of any object at the same offset, where the pool holds none; both are right now.
+  And a load with a register for an index, `ldr x0, [x27, x1]`, printed slot 0; it
+  is `PP[x1]`, as its store was.
 - **A call lists its arguments when x4 holds an ordinary value (#426).** A call whose
   x4 was written anywhere but from a descriptor's pool slot was taken to carry an
   arguments descriptor that could not be read, and printed `(...)`:
