@@ -232,6 +232,22 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A jump through a Thread slot reads as the tail call to the stub it holds (#365).**
+  A type-testing stub hands what it cannot decide to SlowTypeTest by jumping through
+  the Thread's slot for its entry point, and the miss handler at a monomorphic entry
+  jumps to SwitchableCallMiss the same way. Each printed the raw line and the slot by
+  offset, `br x16   // x16 holds THR.field_0x280`, 512 lines on each fixture. The
+  Thread's layout moves from release to release, so the slots are now read off the
+  SDK's runtime_offsets_extracted.h at the tag of every release Jadart registers, for
+  compressed and uncompressed pointers, and a jump through one prints as a jump to a
+  stub does, `goto SlowTypeTest;`, which `lift -j` lists as a tail call. The table
+  holds the four slots compiled code jumps through: SlowTypeTest, SwitchableCallMiss,
+  AllocateObject and AllocateObjectSlow. On the two fixtures and the seven app-sweep
+  libraries every `ldr xN, [x26, #off]; br xN`, 12,187 of them, is through one of the
+  four at its release's offset, and none is left raw in the bodies that hold them. A
+  slot the table does not name, a register written since the read, four bytes of the
+  slot and a release Jadart does not register print as before.
+
 - **A stack check's slow path after a throw prints no label and no goto (#423).** The
   slow path is a call to the overflow stub and a branch back to the row after the
   check. Laid out after a `ret` it printed nothing, but after a throw the step that

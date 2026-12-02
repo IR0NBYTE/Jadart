@@ -11637,7 +11637,8 @@ def test_lift_prints_a_monomorphic_closure_as_it_reads_from_its_entry():
     section tested `x9 == NULL` where the value was named, and printed the loop that
     follows as gotos whose counter nothing assigned. Lifted as a body from its entry it
     reads as the same rows do from +8: the null test on a name and the loop as a loop, and
-    the only bare registers in it are the class check's and the miss handler's."""
+    the only bare registers in it are the class check's. The miss handler reads as its
+    tail call to SwitchableCallMiss (#365)."""
     _needs_capstone()
     import io
     import contextlib
@@ -11654,8 +11655,9 @@ def test_lift_prints_a_monomorphic_closure_as_it_reads_from_its_entry():
     assert "goto L_0x1be920;" not in sec, sec
     assert any(re.fullmatch(r"if \(t\d+ == NULL\) \{", ln) for ln in sec), sec
     regs = [ln for ln in sec if _REG_RE.search(ln.split("//")[0])]
-    assert regs == ["if (x5.toUnsigned(32) != (((x0.tags >> 12) & 0xfffff) << 1)) {",
-                    "br x16   // x16 holds THR.field_0x258"], regs
+    assert regs == [
+        "if (x5.toUnsigned(32) != (((x0.tags >> 12) & 0xfffff) << 1)) {"], regs
+    assert "goto SwitchableCallMiss;" in sec, sec
 
 
 def test_tier3_leaves_out_what_strip_boilerplate_cuts_on_purpose():
@@ -11764,7 +11766,7 @@ def test_tier3_shows_the_fixture_forwarder_and_catch_entry():
     body = jadart.decompile(CLEAN, "0x12aa10")[0]["body"]
     assert body[2] == "return t1.field_0x20(t0);" and body[-1] == "return NULL;", body
     body = jadart.decompile(CLEAN, "0x104")[0]["body"]
-    miss = "br x16   // x16 holds THR.field_0x258"
+    miss = "goto SwitchableCallMiss;"                          # its tail call (#365)
     # the check is a guard over its miss handler, and the body follows it (#278)
     assert body[0] == miss and body[4:6] == [miss, "}"], body
     # the call it forwards to: `-`, a name the vm snapshot holds (#364)
@@ -33185,6 +33187,199 @@ def test_a_register_index_off_the_pool_is_no_slot():
         ret
     """)
     assert body == ["return pool_base_0x1000[x1];"], body
+
+
+def _thread_365(dart="3.12.2", compressed=True, arch="arm64"):
+    """The Thread slots `vmstubs.thread_jumps` gives an image of that release and
+    target."""
+    from types import SimpleNamespace as NS
+    from jadart.vmstubs import thread_jumps
+    image = NS(epoch=NS(dart=dart), arch=NS(name=arch, compressed=compressed))
+    return thread_jumps(image)
+
+
+def test_a_jump_through_a_thread_slot_is_the_tail_call_to_the_stub_it_holds():
+    """A type-testing stub hands what it cannot decide to SlowTypeTest by jumping
+    through the Thread's slot for its entry point, `ldr x16, [x26, #0x280]; br x16` in
+    3.12.2, and the miss handler at a monomorphic entry does the same through
+    SwitchableCallMiss's. Both printed the raw line and the slot by offset, `br x16   //
+    x16 holds THR.field_0x280`, 512 lines on each fixture. The jump is the tail call to
+    the stub and reads as a jump to one does, `goto SlowTypeTest;` (#359), through any
+    register, through a copy of the thread, a copy or a spill of the word, an `ldur` or
+    the second word of an `ldp`, and with the load blocks above the jump. `lift -j`
+    lists it as a tail call (#365)."""
+    from jadart.expr import lift_function
+    thread = _thread_365()
+
+    def lift(src):
+        return _lift_noted(_rows_485(src), thread=thread)
+    for src, want in (
+            ("ldr x16, [x26, #0x280]\nbr x16\n", "SlowTypeTest"),
+            ("ldr x16, [x26, #0x258]\nbr x16\n", "SwitchableCallMiss"),
+            ("ldr x3, [x26, #0x228]\nbr x3\n", "AllocateObject"),
+            ("ldr x4, [x26, #0x238]\nbr x4\n", "AllocateObjectSlow"),
+            ("mov x25, x26\nldr x16, [x25, #0x280]\nbr x16\n", "SlowTypeTest"),
+            ("ldr x16, [x26, #0x280]\nmov x17, x16\nbr x17\n", "SlowTypeTest"),
+            ("ldur x16, [x26, #0x280]\nbr x16\n", "SlowTypeTest"),
+            ("ldp x16, x17, [x26, #0x278]\nbr x17\n", "SlowTypeTest"),
+            ("ldr x16, [x26, #0x280]\nstr x16, [x15, #-8]!\nldr x17, [x15], #8\n"
+             "br x17\n", "SlowTypeTest"),
+            ("ldr x16, [x26, #0x280]\ncbz x0, L1\nmov x1, #1\nL1:\nbr x16\n",
+             "SlowTypeTest")):
+        assert lift(src) == [f"goto {want};"], (src, lift(src))
+    got = lift("cbz x0, L1\nldr x16, [x26, #0x280]\nbr x16\nL1:\nret\n")
+    assert got == ["if (x0 != 0) {", "goto SlowTypeTest;", "} else {", "return x0;",
+                   "}"], got
+    body = lift_function([(0x1000 + 4 * i, *r, "") for i, r in enumerate(
+        _rows_485("ldr x16, [x26, #0x280]\nbr x16\n"))], thread=thread)
+    assert body.calls == (("SlowTypeTest", "tail", None, 1),), body.calls
+
+
+def test_a_jump_through_what_is_no_longer_the_slot_word_stays_the_raw_line():
+    """What `goto` claims is that the register holds the word the slot holds, read
+    whole. A register written since, the thread register written before the read, four
+    bytes of the slot (which spell as the whole word does), a Smi tag of it, the Code
+    the word points at, and a join of two slots each keep the raw line and its note,
+    as does a slot the release does not name and a call through one (#365)."""
+    thread = _thread_365()
+
+    def lift(src):
+        return _lift_noted(_rows_485(src), thread=thread)
+    for src, want in (
+            ("ldr x16, [x26, #0x288]\nbr x16\n", "x16 holds THR.field_0x288"),
+            ("ldr x16, [x26, #0x280]\nmov x16, x0\nbr x16\n", "x16 holds x0"),
+            ("ldr x26, [x0, #7]\nldr x16, [x26, #0x280]\nbr x16\n",
+             "x16 holds x0.field_0x8.field_0x280"),
+            ("ldr w16, [x26, #0x280]\nbr x16\n", "x16 holds THR.field_0x280"),
+            ("ldr x16, [x26, #0x280]\nsbfiz x16, x16, #1, #0x1f\nbr x16\n",
+             "x16 holds THR.field_0x280"),
+            ("ldr x9, [x26, #0x280]\nldr x16, [x9, #7]\nbr x16\n",
+             "x16 holds THR.field_0x280.field_0x8")):
+        assert lift(src) == [f"br x16   // {want}"], (src, lift(src))
+    got = lift("cbz x0, L1\nldr x16, [x26, #0x280]\nb L2\nL1:\n"
+               "ldr x16, [x26, #0x258]\nL2:\nbr x16\n")
+    assert got[-1] == "br x16   // x16 holds t0", got
+    got = lift("ldr x30, [x26, #0x280]\nblr x30\nret\n")
+    assert got == ["return THR.field_0x280(...);"], got
+
+
+def test_a_thread_slot_is_named_for_the_release_and_pointer_model_of_the_binary():
+    """The Thread's layout moves from release to release: 0x280 is SlowTypeTest's slot
+    in 3.12.2 compressed, 0x278 in 3.6.2 and in 3.12.2 uncompressed, where 0x280 holds
+    other words, and 0x2c8 in 2.19.6. The table is read off
+    runtime_offsets_extracted.h at each release's tag and has a row for every release
+    versions.py registers; each slot is named for a stub of the release's list. An
+    unknown release, a target other than arm64 or an unknown pointer model has none
+    (#365)."""
+    from jadart.versions import known_epochs
+    from jadart.vmstubs import THREAD_JUMPS, THREAD_JUMP_STUBS, VM_STUBS
+    tts = lambda **kw: {s: o for o, s in (_thread_365(**kw) or {}).items()}.get(
+        "SlowTypeTest")
+    assert tts() == 0x280 and tts(dart="3.6.2") == 0x278 == tts(compressed=False)
+    assert tts(dart="2.19.6") == 0x2c8 == tts(dart="2.19.6", compressed=False)
+    assert tts(dart="3.8.1") == 0x270 < tts(dart="3.7.2")
+    assert _thread_365() == {0x280: "SlowTypeTest", 0x258: "SwitchableCallMiss",
+                             0x228: "AllocateObject", 0x238: "AllocateObjectSlow"}
+    for kw in ({"dart": "3.99.0"}, {"arch": "arm"}, {"compressed": None}):
+        assert _thread_365(**kw) is None, kw
+    assert {e.dart for e in known_epochs()} <= set(THREAD_JUMPS)
+    for dart, row in THREAD_JUMPS.items():
+        for offs in row:
+            assert len(set(offs)) == len(offs) == len(THREAD_JUMP_STUBS), dart
+            assert all(o % 8 == 0 for o in offs), dart
+        if dart in VM_STUBS:
+            assert {s for _slot, s in THREAD_JUMP_STUBS} <= set(VM_STUBS[dart]), dart
+
+
+def test_the_fixture_jumps_through_thread_slots_its_release_names():
+    """Every `ldr xN, [x26, #off]; br xN` on the clean fixture, 426 of them, is through
+    a slot the table names for its release, and the type-testing stub of the issue
+    prints its tail call through each surface that lifts: the API, `lift` and
+    `decompile`, and `export` and `ffi` below (#365)."""
+    _needs_capstone()
+    import contextlib, io, struct
+    import jadart
+    from jadart import cli
+    from jadart.disasm import load_instructions
+    from jadart.program import decompile_class
+    from jadart.vmstubs import thread_jumps
+    image = load_instructions(CLEAN)[0]
+    thread = thread_jumps(image)
+    words = struct.unpack_from(f"<{len(image.text) // 4}I", bytes(image.text))
+    seen = {}
+    for x, y in zip(words, words[1:]):
+        if x & 0xFFC003E0 == 0xF9400340 and y == 0xD61F0000 | (x & 31) << 5:
+            off = (x >> 10 & 0xFFF) * 8
+            seen[off] = seen.get(off, 0) + 1
+    assert sum(seen.values()) == 426 and set(seen) <= set(thread), seen
+    want = "goto SlowTypeTest;"
+    assert jadart.decompile(CLEAN, "0x136b3c")[0]["body"][-1] == want
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["lift", "--color", "never", CLEAN, "0x136b3c"]) == 0
+    assert out.getvalue().splitlines()[-2].strip() == want, out.getvalue()
+    text = decompile_class(CLEAN, "Offset")
+    assert "goto SwitchableCallMiss;" in text and "THR.field_0x258" not in text
+
+
+def test_export_prints_a_thread_slot_jump_as_the_tail_call_it_is():
+    """`export` lifts each method of a class with the binary's Thread slots, so the miss
+    handler at a monomorphic entry reads `goto SwitchableCallMiss;` in the tree it
+    writes, as it does in `lift`. Run on one class, Offset, by giving `export` a
+    program of that class alone: the path is the real one, the tree is one file (#365)."""
+    _needs_capstone()
+    import importlib, shutil, tempfile
+    program = importlib.import_module("jadart.program")
+    export = importlib.import_module("jadart.export")
+    real = program.build_program
+
+    class OneClass:
+        def __init__(self, prog):
+            self._prog = prog
+            self.classes = [k for k in prog.classes if k.name == "Offset"][:1]
+
+        def __getattr__(self, name):
+            return getattr(self._prog, name)
+
+        def libraries(self):
+            return {"package:one/one.dart": self.classes}
+    out = tempfile.mkdtemp()
+    program.build_program = lambda *a, **kw: OneClass(real(*a, **kw))
+    try:
+        stats = export.export(CLEAN, os.path.join(out, "tree"))
+        src = os.path.join(out, "tree", "sources")
+        text = "".join(open(os.path.join(d, f)).read()
+                       for d, _s, fs in os.walk(src) for f in fs)
+    finally:
+        program.build_program = real
+        shutil.rmtree(out)
+    assert stats["classes"] == 1, stats
+    assert text.count("goto SwitchableCallMiss;") == 6 and "THR.field_0x258" not in text
+
+
+def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
+    """`ffi --full` prints the whole lifted body of each function that reads a library
+    name, lifted with the binary's Thread slots. No fixture names a library, so the
+    test hands `ffi` one pool entry as a library and the type-testing stub of #365 as
+    the code that reads it: its body ends in `goto SlowTypeTest;` (#365)."""
+    _needs_capstone()
+    import contextlib, importlib, io, json
+    from jadart import cli
+    disasm = importlib.import_module("jadart.disasm")
+    soname, xrefs = cli._soname_re, disasm.pool_xrefs
+    cli._soname_re = lambda: re.compile(".")
+    disasm.pool_xrefs = lambda image, libs: {min(libs): [
+        next(cr for cr in image.all_ranges if cr.pc_offset == 0xbc)]}
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            assert cli.main(["ffi", CLEAN, "--full", "-j"]) == 0
+    finally:
+        cli._soname_re, disasm.pool_xrefs = soname, xrefs
+    refs = [r for e in json.loads(out.getvalue())["libraries"]
+            for r in e["referenced_by"]]
+    assert len(refs) == 1 and refs[0]["pc_offset"] == 0xbc, refs
+    assert refs[0]["lines"][-1].strip() == "goto SlowTypeTest;", refs
 
 
 if __name__ == "__main__":

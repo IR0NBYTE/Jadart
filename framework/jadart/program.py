@@ -513,6 +513,7 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
     from .expr import lift_function, make_arity_resolver, make_return_resolver
     from .dispatch import recover_selectors
     from .fields import lift_tables
+    from .vmstubs import thread_jumps
     image, fr, hdr = load_instructions(path)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
@@ -549,6 +550,7 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
     selectors = recover_selectors(image, fr, hdr) if lvl >= 3 else None
     layout, allocs, casts = (lift_tables(image, fr, False) if lvl >= 3
                              else (None, None, None))
+    thread = thread_jumps(image)
     for nm, ref, kt in sorted(method_refs)[:max_methods]:
         disp = nm.split(":", 1)[1] if nm.startswith(("get:", "set:")) else nm.rstrip(".")
         dis = disassemble_function(image, ref)
@@ -573,7 +575,7 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
                                  show=rebaser(image), cut_end=cut_end(cr, dis),
                                  returns=returns,
                                  mono=monomorphic_entry(image, cr),
-                                 stack=entry.stack(cr))
+                                 stack=entry.stack(cr), thread=thread)
         elif lvl == 2:
             ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
             body = render_function(ann, exits=exits(image, dis),

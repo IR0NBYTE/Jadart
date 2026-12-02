@@ -367,6 +367,8 @@ _UNTAGGED = ARM64.untagged
 #: so a copy of it, `mov x25, x26` or a spill and reload of one, holds this same text for
 #: as long as the walk can show it holds the thread, and no longer (#273).
 _THR = "THR"
+#: A word read whole off the thread, as `_rebase` spells it: `THR.field_0x280`.
+_THR_SLOT = re.compile(r"THR\.field_0x([0-9a-f]+)")
 
 # NULL_REG + offset -> Bool singleton. Getting these backwards would invert a boolean,
 # which is the worst thing this file could do quietly, so they are measured rather than
@@ -4958,6 +4960,8 @@ def _frame_accesses(insns, stop=False, meets=frozenset(), moves=frozenset()):
 class Lifter:
     #: Whether the last `_reload` fell back to the load's own register; see `_reload`.
     _reload_blind = False
+    #: Thread slot offset -> the stub whose entry point it holds (lift_function).
+    thread_jumps = None
 
     def __init__(self, blocks, pool_map=None, receiver=None, arity=None, dispatch=None,
                  selectors=None, entry=None, fields=None, allocs=None, casts=None):
@@ -6669,6 +6673,20 @@ class Lifter:
         if v is None or v.prec != P_ATOM or not _INT_LITERAL.match(v.text):
             return None
         return site if int(v.text, 0) == site.tags else None
+
+    def _thread_jump(self, st: State, ops) -> str | None:
+        """The stub a `br` through `ops[0]` jumps to, where the register holds the word
+        a Thread slot the release names holds, read whole off the thread, else None.
+
+        The value and not the row before: a copy of the thread reads as THR (#273) and
+        the load may be blocks above the jump. A register written since holds something
+        else, and so does one that read four bytes of the slot, which spells as the
+        whole word does and is its low half (`_low32`), or tagged it as a Smi (#365)."""
+        v = st.reg.get(canon(ops[0])) if ops else None
+        if v is None or v.smi or self._low32.get(id(v)) is v:
+            return None
+        m = _THR_SLOT.fullmatch(v.text)
+        return self.thread_jumps.get(int(m.group(1), 16)) if m else None
 
     def _sub(self, pc_offset: int) -> str:
         """A range with no name, as every other surface names it (disasm.sub_label)."""
@@ -9344,6 +9362,15 @@ class Lifter:
             if self._pair is not False:
                 got = self._handed_back(got, reg, g)
             return [f"return {got};"]
+
+        # A jump through a Thread slot that holds a stub's entry point is the tail call to
+        # that stub, and reads as a jump to it does (#359). It printed as the raw `br` and
+        # the slot by offset, `br x16   // x16 holds THR.field_0x280` (#365).
+        if mn == "br" and self.thread_jumps:
+            to = self._thread_jump(st, ops)
+            if to is not None:
+                self.called.append((to, "tail", None))
+                return [f"goto {to};"]
 
         # calls
         if mn == "bl":
@@ -15650,7 +15677,7 @@ REJOIN = ("the names past that label were worked out for the ways in above it, n
 def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
                   indent="  ", depth=1, selectors=None, arch=None, fields=None,
                   show=None, cut_end=None, returns=None, allocs=None,
-                  mono=None, casts=None, stack=None) -> list:
+                  mono=None, casts=None, stack=None, thread=None) -> list:
     """Annotated disasm -> pseudo-Dart body lines (Tier 3). `receiver` is an optional
     register-alias map, e.g. {"x1": "this"} for an instance method; `arity` is an optional
     `pc -> int` resolver (see make_arity_resolver) enabling call-argument reconstruction;
@@ -15674,6 +15701,9 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
     `stack` maps an offset from FP to the name of the stack argument there
     (program.EntryNames.stack): a read of that slot prints the name, and the Body's
     `stack_read` lists the ones printed (#420).
+    `thread` maps the offset of a Thread slot to the stub whose entry point the slot
+    holds, for the binary's release (vmstubs.thread_jumps): a `br` through one prints
+    as the tail call to that stub (#365).
 
     `arch` is the resolved target. Passing one whose roles are not modelled refuses; see
     LIFTABLE_ARCHS. Omitting it keeps the arm64 assumption every caller had before the
@@ -15692,7 +15722,7 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
             out = _lift_function(ann, pool_map, receiver, arity, indent, depth,
                                  selectors, fields, show, cut_end, returns, allocs,
                                  mono, casts, getattr(arch, "compressed", None), rec,
-                                 stack)
+                                 stack, thread)
             lf = rec.get("lifter")
             if lf is None:
                 return Body(out)
@@ -16259,7 +16289,7 @@ _CARRY_WALKS = 4
 def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                    fields=None, show=None, cut_end=None, returns=None,
                    allocs=None, mono=None, casts=None, compressed=None,
-                   rec=None, stack=None) -> list:
+                   rec=None, stack=None, thread=None) -> list:
     g = tier3_graph(ann, cut_end, mono)
     if g is None:
         return []
@@ -16501,6 +16531,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.frame_cross = cross
         lifter.sp_at = spat
         lifter.stack_names = stack or {}
+        lifter.thread_jumps = thread
         lifter.stack_skip = frozenset(a for b in skip for a, *_r in blocks[b].insns)
         lifter.fp_at = fpat
         lifter.shift_rows = shift_rows

@@ -163,6 +163,7 @@ def decompile(path: str, symbol: str) -> list:
     `params` is the list a signature prints for the function, the names its body reads
     its register arguments by (program.EntryNames.params): `"a1, a2"`, `""` where it
     reads none, `"..."` where the list is not read."""
+    from .vmstubs import thread_jumps
     from .disasm import (load_instructions, named_ranges, disassemble_range, annotate,
                          function_name_by_pc, build_pool_map, monomorphic_entry,
                          body_reads)
@@ -189,6 +190,7 @@ def decompile(path: str, symbol: str) -> list:
     layout.add_accessor_names(recover_accessors(image, fr, layout))
     allocs = recover_allocations(image, fr, layout)
     casts = recover_casts(image, fr, layout)
+    thread = thread_jumps(image)
     out = []
     starts = None
     for nm, cr in ranges:
@@ -213,7 +215,7 @@ def decompile(path: str, symbol: str) -> list:
                              allocs=allocs, casts=casts,
                              show=rebaser(image), cut_end=cut_end(cr, dis),
                              returns=returns, mono=monomorphic_entry(image, cr),
-                             stack=entry.stack(cr))
+                             stack=entry.stack(cr), thread=thread)
         if starts is None:
             starts = frozenset(c.pc_offset for c in image.all_ranges)
         out.append({"name": nm, "pc_offset": cr.pc_offset, "size": cr.size,

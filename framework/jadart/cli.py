@@ -340,6 +340,7 @@ def cmd_lift(args) -> int:
     from .expr import lift_function, make_arity_resolver, make_return_resolver
     from .dispatch import recover_selectors
     from .fields import lift_tables
+    from .vmstubs import thread_jumps
     try:
         image, fr, hdr = load_instructions(args.libapp)
     except JadartError as e:
@@ -365,6 +366,7 @@ def cmd_lift(args) -> int:
     returns = make_return_resolver(image, fr)
     selectors = recover_selectors(image, fr, hdr)
     layout, allocs, casts = lift_tables(image, fr, True)
+    thread = thread_jumps(image)
     out = []
     starts = None
     for nm, cr in ranges:
@@ -380,7 +382,7 @@ def cmd_lift(args) -> int:
                              allocs=allocs, casts=casts,
                              show=rebaser(image), cut_end=cut_end(cr, dis),
                              returns=returns, mono=monomorphic_entry(image, cr),
-                             stack=entry.stack(cr))
+                             stack=entry.stack(cr), thread=thread)
         # The names the body reads its arguments by, so no `a1` in it goes undeclared.
         params = entry.params(cr, body)
         if getattr(args, "json", False):
@@ -1134,6 +1136,7 @@ def cmd_ffi(args) -> int:
     from .expr import lift_function, make_arity_resolver, make_return_resolver
     from .dispatch import recover_selectors
     from .fields import lift_tables
+    from .vmstubs import thread_jumps
     from .program import entry_names
     try:
         image, fr, hdr = load_instructions(args.libapp)
@@ -1158,6 +1161,7 @@ def cmd_ffi(args) -> int:
         returns = make_return_resolver(image, fr)
         selectors = recover_selectors(image, fr, hdr)
         layout, allocs, casts = lift_tables(image, fr, True)
+        thread = thread_jumps(image)
         lit = _literal_re()
         for pc, cr in by_fn.items():
             dis = disassemble_range(image, cr)
@@ -1173,7 +1177,7 @@ def cmd_ffi(args) -> int:
                                      allocs=allocs, casts=casts,
                                      show=rebaser(image), returns=returns,
                                      mono=monomorphic_entry(image, cr),
-                                     stack=entry.stack(cr))
+                                     stack=entry.stack(cr), thread=thread)
             except JadartError:
                 # Tier 3 declines on a target it has no register model for (UnsupportedArch
                 # is a JadartError). The pool and xref halves still hold, so the library is
