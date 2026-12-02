@@ -11662,7 +11662,8 @@ def test_tier3_leaves_out_what_strip_boilerplate_cuts_on_purpose():
     """strip_boilerplate takes out the branch to a stack check's slow path and the one
     into the slow path that boxes a Mint, so no edge of tier 3's graph reaches either.
     An edge does in the machine, so the note would list everything they can be but that:
-    they stay out, and a slow path the step past a trap places (#157) keeps no note."""
+    they stay out. A stack check's slow path laid out after a trap stays out as well,
+    where the step past it placed it under a label of its own (#157, #423)."""
     from jadart.cfg import UNREACHED
     assert _lift_rows(_box_509("x1") + [("ret", "")]) == ["return x1;"]
     check = [("ldr", "x16, [x26, #0x48]"), ("cmp", "x15, x16"), ("b.ls", "#0x14"),
@@ -11671,7 +11672,7 @@ def test_tier3_leaves_out_what_strip_boilerplate_cuts_on_purpose():
     assert _lift_rows(check) == ["return NULL;"]
     check[4] = ("brk", "#0")
     body = _lift_rows(check)
-    assert body == ["L_0xc:", "L_0x14:", "goto L_0xc;"] and UNREACHED not in str(body)
+    assert body == [], body
 
 
 def test_structure_places_a_cut_off_block_only_where_another_leads_to_it():
@@ -28448,9 +28449,10 @@ def test_a_name_set_before_a_loop_is_read_where_a_goto_out_of_the_loop_lands():
         assert got[-3:] == ["var t3 = x1.field_0x20 - t0;", "x1.field_0x20 -= t0;",
                             "return t3 + t0;"], got
     # With a bounds check in the loop and a null check before it, the check's slow
-    # path stands between the two blocks that throw and prints as a goto back to a
-    # label in the loop. The rows under that label read the two names too, as they
-    # did before #485: the stub keeping x2 and x4 is what took the names from them.
+    # path stands between the two blocks that throw. It printed as a goto back to a
+    # label in the loop and prints nothing now (#423). The rows past the check read
+    # the two names, as they did before #485: the stub keeping x2 and x4 is what took
+    # the names from them.
     got = _lift_485(
         "stp x29, x30, [x15, #-16]!\nmov x29, x15\nmov x2, x1\nldur x3, [x2, #15]\n"
         "and x3, x3, #1\nldur x4, [x2, #39]\ncbz x4, LT\nand x5, x4, #3\ncmp x3, x5\n"
@@ -28460,7 +28462,7 @@ def test_a_name_set_before_a_loop_is_read_where_a_goto_out_of_the_loop_lands():
         + "LT:\nbl THROW\n" + _SLOW_485 % "SOVF" + "LE:\nbl RANGE\n")
     assert not any(re.search(r"\bx[24]\b", ln) for ln in got), got
     assert any(ln.startswith("return t4 + t") for ln in got), got
-    assert got[-2:] == ["L_0x10a4:", "goto L_0x1048;"], got
+    assert got[-1].startswith("return t4 + t") and "L_0x1048:" not in got, got
 
 
 #: A walk down a chain that is the first statement of an `if` arm. The slow path of its
@@ -28477,10 +28479,11 @@ def test_a_loop_first_in_an_if_arm_keeps_its_name_past_the_label_in_it():
     took it for a name some way in had not set and the rows under it read the register:
     `if (x1.field_0x4c == 0) {`, the x1 from before the loop on every trip, where an
     arm64 CPU reads the node the last trip moved to. With any row ahead of the loop in
-    the arm, or with no check and so no label, the same rows read t0 (#505)."""
+    the arm, or with no check and so no label, the same rows read t0 (#505). Laid out
+    after the throw, the slow path no longer puts a label in the loop (#423)."""
     for on in (True, False):
         got = _lift_485(_checks_485(_ARM_505, on))
-        assert ("L_0x1014:" in got) == on, got
+        assert "L_0x1014:" not in got, got
         assert "if (t0.field_0x4c == 0) break;" in got, got
         assert "t0 = t0.field_0x4c;" in got and "return t0;" in got, got
         assert not any(re.search(r"\bx1\b", ln) for ln in got), got
@@ -28502,14 +28505,14 @@ def test_a_loop_after_a_loop_or_an_if_keeps_its_names_past_the_label_in_it():
     for src in (after_loop, after_if):
         for on in (True, False):
             got = _lift_485(_checks_485(src, on))
-            assert any(ln.startswith("L_0x") for ln in got) == on, got
+            assert not any(ln.startswith("L_0x") for ln in got), got
             loops = got[got.index("while (true) {"):]
             assert not any(re.search(r"\bx[567]\b", ln) for ln in loops), got
     first = ("L1:\nCHECK\nldur x2, [x8, #0x17]\ncmp x5, x2\nb.ge LX\nadd x5, x5, #1\n"
              "tbz x5, #6, L1\nLX:\nmov x0, x5\ncbz x4, LT\nret\nLT:\nbl THROW\n")
     for on in (True, False):
         got = _lift_485(_checks_485(first, on))
-        assert got[0] == "var t0 = x5;" and ("L_0x100c:" in got) == on, got
+        assert got[0] == "var t0 = x5;" and "L_0x100c:" not in got, got
         assert not any(re.search(r"\bx5\b", ln) for ln in got[1:]), got
 
 
@@ -28524,7 +28527,7 @@ def test_a_value_named_above_a_loop_first_in_an_if_arm_is_read_past_its_label():
            "LT:\nbl THROW\n")
     for on in (True, False):
         got = _lift_485(_checks_485(src, on))
-        assert ("L_0x101c:" in got) == on, got
+        assert "L_0x101c:" not in got, got
         assert got[1:3] == ["var t0 = x8.field_0x18;", "var t1 = 0;"], got
         assert "x10.field_0x28 = t0 + t1;" in got and "return t0 + t1;" in got, got
         assert not any(re.search(r"\bx[59]\b", ln) for ln in got), got
@@ -28553,13 +28556,15 @@ def _count_505(reg=5, check="CHECK\n", row="", after=""):
 
 
 def _named_505(got, reg=5):
-    """Whether the loop of `_COUNT_505` reads its two names under the label in it, and
-    not the registers as it did before #505. It reads one or the other."""
+    """Whether the loop of `_COUNT_505` reads its two names, and not the registers as
+    it did under the label in it before #505. It reads one or the other. The label,
+    which its check's slow path laid out after the throw jumped back to, is gone
+    (#423)."""
     named = ["if (t0 >= x19) break;", "t0 += 1;", "t1 += 3;"]
     bare = [f"if (x{reg} >= x19) {{", f"t0 = x{reg} + 1;", "t1 = x6 + 3;"]
     at = got.index("while (true) {")
-    assert got[at - 2:at + 2] == ["var t0 = 0;", "var t1 = 0;", "while (true) {",
-                                  "L_0x1018:"], got
+    assert got[at - 2:at + 1] == ["var t0 = 0;", "var t1 = 0;", "while (true) {"], got
+    assert not got[at + 1].startswith("L_0x"), got
     assert all(ln in got for ln in named) != all(ln in got for ln in bare), got
     return named[0] in got
 
@@ -28589,7 +28594,7 @@ def test_guard_a_loop_a_goto_enters_at_its_first_row_reads_registers_under_its_l
     got = _lift_485(_checks_485(src))
     at = got.index("L_0x100c:")
     assert got[at + 1:at + 3] == ["var t0 = 0;", "var t1 = 0;"], got
-    assert "goto L_0x100c;" in got and "L_0x1018:" in got, got
+    assert "goto L_0x100c;" in got and "L_0x1018:" not in got, got
     assert "if ((x5 + 1) < x19) {" in got and "t2 = x6;" in got, got
     assert got.count("t0 = x5 + 1;") == 2 and "t1 = x6;" in got, got
 
@@ -28623,7 +28628,7 @@ def test_a_loop_count_past_a_type_testing_stub_reads_a_name_no_row_sets():
     got = _lift_485(_checks_485(_count_505(5, row="bl TTS\n")))
     at = got.index("while (true) {")
     assert got[:2] == ["var t2;", "var t3;"], got
-    assert got[at:at + 5] == ["while (true) {", "L_0x1018:", "if (t0 >= x19) break;",
+    assert got[at:at + 4] == ["while (true) {", "if (t0 >= x19) break;",
                               "t0 = t2 + 1;", "t1 = t3;"], got
 
 
@@ -28646,13 +28651,14 @@ def test_guard_a_loop_by_an_if_arm_that_runs_on_past_a_throw_reads_registers():
     then dropped by the loop itself, which carried nothing: `if (x19 != 0) {` and
     `return 0 + x19;`, wrong on an arm64 CPU in 36 of 40 states. With the `if` after
     the loop and under a label, the rows after it read the loop's name for a register
-    the arm set: wrong in 5 of 40. Either way the registers are read as before."""
+    the arm set: wrong in 5 of 40. Either way the registers are read as before. The
+    label the check's slow path printed is gone, and the names go at its row all the
+    same (#423)."""
     src = ("mov x5, x19\nmov x6, #0\ncbz x20, LT0\nL1:\nCHECK\ncbz x5, LX\n" + _ARMS_505
            + "b L1\nLX:\nadd x0, x6, x5\nret\nLT0:\nbl THROW\n" + _THROWS_505)
     got = _lift_485(_checks_485(src))
-    assert got[1:5] == ["var t0 = x19;", "var t1 = 0;", "while (true) {",
-                        "L_0x1018:"], got
-    assert got[5] == "if (x5 != 0) {" and got.count("if (x5 == x25) {") == 2, got
+    assert got[1:4] == ["var t0 = x19;", "var t1 = 0;", "while (true) {"], got
+    assert got[4] == "if (x5 != 0) {" and got.count("if (x5 == x25) {") == 2, got
     assert got.count("t0 = x5;") == 2 and "return t1 + t0;" in got, got
     after = "tbnz w23, #3, LK\n" + _ARMS_505 + "LK:\n"
     got = _lift_485(_checks_485(_count_505(after=after) + _THROWS_505))
@@ -28741,7 +28747,7 @@ def test_a_loop_count_in_x17_past_a_write_barrier_reads_a_name_no_row_sets():
     assert "t0 = t3 + 1;" in got and not any("x17" in ln for ln in got), got
     assert got[:2] == ["var t2;", "var t3;"], got
     assert not any(ln.startswith(("t2 = ", "t3 = ")) for ln in got), got
-    assert "} else {" not in got[:got.index("L_0x1018:") + 3], got
+    assert "} else {" not in got[:got.index("while (true) {") + 3], got
 
 
 def test_a_branch_on_a_register_a_loop_lost_says_so_where_no_name_is_set():
@@ -30892,26 +30898,27 @@ def test_a_throw_printed_in_a_loop_names_a_register_the_loop_writes():
     assert throw[0].endswith("^ t0 << 6) + (x13 << 6);"), body
 
 
-def test_a_stack_check_that_jumps_back_to_a_throw_keeps_its_goto():
-    """A guard: the slow path of a stack check is a section of labels and one goto back
-    once the call to its stub is dropped, and where it goes back to a block that throws
+def test_a_stack_check_that_jumps_back_to_a_throw_prints_the_throw_once():
+    """The slow path of a stack check was a section of labels and one goto back once
+    the call to its stub was dropped, and where it went back to a block that throws
     the goto printed a second copy of the throw there, lifted from a section no edge
-    reaches: kazumi's 0x26ad08 read `x1.field_0x10` for `t0.field_0x18.field_0x10`. A
-    jump back stays a goto, and the block it goes to keeps its label (#424)."""
+    reaches: kazumi's 0x26ad08 read `x1.field_0x10` for `t0.field_0x18.field_0x10`.
+    The jump back stayed a goto, and the block it went to kept its label (#424). The
+    slow path prints nothing now, so the throw prints once, where it is (#423)."""
     body = _lift_noted([("ldr", "x16, [x26, #0x48]"), ("cmp", "x15, x16"),
                         ("b.ls", "#0x1014"), ("ldur", "x0, [x1, #0x17]"),
                         ("bl", "#0x9000", _THROW_424), ("bl", "#0x9200", _STACK_424),
                         ("b", "#0x100c")])
-    assert body == ["L_0x100c:", "throw x1.field_0x18;", "L_0x1014:",
-                    "goto L_0x100c;"], body
+    assert body == ["throw x1.field_0x18;"], body
 
 
-def test_a_throw_a_branch_and_a_jump_back_reach_keeps_its_section_for_the_jump():
+def test_a_throw_a_branch_and_a_jump_back_reach_prints_it_from_the_loop_s_name():
     """A check in a loop branches to a block that throws, and the slow path of the
     stack check that stands before that block jumps back to it. The branch prints the
-    throw where it is, lifted from its own values, and the jump back keeps its goto,
-    so the block keeps its section and its label: nothing is printed twice from a
-    state that knows nothing, and no goto is left without its label (#424)."""
+    throw where it is, lifted from its own values, and the jump back kept its goto, so
+    the block kept a section of its own, read from the registers: `throw x3 + 1;`
+    under a label (#424). The slow path prints nothing now, and the loop's exit runs
+    on into the throw, which reads the loop's name as the branch does (#423)."""
     body = _lift_noted([("mov", "x3, #0"), ("cmp", "x3, x4"), ("b.ge", "#0x1018"),
                         ("cbz", "x2, #0x1024"), ("add", "x3, x3, #1"), ("b", "#0x1004"),
                         ("ldr", "x16, [x26, #0x48]"), ("cmp", "x15, x16"),
@@ -30920,8 +30927,8 @@ def test_a_throw_a_branch_and_a_jump_back_reach_keeps_its_section_for_the_jump()
                         ("b", "#0x1024")])
     at = body.index("if (x2 == 0) {")
     assert body[at + 1:at + 3] == ["throw t0 + 1;", "}"], body
-    assert body[-4:] == ["L_0x1024:", "throw x3 + 1;", "L_0x102c:",
-                         "goto L_0x1024;"], body
+    assert body[-2:] == ["}", "throw t0 + 1;"], body
+    assert not any(ln.startswith(("L_0x", "goto ")) for ln in body), body
 
 
 def test_a_slow_path_that_jumps_to_a_throw_is_code_and_prints_the_throw():
@@ -32940,6 +32947,108 @@ def test_a_call_whose_x4_holds_no_descriptor_still_declines_what_it_cannot_list(
                                                ("bl", "#0x100")], pool,
                      _callee_358(2, ("x1", "x2"))) == [
         "return sub_0x100(7, 9, left: NULL, top: NULL, right: NULL);"]
+#: A stack check as a function opens with one, the slow path it branches to at `S`.
+_CHECK_423 = "ldr x16, [x26, #0x38]\ncmp x15, x16\nb.ls S\nB:\n"
+
+
+def test_a_stack_check_slow_path_after_a_throw_prints_no_label_and_no_goto():
+    """A stack check's slow path laid out after a throw was placed by the step past
+    the trap, and with its call to the stub dropped it printed as a label holding only
+    a goto back, and the row it went back to took a label too: `L_0x35e4: goto
+    L_0x35d8;` closed throwWithStackTrace, and 853 of the 4,062 goto targets on the
+    clean fixture were such a jump back. The path is the rows strip_boilerplate cuts,
+    which print nothing after a `ret`; after a throw they print nothing either, in each
+    shape the strip cuts: the stub that keeps the FPU registers, a frame pushed around
+    the call, and the stub's entry called through the thread, which printed `throw
+    THR.field_0x240(...);` under a second copy of the throw (#423)."""
+    rows = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15"),
+            ("sub", "x15, x15, #0x10"), ("ldr", "x16, [x26, #0x48]"), ("cmp", "x15, x16"),
+            ("b.ls", "#0x1024"), ("stp", "x2, x1, [x15]"),
+            ("bl", "#0x102c", "  ; -> _throw@0150898"), ("brk", "#0"),
+            ("bl", "#0x9000", _STACK_424), ("b", "#0x1018")]
+    assert _lift_noted(rows) == ["_throw@0150898(x1, x2);"], _lift_noted(rows)
+    frame = ("stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nbl SOVF\nmov x15, x29\n"
+             "ldp x29, x30, [x15], #0x10\n")
+    for slow in ("bl SOVF\n", "bl SOVFF\n", frame, "ldr x30, [x26, #0x240]\nblr x30\n"):
+        for end in ("bl THROW\n", "brk #0\n", "bl RANGE\n"):
+            got = _lift_485(_CHECK_423 + "mov x0, x1\n" + end + "S:\n" + slow + "b B")
+            want = {"bl THROW\n": ["throw x1;"], "brk #0\n": [],
+                    "bl RANGE\n": ["throw RangeError();"]}[end]
+            assert got == want, (slow, end, got)
+
+
+def test_a_loop_check_slow_path_after_a_throw_leaves_no_label_in_the_loop():
+    """The slow path of a loop's stack check goes back into the loop. Laid out after
+    the throw that ends the function, it put a label inside the loop and a goto to it
+    after the body. Such a path prints nothing, in either order after the throw, and
+    the throw reads the loop's name (#423)."""
+    loop = ("mov x2, #0\nL:\nldr x16, [x26, #0x38]\ncmp x15, x16\nb.ls S2\nB2:\n"
+            "add x2, x2, #1\ncmp x2, x1\nb.lt L\nmov x0, x2\nbl THROW\n")
+    for paths in ("S:\nbl SOVF\nb B\nS2:\nbl SOVF\nb B2\n",
+                  "S2:\nbl SOVF\nb B2\nS:\nbl SOVF\nb B\n"):
+        got = _lift_485(_CHECK_423 + loop + paths)
+        assert not any(ln.startswith(("L_0x", "goto ")) for ln in got), got
+        assert got[0] == "var t0 = 0;" and got[-1] == "throw t0;", got
+
+
+def test_guard_a_slow_path_that_is_more_than_the_stub_call_stays_after_a_throw():
+    """A guard: a slow path that does more than call the stub and go back, or goes back
+    elsewhere, is not one strip_boilerplate cuts, and nothing here leaves it out after
+    a throw. A store on it prints, and a call to another function, each under the
+    check that leads to it; one that saves and restores a register, or goes back to a
+    row other than the one after the check, prints as it did (#423)."""
+    def lift(slow, back="b B"):
+        return _lift_485(_CHECK_423 + "mov x0, x1\nE:\nbl THROW\nS:\n" + slow + back)
+    got = lift("bl SOVF\nstr x1, [x2, #8]\n")
+    assert "x2.field_0x9 = x1;" in got and "if (SP u<= THR.field_0x38) {" in got, got
+    got = lift("bl CALL\n")
+    assert "var t0 = foo(...);" in got, got
+    assert lift("str x2, [x15, #-8]!\nbl SOVF\nldr x2, [x15], #8\n") == ["throw x1;"]
+    assert lift("bl SOVF\n", "b E") == ["throw x0;"]
+
+
+def test_the_step_past_a_trap_does_not_place_an_idle_block():
+    """entry_reach steps from a block that ends a path to the block after it, which can
+    be a catch entry. A block the caller marks `idle`, a stack check's slow path that
+    is the stub call and the branch back, is not one, and the step leaves it where a
+    `ret` before it does: out of what structure places, under no label (#423)."""
+    from jadart.cfg import build_cfg, entry_reach, structure
+    rows = [(0x0, "nop", "", ""), (0x4, "brk", "#0", ""), (0x8, "bl", "#0x100", ""),
+            (0xc, "b", "#0x0", "")]
+    blocks, entry = build_cfg(rows, traps=("brk",))
+    assert entry_reach(blocks, entry) == {0x0, 0x8}
+    blocks[0x8].idle = True
+    assert entry_reach(blocks, entry) == {0x0}
+    assert ("label", 0x8) not in structure(blocks, entry, orphans=True, cut={0x8})
+
+
+def test_a_loop_keeps_its_names_where_a_slow_path_after_a_ret_comes_back():
+    """A slow path laid out after a `ret` never printed a label, so the names a loop
+    holds at the row it comes back to were never dropped there. Where a framed or
+    thread entry slow path, or a stub that leaks x17, keeps the loop from anchoring
+    its names (#505), dropping them at every such row read the register from before
+    the loop on every trip: `x1.field_0x4c` and `if (x5 >= x19) {`, where the CPU
+    reads what the last trip left. Only a row that printed a label drops them (#423)."""
+    frame = ("stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nbl SOVF\nmov x15, x29\n"
+             "ldp x29, x30, [x15], #0x10\n")
+    thread = "ldr x30, [x26, #0x240]\nblr x30\n"
+    check = "ldr x16, [x26, #0x48]\ncmp x15, x16\nb.ls SS\nBB:\n"
+    arm = ("ldur x1, [x8, #0x4b]\ncbz x1, LT\nL1:\n" + check + "ldur x2, [x1, #0x4b]\n"
+           "cbz x2, LX\nmov x1, x2\nb L1\nLX:\nmov x0, x1\nret\nSS:\n%sb BB\n"
+           "LT:\nbl THROW\n")
+    for slow in (frame, thread):
+        got = _lift_485(arm % slow)
+        assert got[2:6] == ["while (true) {", "if (t0.field_0x4c == 0) break;",
+                            "t0 = t0.field_0x4c;", "}"], got
+    count = ("mov x%d, #0\nmov x6, #0\ncbz x20, LT0\nL1:\n" + check + "cmp x%d, x19\n"
+             "b.ge LX\nadd x6, x6, #3\nadd x%d, x%d, #1\nb L1\nLX:\nadd x0, x6, x%d\n"
+             "ret\nSS:\n%sb BB\nLT0:\nbl THROW\n")
+    got = _lift_485(count % (5, 5, 5, 5, 5, thread))
+    assert got[3:8] == ["while (true) {", "if (t0 >= x19) break;", "t0 += 1;",
+                        "t1 += 3;", "}"], got
+    got = _lift_485(count % (17, 17, 17, 17, 17, "bl SOVF\n"))
+    assert "t0 = t2 + 1;" in got and "t1 += 3;" in got, got
+    assert not any(re.search(r"\bx(17|6)\b", ln) for ln in got), got
 
 
 

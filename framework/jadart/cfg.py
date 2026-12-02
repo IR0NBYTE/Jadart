@@ -106,6 +106,11 @@ class Block:
     #: It has no successor, and `structure` steps from it to the block after it, because
     #: that code can be a catch entry which only an exception edge leads to.
     ends_path: bool = False
+    #: True for a stack check's slow path that is the call to the stub and the branch
+    #: back and nothing else, which the caller cut off from its check (tier 3's
+    #: strip_boilerplate). The step past a trap does not land on it: no catch entry
+    #: starts there, and placed, it printed as a label holding a goto back (#423).
+    idle: bool = False
 
 
 #: How an unsigned comparison is spelled: the signed operator with this in front of it,
@@ -751,7 +756,9 @@ def cut_off(blocks, dead, cut) -> set:
 def entry_reach(blocks, entry) -> set:
     """The blocks `structure` places before the orphans: what the entry reaches, and the
     code after a trap or a call that cannot return it reaches (#57, #234). The rest is
-    what no edge leads into, which `orphans` places after it."""
+    what no edge leads into, which `orphans` places after it. Not a slow path the caller
+    marked `idle`: after a `ret` it was left out, and after a throw it was placed
+    (#423)."""
     reachable, stack = set(), [entry]
     while stack:
         n = stack.pop()
@@ -761,7 +768,9 @@ def entry_reach(blocks, entry) -> set:
         blk = blocks[n]
         stack.extend(blk.succ)
         if blk.ends_path and blk.insns:
-            stack.append(blk.insns[-1][0] + 4)
+            nxt = blk.insns[-1][0] + 4
+            if not (nxt in blocks and blocks[nxt].idle):
+                stack.append(nxt)
     return reachable
 
 
