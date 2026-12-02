@@ -32740,6 +32740,137 @@ def test_a_goto_records_only_what_its_target_reads_of_the_loop_it_leaves():
     assert "x2.field_0x60 = x7;" in body, body
 
 
+#: A count up to a field read above the loop. One way out of the loop is a goto to a
+#: label, and the other runs the rows put in for `%s` on its way to the same label.
+_LABEL_506 = ("ldur x11, [x3, #0x17]\nmov x12, #0\nL1:\nCHECK\ncmp x12, x11\nb.ge LX\n"
+              "cbz x2, LJ\nadd x12, x12, #2\nb L1\nLX:\n%sLJ:\nadd x0, x12, x11\n"
+              "cbz x4, LT\nret\nLT:\nbl THROW\n")
+
+
+def test_a_field_read_above_a_loop_is_one_name_at_a_label_a_store_also_reaches():
+    """x11 is read from a field above a loop that stores nothing. A goto out of the
+    loop and the way past a store after it meet at a label, and the label drops every
+    value spelled as a read of memory, as the store may have changed what that text
+    means on one way in. So the rows under it read the register, `return t1 + x11;`,
+    the x11 the function came in with. The load was made before the two ways parted:
+    named above the loop it is one name on both, whatever the store writes, the field
+    that was read included (#506)."""
+    for store in ("stur x12, [x3, #0x33]\n", "stur x12, [x5, #0x17]\n",
+                  "stur x12, [x3, #0x17]\n"):
+        for on in (True, False):
+            got = _lift_485(_checks_485(_LABEL_506 % store, on))
+            assert got[:3] == ["var t2;", "var t0 = x3.field_0x18;", "var t1 = 0;"], got
+            assert "if (t1 < t0) {" in got and "return t2 + t0;" in got, got
+            assert not any(re.search(r"\bx11\b", ln) for ln in got), got
+    # With no store on the way there the label drops nothing, and the read stays
+    # where it is used.
+    for on in (True, False):
+        got = _lift_485(_checks_485(_LABEL_506 % "add x12, x12, #1\n", on))
+        assert "if (t0 < x3.field_0x18) {" in got, got
+        assert "return t1 + x3.field_0x18;" in got, got
+
+
+def test_a_field_read_a_label_would_drop_is_named_on_each_way_into_it():
+    """With the loop in an `if` arm and the label after the `if`, a way into the
+    label does not pass the lines above the loop: a name made there would be set on
+    some ways in and not the rest, so none is made. The label still drops what
+    reads memory, and it read the register, `return t1 + x11;`. A register the
+    code under the label reads is bound to the label's own name instead, as one
+    the ways in disagree about is, and each way in writes what it holds: the field,
+    read again where no store came between, or what that way set (#506)."""
+    src = _LABEL_506 % "stur x12, [x3, #0x33]\n"
+    arm = src.replace("mov x12, #0\n", "mov x12, #0\ntbz x4, #0, LJ\n")
+    for on in (True, False):
+        got = _lift_485(_checks_485(arm, on))
+        assert got.count("t1 = x3.field_0x18;") == 2 and "return t2 + t1;" in got, got
+        assert not any(re.search(r"\bx11\b", ln) for ln in got), got
+        got = _lift_485(_checks_485(_LABEL_506 % "stur x12, [x3, #0x33]\nmov x11, #6\n",
+                                    on))
+        assert "t1 = x3.field_0x18;" in got and "t1 = 6;" in got, got
+        assert "return t2 + t1;" in got, got
+
+
+def test_a_field_read_named_above_a_loop_is_one_the_label_reads_and_the_loop_keeps():
+    """Only what the label reads is named: a second field the loop alone compares with
+    stays a read in the loop. A register the loop counts in is named by the loop, from
+    the field it starts at, and not a second time. And a loop that runs on into a
+    later loop that stores names nothing: the later loop names the read above itself,
+    as it did (#506)."""
+    two = ("ldur x11, [x3, #0x17]\nldur x6, [x3, #0x1f]\nmov x12, #0\nL1:\nCHECK\n"
+           "cmp x12, x11\nb.ge LX\ncmp x12, x6\nb.ge LJ\nadd x12, x12, #2\nb L1\nLX:\n"
+           "stur x12, [x3, #0x33]\nLJ:\nadd x0, x12, x11\ncbz x4, LT\nret\n"
+           "LT:\nbl THROW\n")
+    count = (_LABEL_506 % "stur x12, [x3, #0x33]\n").replace(
+        "mov x12, #0\n", "ldur x12, [x3, #0x1f]\n")
+    row = ("ldur x11, [x3, #0x17]\nand x4, x4, #7\nmov x12, #0\nL1:\nCHECK\n"
+           "cmp x12, x11\nb.ge L2\nadd x12, x12, #2\nb L1\nL2:\ncmp x12, x4\nb.ge LE\n"
+           "stur x12, [x3, #0x33]\nadd x12, x12, x11\nb L2\nLE:\nadd x0, x12, x11\n"
+           "cbz x4, LT\nret\nLT:\nbl THROW\n")
+    import jadart.expr as expr
+    init, made = expr.Lifter.__init__, [0]
+
+    def counted_init(self, *args, **kw):
+        made[0] += 1
+        return init(self, *args, **kw)
+    for on in (True, False):
+        # The second field is no name of the label's either: put in its set, it took
+        # a walk to find that nothing under the label reads it. Counted, not timed.
+        expr.Lifter.__init__ = counted_init
+        try:
+            made[0] = 0
+            got = _lift_485(_checks_485(two, on))
+        finally:
+            expr.Lifter.__init__ = init
+        assert made[0] == 2, made[0]
+        assert got[:3] == ["var t2;", "var t0 = x3.field_0x18;", "var t1 = 0;"], got
+        assert "if (t1 >= x3.field_0x20) {" in got and "return t2 + t0;" in got, got
+        got = _lift_485(_checks_485(count, on))
+        assert got[:4] == ["var t2;", "var t0 = x3.field_0x18;",
+                           "var t1 = x3.field_0x20;", "while (true) {"], got
+        assert "return t2 + t0;" in got, got
+        got = _lift_485(_checks_485(row, on))
+        assert got[0] == "var t0 = 0;" and "var t1 = x3.field_0x18;" in got, got
+        assert "if (t0 >= x3.field_0x18) break;" in got, got
+        assert "return t2 + t1;" in got, got
+
+
+def test_what_a_loop_names_for_a_label_is_asked_of_labels_and_once_a_block():
+    """What a loop names for a label past it (#506) is asked where the function has a
+    label at all, of labels only, and of each block of a nest once. N loops nested
+    in each other and no goto: neither `_join_kill` nor `_block_joins` is asked.
+    With one label, a jump out of the innermost loop to the last row, `_block_joins`
+    is asked as often an instruction at 30 loops as at 120, where each loop asking
+    its whole body made that 900 and 14,400 times (#332), and `_join_kill` as often
+    at both sizes, where asked of every block a loop jumps to it was 265 and 1,075
+    times. Counted, not timed."""
+    from jadart import expr
+    from jadart.expr import lift_function
+    asked = {}
+
+    def calls(frame, _event, _arg):
+        code = frame.f_code
+        if code.co_filename == expr.__file__:
+            asked[code.co_name] = asked.get(code.co_name, 0) + 1
+
+    def per_instruction(n, label):
+        rows = [("add", "x2, x2, #1")] * n
+        rows += [("cbz", f"x3, #{(3 * n + 1) * 4:#x}")] * label     # out of the nest
+        for i in range(n):
+            rows += [("cmp", "x2, x1"), ("b.lt", f"#{(n - 1 - i) * 4:#x}")]
+        rows.append(("ret", ""))
+        asked.clear()
+        sys.settrace(calls)
+        try:
+            lift_function([(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)])
+        finally:
+            sys.settrace(None)
+        return asked.get("_join_kill", 0), asked.get("_block_joins", 0) / len(rows)
+    assert per_instruction(30, False) == (0, 0) == per_instruction(120, False)
+    (few, small), (many, large) = per_instruction(30, True), per_instruction(120, True)
+    assert 0 < small and large < 1.5 * small, (small, large)
+    assert 0 < few == many, (few, many)       # of the label, not of every block
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

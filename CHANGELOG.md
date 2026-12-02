@@ -232,6 +232,18 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A read of memory is kept under a name past a label a store reaches (#506).** At a
+  label a store reaches by some way, the lifter drops every value spelled as a read
+  of memory, since the store may have changed what that text means on one way in.
+  The rows under the label then read the register bare: a field loaded above a loop,
+  with a goto out of the loop and the way past a store after it meeting at a label,
+  printed `return t1 + x11;`, the x11 the function came in with. Two things keep the
+  value now. A read a label past a loop would drop is named above the loop, where the
+  lines above the loop are on every way to that label: one name, whatever the store
+  writes, the field that was read included. And a register the code under such a
+  label reads is bound to the label's own name, as one the ways in disagree about
+  is, each way in writing what it holds. The sum prints `return t2 + t0;` after
+  `var t0 = x3.field_0x18;`.
 - **A loop carries a register only its exits read (#507).** A loop that sets a register
   by a `mov` on its back edge prints no line for the write, and where the loop reads
   it nowhere it was not carried under a name. Its exits then read the register bare:
