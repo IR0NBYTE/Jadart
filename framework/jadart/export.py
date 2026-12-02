@@ -285,6 +285,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     certificates, backend config, bundled models, are usually the next thing anyone
     wants, so they are unpacked too. See container.py for the layout."""
     from .branches import exits, row_kinds
+    from .vmstubs import thread_jumps
     from .disasm import (load_instructions, disassemble_function, build_pool_map,
                          render_body, annotate, truncated_by, addr_label, rebaser,
                          cut_end, monomorphic_entry)
@@ -314,6 +315,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     layout.add_accessor_names(recover_accessors(image, fr, layout))
     allocs = recover_allocations(image, fr, layout) if tier >= 3 else None
     casts = recover_casts(image, fr, layout) if tier >= 3 else None
+    thread = thread_jumps(image)
 
     methods: dict = {}
     for ref, nr, ow, kt in fr.functions:
@@ -362,7 +364,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                      show=rebaser(image), cut_end=cut_end(cr, dis),
                                      returns=returns,
                                      mono=monomorphic_entry(image, cr),
-                                     stack=entry.stack(cr))
+                                     stack=entry.stack(cr), thread=thread)
             # As program.decompile_class: the tier 3 body's own names, else empty.
             params = entry.params(cr, body) if entry is not None else ""
             out.append(f"  {disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "

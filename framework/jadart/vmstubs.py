@@ -850,3 +850,65 @@ VM_STUBS: dict[str, tuple] = {
     '3.7.2': _VM_3_7_2,
     '3.9.2': _VM_3_9_2,
 }
+
+
+#: The stubs a body jumps to through the thread, in the order THREAD_JUMPS gives their
+#: slots. Each is named by its slot, as runtime_offsets_extracted.h names the slot
+#: (`AOT_Thread_<slot>_offset`), and is the stub of that name in VM_STUBS above.
+THREAD_JUMP_STUBS = (
+    ("slow_type_test_entry_point", "SlowTypeTest"),
+    ("switchable_call_miss_entry", "SwitchableCallMiss"),
+    ("allocate_object_entry_point", "AllocateObject"),
+    ("allocate_object_slow_entry_point", "AllocateObjectSlow"),
+)
+
+#: SDK release -> the byte offset in the Thread of each slot of THREAD_JUMP_STUBS, for
+#: compressed pointers and then for not: the `AOT_Thread_<slot>_offset` constants of the
+#: PRODUCT TARGET_ARCH_ARM64 sections of runtime/vm/compiler/runtime_offsets_extracted.h
+#: at each release's tag, for every release versions.py registers. The Thread's layout
+#: moves from release to release, so 0x280 is SlowTypeTest's slot in 3.12.2 and holds
+#: another stub's entry in 3.6.2, and 3.8.1 sits below 3.7.2.
+#:
+#: Only the slots a body jumps through, `ldr x16, [x26, #off]; br x16`. On the nine
+#: arm64 binaries read (2.19.6, 3.3.4, 3.5.4, 3.6.2, 3.11.5 twice, 3.12.2 twice and
+#: 3.13.0, all compressed), every such pair, 12,187 of them, jumps through one of these
+#: four at its release's offset and through no other slot; each is in tail position,
+#: with no frame of its own open in the range, and no load of the four goes anywhere but
+#: to the jump. SlowTypeTest ends a type-testing stub, SwitchableCallMiss is the miss
+#: handler at a monomorphic entry (disasm.AOT_ENTRY_OFFSET), and the two allocation
+#: stubs end a class's allocation stub. No binary read has uncompressed pointers, so
+#: that column is the SDK's and no binary's.
+THREAD_JUMPS: dict[str, tuple] = {
+    '2.19.0-444.2.beta': ((0x2c8, 0x2a0, 0x270, 0x280), (0x2c8, 0x2a0, 0x270, 0x280)),
+    '2.19.6': ((0x2c8, 0x2a0, 0x270, 0x280), (0x2c8, 0x2a0, 0x270, 0x280)),
+    '3.0.1': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
+    '3.0.6': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
+    '3.1.5': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
+    '3.2.6': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
+    '3.3.0-174.2.beta': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
+    '3.3.4': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
+    '3.4.4': ((0x270, 0x248, 0x218, 0x228), (0x268, 0x240, 0x210, 0x220)),
+    '3.5.4': ((0x278, 0x250, 0x220, 0x230), (0x270, 0x248, 0x218, 0x228)),
+    '3.6.2': ((0x278, 0x250, 0x220, 0x230), (0x270, 0x248, 0x218, 0x228)),
+    '3.7.2': ((0x278, 0x250, 0x220, 0x230), (0x270, 0x248, 0x218, 0x228)),
+    '3.8.1': ((0x270, 0x248, 0x218, 0x228), (0x268, 0x240, 0x210, 0x220)),
+    '3.9.2': ((0x280, 0x258, 0x228, 0x238), (0x278, 0x250, 0x220, 0x230)),
+    '3.10.9': ((0x278, 0x250, 0x220, 0x230), (0x270, 0x248, 0x218, 0x228)),
+    '3.11.5': ((0x280, 0x258, 0x228, 0x238), (0x278, 0x250, 0x220, 0x230)),
+    '3.12.0': ((0x280, 0x258, 0x228, 0x238), (0x278, 0x250, 0x220, 0x230)),
+    '3.12.2': ((0x280, 0x258, 0x228, 0x238), (0x278, 0x250, 0x220, 0x230)),
+    '3.13.0': ((0x280, 0x258, 0x228, 0x238), (0x278, 0x250, 0x220, 0x230)),
+}
+
+
+def thread_jumps(image) -> dict | None:
+    """Thread slot offset -> the stub whose entry it holds, for `image`'s release and
+    pointer model, or None where the release has no row here or the target is not
+    arm64 (expr.Lifter._thread_jump, #365)."""
+    arch = getattr(image, "arch", None)
+    row = THREAD_JUMPS.get(getattr(getattr(image, "epoch", None), "dart", None))
+    compressed = getattr(arch, "compressed", None)
+    if row is None or getattr(arch, "name", None) != "arm64" or compressed is None:
+        return None
+    offs = row[0] if compressed else row[1]
+    return {off: stub for off, (_slot, stub) in zip(offs, THREAD_JUMP_STUBS)}
