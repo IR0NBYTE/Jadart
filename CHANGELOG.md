@@ -232,6 +232,31 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call that hands its callee doubles lists them (#408).** A call that wrote a
+  double into a V register printed `(...)` for its whole list: `solveToInt` hands
+  `_findResultByJ` three doubles in d0 to d2 and printed `_findResultByJ(...)`. From
+  3.4 each argument goes in the next register of its own class, the doubles in v0 up
+  in the order of the list and the others in x1 up (dart_calling_conventions.cc), so
+  the doubles are in order among themselves but nothing says where they sit among
+  the x registers. The list is now printed where that does not matter: a static
+  callee that is handed nothing in an x register, and an instance one handed only its
+  receiver, which comes first, as the static bit of its Function says. It runs to the
+  highest V register the callee reads. What the callee reads counts what it hands on
+  untouched to a call of its own, and an x register the caller wrote on any way into
+  the call. A double is listed where the walk holds it as one, or where it is a
+  double the function was handed, still in a register or kept in a frame slot on
+  every way in; a lane of a vector or a q register loaded whole still prints `(...)`.
+  So do a callee handed an x argument past the receiver, one whose code no Function
+  owns, a V register past the last the callee reads, and `deflate` in
+  `computeDryLayout`: it reads x1 and x2 and no double, and the 0.0 the caller leaves
+  in v0 may be a double it never reads. A double a call returns and the next call
+  takes as it came is named, `var t3 = _convertToLogical(this, t1 / t2.field_0x8);
+  dragEnd(t0, t3);`, where it printed as the d0 the function was handed. On the clean
+  fixture 241 calls go from `(...)` to a list and 8 more only renumber a temporary;
+  each changed site's callee was walked again from its entry, and it reads no x
+  register past the receiver slot, no x4, and exactly the V registers up to the last
+  one listed. The obfuscated fixture keeps no Function for these callees and is
+  unchanged.
 - **A load is read as one off the pool only when its base register is x27.** A load was
   taken for a pool load when the text `x27` was anywhere in its operands, and `#0x270`,
   `#0x278` and `#0x27f8` hold it, as does a load that writes x27. So xeonjia's `ldr x4,
@@ -295,6 +320,7 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   of any object at the same offset, where the pool holds none; both are right now.
   And a load with a register for an index, `ldr x0, [x27, x1]`, printed slot 0; it
   is `PP[x1]`, as its store was.
+
 - **A call lists its arguments when x4 holds an ordinary value (#426).** A call whose
   x4 was written anywhere but from a descriptor's pool slot was taken to carry an
   arguments descriptor that could not be read, and printed `(...)`:

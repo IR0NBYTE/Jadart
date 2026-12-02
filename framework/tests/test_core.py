@@ -33057,7 +33057,6 @@ def test_a_loop_keeps_its_names_where_a_slow_path_after_a_ret_comes_back():
     assert not any(re.search(r"\bx(17|6)\b", ln) for ln in got), got
 
 
-
 def test_a_store_to_a_pool_slot_is_spelled_as_a_load_of_it():
     """A read and a write of one object pool slot printed two names. The load
     of slot 0x27b0 is `pool_0x27b0`, and the store back to it printed as a field
@@ -33453,6 +33452,306 @@ def test_a_load_off_pp_keeps_its_pool_note():
     thunk = [("ldr", "x5, [x26, #0x270]"), ("blr", "x30")]
     assert refs(thunk, {0x270: "native"}) == ([], False)
     assert refs([("ldr", "x5, [x27, #0x270]")], {0x270: "native"})[1]
+
+
+def _double_408(regs, fpu, receiver):
+    """A resolver for one callee that reads the x registers `regs` and the V registers
+    `fpu` on entry, and takes a receiver where `receiver` says so (None: not known)."""
+    ar = _callee_358(None, regs, fpu=fpu)
+    ar.receiver = lambda pc: receiver
+    return ar
+
+
+def test_a_call_handed_a_double_lists_it_where_the_order_of_its_arguments_is_known():
+    """A call that wrote a double into a V register printed `...` for its whole list:
+    `solveToInt` hands `_findResultByJ` three doubles in d0 to d2 and printed
+    `_findResultByJ(...)`. From 3.4 each argument goes in the next register of its own
+    class, the doubles in v0 up in the order of the list, so where nothing but the
+    receiver is in an x register the list is known: a static callee's is its doubles,
+    an instance one's its receiver and then its doubles. They run to the highest V
+    register the callee reads, as the x registers do (#408)."""
+    static, inst = _double_408((), ("d0",), False), _double_408(("x1",), ("d0",), True)
+    one = [("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    assert _lift_358(one, None, static) == ["return sub_0x100(1.0);"]
+    # the VM's 0.0, and a double the caller computed or loaded
+    assert _lift_358([("eor", "v0.16b, v0.16b, v0.16b"), ("bl", "#0x100")], None,
+                     static) == ["return sub_0x100(0.0);"]
+    assert _lift_358([("scvtf", "d0, x3"), ("bl", "#0x100")], None, static) == [
+        "return sub_0x100(x3.toDouble());"]
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("bl", "#0x100")], None, static) == [
+        "return sub_0x100(x3.field_0x8);"]
+    # two doubles, in order, and a callee that reads only the second of them
+    two = [("fmov", "d1, #2.0"), ("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    assert _lift_358(two, None, _double_408((), ("d0", "d1"), False)) == [
+        "return sub_0x100(1.0, 2.0);"]
+    assert _lift_358(two, None, _double_408((), ("d1",), False)) == [
+        "return sub_0x100(1.0, 2.0);"]
+    # the receiver first, whether or not the callee reads it
+    assert _lift_358([("mov", "x1, x5")] + one, None, inst) == [
+        "return sub_0x100(x5, 1.0);"]
+    assert _lift_358([("mov", "x1, x5")] + one, None, _double_408((), ("d0",), True)) == [
+        "return sub_0x100(x5, 1.0);"]
+    # the call reads the double: a load of it is named before a store overwrites it
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("stur", "x9, [x3, #7]"),
+                      ("bl", "#0x100")], None, static) == [
+        "var t0 = x3.field_0x8;", "x3.field_0x8 = x9;", "return sub_0x100(t0);"]
+    # a d0 handed on as a call left it is that call's result, and gets a name
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("bl", "#0x200"), ("bl", "#0x100")],
+                     None, static) == ["var t0 = sub_0x200(x3.field_0x8);",
+                                       "return sub_0x100(t0);"]
+    # the function's own double, read back from where it kept it
+    assert _lift_358([("stur", "d0, [x29, #-8]"), ("ldur", "d0, [x29, #-8]"),
+                      ("bl", "#0x100")], None, static) == ["return sub_0x100(d0);"]
+
+
+def test_a_call_handed_a_double_declines_where_the_order_of_its_arguments_is_not_known():
+    """The other side of #408. Nothing says where a double sits among the arguments in
+    x registers past the receiver: `f(Object a, double b)` and `f(double b, Object a)`
+    both have `a` in x1 and `b` in d0. So a callee that reads such an x register, or one
+    the caller wrote one for, declines, and so does one where it is not known whether
+    it takes a receiver, which is every range an obfuscated build kept no Function for.
+    A V register the caller wrote past the last one the callee reads is a double it
+    does not read or no argument, and which is not said. A callee that reads no V
+    register at all keeps its decline: `computeDryLayout` zeroes v0 before `deflate`,
+    which reads x1 and x2 and no double, and the zero may be an argument nothing reads
+    (#408). Passes on main, where every one of them declines."""
+    no = ["return sub_0x100(...);"]
+    one = [("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    x1 = [("mov", "x1, x5")]
+    # an x argument past the receiver: read, or written for the call
+    assert _lift_358(one, None, _double_408(("x1",), ("d0",), False)) == no
+    assert _lift_358(x1 + one, None, _double_408(("x1",), ("d0",), False)) == no
+    assert _lift_358(x1 + one, None, _double_408((), ("d0",), False)) == no
+    assert _lift_358(x1 + [("mov", "x2, #3")] + one, None,
+                     _double_408(("x1", "x2"), ("d0",), True)) == no
+    assert _lift_358(x1 + [("mov", "x2, #3")] + one, None,
+                     _double_408(("x1",), ("d0",), True)) == no
+    # a receiver not known
+    assert _lift_358(x1 + one, None, _double_408(("x1",), ("d0",), None)) == no
+    assert _lift_358(one, None, _double_408((), ("d0",), None)) == no
+    # a V register written past the callee's, and a word pushed it does not read
+    assert _lift_358([("fmov", "d1, #2.0")] + one, None,
+                     _double_408((), ("d0",), False)) == no
+    assert _lift_358([("str", "x22, [x15]")] + one, None,
+                     _double_408((), ("d0",), False)) == no
+    # a callee that reads the stack or x4, or whose V registers are not listed
+    assert _lift_358(one, None, _callee_358(None, (), fpu=True)) == no
+    assert _lift_358(one, None, _double_408((), True, False)) == no
+    assert _lift_358(one, None, _callee_358(None, (), desc=True)) == no
+    # the shape of computeDryLayout: a zero, and a callee that reads no V register
+    deflate = [("eor", "v0.16b, v0.16b, v0.16b"), ("ldur", "x1, [x29, #-0x10]"),
+               ("mov", "x2, x3"), ("bl", "#0x100")]
+    assert _lift_358(deflate, None, _callee_358(2, ("x1", "x2"))) == no
+    # a d0 a call destroyed in another block prints as the one the function was
+    # handed, and so does one a vector write the walk does not follow left
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("bl", "#0x200"), ("b", "#0xc"),
+                      ("bl", "#0x100")], None, _double_408((), ("d0",), False))[-1] == (
+        no[0])
+    assert _lift_358([("frecpe", "v0.2d, v1.2d"), ("bl", "#0x100")], None,
+                     _double_408((), ("d0",), False))[-1] == no[0]
+    # and so does one a call in this block destroyed, its result taken in x0
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("bl", "#0x200"), ("mov", "x9, x0"),
+                      ("bl", "#0x100")], None, _double_408((), ("d0",), False))[-1] == (
+        no[0])
+    # before 3.4 a V register carries no argument
+    stack = _double_408((), ("d0",), False)
+    stack.convention = "stack"
+    assert _lift_358(one, None, stack) == no
+
+
+def test_the_resolver_says_which_v_registers_a_callee_reads_and_whether_it_has_this():
+    """#408: a call that hands a callee doubles lists them up to the highest V register
+    the callee reads, so `_entry_read` names them where it said only that one was read,
+    and whether the callee takes a receiver is the static bit of its Function, which
+    EntryNames hands the resolver. Where the bit does not calibrate, or no Function
+    owns the code, nothing is said: the fallback that takes every Function for an
+    instance method's would give a static callee a receiver."""
+    from jadart.expr import _entry_read
+    rows = lambda rs: [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rs)]
+    assert _entry_read(rows([("ldur", "x9, [x1, #7]"), ("fadd", "d4, d1, d1"),
+                             ("ret", "")]), False) == (None, (), (("x1",), False,
+                                                                  ("d1",)))
+    assert _entry_read(rows([("fadd", "d4, d2, d0"), ("ret", "")]), False)[2] == (
+        (), False, ("d0", "d2"))
+    # the zero idiom and a write first read nothing
+    assert _entry_read(rows([("eor", "v0.16b, v0.16b, v0.16b"), ("fmov", "d1, #1.0"),
+                             ("fadd", "d4, d1, d0"), ("ret", "")]), False)[2] == (
+        (), False, False)
+    _needs_capstone()
+    import dataclasses
+    from jadart.disasm import load_instructions, named_ranges
+    from jadart.expr import make_arity_resolver
+    from jadart.program import EntryNames, _KIND_INDEX
+    image, fr, hdr = load_instructions(CLEAN)
+    arity = make_arity_resolver(image)
+    assert arity.receiver(0) is None
+    EntryNames(image, fr, hdr.epoch, arity)
+    # past the last range no Function owns the code
+    assert arity.owner(len(image.text) + 0x1000) is None
+    pc = lambda nm: named_ranges(image, fr, nm)[0][1].pc_offset
+    assert arity.receiver(pc("scaleByDouble")) is True
+    assert arity.receiver(pc("yFromLstar")) is False
+    assert arity.entry(pc("yFromLstar"))[2] == ("d0",)
+    # no static witness: the bit does not calibrate, and nothing is said
+    witness = _KIND_INDEX["ImplicitStaticGetter"]
+    blind = dataclasses.replace(fr, functions=[f for f in fr.functions
+                                               if f[3] & 0x1F != witness])
+    arity = make_arity_resolver(image)
+    EntryNames(image, blind, hdr.epoch, arity)
+    assert arity.receiver(pc("scaleByDouble")) is None
+    # an obfuscated build: the ranges it kept no Code for are owned by nothing
+    image, fr, hdr = load_instructions(OBF)
+    arity = make_arity_resolver(image)
+    EntryNames(image, fr, hdr.epoch, arity)
+    lost = [cr for cr in image.all_ranges if cr.owner_ref == -1]
+    assert lost and all(arity.receiver(cr.pc_offset) is None for cr in lost[:200])
+
+
+def test_calls_handed_doubles_on_the_clean_fixture_list_them_in_source_order():
+    """#408 as reported, through the library API. `solveToInt(hueDegrees, chroma,
+    lstar)` hands `_findResultByJ(hueRadians, chroma, y)` three doubles and
+    `_bisectToLimit(y, targetHue)` two, and printed `(...)` for both; `layout` hands
+    `_resizeToFit` its receiver and two doubles. Each lists them in the order of the
+    source. `computeDryLayout` zeroes v0 before `deflate`, which takes no double, and
+    keeps `deflate(...)`: the zero may be a double nothing reads."""
+    _needs_capstone()
+    body = [ln for fn in jadart.decompile(CLEAN, "solveToInt") for ln in fn["body"]]
+    hue = "t0 / 180.0 * 3.141592653589793"
+    assert f"var t2 = _findResultByJ@379253021({hue}, d1, t1);" in body, body
+    assert f"var t3 = _bisectToLimit@379253021(t1, {hue});" in body, body
+    assert "var t1 = yFromLstar(d2);" in body, body
+    body = [ln for fn in jadart.decompile(CLEAN, "layout") for ln in fn["body"]]
+    assert any("_resizeToFit@44105366(t3, t2, t0)" in ln for ln in body), body
+    body = [ln for fn in jadart.decompile(CLEAN, "computeDryLayout") for ln in fn["body"]]
+    assert "var t5 = deflate(...);" in body, body
+    # a double one call returns and the next takes as it came: `dragEnd(t0, d0)`
+    body = [ln for fn in jadart.decompile(CLEAN, "_handleDragEnd@92053933")
+            for ln in fn["body"]]
+    at = body.index("dragEnd(t0, t3);")
+    assert body[at - 1] == "var t3 = _convertToLogical@92053933(this, t1 / t2.field_0x8);"
+
+
+def test_a_double_handed_to_a_call_is_one_the_lifter_holds_as_a_double():
+    """A V register the walk holds no double for reads as its bare name, and in the
+    printed body that is the double the function was handed. A call that lists
+    doubles printed that name for a lane of a vector, a q register loaded whole, or a
+    vector operation the walk does not follow: `ldur q1, [x3, #0xf]; mov v0.d[0],
+    v1.d[0]` passes lane 0 of the Float64x2 at x3 and printed `f(d1)`. A double is
+    listed where it is one the walk holds, or the bare name of a double handed in that
+    the register still holds on every way in, moved there or kept in a frame slot and
+    read back; otherwise the call prints `...`, as it did before #408."""
+    static, two = _double_408((), ("d0",), False), _double_408((), ("d0", "d1"), False)
+    inst = _double_408(("x1",), ("d0",), True)
+    no = "return sub_0x100(...);"
+    lane = [("ldur", "q1, [x3, #0xf]"), ("mov", "v0.d[0], v1.d[0]"), ("bl", "#0x100")]
+    assert _lift_358(lane, None, static)[-1] == no
+    assert _lift_358([("mov", "x1, x5")] + lane, None, inst)[-1] == no
+    assert _lift_358([("frecpe", "v1.2d, v2.2d"), ("fmov", "d0, d1"), ("bl", "#0x100")],
+                     None, static)[-1] == no
+    assert _lift_358([("ldr", "q1, [x3, #0xf]"), ("mov", "v0.16b, v1.16b"),
+                      ("bl", "#0x100")], None, static)[-1] == no
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("ldr", "q0, [x4]"), ("bl", "#0x100")],
+                     None, static)[-1] == no
+    assert _lift_358([("ldur", "q2, [x3, #0xf]"), ("mov", "v1.d[0], v2.d[1]"),
+                      ("fmov", "d0, #1.0"), ("bl", "#0x100")], None, two)[-1] == no
+    assert _lift_358([("ldur", "q1, [x3, #0xf]"), ("mov", "v0.s[0], v1.s[0]"),
+                      ("fcvt", "d0, s0"), ("bl", "#0x100")], None, static)[-1] == no
+    # an x register's bits, and a double a call destroyed, moved on
+    assert _lift_358([("mov", "v0.d[0], x3"), ("bl", "#0x100")], None, static)[-1] == no
+    assert _lift_358([("ldur", "d1, [x3, #7]"), ("bl", "#0x200"), ("fmov", "d0, d1"),
+                      ("bl", "#0x100")], None, static)[-1] == no
+    assert _lift_358([("bl", "#0x200"), ("fmov", "d0, d1"), ("bl", "#0x100")], None,
+                     static)[-1] == no
+    assert _lift_358([("stur", "d0, [x29, #-8]"), ("ldur", "d0, [x29, #-8]"),
+                      ("bl", "#0x200"), ("mov", "x9, x0"), ("bl", "#0x100")], None,
+                     static)[-1] == no
+    # a double handed in, moved to another register and kept in a slot across a call
+    swap = [("mov", "v31.16b, v1.16b"), ("mov", "v1.16b, v0.16b"),
+            ("mov", "v0.16b, v31.16b"), ("stur", "d1, [x29, #-8]"), ("bl", "#0x200"),
+            ("ldur", "d0, [x29, #-8]"), ("bl", "#0x100")]
+    assert _lift_358(swap, None, static) == ["sub_0x200(d1);", "return sub_0x100(d0);"]
+    assert _lift_358([("mov", "v0.16b, v1.16b"), ("bl", "#0x100")], None, static) == [
+        "return sub_0x100(d1);"]
+
+
+def test_a_call_handed_a_double_declines_where_an_x_register_may_carry_an_argument():
+    """#408's other way to leave an argument out. A callee that hands x1 on to a call
+    it makes, and never reads it, reads no x register by its own rows, and was taken
+    for one of doubles only; and an x register the caller wrote on another way into
+    the call was not looked at. Both are arguments the list would leave out. What a
+    callee hands on is `_handed_on`: what its calls read before it writes them, a
+    direct call what its target reads, a leaf runtime call d0 and d1, and an indirect
+    one x1 and each register below the highest written for it."""
+    from jadart.expr import _handed_on
+    one = [("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    no = "return sub_0x100(...);"
+    fwd = _double_408((), ("d0",), False)
+    fwd.forwards = lambda pc: ("x1", "d0")
+    assert _lift_358(one, None, fwd)[-1] == no
+    fwd.forwards = lambda pc: ("d0", "d1")
+    assert _lift_358(one, None, fwd)[-1] == no
+    fwd.forwards = lambda pc: ("d0",)
+    assert _lift_358(one, None, fwd) == ["return sub_0x100(1.0);"]
+    # written on another way in
+    assert _lift_358([("mov", "x1, x5"), ("cbz", "x3, #0xc")] + one, None,
+                     _double_408((), ("d0",), False))[-1] == no
+    assert _lift_358([("mov", "x1, x5"), ("mov", "x2, #3"), ("cbz", "x3, #0x10")] + one,
+                     None, _double_408(("x1",), ("d0",), True))[-1] == no
+    rows = lambda rs: [(i * 4, mn, op, "")
+                       for i, (mn, op) in enumerate(rs + [("ret", "")])]
+    two = lambda t: ("x1", "x2")
+    assert _handed_on(rows([("bl", "#0x200")]), two) == ("x1", "x2")
+    assert _handed_on(rows([("mov", "x2, #1"), ("bl", "#0x200")]), two) == ("x1",)
+    every = ("x1", "x2", "x3", "x5", "x6", "x7", "d0", "d1", "d2", "d3", "d4", "d5")
+    assert _handed_on(rows([("bl", "#0x200")]), lambda t: None) == every
+    # a leaf runtime call, a pushed list, and an indirect call with x3 written
+    assert _handed_on(rows([("ldr", "x16, [x26, #0x748]"), ("blr", "x16")]), two) == (
+        "d0", "d1")
+    assert _handed_on(rows([("str", "x0, [x15]"), ("blr", "x30")]), two) == ()
+    assert _handed_on(rows([("mov", "x3, #1"), ("blr", "x30")]), two) == ("x1", "x2")
+
+
+def test_what_a_callee_hands_on_does_not_hang_on_which_call_was_lifted_first():
+    """#408: what a callee hands on to its own calls is followed three calls down, and
+    was kept by the callee's address alone. Worked out under a call to `f`, where
+    `g` sits three calls down and the chain under it was cut, the answer for `g`
+    left out the x1 that `g` hands on to a function two calls below it that reads
+    it; a later call to `g` itself took it, and printed `sub_0x1300(1.0)` where the
+    machine passes x1 too. Lifted first, the same call printed `sub_0x1300(...)`.
+    An answer is kept by the depth it was worked out at."""
+    import types
+    import jadart.disasm as D
+    from jadart.expr import lift_function, make_arity_resolver
+    code = {0x1000: [("fadd", "d0, d0, d0"), ("bl", "#0x1100"), ("ret", "")],
+            0x1100: [("bl", "#0x1200"), ("ret", "")],
+            0x1200: [("bl", "#0x1300"), ("ret", "")],
+            0x1300: [("fadd", "d0, d0, d0"), ("bl", "#0x1400"), ("ret", "")],
+            0x1400: [("bl", "#0x1500"), ("ret", "")],
+            0x1500: [("ldur", "x2, [x1, #7]"), ("ret", "")]}
+    was = D.disassemble_range, D.truncated_by
+    D.disassemble_range = lambda image, cr: [(cr.pc_offset + 4 * i, m, o) for i, (m, o)
+                                             in enumerate(code[cr.pc_offset])]
+    D.truncated_by = lambda cr, dis: None
+    try:
+        def resolver():
+            ranges = [types.SimpleNamespace(pc_offset=pc, size=0x100, owner_ref=pc)
+                      for pc in code]
+            ar = make_arity_resolver(types.SimpleNamespace(
+                all_ranges=ranges, epoch=types.SimpleNamespace(dart="3.4.0")))
+            ar.receiver = lambda pc: False
+            return ar
+
+        def lift(target, ar):
+            rows = [(0, "fmov", "d0, #1.0", ""), (4, "bl", f"#{target:#x}", ""),
+                    (8, "ret", "", "")]
+            return [ln.strip() for ln in lift_function(rows, None, arity=ar)]
+        alone = lift(0x1300, resolver())
+        ar = resolver()
+        lift(0x1000, ar)
+        assert alone == lift(0x1300, ar) == ["return sub_0x1300(...);"]
+    finally:
+        D.disassemble_range, D.truncated_by = was
+
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
