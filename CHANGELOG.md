@@ -232,6 +232,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **CI fails when a test fails.** The tests step piped pytest into `tee`, and the shell
+  GitHub gives a `run` step has no `pipefail`, so the step's status was `tee`'s: a test
+  that failed showed green. One did on Python 3.9 in most runs, the serve test whose
+  client sends a byte every tenth of a second until the server drops it. The server
+  closes with that byte still queued in its socket, and a unix socket on Linux reports
+  that to the client as a reset where macOS reports the end, which the test read as an
+  error. It reads a reset after the server hangs up as the end now, and the step sets
+  `pipefail`.
 - **A call that hands its callee doubles lists them (#408).** A call that wrote a
   double into a V register printed `(...)` for its whole list: `solveToInt` hands
   `_findResultByJ` three doubles in d0 to d2 and printed `_findResultByJ(...)`. From
