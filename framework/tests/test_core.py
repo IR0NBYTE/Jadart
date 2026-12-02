@@ -12927,9 +12927,13 @@ def test_arm32_corpus_decompile_tier1_labels_conditional_branches():
 #: a SuspendSyncStar stub, and `-j` carries the same 2 and 7 notes. Checked line by
 #: line and key by key: both samples keep their line count, 14,342 and 15,931, and
 #: nothing else differs.
+#: Regenerated for the pool load read off x27 only: 5 rows of the obf text sample,
+#: each `ldr x27, [x26, #0x6e0]`, lost `; = "cX"`, a note taken from the x27 it writes,
+#: and `-j` lost the same 5 notes. Checked line by line and key by key: the obf sample
+#: keeps its 15,931 lines and nothing else differs; the clean sample does not move.
 _ARM64_DISASM_SAMPLE_SHA = {
     "clean": "984942e24c2257fac7f02f2ff2e295dda7337e2a4f44c23373516ebb41faebdf",
-    "obf": "ee8ed55c88741fabdd68acad5db61f6582cfb51db8a3cd29026b213299535da8",
+    "obf": "643b9ac66ad6be301c5d2844347c2f7a12e7879d4d34f517b05fc38e46094955",
 }
 
 
@@ -33381,6 +33385,74 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     assert len(refs) == 1 and refs[0]["pc_offset"] == 0xbc, refs
     assert refs[0]["lines"][-1].strip() == "goto SlowTypeTest;", refs
 
+
+
+#: Pool slots whose offsets hold the text `x27`, and one a far load reaches.
+_POOL_PP = {0x270: '""', 0x278: '"seven"', 0x27f8: '"far"', 0x60: '"sixty"',
+            0x8270: '"farhi"'}
+
+
+def _annotate_pp(rows):
+    """annotate() of `rows`, (mnemonic, operands), 4 bytes apart, over `_POOL_PP`."""
+    from jadart.disasm import annotate
+    dis = [(0x1000 + 4 * i, mn, op) for i, (mn, op) in enumerate(rows)]
+    return annotate(dis, {}, _POOL_PP, kinds=[(None, None)] * len(dis))
+
+
+def test_a_load_whose_offset_spells_x27_is_not_read_as_a_pool_load():
+    """xeonjia's `ldr x4, [x26, #0x270]` reads a Thread slot, and its row was noted
+    `= ""`, the string at pool offset 0x270, which tier 3 then printed for x4. A load
+    was taken for one off PP when the text `x27` was anywhere in its operands, and
+    `#0x270` holds it, as do `#0x278` and `#0x27f8`, and so does a load that writes
+    x27. The offset was then read off whatever base the load had, and a far load
+    through a register `add xD, x27, #hi` set, `[xD, #0x270]`, was read as 0x270 and
+    not as hi + 0x270. A load is one off PP when its base register is x27."""
+    from jadart.expr import lift_function
+    for rows, field in (([("ldr", "x4, [x26, #0x270]"), ("mov", "x0, x4")], 0x270),
+                        ([("ldur", "x0, [x26, #0x278]")], 0x278),
+                        ([("ldr", "w0, [x26, #0x270]")], 0x270),
+                        ([("ldr", "x27, [x26, #0x60]"), ("mov", "x0, x27")], 0x60)):
+        ann = _annotate_pp(rows + [("ret", "")])
+        assert not any(n for *_, n in ann), (rows, ann)
+        assert [ln.strip() for ln in lift_function(ann, _POOL_PP)] == [
+            f"return THR.field_{field:#x};"], rows
+    ann = _annotate_pp([("ldr", "x0, [x1, #0x27f8]"), ("ret", "")])
+    assert not ann[0][3], ann
+    # a far load names the slot its two halves add up to
+    ann = _annotate_pp([("add", "x1, x27, #8, lsl #12"), ("ldr", "x0, [x1, #0x270]"),
+                        ("ret", "")])
+    assert ann[1][3] == '  ; = "farhi"', ann
+    assert [ln.strip() for ln in lift_function(ann, _POOL_PP)] == ['return "farhi";']
+
+
+def test_a_load_off_pp_keeps_its_pool_note():
+    """The other side of the load whose offset spells `x27`: one whose base is x27
+    still names its slot, whatever its offset holds and whatever register it writes,
+    and in signatures.normalise too, which read the pool the same way (it took
+    `ldr x5, [x26, #0x270]` for a load of a native's slot and left the range out of
+    every library as a thunk). A load whose index is a register names no slot."""
+    from jadart.expr import lift_function
+    from jadart.signatures import normalise
+    for op, want in (("x0, [x27, #0x270]", '""'), ("x0, [x27, #0x27f8]", '"far"'),
+                     ("w0, [x27, #0x278]", '"seven"'), ("x4, [x27, #0x60]", '"sixty"')):
+        ann = _annotate_pp([("ldr", op), ("ret", "")])
+        assert ann[0][3] == "  ; = " + want, (op, ann)
+    ann = _annotate_pp([("ldr", "x0, [x27, #0x270]"), ("ret", "")])
+    assert [ln.strip() for ln in lift_function(ann, _POOL_PP)] == ['return "";']
+    assert not _annotate_pp([("ldr", "x0, [x27, x1, lsl #3]")])[0][3]
+
+    def refs(rows, kinds=None):
+        dis = [(4 * i, mn, op) for i, (mn, op) in enumerate(rows)]
+        _b, pooled, _s, _c, thunk = normalise(dis, _POOL_PP, kinds or {})
+        return [p.split(" |", 1)[1] for p in pooled if " |" in p], thunk
+    assert refs([("ldr", "x4, [x27, #0x270]")]) == (['""'], False)
+    assert refs([("ldr", "x4, [x26, #0x270]")]) == ([], False)
+    assert refs([("ldr", "x27, [x26, #0x60]")]) == ([], False)
+    assert refs([("add", "x1, x27, #8, lsl #12"), ("ldr", "x0, [x1, #0x270]")]) == (
+        ['"farhi"'], False)
+    thunk = [("ldr", "x5, [x26, #0x270]"), ("blr", "x30")]
+    assert refs(thunk, {0x270: "native"}) == ([], False)
+    assert refs([("ldr", "x5, [x27, #0x270]")], {0x270: "native"})[1]
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so

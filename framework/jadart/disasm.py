@@ -852,17 +852,6 @@ def merged_stub_names(symbols: dict, roots: dict) -> dict:
     return dict(roots)
 
 
-def _imm_from(op: str, reg: str):
-    """Extract the immediate from an `[reg, #imm]` operand, or None."""
-    if reg not in op or "#" not in op:
-        return None
-    t = op.split("#", 1)[1].rstrip("]!").split(",")[0].strip()
-    try:
-        return int(t, 16) if t.startswith("0x") else int(t)
-    except ValueError:
-        return None
-
-
 # ObjectPool object layout (runtime_offsets_extracted.h, PRODUCT+ARM64+COMPRESSED):
 # elements_start_offset = 0x10, element_size = 0x8. PP (X27) is UNTAGGED on arm64
 # (assembler_arm64.cc LoadWordFromPoolIndex), so a load `[x27, #off]` reads pool entry
@@ -1325,6 +1314,22 @@ def _mem_base_disp(op: str):
     return m.group(1), (_parse_imm(m.group(2)) or 0)
 
 
+def pool_load_offset(op: str, far_base: dict):
+    """The pool offset a `ldr`/`ldur` operand reads, or None: `[x27, #off]`, or
+    `[xD, #lo]` where `add xD, x27, #hi` set xD (`far_base`, reg -> hi). The base
+    register is matched whole. A test for the text `x27` anywhere in the operand took
+    `ldr x4, [x26, #0x270]` for a pool load, the `x27` being in `#0x270`, and
+    `ldr x27, [x26, #0x60]` too, x27 being what it writes, and named the pool entry
+    at that offset, a string on xeonjia, on a load of a Thread slot."""
+    md = _mem_base_disp(op)
+    if md is None:
+        return None
+    if md[0] == "x27":
+        return md[1]
+    hi = far_base.get(md[0])
+    return None if hi is None else hi + md[1]
+
+
 class Annotated(list):
     """What `annotate` returns: the rows, and `pool_at` beside them, and `barrier`,
     the rows whose call lands inside the write barrier wrappers stub past its first
@@ -1368,13 +1373,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
                 ann.barrier.add(addr)
         # A branch is never a load, so this and the callee name above cannot both apply.
         if pool_map and mn in ("ldr", "ldur"):
-            off = None
-            if "x27" in op:                          # direct PP load
-                off = _imm_from(op, "x27")
-            else:                                    # possible far load via tracked base
-                md = _mem_base_disp(op)
-                if md and md[0] in far_base:
-                    off = far_base[md[0]] + md[1]
+            off = pool_load_offset(op, far_base)
             if off is not None and off in pool_map:
                 note = f"  ; = {pool_map[off]}"
                 if off in strs:
