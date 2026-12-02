@@ -241,6 +241,22 @@ class EntryNames:
         self._kinds = None
         from .hooks import _register_cc
         self._reg_cc = epoch is not None and _register_cc(epoch.dart)
+        # Whether a callee takes a receiver, for a call that hands it a double
+        # (expr.Lifter._plan_fpu, #408). Only where the static bit calibrates: the
+        # fallback that takes every Function for an instance method's would give a
+        # static one a receiver it is not handed.
+        self._static = static_function_refs(fr) if static_bit(fr) is not None else None
+        if self._static is not None and getattr(arity, "owner", None) is not None:
+            arity.receiver = self._takes_receiver
+
+    def _takes_receiver(self, pc):
+        """True where the code covering `pc` is an instance method's, False where it is
+        a static function's, and None where no Function this snapshot describes owns
+        it, the code of an obfuscated build's discarded Code among them."""
+        o = self._arity.owner(pc)
+        if o in self._static:
+            return False
+        return True if o in self._instance else None
 
     def _read(self, cr) -> tuple:
         """(the resolver's count, the registers to name) for the code at `cr`: (None, ())

@@ -5132,6 +5132,12 @@ class Lifter:
         self._read_ahead = None
         #: {call address: _call_plan's answer}, filled a block at a time by _call_reads.
         self._plans: dict = {}
+        #: `_v_written`'s answer, worked out the first time a call lists a double.
+        self._vw = None
+        #: `_x_pending`'s, the same way.
+        self._xp = None
+        #: `_v_origins`'s, the same way.
+        self._vo = None
         #: The block being lifted and the index of the instruction in it; see _reads_next.
         self._insns, self._at = (), 0
         #: Temporaries minted for a call result. Only these may be folded back into their
@@ -5807,8 +5813,14 @@ class Lifter:
             if mn == "bl":
                 ops = _split_ops(op)
                 target = _imm(ops[0]) if ops and ops[0].startswith("#") else None
-            plan = self._plans[a] = self._call_plan(mn, a, name, target, sites[i])
-            if plan is not None and plan[0]:
+            site = sites[i]
+            if site[2]:
+                # which V registers, for a callee that takes doubles (#408)
+                site = site[:2] + (_fpu_written(insns, i),) + site[3:]
+            plan = self._plans[a] = self._call_plan(mn, a, name, target, site)
+            if plan is not None and plan[2] == "fpu":
+                out[i] = _reg_mask(ARG_REGS[:plan[0]] + FPU_ARG_REGS[:plan[1]])
+            elif plan is not None and plan[0]:
                 out[i] = _reg_mask(ARG_REGS[:plan[0]])
         return out
 
@@ -5830,7 +5842,9 @@ class Lifter:
                  pushed is every argument there, and an empty list where nothing was;
           pushed what was pushed, with nothing asked of it, but for a dispatch call
                  that has its receiver in a register: the first word pushed has to be
-                 that object, or the list is not known (#383).
+                 that object, or the list is not known (#383);
+          fpu    the receiver or nothing in x1, and then the doubles in the V registers,
+                 the middle of the plan counting those (`_plan_fpu`).
 
         A list is every argument or it is `...`, so each of the others declines
         where the rows show an argument it would leave out. A callee that reads x4 with
@@ -5842,7 +5856,10 @@ class Lifter:
         said either way. A V register so written, where the callee is not read, is a
         double passed beside the x registers in no order said (#155), and so is one
         where the callee reads no V register: the list would leave the double out. None
-        of that is asked before 3.4, where a register carries no argument at all."""
+        of that is asked before 3.4, where a register carries no argument at all.
+
+        `fpu` is how many of FPU_ARG_REGS run up to the highest one written so, where
+        `_call_reads` has counted them, and otherwise whether one was."""
         desc, cpu, fpu, words = site
         ar = self.arity
         if ar is None:
@@ -5886,6 +5903,8 @@ class Lifter:
                                    ent[0] if ent is not None else ())
         k = ar(target) if known else None
         if k is None:
+            if ent is not None and ent[2].__class__ is tuple and conv == "reg":
+                return self._plan_fpu(target, ent, fpu, addr)
             if cpu >= 0 or fpu or (ent is not None and (ent[1] or ent[2])):
                 return None
             return 0, None, "stack"
@@ -5904,6 +5923,51 @@ class Lifter:
         if hi < 0 and conv == "stack":
             return 0, None, "all"
         return None if cpu > hi or fpu else (hi + 1, None, "regs")
+
+    def _plan_fpu(self, target, ent, fpu, addr):
+        """`_call_plan` for a callee that reads a double in a V register and nothing on
+        the stack or in x4, `ent` its entry facts (`_entry_read`), or None where the
+        order of its arguments is not known.
+
+        From 3.4 each of the first arguments goes in the next register of its own
+        class, a tagged or int64 one in x1, x2, x3, x5, x6, x7 and an unboxed double in
+        v0 to v5, in the order of the list (dart_calling_conventions.cc,
+        ComputeCallingConvention; DartCallingConvention in constants_arm64.h). So the
+        doubles are in order among themselves and the x registers among themselves, and
+        nothing says where the one class sits in the other: `f(Object a, double b)` and
+        `f(double b, Object a)` both have `a` in x1 and `b` in d0. The order is known
+        where the x registers carry nothing or only what has to come first, the
+        receiver, which is argument zero of an instance method (`receiver`, the static
+        bit of the callee's Function). So a static callee lists its doubles and an
+        instance one its receiver and then its doubles, and either declines where an x
+        register past that carries an argument: one it reads, or one the caller wrote
+        and nothing read on some way into the call (`_x_pending`). The doubles run to
+        the highest V register the callee reads, and one the caller wrote past that is
+        an argument it does not read, or no argument, and which is not said (`fpu`).
+
+        What the callee reads includes what it hands on to a call it makes before it
+        writes it (`forwards`): one that passes x1 on untouched takes x1 as much as one
+        that reads it, and one that passes on a V register past the last it reads takes
+        a double this does not count.
+
+        `computeDryLayout` zeroes v0 and calls `deflate`, which reads x1 and x2 and no
+        V register, and that call still prints `...`: the zero may be a double nothing
+        reads or no argument at all, and nothing here tells the two apart (#408)."""
+        took = getattr(self.arity, "receiver", None)
+        took = took(target) if took is not None else None
+        if took is None:
+            return None
+        on = getattr(self.arity, "forwards", None)
+        on = on(target) if on is not None else ()
+        xs = set(ent[0]).union(r for r in on if r[0] == "x")
+        nx = 1 if took else 0
+        nv = FPU_ARG_REGS.index(ent[2][-1]) + 1
+        if (fpu > nv or not xs <= set(ARG_REGS[:nx])
+                or not set(FPU_ARG_REGS[:nv]).issuperset(r for r in on if r[0] == "d")):
+            return None
+        if not self._x_pending(addr).isdisjoint(ARG_REGS[nx:]):
+            return None
+        return nx, nv, "fpu"
 
     def _plan_desc(self, desc, cpu, fpu, words, conv, callee, dispatch=False):
         """`_call_plan` for a call handed the arguments descriptor in pool slot `desc`
@@ -6788,11 +6852,19 @@ class Lifter:
         its block touches is `reg`, and it reads it: the register a call's result is
         taken from. A `ret` or another call is no evidence. On arm64 every spelling of V0
         is d0, and `eor v0.16b, v0.16b, v0.16b` zeroes it rather than reading it
-        (_rv_def_use): read as a use, a call whose result nothing reads got a name."""
+        (_rv_def_use): read as a use, a call whose result nothing reads got a name.
+
+        But for a call that lists the doubles it is handed (`_plan_fpu`): d0 is the
+        first, and compiled code hands on no d0 a call destroyed but that call's own
+        result. `_convertToLogical` returns a double that `dragEnd(t0, d0)` took as it
+        came, and printed it as the d0 the function was handed (#408)."""
         regs = (_T.ret_int, _T.ret_fp)
         exact = _rv_def_use if _T is ARM64 else _def_use
-        for (_a, mn, op, _n) in self._insns[self._at + 1:]:
+        for (a, mn, op, _n) in self._insns[self._at + 1:]:
             if mn == "ret" or mn in _CALLS:
+                if reg == _T.ret_fp and mn in _CALLS:
+                    plan = self._plans.get(a)
+                    return plan is not None and plan[2] == "fpu"
                 return False
             de, us = exact(mn, op)
             for r in regs:
@@ -9048,6 +9120,11 @@ class Lifter:
             held = any(k == _LOST or (k.startswith(sp) and (_imm(k[len(sp):]) or 0) >= 0)
                        for k in st.slot)
             return None if held else ([], None, 0)
+        if how == "fpu":
+            regs = [st.reg.get(r) for r in ARG_REGS[:n] + FPU_ARG_REGS[:d]]
+            if got or None in regs or not self._doubles_known(regs[n:]):
+                return None
+            return regs, None, 0
         if how == "six":
             if not got or len(got) < self.arity(target).need:
                 return None
@@ -9059,6 +9136,167 @@ class Lifter:
         if None in regs:               # the caller did not establish this arg locally
             return None                # not safe to attribute, so fall back
         return regs + (got if how == "six" else []), None, 0
+
+    def _doubles_known(self, vals) -> bool:
+        """Whether each double of a call's list prints as the value the machine passes.
+
+        A V register the walk holds no double for reads as its bare name, and in the
+        printed body that means the double the function was handed. That is what it is
+        only where the register was not written on any way from the entry to here
+        (`_v_written`): after a call, which destroys them, after a load of a whole q
+        register or of a lane, or a vector operation the walk does not follow, the
+        name is no value it knows. `ldur q1, [x3, #0xf]; mov v0.d[0], v1.d[0]` passes
+        lane 0 of what x3 points at, and printed `f(d1)`. A double that is the bare
+        name alone is held where the register holds that double handed in on every way
+        in, moved there or read back from the frame slot it was kept in, the spill
+        compiled code makes of an argument it keeps across calls (`_v_origin`, #408)."""
+        bad = None
+        for v, r in zip(vals, FPU_ARG_REGS):
+            if _XNAME_RE.fullmatch(v.text):
+                return False            # an x register's bits, `mov v0.d[0], x3`
+            names = _VNAME_RE.findall(v.text)
+            if not names:
+                continue
+            if bad is None:
+                bad = self._v_written()
+            if v.text == "d" + names[0]:
+                if self._v_origin(r) != v.text:
+                    return False
+            elif not bad.isdisjoint("d" + n for n in names):
+                return False
+        return True
+
+    def _v_written(self, upto=None):
+        """The V registers, by their d name, some way from the entry writes before the
+        row `upto` (block, index), the current one by default: a write under any
+        spelling, and every one at a call but a stub that keeps them."""
+        if self._vw is None:
+            gen, where = {}, {}
+            for b, blk in self.blocks.items():
+                g = set()
+                for k, (a, mn, op, note) in enumerate(blk.insns):
+                    where[a] = (b, k)
+                    g |= _v_defs(mn, op, note)
+                gen[b] = g
+            inn = {b: set() for b in self.blocks}
+            changed = True
+            while changed:
+                changed = False
+                for b in sorted(self.blocks):
+                    out = inn[b] | gen[b]
+                    for sc in self.blocks[b].succ:
+                        if sc in inn and not out <= inn[sc]:
+                            inn[sc] |= out
+                            changed = True
+            self._vw = (inn, where)
+        inn, where = self._vw
+        if upto is None:
+            if not self._insns:
+                return frozenset(_V_ALL)
+            hit = where.get(self._insns[self._at][0])
+            if hit is None:
+                return frozenset(_V_ALL)
+            upto = hit
+        b, k = upto
+        out = set(inn[b])
+        for (_a, mn, op, note) in self.blocks[b].insns[:k]:
+            out |= _v_defs(mn, op, note)
+        return out
+
+    def _x_pending(self, addr) -> frozenset:
+        """The ARG_REGS some way into the call at `addr` wrote and nothing read since,
+        with no call between: `_call_sites`'s `cpu` over every way in, not the block's
+        own rows only."""
+        if self._xp is None:
+            want = frozenset(ARG_REGS)
+            where, eff = {}, {}
+            for b, blk in self.blocks.items():
+                kill_all, pend, rd = False, set(), set()
+                for k, (a, mn, op, _n) in enumerate(blk.insns):
+                    where[a] = (b, k)
+                    if mn in _CALLS:
+                        kill_all, pend, rd = True, set(), set()
+                        continue
+                    de, us = _def_use(mn, op)
+                    pend -= set(us)
+                    rd |= set(us) & want
+                    pend |= want & set(de)
+                    rd -= want & set(de)
+                eff[b] = (kill_all, pend, rd)
+            inn = {b: set() for b in self.blocks}
+            changed = True
+            while changed:
+                changed = False
+                for b in sorted(self.blocks):
+                    kill_all, pend, rd = eff[b]
+                    out = set(pend) if kill_all else (inn[b] - rd) | pend
+                    for sc in self.blocks[b].succ:
+                        if sc in inn and not out <= inn[sc]:
+                            inn[sc] |= out
+                            changed = True
+            self._xp = (inn, where)
+        inn, where = self._xp
+        hit = where.get(addr)
+        if hit is None:
+            return frozenset(ARG_REGS)
+        b, k = hit
+        pend = set(inn[b])
+        for (_a, mn, op, _n) in self.blocks[b].insns[:k]:
+            if mn in _CALLS:
+                pend = set()
+                continue
+            de, us = _def_use(mn, op)
+            pend = (pend - set(us)) | (set(ARG_REGS) & set(de))
+        return frozenset(pend)
+
+    def _v_origin(self, reg: str):
+        """The d name of the double the function was handed that `reg` holds at the
+        current row on every way in, or None: copied there by register moves and
+        through frame slots, `mov v1.16b, v2.16b` and `stur d1, [x29, #-8]` then `ldur
+        d0, [x29, #-8]`, and by nothing else. A call takes every V register with it,
+        and any other write leaves a value that is not one handed in."""
+        if self._vo is None:
+            self._vo = self._v_origins()
+        inn, where = self._vo
+        hit = where.get(self._insns[self._at][0]) if self._insns else None
+        if hit is None or inn.get(hit[0]) is None:
+            return None
+        b, k = hit
+        regs, slots = dict(inn[b][0]), dict(inn[b][1])
+        for row in self.blocks[b].insns[:k]:
+            _v_origin_step(row, regs, slots)
+        return regs.get(reg)
+
+    def _v_origins(self):
+        """`_v_origin`'s state at the head of each block: (regs, slots) maps that every
+        way in agrees on, None for a block no way reaches."""
+        where = {}
+        for b, blk in self.blocks.items():
+            for k, row in enumerate(blk.insns):
+                where[row[0]] = (b, k)
+        inn = {b: None for b in self.blocks}
+        if self.entry not in inn:
+            return inn, where
+        inn[self.entry] = ({r: r for r in _V_ALL}, {})
+        work = [self.entry]
+        while work:
+            b = work.pop()
+            regs, slots = dict(inn[b][0]), dict(inn[b][1])
+            for row in self.blocks[b].insns:
+                _v_origin_step(row, regs, slots)
+            for sc in self.blocks[b].succ:
+                if sc not in inn:
+                    continue
+                old = inn[sc]
+                if old is None:
+                    new = (dict(regs), dict(slots))
+                else:
+                    new = ({r: o for r, o in old[0].items() if regs.get(r) == o},
+                           {k: o for k, o in old[1].items() if slots.get(k) == o})
+                if new != old:
+                    inn[sc] = new
+                    work.append(sc)
+        return inn, where
 
     def _exact(self, st: State, vals) -> bool:
         """Whether each of `vals` prints as the value the machine passes. A register a
@@ -14124,10 +14362,98 @@ def _call_sites(insns) -> dict:
     return out
 
 
+def _fpu_written(insns, i) -> int:
+    """How many of FPU_ARG_REGS run up to the highest one the rows in front of the call
+    at `i` wrote and nothing read since, back to the call before it: `_call_sites`'s
+    `fpu` as a count, asked only where that is True (#408)."""
+    j = i
+    while j > 0 and insns[j - 1][1] not in _CALLS:
+        j -= 1
+    unread, every = 0, _SITE_MASKS[2]
+    for (_a, mn, op, _n) in insns[j:i]:
+        de, us = _def_use_masks(mn, op)
+        unread = (unread & ~us) | (de & every)
+    n = len(FPU_ARG_REGS)
+    while n and not unread & _FPU_MASKS[n - 1]:
+        n -= 1
+    return n
+
+
 #: `_call_sites`'s masks: x4, each of ARG_REGS, the V argument registers, and all of
 #: the argument registers together.
 _SITE_MASKS = (_reg_mask(("x4",)), [_reg_mask((r,)) for r in ARG_REGS],
                _reg_mask(FPU_ARG_REGS), _reg_mask(ARG_REGS + FPU_ARG_REGS))
+#: A V register's number in a printed value, under any spelling (Lifter._doubles_known).
+_VNAME_RE = re.compile(r"(?<![\w.$@])[bhsdqv]([12]?\d|3[01])\b")
+#: A value that is an x register's bare name.
+_XNAME_RE = re.compile(r"[xw]([12]?\d|30)")
+#: Every V register by its d name.
+_V_ALL = tuple(f"d{n}" for n in range(32))
+
+
+#: The moves `_v_origin_step` follows, of a whole V register or of its double.
+_V_MOVES = frozenset({"mov", "fmov", "orr"})
+
+
+def _v_name(spelled: str) -> str:
+    """`v1.16b` or `d1` as `d1`."""
+    return "d" + spelled.strip().split(".")[0][1:]
+
+
+def _v_origin_step(row, regs: dict, slots: dict) -> None:
+    """`Lifter._v_origin` across one row: which double handed in each V register and
+    frame slot holds, by its d name."""
+    _a, mn, op, note = row
+    if mn in _CALLS:
+        if "WithFPURegs" not in note:
+            regs.clear()
+        return
+    ops = _split_ops(op)
+    de = _def_use(mn, op)[0]
+    if mn in _STORES:
+        m = _mem(ops[-1]) if ops else None
+        if m is None or m[0] != "x29":
+            return
+        if m[2] is not None or m[4]:
+            slots.clear()
+            return
+        width = 16 if mn == "stp" else 8
+        for k in [k for k in slots if k < m[1] + width and m[1] < k + 8]:
+            del slots[k]
+        if mn in ("str", "stur") and len(ops) == 2 and ops[0].strip()[:1] == "d":
+            o = regs.get(_v_name(ops[0]))
+            if o is not None:
+                slots[m[1]] = o
+        return
+    src = None
+    if mn in ("ldr", "ldur") and len(ops) == 2 and ops[0].strip()[:1] == "d":
+        m = _mem(ops[-1])
+        if m is not None and m[0] == "x29" and m[2] is None and not m[4]:
+            src = slots.get(m[1])
+    elif mn in _V_MOVES and len(ops) == 2:
+        a, b = ops[0].strip(), ops[1].strip()
+        if ((a.endswith(".16b") and b.endswith(".16b") and a[:1] == b[:1] == "v")
+                or (a[:1] == b[:1] == "d" and "." not in a + b)):
+            src = regs.get(_v_name(b))
+    if "x29" in de:
+        slots.clear()
+    for r in de:
+        if r[0] == "d":
+            regs.pop(r, None)
+    if src is not None:
+        regs[_v_name(ops[0])] = src
+
+
+def _v_defs(mn: str, op: str, note: str) -> set:
+    """The V registers, by their d name, a row writes: every one at a call, but at a
+    stub that keeps them (`...SharedWithFPURegsStub`)."""
+    if mn in _CALLS:
+        return set() if "WithFPURegs" in note else set(_V_ALL)
+    return {r for r in _def_use(mn, op)[0] if r[0] == "d"}
+
+
+#: Each of FPU_ARG_REGS as a mask (`_fpu_written`).
+_FPU_MASKS = [_reg_mask((r,)) for r in FPU_ARG_REGS]
 
 
 def _args_convention(dart: str):
@@ -14164,7 +14490,13 @@ class StackArity(int):
 
 def _fpu_args_live(blocks, entry, with_ret: bool = True) -> bool:
     """Whether one of FPU_ARG_REGS is read before it is written, from `entry`: the
-    function is handed a double in it. The zero idiom reads nothing. A `ret` reads d0
+    function is handed a double in it (`_fpu_args_read`)."""
+    return bool(_fpu_args_read(blocks, entry, with_ret))
+
+
+def _fpu_args_read(blocks, entry, with_ret: bool = True) -> tuple:
+    """The FPU_ARG_REGS read before they are written, from `entry`, in order: the ones
+    the function is handed a double in. The zero idiom reads nothing. A `ret` reads d0
     only where no call and no write to x0 can come before it (_argument_returns): what
     it hands back there is d0, the argument, as #127's `Curve.transform` hands back its
     own; elsewhere it returns in x0, or d0 a call or the function itself wrote. A call
@@ -14207,7 +14539,96 @@ def _fpu_args_live(blocks, entry, with_ret: bool = True) -> bool:
             li = use[b] | (out - dfn[b])
             if li != live[b]:
                 live[b], changed = li, True
-    return bool(live.get(entry))
+    got = live.get(entry)
+    return tuple(r for r in FPU_ARG_REGS if r in got) if got else ()
+
+
+def _handed_on(ann: list, reads, stub: bool = False) -> tuple:
+    """The argument registers, x and V, a function's calls read before the function
+    writes them, in ARG_REGS and then FPU_ARG_REGS order: the ones it hands on as it
+    was handed them. `reads(target)` says what a direct call to `target` reads, None
+    for all of them. An indirect call, a dispatch or a closure call, reads x1, its
+    receiver, and each one below the highest of either class written for it since the
+    call before: the list fills them from the first, so one passed on untouched under
+    one written is seen, and one past every one written is not. But a leaf runtime call
+    through an entry point loaded off THR (`ldr x16, [x26, #0x748]; blr x16`), which
+    reads d0 and d1 at most: of LEAF_RUNTIME_ENTRY_LIST (runtime_entry_list.h, 3.6.2)
+    the ones Dart code hands values to are LibcPow, DartModulo, LibcFmod and LibcAtan2
+    of two doubles and the other libm ones of one, and the rest take the thread or an
+    address computed for them. An indirect call that pushed its list and wrote no x1
+    since the last call reads none of them either: under the register convention the
+    first argument, the receiver or the closure, goes in x1, and a list goes on the
+    stack only where the registers ran out (ComputeCallingConvention).
+
+    `stub` reads a VM stub's own rows instead, for the registers it takes as operands
+    (AllocateObjectABI's type arguments in x1, RangeErrorABI's index): a store to the
+    stack is it saving a register and no read, and a call it makes into the runtime
+    is handed nothing in these. A function that passes `x1`
+    to a call it makes and never reads it itself reads no x register by its own rows,
+    and a call to it that took that for a callee of doubles only left x1 out (#408)."""
+    want = ARG_REGS + FPU_ARG_REGS
+    every = frozenset(want)
+    stripped = strip_boilerplate(ann)
+    blocks, entry = build_cfg(stripped, traps=TRAPS, ends=_path_ends(stripped))
+    if not blocks or entry not in blocks:
+        return ()
+    use, dfn = {}, {}
+    thr = _T.roles and next((r for r, role in _T.roles.items() if role == "THR"), None)
+    sp = "[" + _sp_reg()
+    for b, blk in blocks.items():
+        u, d, leaf, pushed, x1, wrote = set(), set(), set(), False, False, set()
+        for (_a, mn, op, _n) in blk.insns:
+            ops = _split_ops(op)
+            if mn in _CALLS:
+                tgt = (_imm(ops[0]) if mn == "bl" and ops and ops[0].startswith("#")
+                       else None)
+                if tgt is not None:
+                    got = reads(tgt)
+                elif stub:
+                    got = ()
+                elif ops and canon(ops[0]) in leaf:
+                    got = FPU_ARG_REGS[:2]
+                elif pushed and not x1:
+                    got = ()
+                else:
+                    hx = max([ARG_REGS.index(r) for r in wrote if r[0] == "x"], default=0)
+                    hv = max([FPU_ARG_REGS.index(r) for r in wrote if r[0] == "d"],
+                             default=-1)
+                    got = ARG_REGS[:hx + 1] + FPU_ARG_REGS[:hv + 1]
+                u |= (every if got is None else every & set(got)) - d
+                d |= every
+                leaf, pushed, x1, wrote = set(), False, False, set()
+                continue
+            if mn in _STORES and (sp in op or "[sp" in op):
+                pushed = True
+                if stub:
+                    continue
+            de, us = _def_use(mn, op)
+            x1 = x1 or "x1" in de
+            wrote |= every & set(de)
+            m = _mem(ops[-1]) if mn == "ldr" and len(ops) == 2 else None
+            if m is not None and m[0] == thr and m[2] is None:
+                leaf.add(canon(ops[0]))
+            else:
+                leaf -= set(de)
+            if mn == "eor" and len(ops) == 3 and ops[1] == ops[2]:
+                us = ()
+            u |= (every & set(us)) - d
+            d |= every & set(de)
+        use[b], dfn[b] = u, d
+    live = {b: set() for b in blocks}
+    changed = True
+    while changed:
+        changed = False
+        for b in sorted(blocks, reverse=True):
+            out = set()
+            for sc in blocks[b].succ:
+                out |= live.get(sc, set())
+            li = use[b] | (out - dfn[b])
+            if li != live[b]:
+                live[b], changed = li, True
+    got = live.get(entry, ())
+    return tuple(r for r in want if r in got)
 
 
 def entry_arity(ann: list, cut: bool = False):
@@ -14267,7 +14688,9 @@ def _entry_read(ann: list, cut: bool, wide: bool = False) -> tuple:
     is, whether a V argument register is): `entry_args` where that answers, and the
     same registers where it declines for the descriptor, which a call handed one still
     needs (Lifter._plan_desc). The V registers of a function that reads only stack
-    arguments are looked at where `wide` asks, and are None otherwise."""
+    arguments are looked at where `wide` asks, and are None otherwise. Those of one that
+    reads only registers are the ones it reads, in order, and False where it reads none:
+    a call to it lists them where it knows the order (Lifter._plan_fpu, #408)."""
     # Rows a resolver hands over carry no notes, and a cut that has to name its stub
     # is then not made: the slow paths stay, and what is live at the entry is the same
     # with them, in each of the nine binaries' 282,151 ranges (#509).
@@ -14321,7 +14744,7 @@ def _entry_read(ann: list, cut: bool, wide: bool = False) -> tuple:
         # known, the same decline a mixed register-and-stack callee handed a double
         # already makes (#148, #155). A `ret` that hands d0 back is not counted here: a
         # function reading only x registers and returning its object in x0 has one too.
-        fpu = _fpu_args_live(blocks, entry, with_ret=False)
+        fpu = _fpu_args_read(blocks, entry, with_ret=False) or False
         return ((None, ()) if fpu else (k, args)) + ((args, False, fpu),)
     if not args:
         return None, (), ((), False, _fpu_args_live(blocks, entry) if wide else None)
@@ -14339,7 +14762,10 @@ def make_arity_resolver(image):
     same cache: the registers a body reads its arguments from (program.EntryNames).
     `entry(pc)` is what a call site asks of its callee (`_entry_read`), None where no
     range covers `pc`, and `convention` where this release passes arguments at all
-    (`_args_convention`)."""
+    (`_args_convention`). `owner(pc)` is the owner ref of the range that covers `pc`,
+    and `receiver(pc)` whether the function there takes one, True or False, or None
+    where that is not known: always None here, the snapshot's answer is what
+    program.EntryNames puts in its place (#408)."""
     from .disasm import disassemble_range, truncated_by
     import bisect
     ranges = sorted(image.all_ranges, key=lambda cr: cr.pc_offset)
@@ -14367,8 +14793,57 @@ def make_arity_resolver(image):
     def of(pc):
         return read(pc)[0]
 
+    def owner(pc):
+        i = bisect.bisect_right(starts, pc) - 1
+        if 0 <= i < len(ranges) and pc < ranges[i].pc_offset + ranges[i].size:
+            return ranges[i].owner_ref
+        return None
+
+    handed: dict = {}
+
+    def rows_of(pc):
+        i = bisect.bisect_right(starts, pc) - 1
+        if not 0 <= i < len(ranges) or pc >= ranges[i].pc_offset + ranges[i].size:
+            return None
+        dis = disassemble_range(image, ranges[i])
+        return [(a, m, o, "") for (a, m, o) in dis] if dis else None
+
+    def calls_read(pc, depth):
+        """What a call to `pc` reads, for `forwards`: a Dart function's entry
+        registers and what it hands on in turn, three calls deep and then its entry
+        registers alone; for code no Function owns, a stub with registers of its own (an
+        allocation stub's type arguments in x1, AllocateObjectABI), its operands
+        (`_handed_on` with `stub`)."""
+        e = read(pc)[2]
+        if e is None:
+            return None
+        if of.receiver(pc) is None:
+            rows = rows_of(pc)
+            return None if rows is None else _handed_on(rows, lambda t: (), stub=True)
+        v = e[2] if e[2].__class__ is tuple else (FPU_ARG_REGS if e[2] else ())
+        return tuple(e[0]) + tuple(v) + (forwards(pc, depth + 1) if depth < 3 else ())
+
+    def forwards(pc, depth=0):
+        """The argument registers the function at `pc` hands on to a call it makes
+        before it writes them (`_handed_on`), which it was handed all the same.
+
+        Kept by (pc, depth): an answer worked out `depth` calls down is cut short
+        where the chain reaches the bottom, and is not the answer for a call to the
+        function itself, which looks the whole way down. Each step goes one deeper,
+        so a chain of calls that comes back to a function ends at the bottom too."""
+        key = (pc, depth)
+        if key in handed:
+            return handed[key]
+        rows = rows_of(pc)
+        got = () if rows is None else _handed_on(rows, lambda t: calls_read(t, depth))
+        if got is None:
+            got = ARG_REGS + FPU_ARG_REGS
+        handed[key] = got
+        return got
+
     of.args = lambda pc: read(pc)[1]
     of.entry = lambda pc: read(pc)[2]
+    of.owner, of.receiver, of.forwards = owner, (lambda pc: None), forwards
     of.convention = conv
     return of
 
