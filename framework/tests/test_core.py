@@ -32871,6 +32871,77 @@ def test_what_a_loop_names_for_a_label_is_asked_of_labels_and_once_a_block():
     assert 0 < few == many, (few, many)       # of the label, not of every block
 
 
+def _local_x4_426(rows):
+    """`rows`, then x4 reloaded from the frame and a call: the shape of #426."""
+    return rows + [("ldur", "x4, [x29, #-0x10]"), ("bl", "#0x100")]
+
+
+def test_a_call_whose_x4_holds_no_descriptor_lists_its_register_arguments():
+    """`_queueFromTimeoutEvent` keeps a local in x4 across a static call that takes
+    two registers, and the call printed `remove(...)` where it had printed `remove(t3,
+    t4)`. x4 written anywhere but from a descriptor's pool slot was taken for an
+    arguments descriptor that could not be read. The compiler loads one only for a
+    callee whose prologue reads it, and a callee that never reads x4 before it writes
+    it cannot see what x4 holds: the call is one handed none, and lists its registers
+    as such a call does (#426)."""
+    from jadart.expr import StackArity
+    pool = _pool_358(*_POOL_358)
+    two, call = _callee_358(2, ("x1", "x2")), [("bl", "#0x100")]
+    regs = "return sub_0x100(7, 9);"
+    # the issue's shape, and x4 written from a register or by arithmetic
+    assert _lift_358(_local_x4_426(_REGS_358), pool, two) == [regs]
+    assert _lift_358(_REGS_358 + [("mov", "x4, x0")] + call, pool, two) == [regs]
+    assert _lift_358(_REGS_358 + [("add", "x4, x22, #0x10")] + call, pool, two) == [regs]
+    # a pool slot that holds an Array and no descriptor
+    assert _lift_358(_REGS_358 + [("ldr", "x4, [x27, #0x30]")] + call, pool, two) == [
+        regs]
+    # x4 written before the argument registers
+    assert _lift_358([("ldur", "x4, [x29, #-0x10]")] + _REGS_358 + call, pool,
+                     two) == [regs]
+    # a callee of no argument, and one that reads x2 and never x1
+    assert _lift_358(_local_x4_426([]), pool, _callee_358(0, ())) == [
+        "return sub_0x100();"]
+    assert _lift_358(_local_x4_426(_REGS_358), pool, _callee_358(0, ("x2",))) == [
+        regs]
+    # all six registers and a word pushed
+    six = [("mov", f"{r}, #{j}") for j, r in enumerate(("x1", "x2", "x3", "x5", "x6",
+                                                        "x7"))]
+    assert _lift_358(_local_x4_426(six + [("str", "x22, [x15]")]), pool, _callee_358(
+        StackArity(6, 1, False), ("x1", "x2", "x3", "x5", "x6", "x7"))) == [
+        "return sub_0x100(0, 1, 2, 3, 4, 5, NULL);"]
+    # before 3.4: what was pushed
+    assert _lift_358(_local_x4_426([("str", "x22, [x15]")]), pool,
+                     _callee_358(0, (), convention="stack")) == [
+        "return sub_0x100(NULL);"]
+
+
+def test_a_call_whose_x4_holds_no_descriptor_still_declines_what_it_cannot_list():
+    """The other side of #426: a call whose x4 holds no descriptor is one handed none,
+    and keeps every reason such a call has to print `...`. A callee that reads x4
+    takes a list nothing here counts, a register written past the last the callee
+    reads or a double is an argument the list would leave out, and a target no range
+    covers is not known. A descriptor loaded from its pool slot is still the list,
+    named arguments and all, whether or not the callee is seen to read x4 (#426)."""
+    pool = _pool_358(*_POOL_358)
+    no = ["return sub_0x100(...);"]
+    assert _lift_358(_local_x4_426(_REGS_358), pool,
+                     _callee_358(None, ("x1", "x2"), desc=True)) == no
+    # ...whatever count the callee's loads give it.
+    assert _lift_358(_local_x4_426(_REGS_358), pool,
+                     _callee_358(2, ("x1", "x2"), desc=True)) == no
+    assert _lift_358(_local_x4_426(_REGS_358), pool, _callee_358(1, ("x1",))) == no
+    assert _lift_358(_local_x4_426(_REGS_358 + [("fmov", "d0, #1.0")]), pool,
+                     _callee_358(2, ("x1", "x2"))) == no
+    unknown = lambda pc: None
+    unknown.args, unknown.entry, unknown.convention = (lambda pc: ()), (
+        lambda pc: None), "reg"
+    assert _lift_358(_local_x4_426([("str", "x22, [x15]")]), pool, unknown) == no
+    assert _lift_358(_REGS_358 + _PUSH3_358 + [("ldr", "x4, [x27, #0x10]"),
+                                               ("bl", "#0x100")], pool,
+                     _callee_358(2, ("x1", "x2"))) == [
+        "return sub_0x100(7, 9, left: NULL, top: NULL, right: NULL);"]
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
