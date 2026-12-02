@@ -63,7 +63,10 @@ jobs:
       # app that tools/appsweep.py fetches and nothing commits.
       - name: tests
         working-directory: framework
+        # pipefail: without it the step's status was tee's, so a failing test showed
+        # green. The default shell GitHub gives a `run` step does not set it.
         run: |
+          set -o pipefail
           python -m pytest tests -q -rs -n auto | tee /tmp/pytest.out
           skipped=$(sed -n 's/.*[^0-9]\([0-9]\+\) skipped.*/\1/p' /tmp/pytest.out | tail -1)
           skipped=${skipped:-0}

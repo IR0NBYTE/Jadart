@@ -25503,8 +25503,14 @@ def test_a_request_is_whole_and_soon_or_it_is_not_one(monkeypatch):
             except OSError:
                 pass                             # the server has already hung up
             raw = b""
-            while chunk := ours.recv(65536):
-                raw += chunk
+            try:
+                while chunk := ours.recv(65536):
+                    raw += chunk
+            except ConnectionResetError:
+                # The server hung up with bytes of ours still queued in its socket. A
+                # unix socket on Linux reports that to this end as a reset, where macOS
+                # reports the end; what came before it was read first either way.
+                pass
         finally:
             ours.close()
             t.join(30)
@@ -25532,7 +25538,10 @@ def test_a_request_is_whole_and_soon_or_it_is_not_one(monkeypatch):
         for _ in range(400):                     # 40 s of it, if the server lets it
             if not t.is_alive():
                 return
-            s.sendall(b" ")
+            try:
+                s.sendall(b" ")
+            except (BrokenPipeError, ConnectionResetError):
+                return                           # it hung up between the two
             sent.append(1)
             time.sleep(0.1)
 
