@@ -56,7 +56,7 @@ import stat
 from .fill import NAME_CUT, visible
 from .disasm import (MAX_INSNS, MissingDisassembler, UnsupportedArch, build_pool_map,
                      disassemble_range, function_name_by_pc, pool_byte_offset,
-                     _add_imm_from_pp, _imm_from, _mem_base_disp)
+                     _add_imm_from_pp, pool_load_offset)
 
 # ---------------------------------------------------------------------------
 # Normalisation
@@ -120,13 +120,7 @@ def normalise(dis, pool_map: dict, pool_kinds: dict, window: int = WINDOW):
         ref = None
 
         if mn in ("ldr", "ldur"):
-            off = None
-            if "x27" in op:
-                off = _imm_from(op, "x27")
-            else:
-                md = _mem_base_disp(op)
-                if md and md[0] in far_base:
-                    off = far_base[md[0]] + md[1]
+            off = pool_load_offset(op, far_base)
             if off is not None:
                 ref = pool_map.get(off) or pool_kinds.get(off)
                 if pool_kinds.get(off) in _NATIVE_KINDS:

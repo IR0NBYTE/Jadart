@@ -232,6 +232,21 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A load is read as one off the pool only when its base register is x27.** A load was
+  taken for a pool load when the text `x27` was anywhere in its operands, and `#0x270`,
+  `#0x278` and `#0x27f8` hold it, as does a load that writes x27. So xeonjia's `ldr x4,
+  [x26, #0x270]`, a Thread slot, was noted `= ""`, the string at pool offset 0x270, and
+  tier 3 printed that string for x4; a far load `[xD, #0x270]` off `add xD, x27, #hi`
+  was read at 0x270 and not at hi + 0x270; and signatures read the pool the same way, so
+  a range whose Thread load spelled a native's slot was left out of every library as a
+  thunk. Over the two fixtures and seven app libraries 1,371 pool notes go, every one on
+  a load whose base is not x27 (918 with `x27` in the offset, 453 that write x27), 371
+  far loads change to the slot they read and 514 far loads gain a note; no note on a
+  load off x27 changes. 17 ranges of xeonjia, fluffychat and clean are no longer taken
+  for native thunks, and 2 whose far load reads one now are. Tier 3 of both fixtures is
+  unchanged byte for byte: the loads whose notes change there write x27, or are far
+  loads, which tier 3 reads off the pool itself.
+
 - **A jump through a Thread slot reads as the tail call to the stub it holds (#365).**
   A type-testing stub hands what it cannot decide to SlowTypeTest by jumping through
   the Thread's slot for its entry point, and the miss handler at a monomorphic entry
