@@ -924,6 +924,10 @@ def _shift32(v: V, sym: str, amt: int) -> V:
 _BOOL_ARMS = (" ? true : false", " ? false : true")
 #: `tbz xN, #0` and `tbnz xN, #0` as cfg spells them: the heap tag bit of a register.
 _TAG_BIT = re.compile(r"([wx](?:3[01]|[12]\d|\d)) & 1 (==|!=) 0")
+#: The two Bools as the lifter spells them.
+_BOOL_TEXT = frozenset({"true", "false"})
+#: `tbz xN, #4` and `tbnz xN, #4`: the bit that tells false from true (#361).
+_BOOL_BIT = re.compile(r"\(([wx](?:3[01]|[12]\d|\d)) >> 4\) & 1 (==|!=) 0")
 #: A register a condition skeleton spells by its w view, and the skeleton's operands as
 #: `cfg._cond_text` writes them: a register or an int, either one shifted, and the sum or
 #: the conjunction of two that `cmn`, `adds`, `tst`, `ands` and `bics` test against zero.
@@ -3626,6 +3630,202 @@ def returns_in_d0(ann) -> bool:
     return bool(got) and set(got.values()) == {"d0"}
 
 
+#: The two Bool singletons as arm64 code reaches them, an `add` off NULL: `add x0, x22,
+#: #0x20` is true and `#0x30` false (kTrueOffsetFromNull, kFalseOffsetFromNull, 2 and 3
+#: times kObjectAlignment). Bit 4 is clear in true and set in false, and null is below
+#: both with it clear, so a test of bit 4 says true from false of a Bool and nothing of
+#: anything else (kBoolValueBitPosition).
+_BOOL_OFFS = frozenset({"#0x20", "#0x30"})
+#: How many calls deep a proof that a call hands back a Bool may go (`bools` of
+#: make_return_resolver): a function that returns what another returns, which returns
+#: what a third returns, is two.
+_BOOL_DEPTH = 8
+
+
+def _frame_kept(ann) -> bool:
+    """Whether no row of `ann` hands on an address in its frame, so the words off FP
+    are written by nothing but a store to them: neither FP nor SP is named but in an
+    address with no index, as the pair pushed or popped off SP, in the stack check's
+    `cmp`, or by a row that moves one of them by a constant or sets it to the other,
+    which `_frame_step` follows (#361)."""
+    for (_a, mn, op, _n) in ann:
+        if "x29" not in op and "x15" not in op:
+            continue
+        ops = _split_ops(op)
+        if mn == "cmp" or mn == "mov" and ops in (("x29", "x15"), ("x15", "x29")):
+            continue
+        if mn in ("add", "sub") and len(ops) == 3 and ops[0] == "x15" and (
+                ops[1] in ("x15", "x29") and _imm(ops[2]) is not None):
+            continue
+        got = _addr(ops)
+        if got is None or got[0][2] is not None:
+            return False
+        if mn in ("stp", "ldp") and ops[:2] == ("x29", "x30") and got[0][0] == "x15":
+            continue
+        if any(canon(o) in ("x29", "x15") for o in ops if "[" not in o):
+            return False
+    return True
+
+
+def _frame_step(mn, op, fp, slots, held):
+    """(FP less SP, the frame's words, the registers a load fills from one) past the
+    row `mn op` of a body `_frame_kept` says of (#361). `fp` is how far SP is below
+    FP, or None where that is not known, which it is not until a row sets FP; `slots`
+    maps an offset off FP to what `bool_returns` knows the word there holds, and
+    `held` what it knows of each register. Once `fp` is not known no word is read
+    until a row sets FP again, and a row that moves FP leaves none of them known but
+    where it sets FP to SP and SP was there."""
+    ops = _split_ops(op)
+    if mn == "mov" and ops == ("x29", "x15"):
+        return 0, slots if fp == 0 else {}, None
+    if mn == "mov" and ops == ("x15", "x29"):
+        return None if fp is None else 0, slots, None
+    if mn in ("add", "sub") and len(ops) == 3 and ops[0] == "x15":
+        n = _imm(ops[2])
+        if fp is None or n is None:
+            return None, slots, None
+        base = fp if ops[1] == "x15" else 0         # SP off SP, or off FP at a catch
+        return base + n if mn == "sub" else base - n, slots, None
+    got = _addr(ops) if mn in _STORES or mn in _LOADS else None
+    if got is None or got[0][0] not in ("x29", "x15"):
+        return fp, slots, None
+    (base, disp, _index, _scale, wb), post = got
+    if post is _BAD_POST:
+        return None, {}, None
+    store = mn in _STORES
+    regs = ops[:2] if mn in ("stp", "ldp", "ldpsw") else ops[:1]
+    into = None
+    if fp is not None:
+        at = disp - (fp if base == "x15" else 0)
+        for k, r in enumerate(regs):
+            w = _access_width(mn, r)
+            lo = at + k * w
+            if store:
+                slots = {s: d for s, d in slots.items() if not lo - 8 < s < lo + w}
+                if r[0] == "x" and w == 8 and canon(r) in held:
+                    slots[lo] = held[canon(r)]
+            elif r[0] == "x" and w == 8 and lo in slots:
+                into = into or {}
+                into[canon(r)] = slots[lo]
+    if base == "x29" and (wb or post) or not store and "x29" in regs:
+        return None, {}, into                       # FP moved: no word is known
+    if base == "x15" and (wb or post) and fp is not None:
+        fp -= post if post else disp
+    return fp, slots, into
+
+
+def bool_returns(ann, eq=frozenset()):
+    """The direct calls whose results the function `ann` hands back, where it hands back
+    one of the two Bool singletons in x0 at every `ret` it reaches but for those, or None
+    (#361): the function returns a Bool on every way out exactly when each of those
+    calls does, and with an empty set it always does, by its own code.
+
+    A register holds a Bool where a row put one there, `add xN, x22, #0x20` or `#0x30`
+    (_BOOL_OFFS), moved one, `mov`, selected between two, `csel`, or negated one, `eor
+    xN, xM, #0x10`, which flips bit 4 and so true and false, or had one back from a
+    call through the dispatch table at an offset in `eq`, the selector operator ==,
+    which the language has return a bool; and holds one on condition of a call where
+    it is x0 after a direct `bl` to a function, or one of those moved or selected. A
+    word of the frame holds what a register stored to it held, where no address in
+    the frame is handed on (`_frame_kept`) and FP and SP are followed (`_frame_step`).
+    Every other write takes it away, and a join keeps what all its ways in hold, on
+    all their conditions. A call through a register, a branch out of the function or
+    out of the decoded rows, and a `ret` that may hand back anything else are each a
+    None, and so is a function with no `ret` at all.
+
+    The rows are read as `returns_in_d0` reads them, with a trap and a stub that throws
+    ending a path, and the stack check's call blanked. A block no edge reaches, a catch
+    entry, which the runtime enters with FP and the frame kept and nothing known of a
+    register, is read from knowing nothing, but for a stack check's slow path, which
+    runs back into the body with every register as it was."""
+    with use_target(ARM64):
+        kept = _frame_kept(ann)
+        raw = {a: (mn, op) for (a, mn, op, _n) in ann}
+        slow: set = set()
+        rows = strip_boilerplate(ann, slow)
+        blocks, entry = build_cfg(rows, traps=TRAPS, ends=_path_ends(rows))
+        if not blocks:
+            return None
+        table = detect_dispatch(ann) if eq else {}
+        none: dict = {}
+        seen = {entry: (none, none, None)}
+        work, rets, deps = [entry], 0, set()
+        lone = sorted([b for b in blocks if b != entry and b not in slow], reverse=True)
+        while work or lone:
+            if not work:
+                b = lone.pop()
+                if b in seen:
+                    continue
+                seen[b] = (none, none, None)
+                work.append(b)
+            b = work.pop()
+            blk = blocks[b]
+            if blk.exit_target >= 0 or blk.exit or blk.past_cut or blk.cut_next >= 0:
+                return None
+            held, slots, fp = dict(seen[b][0]), seen[b][1], seen[b][2]
+            for (a, mn, op, note) in blk.insns:
+                into = None
+                if kept:
+                    rmn, rop = raw.get(a, (mn, op))
+                    if "x29" in rop or "x15" in rop:
+                        fp, slots, into = _frame_step(rmn, rop, fp, slots, held)
+                if mn == "ret":
+                    if "x0" not in held:
+                        return None
+                    deps |= held["x0"]
+                    rets += 1
+                    continue
+                ops = _split_ops(op)
+                if mn in ("bl", "blr", "blx", "br"):
+                    t = _imm(ops[0]) if ops and mn == "bl" else None
+                    if mn == "br":
+                        return None
+                    if mn == "bl":
+                        held = ({"x0": frozenset((t,))}
+                                if t is not None and _stub_of(note) is None else {})
+                    else:
+                        held = ({"x0": frozenset()}
+                                if table.get(a, (None, None))[1] in eq else {})
+                    continue
+                if into is None and len(ops) >= 2 and ops[0][:1] == "x":
+                    src = None
+                    if mn == "add" and len(ops) == 3 and ops[1] == "x22":
+                        src = frozenset() if ops[2] in _BOOL_OFFS else None
+                    elif mn == "mov" and len(ops) == 2:
+                        src = held.get(canon(ops[1]))
+                    elif mn == "csel" and len(ops) == 4:
+                        one, two = held.get(canon(ops[1])), held.get(canon(ops[2]))
+                        src = one | two if one is not None and two is not None else None
+                    elif mn == "eor" and len(ops) == 3 and ops[2] == "#0x10":
+                        src = held.get(canon(ops[1]))
+                    if src is not None:
+                        into = {canon(ops[0]): src}
+                for r in _def_use(mn, op)[0]:
+                    held.pop(r, None)
+                if into:
+                    held.update(into)
+            out = (held, slots, fp)
+            for s in blk.succ:
+                if s not in blocks:
+                    continue
+                was = seen.get(s)
+                if was is None:
+                    seen[s] = out
+                    work.append(s)
+                    continue
+                got = (_meet_bools(was[0], out[0]), _meet_bools(was[1], out[1]),
+                       was[2] if was[2] == out[2] else None)
+                if got != was:
+                    seen[s] = got
+                    work.append(s)
+        return frozenset(deps) if rets else None
+
+
+def _meet_bools(a: dict, b: dict) -> dict:
+    """What two ways into a join both hold a Bool in, on the conditions of either."""
+    return {r: d | b[r] for r, d in a.items() if r in b}
+
+
 def _return_registers(blocks, entry, evidence=None, named=None, table=None) -> dict:
     """{ret address: "x0" or "d0"}, the register each `ret` hands back, or {} for a
     function that never writes d0, where nothing below applies and `State.result` stands,
@@ -5144,6 +5344,12 @@ class Lifter:
         #: use by _inline_single_use; a temp that exists to STOP an expression growing
         #: must not be inlined back into the expression it was cut out of.
         self.results: set = set()
+        #: The call each name in `results` holds the result of, where a test of its bit 4
+        #: may ask whether it is a Bool (`_bool_proof`, #361): the pc a direct call goes
+        #: to, or "==" for a call through the dispatch table to operator ==.
+        self.result_of: dict = {}
+        #: The names `_phi` set to a Bool on each way into a join (#361).
+        self.bool_joins: dict = {}
         #: Names _verbatim gave, which _drop_unread leaves out where nothing reads them.
         self.raw_names: set = set()
         #: The names `_mint` gave a value the lifter does not know: declared and never
@@ -6875,7 +7081,7 @@ class Lifter:
         return False
 
     def _result(self, st: State, expr: str, reg: str = None, alloc=None,
-                two: bool = False) -> list:
+                two: bool = False, callee=None) -> list:
         """Emit a call, and give its result a name when anything reads it.
 
         `bl f` leaves the result in x0, and the lifter used to say so by putting the bare
@@ -6909,7 +7115,9 @@ class Lifter:
         `two` says the call hands back two values, x0 and x1, a record of two fields
         unboxed (#502). The call keeps one name and the two read as its fields, `t0.$1`
         and `t0.$2`, so the line is the `var t0 = f();` every later pass reads, and the
-        name is given where either is read."""
+        name is given where either is read.
+
+        `callee` is what `result_of` keeps against the name (#361)."""
         if two:
             reg = _T.ret_int
             # `_second_read` beside liveness: a row's liveness takes every `bl` after
@@ -6932,6 +7140,8 @@ class Lifter:
             if alloc is not None:
                 self.alloc_of[name] = alloc
                 self._alloc_bases.add(name)
+            if callee is not None:
+                self.result_of[name] = callee
             st.set(reg, V(name, P_ATOM))
             return [decl]
         st.set(reg, V(reg, P_ATOM))
@@ -9703,7 +9913,9 @@ class Lifter:
             # prints its receiver as the base of the call (`x.foo(...)`) so listing it
             # again would show it twice; a direct call has no base, so argument zero is
             # the receiver and leaving it out would silently shorten the list.
-            return pins + self._result(st, f"{call}({args})", two=two)
+            # Operator == hands back a bool by the language, whatever its code shows.
+            return pins + self._result(st, f"{call}({args})", two=two,
+                                       callee="==" if name == "==" else target)
         if mn in ("blr", "blx"):
             tgt = canon(ops[0]) if ops else None
             tgt_val = st.reg.get(tgt) if tgt else None
@@ -9741,10 +9953,13 @@ class Lifter:
                        else f"sel_0x{off:x}" if off >= 0 else f"sel_m0x{-off:x}")
                 shown = stack_args if stack_args is not None else "..."
                 self.called.append((sel, "virtual", None))
+                eq = sel if sel == "==" else None
                 if base:
-                    return pins + self._result(st, f"{base}.{sel}({shown})", two=two)
+                    return pins + self._result(st, f"{base}.{sel}({shown})", two=two,
+                                               callee=eq)
                 return pins + [ln + "   // virtual dispatch"
-                               for ln in self._result(st, f"{sel}({shown})", two=two)]
+                               for ln in self._result(st, f"{sel}({shown})", two=two,
+                                                      callee=eq)]
             # indirect call through an object field / closure: show what we call through
             shown = stack_args if stack_args is not None else "..."
             # `tgt_val` was read off the state before this point, so the callee register is
@@ -11978,7 +12193,58 @@ class Lifter:
                 # is boxed as where it does not fit in 31 bits. The one read of such a
                 # register the compiler makes because either path may have run.
                 return f"{_in_cond(v)} {bit.group(2)} {_in_cond(_to_signed(v, 31))}"
+        elif ">> 4) & 1 " in cond:
+            got = self._bool_test(cond, read)
+            if got is not None:
+                return got
         return _REG_RE.sub(whole, cond)
+
+    def _bool_test(self, cond: str, read) -> "str | None":
+        """A test of bit 4 of a register, `(w0 >> 4) & 1 == 0`, as the test of a Bool
+        it is where the register holds one (`_bool_proof`), or None (#361). True is
+        NULL + 0x20 and false NULL + 0x30, so the bit is clear for true: `== 0` reads
+        as the value and `!= 0` as its negation. A Bool `eor` flipped the bit of,
+        `t0 ^ 16`, is its negation, and reads as that. A value not proven to be a Bool
+        keeps the bit, which is all the code says of it."""
+        m = _BOOL_BIT.fullmatch(cond)
+        if m is None:
+            return None
+        v = read(m.group(1))
+        true = m.group(2) == "=="
+        if v.smi:
+            return None                     # the word is the value tagged, not a Bool
+        if v.prec == P_XOR and v.text.endswith(" ^ 16"):
+            # `eor xN, xM, #0x10` flips bit 4: the negation of a Bool in xM, which
+            # is a name or a Bool where it is one.
+            v, true = V(v.text[:-len(" ^ 16")], P_ATOM), not true
+        if self._bool_proof(v) is None:
+            return None
+        return _in_cond(v) if true else _prefix("!", v).text
+
+    def _bool_proof(self, v: V) -> "str | None":
+        """Why the register `v` is read from holds one of the two Bool singletons, or
+        None where nothing says it does (#361): it is one, `true` or `false`, an `add`
+        off NULL; a `csel` chose between the two; a join set it to one on each way
+        in (`_phi`); or it is what a call handed back, through the dispatch table to
+        operator ==, which the language has return a bool, or a direct one to a
+        function whose code returns one on every way out (make_return_resolver's
+        `bools`). A value the register holds as a Smi is not the word the test
+        reads."""
+        if v.smi:
+            return None
+        if v.text in _BOOL_TEXT:
+            return "a Bool"
+        if v.text in self.bool_joins:
+            return "a join of two Bools"
+        if v.prec == P_TERN and v.text.endswith(_BOOL_ARMS):
+            return "a select of true and false"
+        src = self.result_of.get(v.text)
+        if src == "==":
+            return "operator =="
+        bools = getattr(self.callees, "bools", None)
+        if src is not None and bools is not None and bools(src, self.selectors):
+            return f"a call to 0x{src:x}, which returns a Bool"
+        return None
 
     def _branch_cc(self, head, cond: str) -> str:
         """The condition code of the branch `cond` was spelled from: the one ending
@@ -12362,6 +12628,17 @@ class Lifter:
             gone = [lost(k, v, r, pre) for k, (_lines, v) in enumerate(arms)]
             sets = [changed(v) or entered[id(lines)] or r in printed[id(lines)] or gone[k]
                     for k, (lines, v) in enumerate(arms)]
+            # A name set to a Bool on each way in holds a Bool (#361). Asked only of two
+            # values that may be one, by their text, so an ordinary join asks nothing.
+            ab = self.result_of, self.bool_joins
+            # Whether an arm lost the register does not matter: a name never is, and
+            # a select of true and false is a Bool whatever registers it was made of.
+            if ((va.text in ab[0] or va.text in ab[1] or va.text in _BOOL_TEXT
+                         or va.text.endswith(_BOOL_ARMS))
+                    and (vb.text in ab[0] or vb.text in ab[1] or vb.text in _BOOL_TEXT
+                         or vb.text.endswith(_BOOL_ARMS))
+                    and self._bool_proof(va) and self._bool_proof(vb)):
+                self.bool_joins[name] = True
             # What the name holds. A Smi tag is a record beside the value and not in
             # its text (`V.smi`), and a name that took the text alone compared the
             # value where the machine compares the tagged word: `sbfiz x6, x8, #1,
@@ -12641,8 +12918,12 @@ class Lifter:
                 # The negation of an ordering of doubles is not the reversed operator,
                 # and once the registers are substituted cfg no longer sees that they
                 # were doubles: negated here, from the registers (#402).
+                # So is the test of a Bool, whose negation is the `!` of its value and
+                # not of the text (#361).
                 neg_txt = (self._lost_in(self._cond(negate_cond(cond), st, cc), st)
-                           if _FP_REG.search(cond) else None)
+                           if _FP_REG.search(cond) or (">> 4) & 1 " in cond
+                                                       and ">> 4) & 1 " not in cond_txt)
+                           else None)
                 a, b = st.copy(), st.copy()
                 tlines, tfalls = self.walk(then, a, indent, depth + 1, joins[i])
                 elines, efalls = self.walk(els, b, indent, depth + 1, joins[i])
@@ -15212,7 +15493,72 @@ def make_return_resolver(image, fr=None):
             return False
         return any(pair(p) for p in peers(pc, _MAX_SITES))
 
+    # By the offsets of operator == in the dispatch table: entry pc -> bool_returns'
+    # answer for the code from it, and entry pc -> how deep its proof goes, or None.
+    by_eq: dict = {}
+
+    def bools(pc, selectors=None):
+        """Whether a direct `bl` to `pc` hands back a Bool singleton, true or false,
+        on every way it returns (#361): its own code does (bool_returns), but for the
+        results of direct calls it hands back, and each of those calls does, to at most
+        _BOOL_DEPTH calls deep. A call that comes back round to one already being asked
+        about is a no for all of them, as it is for a recursion with no other way out:
+        a proof is a finite one. The code from `pc` on, which is where a call to an
+        entry past the start of a range begins.
+
+        `selectors` names the offsets of the dispatch table (dispatch.Selectors), where
+        a call through it to operator == hands back a Bool.
+
+        Each answer is a property of `pc` alone and is kept: the depth of a proof is
+        kept with it, so an answer read off one kept says what reading the calls again
+        would have, whatever was asked before."""
+        eq = frozenset(k for k, v in (selectors or {}).items() if v == "==")
+        deps_of, tall = by_eq.setdefault(eq, ({}, {}))
+
+        def deps(pc):
+            if pc not in deps_of:
+                k = covering(pc)
+                got = None
+                if k is not None:
+                    if fr is not None and not names:
+                        names.append(function_name_by_pc(image, fr))
+                    dis = [r for r in disassemble_range(image, ranges[k]) if r[0] >= pc]
+                    if dis:
+                        got = bool_returns(_callee_rows(
+                            image, dis, names[0] if names else None), eq)
+                deps_of[pc] = got
+            return deps_of[pc]
+
+        def height(pc, path):
+            # How deep the proof for `pc` goes, None where there is none, and whether
+            # that is `pc`'s own answer and not one cut short by `path`.
+            if pc in tall:
+                return tall[pc], True
+            if pc in path or len(path) > _BOOL_DEPTH:
+                return None, pc in path
+            d = deps(pc)
+            if d is None:
+                tall[pc] = None
+                return None, True
+            path.add(pc)
+            top, own = 0, True
+            for t in sorted(d):
+                h, mine = height(t, path)
+                own = own and mine
+                if h is None:
+                    top = None
+                    break
+                top = max(top, h + 1)
+            path.discard(pc)
+            if top is not None and top > _BOOL_DEPTH:
+                top = None
+            if own:
+                tall[pc] = top
+            return top, own
+        return height(pc, set())[0] is not None
+
     of.code_d0 = code_d0
+    of.bools = bools
     of.by_table = by_table
     of.may_pair = may_pair
     of.pair = pair
@@ -15625,6 +15971,10 @@ def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
                     and m.group(2) in _TMP_RE.findall(nxt.split("   // ", 1)[0])):
                 text = m.group(3)
                 if m.group(2) in wrap and not _one_term(text):
+                    text = f"({text})"
+                elif text[:1] == "=" and "!" + m.group(2) in nxt:
+                    # A call to operator ==, `==(a, b)`, under the `!` of a test of a
+                    # Bool, which `!==` would hide (#361).
                     text = f"({text})"
                 out.append(re.sub(rf"\b{m.group(2)}\b", text.replace("\\", "\\\\"),
                                   nxt))
