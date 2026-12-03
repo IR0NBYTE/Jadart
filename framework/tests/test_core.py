@@ -33392,6 +33392,358 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
             for r in e["referenced_by"]]
     assert len(refs) == 1 and refs[0]["pc_offset"] == 0xbc, refs
     assert refs[0]["lines"][-1].strip() == "goto SlowTypeTest;", refs
+#: A call through the dispatch table at offset 0x40, its result tested by bit 4, the
+#: bit that tells false (NULL + 0x30) from true (NULL + 0x20), and a store on one way.
+_EQ_361 = """
+    ldur x9, [x1, #-1]
+    ubfx x9, x9, #0xc, #0x14
+    add x30, x9, #0x40
+    ldr x30, [x21, x30, lsl #3]
+    blr x30
+    tbnz w0, #4, L1
+    mov x0, x22
+    ret
+    L1:
+    stur x2, [x20, #0x83]
+    mov x0, x22
+    ret
+"""
+
+
+def _lift_361(src, **kw):
+    return _lift_noted(_rows_485(src), 0x1000, **kw)
+
+
+def test_a_test_of_bit_4_of_what_operator_eq_hands_back_reads_as_the_bool():
+    """`set:selectionColor` printed `if ((this.field_0x84.==(a1) >> 4) & 1 == 0)`
+    for `if (this.field_0x84 == a1)`: compiled code tests a bool by bit 4, which
+    is clear in true and set in false. operator == hands back a bool, so a test
+    of bit 4 of its result is the result, `!` of it where the bit is set. A call
+    of any other selector is not known to hand back a Bool, and keeps the bit,
+    as does a field, whose type the snapshot does not keep (#361)."""
+    from jadart.dispatch import Selectors
+    eq = Selectors({0x40: "=="})
+    body = _lift_361(_EQ_361, selectors=eq)
+    assert body[1:3] == ["if (x1.==(...)) {", "return NULL;"], body
+    body = _lift_361(_EQ_361.replace("tbnz", "tbz"), selectors=eq)
+    assert body[1:3] == ["if (!x1.==(...)) {", "return NULL;"], body
+    for sel, shown in ((Selectors({0x40: "get:isEmpty"}), "x1.isEmpty"),
+                       (None, "x1.sel_0x40(...)")):
+        body = _lift_361(_EQ_361, selectors=sel)
+        assert body[1] == f"if (({shown} >> 4) & 1 == 0) {{", body
+    body = _lift_361("""
+        ldur w0, [x1, #0x83]
+        add x0, x0, x28, lsl #32
+        tbz w0, #4, L1
+        stur x2, [x20, #0x83]
+        L1:
+        mov x0, x22
+        ret
+    """)
+    assert body[0] == "if ((x1.field_0x84 >> 4) & 1 != 0) {", body
+
+
+def test_a_test_of_bit_4_of_a_call_that_hands_back_a_bool_reads_as_the_bool():
+    """A test of bit 4 of what a direct call handed back is a test of a Bool where
+    the callee's code hands one back on every way out, which the return resolver
+    says (`bools`, asked with the selectors, whose operator == hands back one too).
+    Where it does not, or no resolver is at hand, the bit stays. The negation is
+    the `!` of the value where the `if` is turned round for an empty arm as well,
+    and not `!(!t0)`, and the result `eor #0x10` flipped is the negation. A call
+    to a function named operator == hands back a bool, and is bracketed under a
+    `!`. A register that holds the result Smi-tagged holds no Bool, negated or not
+    (#361)."""
+    asked = []
+
+    def returns(pc):
+        return None
+
+    def bools(pc, selectors=None):
+        asked.append((pc, selectors))
+        return pc == 0x9000
+    returns.bools = bools
+    src = """
+        bl CALL
+        tbz w0, #4, L1
+        stur x2, [x20, #0x83]
+        L1:
+        mov x0, x22
+        ret
+    """
+    assert _lift_361(src, returns=returns, selectors={0x8: "=="})[1] == (
+        "if (!foo(...)) {"), asked
+    assert asked and all(a == (0x9000, {0x8: "=="}) for a in asked), asked
+    assert _lift_361(src)[1] == "if ((foo(...) >> 4) & 1 != 0) {"
+    # `eor #0x10` of the result is its negation, and reads as that.
+    flipped = src.replace("bl CALL", "bl CALL\neor x0, x0, #0x10")
+    assert _lift_361(flipped, returns=returns)[1] == "if (foo(...)) {"
+    assert "& 1 != 0) {" in _lift_361(flipped.replace("x0, x0", "x0, x1"),
+                                      returns=returns)[1]
+    # A function named operator == hands back a bool whatever its code shows.
+    rows = _rows_485(src)
+    rows[0] = ("bl", "#0x9000", "  ; -> ==")
+    assert _lift_noted(rows)[1] == "if (!(==(...))) {"
+    tagged = src.replace("bl CALL", "bl CALL\nsbfiz x0, x0, #1, #0x1f")
+    assert "& 1 != 0) {" in _lift_361(tagged, returns=returns)[1]
+    tagged = src.replace("bl CALL", "bl CALL\neor x0, x0, #0x10\nsbfiz x0, x0, #1, #0x1f")
+    assert "& 1 != 0) {" in _lift_361(tagged, returns=returns)[1]
+    returns.bools = lambda pc, selectors=None: False
+    assert _lift_361(src, returns=returns)[1] == "if ((foo(...) >> 4) & 1 != 0) {"
+    returns.bools = bools
+    # The store is on the way the branch takes, so the `if` is turned round.
+    flip = """
+        bl CALL
+        tbz w0, #4, L1
+        b L2
+        L1:
+        stur x2, [x20, #0x83]
+        L2:
+        mov x0, x22
+        ret
+    """
+    assert _lift_361(flip, returns=returns)[1] == "if (foo(...)) {"
+    assert _lift_361(flip.replace("tbz", "tbnz"), returns=returns)[1] == (
+        "if (!foo(...)) {")
+
+
+def test_a_bool_the_function_made_tested_by_bit_4_reads_as_the_bool():
+    """An `add` off NULL is true or false, a `csel` of the two is one of them, and
+    so is a name a join sets to one on each way in, a Bool or a call's result
+    that is one. A test of bit 4 of any of those is a test of that Bool, not of
+    a bit of it. A join with anything else on one way in, a Smi-tagged result
+    too, keeps the bit (#361)."""
+    test = "tbz w0, #4, L1\nstur x2, [x20, #0x83]\nL1:\nmov x0, x22\nret\n"
+    assert _lift_361("add x0, x22, #0x30\n" + test)[0] == "if (!false) {"
+    body = _lift_361("cmp x1, x2\nadd x16, x22, #0x20\nadd x0, x22, #0x30\n"
+                     "csel x0, x16, x0, eq\n" + test)
+    assert body[0] == "if (!(x1 == x2 ? true : false)) {", body
+    join = "cbz x1, L0\nadd x0, x22, #0x30\nb L2\nL0:\n%s\nL2:\n" + test
+    body = _lift_361(join % "add x0, x22, #0x20")
+    assert body[1:7] == ["if (x1 != 0) {", "t0 = false;", "} else {", "t0 = true;", "}",
+                         "if (!t0) {"], body
+
+    def returns(pc):
+        return None
+    returns.bools = lambda pc, selectors=None: pc == 0x9000
+    assert "if (!t2) {" in _lift_361(join % "bl CALL", returns=returns)
+    assert "if ((t2 >> 4) & 1 != 0) {" in _lift_361(join % "bl CALL")
+    tagged = join % "bl CALL\nsbfiz x0, x0, #1, #0x1f"
+    assert "if ((t2 >> 4) & 1 != 0) {" in _lift_361(tagged, returns=returns)
+    assert "if ((t0 >> 4) & 1 != 0) {" in _lift_361(join % "mov x0, x3")
+
+
+def _bool_returns_361(src, eq=frozenset()):
+    from jadart.expr import bool_returns
+    return bool_returns(_noted_509(_rows_485(src), 0x1000), eq)
+
+
+#: A frame of 0x10 bytes, true spilled to its slot at FP - 8, `%s` between the spill
+#: and the reload, and the reload returned.
+_SPILL_361 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x10
+    add x0, x22, #0x20
+    stur x0, [x29, #-8]
+    %s
+    ldur x0, [x29, #-8]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+
+
+#: SP is not yet, or no longer, 0x10 below FP, and a store off it lands on another word
+#: than the slot at the same offset: before the frame is set, before SP moves below FP,
+#: and past the frame's pop.
+_BEFORE_361 = """
+    add x0, x22, #0x20
+    str x0, [x15]
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x10
+    ldur x0, [x29, #-0x10]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+_BETWEEN_361 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    add x0, x22, #0x20
+    stur x0, [x29, #-8]
+    str x3, [x15, #-8]
+    sub x15, x15, #0x10
+    ldur x0, [x29, #-8]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+#: The frame's address handed on before true is spilled, and a call that may write
+#: the slot through it.
+_HANDED_361 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x10
+    str x29, [x20, #7]
+    add x0, x22, #0x20
+    stur x0, [x29, #-8]
+    bl CALL
+    ldur x0, [x29, #-8]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+#: SP 0x10 or 0x18 below FP by the way in, and a store at SP + 8.
+_JOINED_361 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x10
+    add x0, x22, #0x20
+    stur x0, [x29, #-8]
+    %s
+    str x3, [x15, #8]
+    ldur x0, [x29, #-8]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+_AFTER_361 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x10
+    stur x1, [x29, #-8]
+    add x0, x22, #0x20
+    mov x15, x29
+    str x0, [x15, #8]
+    ldur x0, [x29, #-8]
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+
+
+def test_a_function_returns_a_bool_where_its_code_hands_one_back_on_every_way():
+    """What `bools` reads a callee by (#361): x0 at every `ret` is true or false,
+    an `add` off NULL, moved, selected, negated by `eor #0x10`, reloaded from the
+    spill slot it was stored to, or handed back by a call through the table to
+    operator ==; or it is what a direct call handed back, which the answer then
+    rests on. SP is followed as it moves, so a store off it lands on the word it
+    does. A way that hands back null, an `add` off any register but NULL, a
+    stub's result or a call's result through a register; a Bool spilled or
+    reloaded as 32 bits; a slot a store, through an index, of 32 bits, off SP
+    where SP is not known or with a writeback that cannot be read, may have
+    written over; a slot of a frame whose address is handed on, or read
+    once FP has moved; a block no edge reaches that hands back anything else, as
+    a catch entry may; and a branch out of the function are each no proof."""
+    two = "cbz x1, L\nadd x0, x22, #0x20\nret\nL:\nadd x0, x22, #0x30\nret\n"
+    assert _bool_returns_361(two) == frozenset()
+    assert _bool_returns_361("cmp x1, x2\nadd x16, x22, #0x20\nadd x0, x22, #0x30\n"
+                             "csel x0, x16, x0, eq\nret\n") == frozenset()
+    assert _bool_returns_361("add x2, x22, #0x30\neor x1, x2, #0x10\nmov x0, x1\n"
+                             "ret\n") == frozenset()
+    assert _bool_returns_361("cbz x1, L\nadd x0, x22, #0x20\nret\nL:\nbl CALL\n"
+                             "ret\n") == frozenset({0x9000})
+    for one, other in (("bl CALL", "add x0, x22, #0x20"),
+                       ("add x0, x22, #0x20", "bl CALL")):
+        got = _bool_returns_361(f"cbz x1, L\n{one}\nb J\nL:\n{other}\nJ:\nret\n")
+        assert got == frozenset({0x9000}), (one, other)
+    for between in ("bl CALL", "str x3, [x15]", "cmp x15, x16", "str x3, [x15, #-8]!",
+                    "str x3, [x15], #8\nstr x5, [x15, #8]"):
+        assert _bool_returns_361(_SPILL_361 % between) == frozenset(), between
+    # A stack check's slow path runs back into the body with every register kept.
+    check = "add x0, x22, #0x20\n" + _CHECK_509 + "ret\nLS:\nbl SOVF\nb LB\n"
+    assert _bool_returns_361(check) == frozenset()
+    table = "ldur x9, [x1, #-1]\nubfx x9, x9, #0xc, #0x14\nadd x30, x9, #0x40\n" \
+            "ldr x30, [x21, x30, lsl #3]\nblr x30\nret\n"
+    assert _bool_returns_361(table, frozenset({0x40})) == frozenset()
+    for src in (two.replace("#0x30", "#0x28"),
+                "cbz x1, L\nadd x0, x22, #0x20\nret\nL:\nmov x0, x22\nret\n",
+                "add x0, x22, #0x20\nmov w0, w0\nret\n", "add x0, x5, #0x20\nret\n",
+                "add x0, x22, #0x20\nbl TTS\nret\n",
+                _SPILL_361.replace("stur x0, [x29, #-8]", "stur w0, [x29, #-8]") % "",
+                _SPILL_361.replace("ldur x0, [x29, #-8]", "ldur w0, [x29, #-8]") % "",
+                _SPILL_361 % "str x3, [x15], x4",
+                "add x1, x22, #0x20\neor x0, x2, #0x10\nret\n",
+                "add x16, x22, #0x20\ncsel x0, x16, x2, eq\nret\n",
+                "add x0, x22, #0x20\nblr x5\nret\n",
+                "add x1, x22, #0x20\nbl CALL\nmov x0, x1\nret\n",
+                "cbz x1, L\nmov x0, x22\nb J\nL:\nadd x0, x22, #0x20\nJ:\nret\n",
+                "cbz x1, L\nadd x0, x22, #0x20\nb J\nL:\nmov x0, x22\nJ:\nret\n",
+                "cbz x1, L\nadd x0, x22, #0x20\nret\nL:\nb #0x9000\n",
+                "cbz x1, L\nadd x0, x22, #0x20\nret\nL:\nbr x5\n",
+                "mov x0, x1\nret\n", "add x0, x22, #0x20\nbrk #0\n",
+                _SPILL_361.replace("ldur x0, [x29, #-8]", "ldur x0, [x29, #-0x10]"),
+                *(_SPILL_361 % between for between in (
+                    "str x3, [x15, #8]", "stur w3, [x29, #-4]", "str x3, [x29, x4]",
+                    "add x2, x15, #0x10\nbl CALL", "str x29, [x1, #7]\nbl CALL",
+                    "str x3, [x15, #8]!", "str x3, [x15], #8\nstr x5, [x15]",
+                    "sub x15, x15, #8\nstr x3, [x15, #0x10]", "mov x29, x15")),
+                _BEFORE_361, _BETWEEN_361, _AFTER_361, _HANDED_361,
+                _HANDED_361.replace("str x29, [x20, #7]", "stp x29, x30, [x20, #7]"),
+                _JOINED_361 % "cbz x1, J\nsub x15, x15, #8\nJ:",
+                _JOINED_361 % "cbz x1, K\nb J\nK:\nsub x15, x15, #8\nJ:",
+                _SPILL_361 % "str x3, [x29, #-0x10]!",
+                _SPILL_361 % "mov x15, x29\nldp x29, x30, [x15], #0x10",
+                "add x0, x22, #0x20\nstr x0, [x15]\nldr x0, [x29]\nret\n",
+                # A block no edge reaches, as a catch entry is, which may return or
+                # run into a `ret` with anything in x0.
+                "add x0, x22, #0x20\nret\nmov x0, x22\nret\n",
+                "add x0, x22, #0x20\nb J\nsub x15, x29, #0x10\nmov x0, x22\nJ:\nret\n",
+                table):
+        assert _bool_returns_361(src) is None, src
+
+
+def test_a_call_hands_back_a_bool_only_through_a_finite_chain_of_calls():
+    """`bools` asks each direct call a callee's answer rests on in turn (#361). A
+    call that comes back round to one being asked about is a no, a proof that
+    would read past _BOOL_DEPTH calls is a no, a chain of a thousand calls is
+    not followed to its end, a call into the middle of a range reads the code
+    from there, and each answer is the same whatever was asked before it."""
+    _needs_capstone()
+    import types
+    from jadart.disasm import CodeRange
+    from jadart.expr import make_return_resolver, _BOOL_DEPTH
+    ret, true, false, null, nop = (0xD65F03C0, 0x910082C0, 0x9100C2C0, 0xAA1603E0,
+                                   0xD503201F)
+
+    def bl(at, to):
+        return 0x94000000 | (((to - at) >> 2) & 0x3FFFFFF)
+
+    def cbz(at, to):                    # cbz x1
+        return 0xB4000000 | ((((to - at) >> 2) & 0x7FFFF) << 5) | 1
+    fns = {0x00: lambda a: [bl(a, 0x40), ret],
+           0x40: lambda a: [cbz(a, a + 12), true, ret, false, ret],
+           0x80: lambda a: [bl(a, a), ret],
+           0xc0: lambda a: [cbz(a, a + 12), true, ret, null, ret],
+           0x100: lambda a: [cbz(a, a + 12), true, ret, bl(a + 12, 0x140), ret],
+           0x140: lambda a: [bl(a, 0x100), ret],
+           0x180: lambda a: [null, ret, true, ret]}
+    chain = [0x200 + 0x10 * k for k in range(_BOOL_DEPTH + 1)]
+    long = [0x400 + 0x10 * k for k in range(1000)]
+    for at, to in zip(long, long[1:] + [0x40]):
+        fns[at] = (lambda to: lambda a: [bl(a, to), ret])(to)
+    for at, to in zip(chain, chain[1:] + [0x40]):
+        fns[at] = (lambda to: lambda a: [bl(a, to), ret])(to)
+    words = [nop] * (long[-1] // 4 + 4)
+    ranges = []
+    for at, f in fns.items():
+        got = f(at)
+        words[at // 4:at // 4 + len(got)] = got
+        ranges.append(CodeRange(at, 4 * len(got), -1))
+    image = types.SimpleNamespace(
+        arch=None, text=b"".join(w.to_bytes(4, "little") for w in words),
+        all_ranges=ranges, symbol_names={}, code_ranges={}, data=b"")
+    res = make_return_resolver(image)
+    assert [res.bools(pc) for pc in (0x00, 0x40, 0x80, 0xc0, 0x100, 0x140)] == [
+        True, True, False, False, False, False]
+    # A call to an entry past the start of a range runs the code from there on.
+    assert res.bools(0x188) and not res.bools(0x180)
+    want = [False] + [True] * (len(chain) - 1)
+    res = make_return_resolver(image)
+    assert [res.bools(pc) for pc in chain] == want
+    res = make_return_resolver(image)
+    assert [res.bools(pc) for pc in reversed(chain)] == want[::-1]
+    assert not res.bools(long[0])
 
 
 

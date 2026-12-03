@@ -232,6 +232,21 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A test of a value proven to be a bool reads as the bool (#361).** true is
+  null + 0x20 and false null + 0x30, so compiled code tests a bool by bit 4, which is
+  clear for true, and `set:selectionColor` printed `if ((this.field_0x84.==(a1) >> 4) & 1
+  == 0)` for `if (this.field_0x84 == a1)`. Where the value is proven to be one of the
+  two, the test now prints as the value, `if (this.field_0x84.==(a1))`, or its `!`. The
+  proof is one of four things: the value is what operator == handed back, through the
+  dispatch table or from a function of that name, which the language has return a
+  bool; what a direct call handed back where the callee's own code returns true or
+  false on every way out, through moves, selects, `eor #0x10`, its spill slots and the
+  calls whose results it returns, at most 8 calls deep; a `csel` of true and false; or
+  a join of two of these. A value not proven, a field, an argument or a call through
+  an unnamed selector, keeps the bit test. On the clean fixture 1,452 of the 2,782 bit
+  4 tests printed change, the tests of 1,450 rows: 865 by operator ==, 443 by the
+  callee's code, 125 by a join and 17 by a select. On the obfuscated one 1,449 change,
+  and on neither does any other line.
 - **CI fails when a test fails.** The tests step piped pytest into `tee`, and the shell
   GitHub gives a `run` step has no `pipefail`, so the step's status was `tee`'s: a test
   that failed showed green. One did on Python 3.9 in most runs, the serve test whose
