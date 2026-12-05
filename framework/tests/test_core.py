@@ -34114,6 +34114,271 @@ def test_what_a_callee_hands_on_does_not_hang_on_which_call_was_lifted_first():
         D.disassemble_range, D.truncated_by = was
 
 
+def _frame_497(saves, after, n=20, **kw):
+    """Tier 3 of a frame of `n` saves that read no memory and then one save of each
+    of `saves`, `after`, and a reload of each of `saves` stored to a field: past
+    `_PIN_FEW` slots, as a store asks by `_Slots.heads` (#497)."""
+    src = []
+    for i in range(n):
+        src += [f"add x7, x1, #{i}", f"stur x7, [x29, #-{8 * (i + 1)}]"]
+    for j, s in enumerate(saves):
+        src += s.split("; ") + [f"stur x7, [x29, #-{8 * (n + j + 1)}]"]
+    src += after.split("; ")
+    for j in range(len(saves)):
+        src += [f"ldur x5, [x29, #-{8 * (n + j + 1)}]", "stur x5, [x4, #0x107]"]
+    return _lift_noted(_rows_485("\n".join(src + ["ret"])), **kw)
+
+
+def _rows_497(kind, k):
+    """`k` saves of the kind `kind` names and then `k` stores to a field none of them
+    reads: the shape of #497 and its neighbours."""
+    src = []
+    for i in range(k):
+        src += {"plain": [f"add x7, x1, #{i}"],
+                "fields": [f"ldur x7, [x1, #{8 * (i % 20) + 7}]"],
+                "pool": [f"ldr x7, [x27, #{0x20 + 8 * (i % 3)}]", f"add x7, x7, #{i}"],
+                "over": ["ldur x7, [x1, #0xf]", f"add x7, x7, #{i}"]}[kind]
+        src.append(f"stur x7, [x29, #-{8 * (i + 1)}]")
+    if kind == "over":
+        for i in range(k):
+            src += [f"add x7, x1, #{i}", f"stur x7, [x29, #-{8 * (i + 1)}]"]
+    return _rows_485("\n".join(src + ["stur x2, [x3, #0x1f7]"] * k + ["ret"]))
+
+
+def test_stores_after_many_saves_ask_only_the_slots_that_can_read_what_they_write():
+    """A store to a field asked every slot the frame held whether its value reads that
+    field, so a function that saves K values and then stores K times took K squared:
+    8,000 of each took 6 s. A slot whose value reads no memory, `x1 + 5`, is one no
+    store can change, and one that reads a field is one only a store to that field,
+    or to any field of any object, can. So the slots that may read memory are kept by
+    the name after each `.` of their text (`_Slots.heads`), and a store asks only those
+    its spellings can be found in. Counted and not timed: the slots asked and the
+    Python calls made, for each row, are the same at 150 saves and at 300, for saves
+    that read no memory, other fields, the pool, and a field the store does not write
+    but whose read is still to settle, and for saves overwritten with values that read
+    nothing (#497). So are the slots the index is built from: once per map a store
+    asks of, even where it is built empty, as it is for saves that read nothing."""
+    from jadart import expr
+    frames = ("<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>")
+    walked, real, index = [], expr.Lifter._pin_mem, expr._index_mem
+    built = [0]
+
+    def indexed(s):
+        built[0] += len(s.unnamed)
+        return index(s)
+
+    def spy(self, *a, **k):
+        walked.append(self)
+        return real(self, *a, **k)
+
+    def cost(rows):
+        calls = [0]
+
+        def count(frame, event, arg):
+            if event == "call" and frame.f_code.co_name not in frames and (
+                    frame.f_globals.get("__name__", "").startswith("jadart")):
+                calls[0] += 1
+
+        walked.clear()
+        built[0] = 0
+        expr.Lifter._pin_mem, expr._index_mem = spy, indexed
+        sys.setprofile(count)
+        try:
+            _lift_noted(rows)
+        finally:
+            sys.setprofile(None)
+            expr.Lifter._pin_mem, expr._index_mem = real, index
+        return (calls[0] / len(rows), walked[-1]._pin_walked / len(rows),
+                built[0] / len(rows))
+
+    for kind in ("plain", "fields", "pool", "over"):
+        (c1, w1, b1), (c2, w2, b2) = (cost(_rows_497(kind, 150)),
+                                      cost(_rows_497(kind, 300)))
+        assert c2 <= c1 * 1.05 and w2 <= w1 * 1.05 + 0.1, (kind, c1, c2, w1, w2)
+        assert b2 <= b1 * 1.05 + 0.1, (kind, b1, b2)
+    # A frame of a few slots is asked one by one, as before: the index is no cheaper
+    # for it, and ordinary code pays nothing for it.
+    asked, ask = [], expr.Lifter._pin_ask
+    expr.Lifter._pin_ask = lambda self, *a: asked.append(a) or ask(self, *a)
+    try:
+        _lift_noted(_rows_497("fields", 16))
+        assert not asked
+        _lift_noted(_rows_497("fields", 17))
+        assert asked
+    finally:
+        expr.Lifter._pin_ask = ask
+
+
+def test_guard_a_store_past_many_saves_names_each_save_that_reads_what_it_writes():
+    """Past `_PIN_FEW` slots a store asks only those `_Slots.heads` files under one of
+    its spellings (#497), and each save a store may change must still be among them:
+    the field itself, under another base that may be the same object, a longer name
+    the may-alias rule finds the store's name inside, the header word, an element a
+    field store's bytes reach, a read at a computed address, a slot of the pool, a
+    sixteen-byte store over the next field, and the saves kept across an `if` and its
+    join. Each is named where it is saved and the reload prints the name, as with a
+    few slots (#497)."""
+    named = {"x1.field_0x10": ("ldur x7, [x1, #0xf]", "stur x6, [x1, #0xf]", {}),
+             "x2.field_0x10": ("ldur x7, [x2, #0xf]", "stur x6, [x1, #0xf]", {}),
+             "this.balanceOwed": ("ldur x7, [x1, #0x17]", "stur x6, [x1, #0xf]",
+                                  {"receiver": {"x1": "this"},
+                                   "fields": {0x10: "balance", 0x18: "balanceOwed"}}),
+             "x2.tags": ("ldur w7, [x2, #-1]", "stur x6, [x3, #-1]", {}),
+             "x1[x8]": ("add x9, x1, x8, lsl #3; ldur x7, [x9, #0x17]",
+                        "stur x6, [x3, #7]; stur x6, [x3, #0x17]", {}),
+             "(x1 + x8).field_0x8": ("add x9, x1, x8; ldur x7, [x9, #7]",
+                                     "stur x6, [x3, #0x1f]; stur x6, [x3, #0x2f]", {}),
+             "x1.field_0x18": ("ldur x7, [x1, #0x17]", "stp x6, x6, [x1, #0xf]", {})}
+    for after in ("add x9, x3, x8; stur x6, [x9, #7]",
+                  "stur x6, [x3, #0x1f]; add x9, x3, x8; stur x6, [x9, #7]",
+                  "add x10, x3, x11, lsl #3; stur x6, [x10, #0x17]"):
+        named[after + " "] = ("ldur x7, [x1, #0x17]", after, {})
+    for after in ("cbz x0, J; stur x6, [x3, #0x1f]; J:; stur x6, [x1, #0xf]",
+                  "cbz x0, J; stur x6, [x1, #0xf]; J:; stur x6, [x3, #0x1f]"):
+        named[after] = ("ldur x7, [x1, #0xf]", after, {})
+    for want, (save, after, kw) in named.items():
+        body = _frame_497([save] * 3, after, **kw)
+        text = want if want in body[0] else (
+            "x1.field_0x18" if want.endswith(" ") else "x1.field_0x10")
+        assert body[:3] == [f"var t{i} = {text};" for i in range(3)], (want, body)
+        assert body[-4:] == [f"x4.field_0x108 = t{i};" for i in range(3)] + [
+            "return x0;"], (want, body)
+    body = _frame_497(["ldr x7, [x27, #0x20]"] * 3, "str x6, [x27, #0x20]")
+    assert body[0] == "pool_0x20 = x6;" and "pool_0x20" not in "".join(body[1:]), body
+
+
+def test_guard_the_slot_map_keeps_its_memory_index_in_step(monkeypatch):
+    """`_Slots.mem` is every slot whose value has a `.`, a `[` or `pool_` in it, with
+    what `_Slots.heads` files it under, and a store past a few slots asks only the ones
+    filed under its spellings (#497). A key either misses is a slot no store drops or
+    names again, which prints a stale read, and one either keeps after the slot goes
+    is a key the store looks up and does not find. So a built index is held to both
+    through each way the map is written, and at every store of lifts with a join, a
+    loop and a frame of many saves. And it is built only by a store that asks: a join
+    or a copy makes a map with none, as most maps are never asked past a few slots,
+    and a join or copy that built one cost a frame of saves and branches with no store
+    half as much again as before (#497)."""
+    from types import SimpleNamespace as val
+    from jadart import expr
+
+    def held(s):
+        mem, heads = {}, {}
+        for k, v in s.items():
+            t = getattr(v, "text", "")
+            if "." in t or "[" in t or "pool_" in t:
+                mem[k] = expr._mem_runs(t)
+                for r in mem[k]:
+                    heads.setdefault(r, set()).add(k)
+        assert s.mem == mem and {r: set(g) for r, g in s.heads.items()} == heads, (
+            dict(s), s.mem, s.heads)
+
+    s = expr._Slots()
+    s["a"] = val(text="x1.field_0x8 + x2.balanceOwed")
+    assert s.mem is None and s.heads is None      # no store has asked
+    s["b"] = val(text="x3[x4]")
+    s["c"] = val(text="pool_0x20")
+    expr._index_mem(s)
+    held(s)
+    s["a"] = val(text="x1.field_0x10")       # one field read replaced by another
+    s["b"] = val(text="x2")                  # and by a read of no memory
+    held(s)
+    c = s.copy()
+    assert c.mem is None and c.heads is None      # a copy starts with none
+    expr._index_mem(c)
+    c["d"] = val(text="t0.$1.field_0x8")
+    held(c)
+    held(s)
+    assert "d" not in s.mem and all("d" not in g for g in s.heads.values())
+    del c["d"]
+    c.pop("a")
+    held(c)
+    c.setdefault("e", val(text="(FP - 8).field_0x0"))
+    c.update({"f": val(text="t2"), "g": val(text="x5[3]")})
+    c |= {"h": val(text="x6.field_0x10")}
+    held(c)
+    c.popitem()
+    held(c)
+    c.clear()
+    assert c.mem is None
+    c["i"] = val(text="x7.field_0x8")
+    assert c.mem is None
+    e = expr._Slots({"j": val(text="x1 + 5")})
+    expr._index_mem(e)      # built empty is built: a store asks it again for nothing
+    assert e.mem == {} and e.heads == {} and e.mem is not expr._Slots.mem
+    e["k"] = val(text="x2.tags")
+    held(e)
+    assert expr._slots_of({"a": val(text="t0"), "b": val(text="x1.tags")}).mem is None
+    assert expr._NO_UNNAMED == {}
+
+    seen, real, merge, ask = [], expr.Lifter._pin_mem, expr._merge, expr.Lifter._pin_ask
+
+    def checked(self, st, *a, **k):
+        if type(st.slot) is expr._Slots and st.slot.mem is not None:
+            held(st.slot)
+        return real(self, st, *a, **k)
+
+    def asking(self, slots, *a, **k):
+        got = ask(self, slots, *a, **k)
+        if slots.mem is not None:
+            held(slots)
+            seen.append(len(slots.mem))
+        return got
+
+    def joined(dst, a, b, *r, **k):
+        got = merge(dst, a, b, *r, **k)
+        assert type(dst.slot) is not expr._Slots or dst.slot.mem is None, dst.slot.mem
+        return got
+
+    monkeypatch.setattr(expr.Lifter, "_pin_mem", checked)
+    monkeypatch.setattr(expr.Lifter, "_pin_ask", asking)
+    monkeypatch.setattr(expr, "_merge", joined)
+    for after in ("cbz x0, J; stur x6, [x3, #0x1f]; J:; stur x6, [x1, #0xf]",
+                  "L:; stur x6, [x1, #0xf]; sub x0, x0, #1; cbnz x0, L"):
+        _frame_497(["ldur x7, [x1, #0x17]", "ldr x7, [x27, #0x20]",
+                    "add x9, x1, x8, lsl #3; ldur x7, [x9, #0x17]"] * 2, after)
+    assert seen and max(seen) >= 6, seen
+    assert expr._NO_UNNAMED == {}
+
+
+def test_guard_a_store_past_many_saves_is_asked_about_each_slot_it_can_change():
+    """`Lifter._pin_ask`, the slots a store asks past `_PIN_FEW` (#497), held to what
+    `reads` can be true of for each kind of store: a field store by its spellings,
+    the may-alias selector of the header it may write, a longer name, `at`'s
+    spellings, the selectors of reads still to settle, and an element below its
+    bytes; a store that may write any field asks every slot that reads memory, and
+    a pool store the pool's slots too. A spelling with no `.`, `[` or `pool_` is one
+    the index cannot say anything of, and every slot is asked (#497)."""
+    from types import SimpleNamespace as val
+    from jadart import expr
+
+    s = expr._Slots()
+    for i in range(20):
+        s[f"p{i}"] = val(text=f"x1 + {i}")
+    for k, t in (("a", "x1.field_0x10 + 1"), ("b", "x2.tags"), ("c", "x1[x8]"),
+                 ("d", "pool_0x20"), ("e", "x1.balanceOwed"), ("f", "x1.field_0x8")):
+        s[k] = val(text=t)
+
+    def ask(loc, texts=None, also=(), dotted=True, indexed=False, at=None, maybe=None,
+            under=None, anywhere=False):
+        got = expr.Lifter._pin_ask(None, s, loc, also, texts or (loc,), dotted, indexed,
+                                   at, maybe, under, anywhere)
+        return None if got is None else "".join(sorted(got))
+
+    assert ask("x3.field_0x10") == "a"
+    assert ask("x3.field_0x0", also=(".tags",)) == "b"
+    assert ask("x3.balance") == "e"
+    assert ask("x3.field_0x30", under=expr._LATER) == "c"
+    assert ask("x3.field_0x30", at=("(x1 + x8).field_0x8",)) == "f"
+    assert ask("x3.field_0x30", maybe=(".field_0x8",)) == "f"
+    assert ask("x3.field_0x30") == ""
+    assert ask("x3.field_0x30", anywhere=True) == ask("x3[x4]", dotted=False,
+                                                      indexed=True) == "abcef"
+    assert ask("pool_0x20", dotted=False) == "abcdef"
+    assert ask("x5", dotted=False) is None
+    assert ask("x3.field_0x30", at=("x5",)) is None
+    assert ask("x3.field_0x30", maybe=("x",)) is None
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
