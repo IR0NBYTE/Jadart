@@ -232,6 +232,18 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **Stores after many saves take time in step with the rows (#497).** A store to a
+  field asked every slot the frame held whether its value reads that field, so a
+  function that saves K values and then stores K times took K squared: 8,000 of each
+  took 5.95 s and 16,000 about 26 s. The slot map now also keeps the slots whose value
+  may read memory, filed by the name after each `.` of their text, and a store asks
+  only those its spellings, its may-alias selectors and the reads still to settle can
+  be found in. A value that reads no memory, `x1 + 5`, is asked by no store, and a
+  store that may write any field still asks every slot that reads memory. The same
+  rows take 0.43 s, and 16,000 of each 0.92 s. The index is built at the first store
+  that needs it, and a copy or a join of the map starts without one, so code that
+  never stores past a frame of 16 slots or fewer pays nothing for it. The clean
+  fixture exports byte for byte as before.
 - **A test of a value proven to be a bool reads as the bool (#361).** true is
   null + 0x20 and false null + 0x30, so compiled code tests a bool by bit 4, which is
   clear for true, and `set:selectionColor` printed `if ((this.field_0x84.==(a1) >> 4) & 1

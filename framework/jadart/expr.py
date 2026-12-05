@@ -1383,6 +1383,10 @@ _LATER = object()
 _PIN_WALK = 16
 #: How many kinds of store `_pin_mem` keeps those texts for, the oldest dropped first.
 _PIN_KEPT = 8
+#: How many slots that may read memory `_pin_mem` asks about one by one before it asks
+#: only the ones a store's spellings are found in (`Lifter._pin_ask`, #497). Ordinary
+#: code holds fewer and pays nothing for the asking.
+_PIN_FEW = 16
 
 #: A field read spelled by its offset, with the width its spelling states.
 _FIELD_AT = re.compile(r"(?<!\bTHR)(?<!\bPP)\.field(\d*)_0x([0-9a-fA-F]+)")
@@ -1523,6 +1527,35 @@ def _slot_regs(text: str) -> frozenset:
 #: The `unnamed` of every `_Slots` no write has needed its own for. Never written.
 _NO_UNNAMED: dict = {}
 
+#: A slot's text -> what `_Slots.heads` files it under: the name after each `.` in it,
+#: a selector or the end of one, and `.` where it has one, `[` where it has an element
+#: and `#pool` where it has a slot of the pool (#497).
+_MEM_RUNS: dict = {}
+#: The name after a `.`, as far as a selector's characters go.
+_RUN_AFTER_DOT = re.compile(r"\.([A-Za-z0-9_$@]*)")
+#: A name -> the longer names filed in `_Slots.heads` that start with it and go on
+#: with something no hex digit, `balanceOwed` for `balance`: the may-alias pattern of
+#: `Lifter._pin_mem` finds `.balance` inside `.balanceOwed`, so a slot under the longer
+#: name is asked too. Only grows, as the names a body spells are few.
+_LONGER_RUNS: dict = {}
+
+
+def _mem_runs(text: str) -> tuple:
+    """What `_Slots.heads` files a slot holding `text` under, memoised (#497)."""
+    runs = tuple(dict.fromkeys(_RUN_AFTER_DOT.findall(text)))
+    for r in runs:
+        for j in range(1, len(r)):
+            if r[j] not in _HEX_DIGITS:
+                _LONGER_RUNS.setdefault(r[:j], {})[r] = None
+    if runs:
+        runs += (".",)
+    if "[" in text:
+        runs += ("[",)
+    if "pool_" in text:
+        runs += ("#pool",)
+    _MEM_RUNS[text] = runs
+    return runs
+
 
 class _Slots(dict):
     """The slot map, which also keeps the keys whose value is not a bare minted name
@@ -1533,14 +1566,29 @@ class _Slots(dict):
     unnamed keys are in the map's own order, which a slot whose name is replaced by
     another value in place breaks. Both are class defaults until a write needs its
     own, and the map is built in C, so a State and its copies cost no Python call for
-    it: ordinary code lifts in the calls it was recorded at (#346)."""
+    it: ordinary code lifts in the calls it was recorded at (#346).
+
+    And of those, the keys whose value may read memory (`mem`): a field or header
+    has a `.` in its text, an element a `[`, and a slot of the pool `pool_`. A value
+    with none of them, `x1 + 5`, is no read a store can change, and a frame of
+    thousands of such saves was asked about whole at every store after them (#497).
+    `mem` gives each such key what `heads` files it under (`_mem_runs`): the name after
+    each `.` of its text, and `.`, `[` and `#pool` for the marks it has. `heads` gives
+    the keys under each: a store to one field asks only the slots that spell it.
+    Neither is built until a store asks (`_index_mem`, from `Lifter._pin_ask`), and a
+    copy or a join starts without them: most maps are never asked past a few slots,
+    and a join or copy of one costs what it did before (#497). Once built, a write
+    keeps them in step."""
     unnamed: dict = _NO_UNNAMED
     ordered = True
+    mem: dict | None = None
+    heads: dict | None = None
 
     def __setitem__(self, k, v):
         had = k in self
         super().__setitem__(k, v)
-        if _MINTED_RE.fullmatch(getattr(v, "text", "")):
+        t = getattr(v, "text", "")
+        if _MINTED_RE.fullmatch(t):
             self.unnamed.pop(k, None)
         elif k not in self.unnamed:
             if had:
@@ -1548,23 +1596,57 @@ class _Slots(dict):
             if self.unnamed is _NO_UNNAMED:
                 self.unnamed = {}
             self.unnamed[k] = None
+        mem = self.mem
+        if mem is None:
+            return
+        if had and k in mem:
+            self._unindex(k)
+        if "." in t or "[" in t or "pool_" in t:
+            runs = _MEM_RUNS.get(t)
+            if runs is None:
+                runs = _mem_runs(t)
+            mem[k] = runs
+            heads = self.heads
+            for r in runs:
+                got = heads.get(r)
+                if got is None:
+                    got = heads[r] = {}
+                got[k] = None
+
+    def _unindex(self, k):
+        """Take `k` out of a built `mem` and `heads`, where it is in them."""
+        runs = self.mem.pop(k, None)
+        if runs:
+            heads = self.heads
+            for r in runs:
+                got = heads[r]
+                del got[k]
+                if not got:
+                    del heads[r]
 
     def __delitem__(self, k):
         super().__delitem__(k)
         self.unnamed.pop(k, None)
+        if self.mem is not None:
+            self._unindex(k)
 
     def pop(self, k, *d):
         self.unnamed.pop(k, None)
+        if self.mem is not None:
+            self._unindex(k)
         return super().pop(k, *d)
 
     def popitem(self):
         k, v = super().popitem()
         self.unnamed.pop(k, None)
+        if self.mem is not None:
+            self._unindex(k)
         return k, v
 
     def clear(self):
         super().clear()
         self.unnamed = _NO_UNNAMED
+        self.mem = self.heads = None
         self.ordered = True
 
     def setdefault(self, k, v=None):
@@ -1585,7 +1667,8 @@ class _Slots(dict):
 
 
 def _slots_of(d) -> _Slots:
-    """A `_Slots` holding `d`'s slots, its `unnamed` taken over or worked out."""
+    """A `_Slots` holding `d`'s slots, its `unnamed` taken over or worked out. The
+    copy has no `mem` index: the first store that asks builds it (#497)."""
     s = _Slots(d)
     if type(d) is _Slots:
         if d.unnamed:
@@ -1596,6 +1679,25 @@ def _slots_of(d) -> _Slots:
         s.unnamed = dict.fromkeys(k for k, v in s.items()
                                   if not _MINTED_RE.fullmatch(getattr(v, "text", "")))
     return s
+
+
+def _index_mem(s: _Slots) -> None:
+    """Build `s.mem` and `s.heads`, as the map's own dicts even when empty, at the
+    first store that asks of `s` (#497)."""
+    mem, heads = {}, {}
+    for k in s.unnamed:
+        t = getattr(s[k], "text", "")
+        if "." in t or "[" in t or "pool_" in t:
+            runs = _MEM_RUNS.get(t)
+            if runs is None:
+                runs = _mem_runs(t)
+            mem[k] = runs
+            for r in runs:
+                got = heads.get(r)
+                if got is None:
+                    got = heads[r] = {}
+                got[k] = None
+    s.mem, s.heads = mem, heads
 
 
 class State:
@@ -8261,8 +8363,16 @@ class Lifter:
             # the order of the asking matters, so the unnamed keys must be in the map's
             # order. Elsewhere only the slots `_Slots` keeps unnamed are asked, which is
             # every slot but the saves a walk named (#481).
-            ask = slots
-            if (type(slots) is _Slots and len(slots.unnamed) < len(slots)
+            ask = got = slots
+            if type(slots) is _Slots and len(slots.unnamed) > _PIN_FEW:
+                # Past a few, only the slots a spelling of the store can be found in
+                # are asked, by `_Slots.mem` and `_Slots.heads`: a frame of thousands
+                # of saves took a walk of all of them at every store after them (#497).
+                got = self._pin_ask(slots, loc, also, texts, dotted, indexed, at,
+                                    maybe, under, anywhere)
+            if got is not slots and got is not None:
+                ask = got
+            elif (type(slots) is _Slots and len(slots.unnamed) < len(slots)
                     and (maybe is None or slots.ordered
                          and not any(map(_IN_MINTED.fullmatch, maybe)))
                     and not (not dotted and not indexed
@@ -8323,6 +8433,72 @@ class Lifter:
                 got.append(v)
             st.elem[key] = (got[0], got[1], *_r)
         return out
+
+    def _pin_ask(self, slots: _Slots, loc: str, also, texts, dotted, indexed, at, maybe,
+                 under, anywhere):
+        """The slots `_pin_mem`'s `reads` can be true of, as {key: value}, or None where
+        only asking every one can say (#497).
+
+        A text that has no `.`, `[` or `pool_` in it reads no memory: `reads` asks a
+        field's spellings and its may-alias selectors only of a text with a `.`, an
+        element's only of one with a `[`, and the rest only of one with either. What is
+        left is a text that has one of the store's spellings or of `at`'s in it, which
+        then has what that spelling has. So where each spelling has one of them, the
+        slots filed under `.` and `[` are all that are asked, and under `#pool` too
+        for a spelling of the pool's own, `pool_0x20`.
+
+        And a field store that may write no other object's field (`anywhere` false)
+        is true only of a text one of its spellings or selectors, or a spelling of
+        `at`, is found in: of a text with `.NAME` in it, where NAME is the name after
+        the last `.` of the spelling, found with no hex digit after it, or with a `[`
+        where the spelling has no `.`. Each slot is filed by the name after each `.` of
+        its text, and NAME is found where it is that name or the start of a longer one
+        (`_LONGER_RUNS`), so the slots under those names, and those with a `[` where an
+        element below the store's bytes is asked for (`under`), are all that can be.
+
+        Where `maybe` is still to settle, a text with one of its selectors in it is
+        asked too, as it is that text that settles them. The order the slots are
+        asked in is not the map's then, and the answer is the same: a text the reads
+        settled to be at a computed address are found in has the read in it, and so
+        settles them itself, wherever it comes."""
+        if not (dotted or indexed) and not all(
+                "." in x or "[" in x or "pool_" in x for x in texts):
+            return None
+        if at is not None and not all("." in x or "[" in x for x in at):
+            return None
+        if maybe is not None and not all("." in x for x in maybe):
+            return None
+        heads = slots.heads
+        if heads is None:
+            _index_mem(slots)
+            heads = slots.heads
+        if not dotted or anywhere:
+            # A slot of the pool is found only by a spelling of the pool's own:
+            # every other test needs a `.` or a `[`.
+            runs = (".", "[", "#pool") if not (dotted or indexed) and any(
+                "." not in x and "[" not in x for x in texts) else (".", "[")
+            return {k: slots[k] for r in runs for k in heads.get(r, ())}
+        needles = texts + (at or ()) + (maybe or ())
+        names = [m.group(0)[1:] for m in map(_FIELD_LHS.search, (loc, *also)) if m]
+        bracket = under is not None
+        for x in needles:
+            i = x.rfind(".")
+            if i < 0:
+                if "[" not in x:
+                    return {k: slots[k] for r in (".", "[") for k in heads.get(r, ())}
+                bracket = True
+                continue
+            m = _RUN_AFTER_DOT.match(x, i)
+            if not m.group(1):
+                return {k: slots[k] for r in (".", "[") for k in heads.get(r, ())}
+            names.append(m.group(1))
+        runs = []
+        for n in dict.fromkeys(names):
+            runs.append(n)
+            runs += _LONGER_RUNS.get(n, ())
+        if bracket:
+            runs.append("[")
+        return {k: slots[k] for r in runs for k in heads.get(r, ())}
 
     def _at_reads(self, kind="at"):
         """The text of every read this body made at a computed address, or None where
