@@ -108,6 +108,42 @@ def _taken(blk) -> tuple:
     return taken, blk.succ[0] if blk.succ else past
 
 
+def _joined_ways(blocks, head, cond):
+    """(where control goes when `cond` holds, where when it does not) for a condition
+    two tests or more decide (cfg.Joined, #425), read off the branches of `head` and of
+    the blocks the condition holds, or None where those branches do not decide it so:
+    a side that is not its block's condition or the negation, a test asked on a way its
+    block's branch does not go, a block that does more than compare, or a way out that
+    is not one block. `a || b` asks b where a is false, and holds where either does,
+    and `a && b` asks b where a is true."""
+    from jadart.cfg import Joined, negate_cond
+
+    def ways(c, at):
+        if isinstance(c, Joined):
+            left = ways(c.left, at)
+            nxt = blocks.get(c.at)
+            if left is None or nxt is None or len(nxt.insns) > 2 or (
+                    len(nxt.insns) == 2
+                    and nxt.insns[0][1] not in ("cmp", "cmn", "tst", "teq")):
+                return None
+            right = ways(c.right, c.at)
+            if right is None:
+                return None
+            asks, settles = (left[1], left[0]) if c.op == " || " else left
+            if asks != c.at or settles != (right[0] if c.op == " || " else right[1]):
+                return None
+            return right
+        blk = blocks.get(at)
+        if blk is None or blk.cexit or blk.exit_target >= 0 or len(blk.succ) != 2:
+            return None
+        if c == blk.cond:
+            return blk.succ[0], blk.succ[1]
+        if c == negate_cond(blk.cond):
+            return blk.succ[1], blk.succ[0]
+        return None
+    return ways(cond, head)
+
+
 def _spell(claims) -> list:
     """Blocks by address, then the ways out by address, as `exit 0x..`, `cut 0x..`,
     `exit return` or `exit indirect`, for a report."""
@@ -120,7 +156,7 @@ def _spell(claims) -> list:
 
 def check_function(blocks, stmts):
     """(edge violations, blocks the tree places) for one structured function."""
-    from jadart.cfg import _is_cond, negate_cond
+    from jadart.cfg import _is_cond, negate_cond, Joined
     bad, placed = [], []
     # Nothing follows the last decoded instruction, so an arm of its block that runs off
     # the end of the body is that block's fallthrough rather than an edge it lacks: the
@@ -160,6 +196,21 @@ def check_function(blocks, stmts):
                     # block's, past which there is nothing.
                     real = set(blk.succ) | _leaving(blk)
                     off_end = blk.insns[-1][0] == final
+                    if isinstance(_cond, Joined):
+                        # The tests after the first are the condition's: their rows are
+                        # placed there, and the ways out are the ones the tests together
+                        # take, the then-arm where the condition holds (#425).
+                        placed.extend(_cond.blocks())
+                        want = _joined_ways(blocks, s[1], _cond)
+                        got = (_entry(then, after, brk, cont_of_loop),
+                               _entry(els, after, brk, cont_of_loop))
+                        if want is None or got != want:
+                            why = "a joined condition its tests do not decide that way"
+                            bad.append((s[1], [why], _spell(set(want or ()))))
+                        walk(then, after, brk, cont_of_loop)
+                        walk(els, after, brk, cont_of_loop)
+                        i += 2
+                        continue
                     if claimed - {None} != real or (None in claimed and not off_end):
                         bad.append((s[1], _spell(claimed - {None}), _spell(real)))
                     else:
@@ -345,6 +396,7 @@ def tier3_left_out(g):
             if s[0] in ("asm", "again"):
                 placed.add(s[1])
             elif s[0] == "if":
+                placed.update(getattr(s[1], "blocks", list)())    # a Joined's (#425)
                 walk(s[2])
                 walk(s[3])
             elif s[0] == "loop":

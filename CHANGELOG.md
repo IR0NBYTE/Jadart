@@ -232,6 +232,29 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **Two tests that share a way out print as one condition, not a goto (#425).** `if (a)
+  goto S; if (b) goto S; T` has no nesting of plain ifs that reaches both S and T, so
+  tier 3 printed the second test's way out as a goto: the class check at isolate+0x189f4
+  on the clean fixture. A test whose one way in is the test before it, and whose rows
+  are a compare and its branch, is now folded into that one before structuring, as
+  `a || b` or `a && b`, each side spelled from the flags of its own block, and the
+  check prints its two class ids joined with `||` and the tail after the `if`. A test
+  that computes, or that another block also goes to, keeps its own `if`. On the clean
+  fixture gotos go from 3674 to 3120 and labels from 3315 to 3069 over 478 ranges,
+  none with more gotos, and cfgcheck, which reads a joined condition off the branches
+  of its tests, finds no edge violation; the obfuscated fixture moves the same way.
+  Each arm of a joined `if` is entered from every test whose branch takes it, so a
+  goto or a join past it names what the earlier tests carry there too, and a label
+  printed after a `return` reads, for a register no block on the way writes, what the
+  block that dominates it left: `_tryParseDouble` prints `a0` and `a2` at its label
+  where it had printed `x2` and `x3`. A branch alone that two tests lead to keeps its
+  own `if`, and a function too deep to structure lists the rows of each joined test.
+  A join names no double that only a zeroing `eor` past it reads: that counts as a
+  read, and the arm with a call set the name to the call's clobber, a name declared
+  and never set, where the join had been a label a goto reached.
+  A section no edge reaches does not hold up the names of a label it falls into, and
+  a label past a return takes no role register from its dominator, which a block
+  between may have set.
 - **An object allocated in line prints as its `new` (#360).** A Double boxed in line
   bumps the thread's top and writes its own header, and that printed as a field store
   with a Smi note and the barrier as a raw line, `(t1 - 15).tags = 0x3e19c; // 127182

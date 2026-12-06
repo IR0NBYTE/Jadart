@@ -151,6 +151,8 @@ def negate_cond(cond: str) -> str:
     2,821 of the 2,827 such conditions in arm32-2.19.6's tier 2 read that way (#70). Only
     an operator outside every parenthesis is the condition's own: the one inside
     `(x >> 1)` or a call belongs to an operand."""
+    if isinstance(cond, Joined):
+        return cond.negated()
     if cond.startswith("!(") and cond.endswith(")") and _balanced(cond[2:-1]):
         return cond[2:-1]
     for op, dual in ((" && ", " || "), (" || ", " && ")):
@@ -175,6 +177,45 @@ def negate_cond(cond: str) -> str:
             return " ".join(parts)
         depth += tok.count("(") - tok.count(")")
     return f"!({cond})"
+
+
+class Joined(str):
+    """A condition two branches decide between them: `left`, then the rows of block `at`,
+    then `right`, joined by `op`, `" || "` or `" && "`, and read left to right, as Dart
+    reads one, so `right` is asked only where `left` did not settle it (#425).
+
+    `left` is spelled from the flags of the block before the `if`, and `right` from the
+    flags of `at`, whose rows are a compare and no more (`short_circuits`). Either side
+    can be a Joined itself, a chain of three tests or more. As a str it is the whole
+    condition at register level, which is what tier 2 and a test read."""
+
+    def __new__(cls, op, left, at, right):
+        self = super().__new__(cls, op.join((_side(left, op), _side(right, op))))
+        self.op, self.left, self.at, self.right = op, left, at, right
+        return self
+
+    def negated(self):
+        """De Morgan's: `!(a || b)` is `!a && !b`, with each block where it was."""
+        dual = " && " if self.op == " || " else " || "
+        return Joined(dual, negate_cond(self.left), self.at, negate_cond(self.right))
+
+    def blocks(self) -> list:
+        """The blocks whose rows the condition holds, in the order they run."""
+        out = self.left.blocks() if isinstance(self.left, Joined) else []
+        out.append(self.at)
+        if isinstance(self.right, Joined):
+            out += self.right.blocks()
+        return out
+
+
+def _side(cond, op) -> str:
+    """`cond` as one side of a condition joined by `op`: in parentheses where it has an
+    operator of the other kind outside every parenthesis, which would bind it apart."""
+    other = " && " if op == " || " else " || "
+    if other in cond and not (cond.startswith("!(") and cond.endswith(")")
+                              and _balanced(cond[2:-1])):
+        return f"({cond})"
+    return cond
 
 
 def _tok(t: str) -> str:
@@ -1033,8 +1074,87 @@ def strong_components(nodes, succ) -> list:
     return out
 
 
+#: What a block may hold in front of its branch and still be a test and nothing else:
+#: one compare that writes no register.
+_TEST_ONLY = frozenset({"cmp", "cmn", "tst", "teq"})
+
+
+def _two_way(blk) -> bool:
+    """Whether `blk` ends in a branch with two ways on in this graph. One that leaves
+    the function or runs past the cut on either arm has one, as does a conditional
+    return."""
+    return blk is not None and len(blk.succ) == 2
+
+
+def short_circuits(blocks, entry, keep=frozenset()) -> dict:
+    """`blocks` with each test that only finishes the one before it folded into that one,
+    as `a || b` or `a && b` (Joined), the graph `structure` takes with `joins` (#425).
+
+    `if (a) goto S; if (b) goto S; T`, two tests with one way out in common, has no
+    nesting of plain `if`s that reaches S and T without a goto or a copy, since S and T
+    each have two ways in: the class check at isolate+0x189f4 on the clean fixture printed
+    `if (cid != 0x87c) { if (cid != 0x87f) { goto L_0x18a14; } } return x0;`. Joined it
+    is one test with two ways out, `if (cid == 0x87c || cid == 0x87f) return x0;`, and the
+    tail is what the `if` falls through to. Cifuentes 1994 ch.6 builds compound
+    conditions the same way, before the if-then-else regions, and Ghidra's ruleBlockOr
+    collapses the same shape.
+
+    The second test Y is folded into X only where X is its one way in, and its rows are
+    a compare that writes no register and its branch, or the branch alone, which reads
+    X's flags: then nothing runs between the two tests that the joined condition would
+    move or hide, and Y is asked exactly when X did not go to S. Not where Y is the
+    entry, an entry the caller has of its own or one an edge it cut led to (`keep`),
+    each with a way in the graph does not hold, nor where an arm of either leaves the
+    function, which gives it one way on. Y may go back to X: `do { ... } while (a || b)`.
+
+    A new dict: the folded X is a copy, and the blocks it holds are left out of it."""
+    view = dict(blocks)
+    preds = {}
+    for a, b in blocks.items():
+        for t in b.succ:
+            preds.setdefault(t, []).append(a)
+    # A branch alone reads the flags of the last test on the way to it. With more than
+    # one way in the graph as given, the tests a fold joins set them on different ways,
+    # and no one side spells it (#425).
+    many = {t for t, ps in preds.items() if len(ps) > 1}
+    todo = sorted(a for a, b in blocks.items() if _two_way(b))
+    todo.reverse()
+    while todo:
+        x = todo.pop()
+        bx = view.get(x)
+        if x in keep or not _two_way(bx):
+            continue
+        for k in (1, 0):
+            y, out = bx.succ[k], bx.succ[1 - k]
+            by = view.get(y)
+            if (y in keep or y == entry or preds.get(y) != [x] or not _two_way(by)
+                    or out not in by.succ
+                    or len(by.insns) > 2 or (len(by.insns) == 2
+                                             and by.insns[0][1] not in _TEST_ONLY)
+                    or (y in many and len(by.insns) == 1
+                        and by.insns[0][1].startswith("b."))):
+                continue
+            # X goes to `out` where `a` holds, to Y otherwise; Y goes to `out` where `b`
+            # holds, to `on` otherwise. succ[0] is where the branch goes when taken.
+            a = bx.cond if k == 1 else negate_cond(bx.cond)
+            j = by.succ.index(out)
+            on = by.succ[1 - j]
+            b = by.cond if j == 0 else negate_cond(by.cond)
+            nb = Block(**{f: getattr(bx, f) for f in bx.__dataclass_fields__})
+            nb.cond, nb.succ = Joined(" || ", a, y, b), [out, on]
+            view[x] = nb
+            del view[y]
+            preds[on] = [x if p == y else p for p in preds[on]]
+            preds[out] = [p for p in preds[out] if p != y]
+            # X may finish the test before it now, or take the next one in.
+            todo.append(x)
+            todo.extend(p for p in preds.get(x, ()) if p in view)
+            break
+    return view
+
+
 def structure(blocks, entry, orphans: bool = False, cut=frozenset(), entries=(),
-              rest: bool = False):
+              rest: bool = False, joins: bool = False):
     """Return a list of statements. Each is one of:
       ('asm', block_addr)
       ('if', cond, then_stmts, else_stmts)   (else_stmts may be [])
@@ -1073,7 +1193,28 @@ def structure(blocks, entry, orphans: bool = False, cut=frozenset(), entries=(),
     a loop becomes a real if/else and the loop-exit test becomes `... break;`. The
     back edge to the header closes the loop; edges leaving the loop become `break`.
     Irreducible / unexpected escapes fall back to `goto` (honest, never wrong).
+
+    `joins` structures the graph short_circuits folds, where a test that only finishes
+    the one before it is part of that one's condition, a Joined: the rows of the blocks
+    it holds are the condition's, and no statement of their own places them (#425).
     """
+    whole = blocks
+    if joins:
+        # Asked here, with no call: most functions have no test with one way in that
+        # shares a way out with the test before it, and ordinary code pays for each call.
+        ins = {}
+        for b in blocks.values():
+            for t in b.succ:
+                ins[t] = ins.get(t, 0) + 1
+        for b in blocks.values():
+            if len(b.succ) == 2:
+                y0, y1 = b.succ
+                if any(y in blocks and ins.get(y) == 1 and len(blocks[y].succ) == 2
+                       and len(blocks[y].insns) <= 2 and o in blocks[y].succ
+                       for y, o in ((y1, y0), (y0, y1))):
+                    blocks = short_circuits(blocks, entry,
+                                            frozenset(cut) | frozenset(entries))
+                    break
     fsucc = lambda n: blocks[n].succ if n in blocks else []
     # virtual exit for post-dominators: reverse edges, connect all sinks
     sinks = [a for a, b in blocks.items() if not b.succ]
@@ -1499,10 +1640,14 @@ def structure(blocks, entry, orphans: bool = False, cut=frozenset(), entries=(),
             visited.clear()
             visited.update(before)
             left = [b for b in tail if b not in visited]
+            # ...with the tests a fold joined into one of them, which the folded view
+            # no longer holds and whose rows are the section's too (#425).
+            left += [y for b in left if isinstance(blocks[b].cond, Joined)
+                     for y in blocks[b].cond.blocks()]
             if rest:
                 out.append(("rest", tuple(left)))
                 break
-            n = sum(len(blocks[b].insns) for b in left)
+            n = sum(len(whole[b].insns) for b in left)
             out.append(("note", f"{n} more instructions no edge in this graph "
                                 "reaches are nested too deeply to structure; `disasm` "
                                 "lists them"))
