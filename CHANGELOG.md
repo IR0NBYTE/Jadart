@@ -232,6 +232,18 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **An outer loop reads by name what an inner loop in its `if` arm wrote (#504).** The
+  join of an `if` whose other arm leaves took the falling arm's registers and not its
+  marks, the ones that say a loop wrote a register and its exit dropped it, and a copy
+  of one made before it was set again. So the x11 an inner loop wrote on every trip was
+  on no record past the `if`, the inner loop carried no name for it, and the outer
+  loop's back edge copied it bare, `t0 = x11;`: from the second trip on the store read
+  the x11 the function came in with, and 39 of 40 entry states disagreed with the CPU.
+  The join takes the arm's marks with its registers now, and the back edge reads the
+  inner loop's name, `t0 = t2;`. A way into a label that holds such a register bare,
+  where the code under the label reads it, puts it on record too: the marks under a
+  label are the ones of the way the walk falls in by, and a later loop copied the x2 a
+  goto out of the first loop held, `t4 = x2;`, where it now reads the first loop's name.
 - **A switchable call lists its pushed arguments again (#427).** Such a call sets x4
   to 0 before it loads the receiver back off the stack and the stub's pair from the
   pool, and x4 so written was taken for an arguments descriptor that could not be

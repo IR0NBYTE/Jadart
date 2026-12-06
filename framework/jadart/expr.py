@@ -11938,6 +11938,25 @@ class Lifter:
                 self._printed_seen = frozenset(self._printed_regs)
             self._join_edges.setdefault(addr, []).append(
                 (srcs, self._printed_seen, held, bare))
+        # A register a loop wrote and its exit dropped (`State.opaque`) that this way in
+        # holds as itself, where the join drops it to bare and the code after reads it:
+        # there it reads the value the loop left, so it goes on record and the loop
+        # carries it out. The marks under the label are the ones of the way the walk
+        # falls in by, so a goto's mark is seen here or nowhere: where the way in that
+        # falls set the register again, a later loop copied it bare, `t4 = x2;`, the
+        # x2 the function came in with (#504). Put on record from the first walk, the
+        # loop carries it before a later one names the join, and the way in has a value
+        # for the name: one it held bare lost the name and every pair that leaned on it,
+        # and the walks ran out before the loop came to carry it.
+        # Only at a join that meets: a block a goto alone reaches starts from the state
+        # its one way in left (`_reenter`), and a loop's head binds its own names.
+        if (st.opaque and len(self._preds.get(addr, ())) > 1
+                and addr not in self.carried):
+            live = _mask_regs(self._livein.get(addr, 0)) & st.opaque
+            if live:
+                kill = self._join_kill(addr)[0]
+                self.lost_reads.update(r for r in live
+                                       if r in kill and st.get(r).text == r)
         for r in self.join_doubt.get(addr, ()):
             if (r not in self.join_firm and r not in self._printed_regs
                     and st.get(r).text == r and self._written_by(srcs, r)):
@@ -13162,11 +13181,19 @@ class Lifter:
                     st.reg, st.slot, st.elem, st.result = a.reg, a.slot, a.elem, a.result
                     st.lost, st.lost_slot = a.lost, a.lost_slot
                     st.slot_by_reg = a.slot_by_reg
+                    # ...and its marks, which are about those registers: what a loop in
+                    # the arm wrote and its exit dropped (`State.opaque`) and a copy of
+                    # one written since (`stale`). Left as they were above the `if`, a
+                    # register the inner loop of an outer one dropped was on no record
+                    # past it, and the outer loop's back edge copied it bare, `t0 =
+                    # x11;`, the x11 the function came in with (#504).
+                    st.opaque, st.stale = a.opaque, a.stale
                     st.via = _ways(a)
                 elif efalls:
                     st.reg, st.slot, st.elem, st.result = b.reg, b.slot, b.elem, b.result
                     st.lost, st.lost_slot = b.lost, b.lost_slot
                     st.slot_by_reg = b.slot_by_reg
+                    st.opaque, st.stale = b.opaque, b.stale
                     st.via = _ways(b)
                 else:
                     falls = False
