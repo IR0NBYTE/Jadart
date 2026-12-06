@@ -2351,7 +2351,7 @@ def _af_add(f, k):
     if f[0] == "t":
         return ("t", f[1], f[2] + k)
     if f[0] == "n":
-        return ("n", f[1] + k)
+        return ("n", f[1] + k, f[2], f[3])
     return f                          # ("x", field): top plus an amount not known
 
 
@@ -2368,7 +2368,14 @@ def _af_meet(a: dict, b: dict) -> dict:
     out = {}
     for r in a.keys() | b.keys():
         x, y = a.get(r), b.get(r)
-        j = x if x == y else None if _af_plain(x) and _af_plain(y) else _AF_CALC
+        if x == y:
+            j = x
+        elif x and y and x[0] == y[0] == "n" and x[1] == y[1]:
+            # The same offset into two reserves: of no one size where they differ,
+            # and of no one bump whose header is still to come unless both are (#360).
+            j = ("n", x[1], x[2] if x[2] == y[2] else 0, x[3] if x[3] == y[3] else None)
+        else:
+            j = None if _af_plain(x) and _af_plain(y) else _AF_CALC
         if j is not None:
             out[r] = j
     return out
@@ -2433,7 +2440,7 @@ def _af_row(mn: str, op: str, note: str):
             if (base == thr and index is None and delta == 0 and mn in ("str", "stur")
                     and full(ops[0])):
                 return ("back", base, disp, canon(ops[0]))
-            return ("store", base, defs, delta)
+            return ("store", base, defs, delta, None if index is not None else disp)
         defs = _def_use(mn, op)[0]
         if not defs:
             return None
@@ -2477,8 +2484,9 @@ def _af_row(mn: str, op: str, note: str):
 
 
 def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
-    """(computed, fresh): the addresses of the rows that read a register which may hold
-    a computed address, and of the adds and subs that make a new object's pointer (#329).
+    """(computed, fresh, born): the addresses of the rows that read a register which
+    may hold a computed address, and of the adds and subs that make a new object's
+    pointer (#329), and the births of new objects (#360).
 
     `computed` has a load or a store whose BASE, and an `add` or `sub` of an immediate
     whose SOURCE, may on some path hold a value an arithmetic row made, and an `add`
@@ -2509,12 +2517,26 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
     in the same pass: the add is fresh only where every way into it loaded, bumped and
     stored, with no call and no other store between the load and the store back, which
     could have moved the field; a store back of anything else, a register written on
-    the way, or one path that did not, and it is arithmetic like any other.
+    the way, or one path that did not, and it is arithmetic like any other. `fresh`
+    maps each such row to the bytes the bump reserved, the immediate added to the field
+    before it went back, and 0 where that was a register or two ways in reserved two
+    amounts: what the size tag of the new object's header has to say (#360).
 
-    One fact per register and block, raised at most twice (a fact, then plain, then
-    computed), so a block is taken again a bounded number of times and the work is
-    linear in rows plus edges."""
+    `born` maps the store of each new object's header to (the bytes reserved, the
+    registers holding its tagged pointer there). That is the first store at offset 0
+    of the reserve after the store back, on every way into it: a fact names the store
+    back that made it, a store at offset 0 takes the name off every register of that
+    reserve, so a second header word through it is no birth, and so does an edge back
+    to a loop's head, and two ways in that name two reserves, or one way that names
+    none, leave none. An object made once before a loop is not made on each trip.
+
+    One fact per register and block, raised at most four times (a fact, one of no
+    store back, the same offset into a reserve of no one size, plain, computed), so a
+    block is taken again a bounded number of times and the work is linear in rows plus
+    edges."""
     thr, _zero, roles, _wch, word = _af_target()
+    born = {}
+    record = [None]                         # `born`, in the pass that reads the facts
 
     def compiled(a, mn, op, note):
         if mn == "nop" and raw is not None and a in raw:
@@ -2554,16 +2576,32 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
         elif kind == "back":
             # The store back. Everything read off the field's old value is now an
             # offset into the bytes reserved; off one of unknown size it is unknown.
+            # An offset into them is ("n", offset, how many were reserved, 0 where
+            # the amount was not read, which the header's size tag agrees with, and
+            # this row while the header is still to be stored, else None) (#360).
             field, got = row[3], f.get(row[4])
             if got is not None and got[1:2] == (field,) and (
                     got[0] == "x" or got[0] == "t" and got[2] > 0):
+                size = got[2] if got[0] == "t" else 0
                 for r, v in list(f.items()):
                     if v[0] in "tx" and v[1] == field:
-                        f[r] = ("n", v[2]) if v[0] == "t" else _AF_CALC
+                        f[r] = ("n", v[2], size, row[0]) if v[0] == "t" else _AF_CALC
                 stale(f, field)
             else:
                 stale(f)
         elif kind == "store":
+            got = f.get(row[2])
+            if (got is not None and got[0] == "n" and got[3] is not None
+                    and row[5] is not None and got[1] + row[5] == 0):
+                # Offset 0 of the reserve, its header, the first since the store back.
+                made = got[3]
+                if record[0] is not None:
+                    record[0][row[0]] = (got[2], tuple(sorted(
+                        r for r, v in f.items()
+                        if v[0] == "n" and v[3] == made and v[1] == 1)))
+                for r, v in list(f.items()):
+                    if v[0] == "n" and v[3] == made:
+                        f[r] = v[:3] + (None,)
             stale(f)
             for d in row[3]:
                 f.pop(d, None)
@@ -2664,9 +2702,13 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
             if s not in blocks:
                 continue
             out = f
+            if rank[s] <= i:
+                # Back to a loop's head: what was reserved before it is not reserved
+                # again on each trip, so no header there or after it is a birth.
+                out = {r: v[:3] + (None,) if v[0] == "n" else v for r, v in f.items()}
             if check is not None and check[1] == s and any(
                     f.get(r) == _AF_CALC for r in check[0]):
-                out = {r: v for r, v in f.items()
+                out = {r: v for r, v in out.items()
                        if v != _AF_CALC or r not in check[0]}
             old = inn.get(s)
             new = out if old is None else _af_meet(old, out)
@@ -2676,7 +2718,8 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
             if rank[s] not in queued:
                 queued.add(rank[s])
                 heapq.heappush(heap, rank[s])
-    computed, fresh = set(), set()
+    computed, fresh = set(), {}
+    record[0] = born
     for b in blocks:
         f = dict(inn.get(b, ()))
         for row in rows[b]:
@@ -2690,9 +2733,11 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
                 if kind == "addr" and not _af_plain(f.get(row[4])):
                     computed.add((row[0], 1))         # its second register
             step(f, row)
-            if kind == "addi" and f.get(row[2]) == ("n", 1):
-                fresh.add(row[0])
-    return frozenset(computed), frozenset(fresh)
+            if kind == "addi":
+                got = f.get(row[2])
+                if got is not None and got[:2] == ("n", 1):
+                    fresh[row[0]] = got[2]
+    return frozenset(computed), fresh, born
 
 
 def _elem_offsets(blocks, data) -> dict:
@@ -5328,6 +5373,13 @@ class Lifter:
         # class the snapshot names, so the result is the SECOND base in the register file
         # whose class is read rather than guessed; every other one keeps its offset.
         self.allocs = {} if allocs is None else allocs.by_pc
+        #: The same table, for the class an object allocated in line is of
+        #: (`_inline_new`), and the class id -> AllocSite of its stubs, made when the
+        #: first one asks.
+        self._alloc_layout, self._alloc_cids = allocs, None
+        #: The address of the `dmb ishst` right after the header store of an object
+        #: allocated in line, which publishes the object and prints nothing (#360).
+        self._quiet_dmb = -1
         #: pool byte offset -> (name, pc offset or None) of the Function in that slot
         #: (fields.closure_functions): what a closure allocation was handed.
         self.closures = getattr(allocs, "closures", None) or {}
@@ -9314,6 +9366,82 @@ class Lifter:
             return None
         return site.fields.get(byte_off)
 
+    def _inline_new(self, st: State, held: V, v: V, width: int, at: int):
+        """The line for the header store of an object these rows allocated in line, or
+        None where the word stored does not read as that object's header (#360).
+
+        `Assembler::TryAllocateObject` (assembler_arm64.cc) and the box and array
+        allocations that call it bump the thread's top, which `_addr_facts` proves
+        (#329), then build the header word with a move of a constant and store it at
+        offset 0 of the new object, `UntaggedObject::tags_`. A slow path beside it calls
+        the class's allocation stub, which prints `new double()`. So the store is where
+        the object comes to be, and prints as that `new`, of the class the header names:
+        the class id is bits 12 to 31 of the word and the size tag bits 8 to 11, holding
+        the size in units of kObjectAlignment, two words, and 0 where it does not fit
+        in four bits (raw_object.h, `ClassIdTag` and `SizeTag::SizeToTagValue`, the
+        layout `hooks.HEADER_CID_SHIFT` and `fields._CID_POS` cite for every release
+        Jadart registers). The size is the bytes the bump reserved, `instance_size` on
+        both sides of TryAllocateObject: a size tag that disagrees with them, or no
+        class id, and the store keeps its line. So does a store `_addr_facts` does not
+        have as the object's birth (`born`): a second header word through the pointer,
+        one in a loop the bump is outside of, one on a way in no bump made, or one
+        whose reserve has no one size to check the tag against. A class id with no
+        name prints as the class id, `cid62`, as the cid tables spell one.
+
+        The pointer the add made is then the object, a name of its own in every register
+        that holds it, so the code after and the join with the slow path read one value.
+        The `dmb ishst` right after the store publishes the object and prints nothing."""
+        if width != _T.word or not _INT_LITERAL.match(v.text):
+            return None
+        tags = int(v.text, 0)
+        cid, size = (tags >> 12) & 0xFFFFF, (tags >> 8) & 0xF
+        if tags < 0 or not cid:
+            return None
+        got, holders = self._facts()[2].get(at, (0, ()))
+        if not got or (size * 2 * _T.word != got if size else got < 16 * 2 * _T.word):
+            return None
+        label, site = self._cid_class(cid)
+        text = f"new {label}()"
+        insns, at = self._insns, self._at + 1
+        if at < len(insns) and insns[at][1:3] == ("dmb", "ishst"):
+            self._quiet_dmb = insns[at][0]
+        regs = list(holders)
+        if not self._live_after & _reg_mask(tuple(regs)):
+            return text + ";"
+        name, decl = self._mint(st, text)
+        self.results.add(name)
+        if site is not None:
+            self.alloc_of[name] = site
+            self._alloc_bases.add(name)
+        obj = V(name, P_ATOM)
+        new = replace(held, text=name, prec=P_ATOM, at=(obj, 0, held.at[2], None))
+        for r in regs:
+            st.set(r, new)
+        return decl
+
+    def _cid_class(self, cid: int) -> tuple:
+        """(the name `new` prints, the AllocSite or None) of the class `cid` is: a class
+        the VM predefines by the release's cid table, spelled as its allocation stub's
+        call prints it (`_classify_stub`), and any other by the allocation stub whose own
+        header word carries the class id (fields.recover_allocations). Neither, and it
+        is the class id."""
+        lay = self._alloc_layout
+        table = getattr(lay, "cid_table", None)
+        if table is not None and cid < table.num_predefined:
+            name = table.names.get(cid, "")
+            if name.endswith("Cid"):
+                base = name[:-3]
+                if base.startswith("TypedData") and base.endswith("Array"):
+                    base = base[len("TypedData"):]          # the stub's `Float64Array`
+                base = "GrowableArray" if base == "GrowableObjectArray" else base
+                return _ALLOC_TYPE.get(base, base), None
+            return f"cid{cid}", None
+        if self._alloc_cids is None:
+            self._alloc_cids = {(s.tags >> 12) & 0xFFFFF: s
+                                for s in self.allocs.values() if s.tags is not None}
+        site = self._alloc_cids.get(cid)
+        return (f"cid{cid}", None) if site is None else (site.name, site)
+
     def _last_def(self, reg: str, before: int):
         """The index of the row of this block that last writes `reg` ahead of row
         `before`, or None where none does or a call stands between. Every way to row
@@ -9929,6 +10057,8 @@ class Lifter:
         # bkpt (an all-zero word read as code decodes to udf) leaked through as verbatim.
         if mn in TRAPS or mn == "nop" or (not ops and mn not in ("ret",)):
             return []
+        if mn == "dmb" and addr == self._quiet_dmb:
+            return []                               # publishes a new object (#360)
 
         flagged = self._note_flags(st, mn, op, ops, addr in self._flag_reads)
         # The flags are noted above and the value comes from the plain twin
@@ -10295,6 +10425,7 @@ class Lifter:
             out, cast = list(basedecl), self.cast_at.get((at, base))
             second_elem = (pair is not None and base in st.elem and self._elem_access(
                 base, index, scale, st, pair[1]) is not None)
+            newobj = header = False
             for k, (d, reg, v) in enumerate(words):
                 if k:
                     v = g(pair[0])
@@ -10371,6 +10502,10 @@ class Lifter:
                     edge = (None if bv.text in _NO_OBJECT or _FRAME_ROOT.match(bv.text)
                             else off + w)
                     since = self._mint_at.get(held.at[0].text) if fresh else None
+                    # An object's header word, its class id and size and no Smi, and
+                    # the header of an object these rows allocated (#360).
+                    header = hdr and not off
+                    newobj = fresh and header and pair is None and not delta
                 # The value being stored was read off the map before this, so `+=` still
                 # renders: the rhs keeps the field's own spelling even when a register
                 # holding it is pinned on the way past.
@@ -10387,7 +10522,12 @@ class Lifter:
                                              keep, since, only))
                 finally:
                     self._live_after = live
-                out.append(self._assign(tgt, v))
+                if newobj:
+                    line = self._inline_new(st, held, v, w, at)
+                    if line is not None:
+                        out.append(line)
+                        continue
+                out.append(self._assign(tgt, v, not header))
             self._last_mem = ("store", base, disp, src0)
             return out + self._bump(st, base, delta)
 
@@ -11135,7 +11275,9 @@ class Lifter:
         idx_v = self._leaf(index_reg, st) if index_reg else V("0", P_ATOM)
         return V(f"{_wrap(base_v, P_POST)}[{idx_v.text}]", P_POST)
 
-    def _assign(self, lhs: V, rhs: V) -> str:
+    def _assign(self, lhs: V, rhs: V, note: bool = True) -> str:
+        """`lhs = rhs;`, and the Smi note on a constant unless `note` says the store is
+        of an object's header word, which is no Smi (#360)."""
         # compound assignment when rhs is `lhs <op> operand`
         for sym, prec in (("*", P_MUL), ("+", P_ADD), ("-", P_ADD),
                           ("&", P_AND), ("|", P_OR), ("^", P_XOR)):
@@ -11149,7 +11291,7 @@ class Lifter:
             # CPU that had run `mul x6, x3, x14; sub x3, x6, x4`.
             if rhs.text.startswith(pre) and _folds_into(sym, rhs.text[len(pre):], rhs.fp):
                 return f"{lhs.text} {sym}= {rhs.text[len(pre):]};"
-        return f"{lhs.text} = {rhs.text};{_smi_note(lhs, rhs)}"
+        return f"{lhs.text} = {rhs.text};{_smi_note(lhs, rhs) if note else ''}"
 
     # block + tree walk
     def _carry_out(self, st: State, pad: str, leaving: bool, target=None,
@@ -16285,7 +16427,8 @@ def _own_words():
     made from its own tables and patterns: the registers (`_ANY_REG` and the register
     names the targets' roles and aliases use), the temporaries (`_TMP_RE`), the
     parameters EntryNames gives (`a0`), the roles and constants of every target, the
-    receiver, and what it mints by offset."""
+    receiver, what it mints by offset, and a class it knows by its class id only,
+    `cid62` (`Lifter._cid_class`)."""
     words = {_RECEIVER, *_NORETURN, *_BODY_WORDS}
     letters = set()
     for t in (ARM64, ARM32):
@@ -16296,7 +16439,7 @@ def _own_words():
         words.update(t.aliases)
         letters.update(re.match(r"[a-z]*", r).group() for r in t.roles)
     pats = [_ANY_REG.pattern.replace(r"\b", ""), _TMP_RE.pattern.replace(r"\b", ""),
-            r"a\d+", rf"(?:{'|'.join(sorted(x for x in letters if x))})\d+",
+            r"a\d+", r"cid\d+", rf"(?:{'|'.join(sorted(x for x in letters if x))})\d+",
             _FIELD_ANY.pattern[2:] + r"\w*",
             *(re.escape(p) + r"\w*" for p in _MINTED_PREFIXES),
             *(re.escape(w) for w in sorted(words) if w)]

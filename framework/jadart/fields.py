@@ -371,6 +371,11 @@ class AllocLayout:
     #: (`closure_functions`). Read beside the stubs and independent of them, so a
     #: refused stub map keeps it.
     closures: dict = _dcfield(default_factory=dict)
+    #: The release's class id table (cidtables.py), which names a class the VM
+    #: predefines from the class id in a header word the code builds itself: an object
+    #: allocated in line has no stub to name it (expr.Lifter._inline_new, #360). Read
+    #: beside the stubs and independent of them, as `closures` is.
+    cid_table: object = None
 
 
 def _tags_immediate(words) -> int | None:
@@ -490,6 +495,7 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
     cws = arch.compressed_word_size
     align = arch.word_size * 2          # kObjectAlignment, 2 * kWordSize
     cls_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}
+    out.cid_table = getattr(getattr(image, "epoch", None), "cid_table", None)
     seen: dict = {}
     for _ref, owner, _ci in fr.codes:
         cid = cls_cid.get(owner)
@@ -553,6 +559,7 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
                            unreadable=out.unreadable, ambiguous=out.ambiguous,
                            size_disagreed=out.size_disagreed, unnamed=out.unnamed,
                            disagreed=out.disagreed, closures=out.closures,
+                           cid_table=out.cid_table,
                            refused=f"{out.disagreed} allocation stubs carry a class id "
                                    f"their owner Class does not")
     return out
