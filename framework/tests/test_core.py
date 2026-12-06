@@ -1777,7 +1777,12 @@ def test_a_loop_rewriting_a_slot_that_held_a_lost_register_still_lifts():
     body = "\n".join(lift_function(ann))
     assert "while (true) {" in body, body
     assert re.search(r"var t\d+ = \(FP - 8\)", body), body
-    assert not re.search(r"\bx3\b", body), body
+    # x3 is the value it came in with on the way from the entry alone: the joins the
+    # loop's exits meet at name it, and the loop carries it out to them (#504).
+    reads = [ln.strip() for ln in body.splitlines() if re.search(r"\bx3\b", ln)]
+    assert all(re.fullmatch(r"(var )?t\d+ = x3;", ln) for ln in reads), body
+    loop = body.split("while (true) {")[2:]
+    assert loop and not any(re.search(r"\bx3\b", ln) for ln in loop), body
 
 
 def test_the_lifted_output_does_not_depend_on_the_hash_seed():
@@ -14582,9 +14587,13 @@ def test_a_join_reads_no_name_only_some_of_its_paths_set():
     # block before the loop put there: the loop does not write x8, so it is not
     # forgotten at the exit any more and the note has something to say (#228). And
     # x17: both ways into the label bring `x14 + 31`, the goto out of the loop and the
-    # block that falls in past the `if`, an edge the join never saw before #461.
-    assert body[-2] == "swp x8, x4, [x17]   // x17 holds t0, x8 holds x4 + 49", body
-    assert body.count("t0 = x14 + 31;") == 2, body
+    # block that falls in past the `if`, an edge the join never saw before #461. The
+    # loop carries x17 as well, as the same rows with no `if` round the loop have it
+    # do: the join of the `if` hands on the marks of the arm the loop is in (#504), so
+    # the goto out of the loop gives the label the loop's name, `x14 + 31` too.
+    assert body[-2] == "swp x8, x4, [x17]   // x17 holds t1, x8 holds x4 + 49", body
+    assert "t1 = x14 + 31;" in body and "t1 = t0;" in body, body
+    assert body.count("t0 = x14 + 31;") == 3, body
     # What a block that dominates the join names is set on every path, so it is kept:
     # a call's result, a phi bound above an `if` and a loop's name, each made before the
     # branches start.
@@ -34700,6 +34709,97 @@ def test_guard_a_store_past_many_saves_is_asked_about_each_slot_it_can_change():
     assert ask("x5", dotted=False) is None
     assert ask("x3.field_0x30", at=("x5",)) is None
     assert ask("x3.field_0x30", maybe=("x",)) is None
+
+
+#: An outer loop over x5 that stores x11 and, in its `if` arm, runs an inner loop over
+#: x6 that writes x11 on every trip. `%s` is put in before the inner loop.
+_NEST_504 = ("and x5, x5, #7\nand x6, x6, #7\nmov x7, #0\nL1:\ncmp x7, x5\nb.ge LX\n"
+             "stur x11, [x3, #7]\n%smov x8, #0\nL2:\ncmp x8, x6\nb.ge L3\n"
+             "add x11, x8, x2\nadd x8, x8, #1\nb L2\nL3:\nadd x7, x7, #1\nb L1\n"
+             "LX:\nmov x0, #0\nret\nLZ:\nmov x0, #1\nret\n")
+
+
+def _bare_504(got, *regs):
+    """The lines of `got` that spell one of `regs` as itself."""
+    return [ln for ln in got if any(re.search(r"\b%s\b" % r, ln) for r in regs)]
+
+
+def test_an_outer_loop_reads_by_name_what_an_inner_loop_in_its_arm_wrote():
+    """The outer loop carries x11, and its inner loop, in the outer loop's `if` arm,
+    writes it on every trip. The join of an `if` whose other arm leaves the loop took
+    the falling arm's registers and not its marks, what a loop wrote and its exit
+    dropped (`State.opaque`). So the x11 the inner loop dropped was on no record past
+    the `if`, the inner loop carried no name for it, and the outer loop's back edge
+    copied it bare, `t0 = x11;`: from the second trip on the store read the x11 the
+    function came in with. Now the inner loop carries it and the back edge reads that
+    name, with the arm as the issue has it, the other arm returning, the loop in an
+    arm nested in more, and a second or third loop round it (#504)."""
+    issue = ("mov x5, #0\nL1:\ncmp x5, x3\nb.ge L2\nstur x11, [x8, #7]\nmov x6, #0\n"
+             "L5:\ncmp x6, #2\nb.ge L6\nadd x11, x6, x2\nadd x6, x6, #1\nb L5\nL6:\n"
+             "add x5, x5, #1\nb L1\nL2:\nmov x0, #0\nret\n")
+    got = _lift_485(issue)
+    assert got[:3] == ["var t2;", "var t0 = x11;", "var t1 = 0;"], got
+    assert "t2 = t3 + x2;" in got and "t0 = t2;" in got, got
+    assert _bare_504(got, "x11") == ["var t0 = x11;"], got
+    returns = _NEST_504.replace("b.ge LX\n", "b.lt LB\nmov x0, #0\nret\nLB:\n")
+    nested = _NEST_504 % ("ldur x4, [x3, #0xf]\ncbz x4, LZ\nldur x9, [x3, #0x17]\n"
+                          "cbz x9, LQ\n")
+    goto = _NEST_504 % "ldur x4, [x3, #0xf]\ncbz x4, LQ\n"
+    for src in (_NEST_504 % "", returns % "", nested + "LQ:\nmov x0, #2\nret\n",
+                goto.replace("LX:\n", "LX:\nstur x7, [x3, #0x1f]\nLQ:\n")):
+        got = _lift_485(src)
+        assert _bare_504(got, "x11") == ["var t0 = x11;"], got
+        assert "t0 = t2;" in got, got
+    # A load the inner loop moves in, and the store of a second inner loop that
+    # reads what the first wrote.
+    got = _lift_485(_NEST_504.replace("add x11, x8, x2\n", "mov x11, x4\n").replace(
+        "L2:\n", "L2:\nldur x4, [x3, #0xf]\n") % "")
+    assert _bare_504(got, "x11") == ["var t0 = x11;"] and "t0 = t2;" in got, got
+    two = _NEST_504.replace("stur x11, [x3, #7]\n", "stur x11, [x3, #7]\n"
+                            "stur x12, [x3, #0xf]\n").replace(
+        "L3:\n", "L3:\nmov x9, #0\nL4:\ncmp x9, x6\nb.ge L5\neor x12, x9, x11\n"
+        "add x9, x9, #1\nb L4\nL5:\n") % ""
+    got = _lift_485(two)
+    assert _bare_504(got, "x11", "x12") == ["var t0 = x11;", "var t1 = x12;"], got
+    three = _NEST_504.replace("mov x8, #0\nL2:\n", "mov x9, #0\nL4:\ncmp x9, x6\n"
+                              "b.ge L5\nstur x11, [x3, #0xf]\nmov x8, #0\nL2:\n").replace(
+        "L3:\n", "L3:\nadd x9, x9, #1\nb L4\nL5:\n") % ""
+    got = _lift_485(three)
+    assert _bare_504(got, "x11") == ["var t0 = x11;"], got
+
+
+def test_a_copy_made_in_an_outer_loops_arm_before_the_inner_loops_register_is_reset():
+    """The arm copies the register the inner loop wrote, `mov x1, x11`, and sets it
+    again, `mov x11, x4`. The register is known again and the copy still spells
+    `x11`, which is what the second mark is for (`State.stale`). The join of the `if`
+    kept neither mark, and the outer loop's back edge copied it as `t0 = x11;`, the
+    x11 the function came in with. It is the inner loop's name now (#504)."""
+    src = _NEST_504.replace("L3:\n", "L3:\nmov x1, x11\nmov x11, x4\n").replace(
+        "stur x11, [x3, #7]", "stur x1, [x3, #7]") % ""
+    got = _lift_485(src)
+    assert "t0 = t3;" in got and "t1 = x4;" in got, got
+    assert _bare_504(got, "x11") == ["var t1 = x11;"], got
+    # With the other arm the one that falls, the same.
+    got = _lift_485(src.replace("b.ge LX\n", "b.lt LB\nmov x0, #0\nret\nLB:\n"))
+    assert "t0 = t3;" in got and _bare_504(got, "x11") == ["var t1 = x11;"], got
+
+
+def test_a_later_loop_reads_by_name_what_a_goto_into_its_label_held_bare():
+    """A goto out of the first loop and its other exit meet at a label, and the second
+    loop after it copies x2, which the first loop set on its way out. The marks under
+    a label are the ones the walk falls in with, and a goto's mark that x2 is what the
+    loop left was seen nowhere, so the first loop carried no name for it and the
+    second copied it bare, `t4 = x2;`: the x2 the function came in with, where the
+    CPU has the field the first loop read. The way in that holds it bare puts it on
+    record now, and the second loop reads the first loop's name (#504)."""
+    src = ("and x12, x6, #3\nmov x2, #5\nmov x7, #0\nLh:\nldur x4, [x3, #0xf]\n"
+           "cmp x7, x4\nb.ge Le1\nmov x2, x4\ncmp x7, x5\nb.ge Le0\nadd x7, x7, #1\n"
+           "b Lh\nLe1:\nLj:\nstur x4, [x3, #0x47]\nmov x4, x2\nmov x13, #0\nLh9:\n"
+           "cmp x13, x12\nb.ge Lx9\nadd x13, x13, #1\nmov x9, x2\nb Lh9\nLx9:\n"
+           "stur x9, [x3, #0x4f]\nret\nLe0:\nmov x4, x7\nmov x4, x2\nb Lj\n")
+    got = _lift_485(src)
+    assert "var t0 = 5;" in got and "t6 = t3;" in got, got
+    assert not _bare_504(got, "x2"), got
 
 
 if __name__ == "__main__":
