@@ -45,7 +45,7 @@ from .cfg import (build_cfg, structure, negate_cond, label_targets, _cond_text, 
                   entry_reach, UNREACHED, cut_off, dominator_forest, dom_numbers,
                   second_reach, strong_components, past_trap, _cond_for, checks_into,
                   exit_names, jump_name_ok,
-                  _conditions_from_the_block_before, LoopNest, _CCS)
+                  _conditions_from_the_block_before, LoopNest, _CCS, Joined, _side)
 
 # ── operand / register plumbing ─────────────────────────────────────────────
 
@@ -2907,6 +2907,21 @@ def _ways(st: State) -> frozenset:
             else frozenset((got,)) if isinstance(got, int) else frozenset())
 
 
+def _arm_ways(cond, head, truth: bool) -> frozenset:
+    """The blocks whose branch takes the arm of a joined test `cond` that runs where it
+    is `truth`, the first test ending block `head`. Each is a way into that arm of its
+    own: `src`, the last test stepped, is only one of them, and a goto or a join the
+    arm leads to that heard of it alone never named what the earlier tests carry to it
+    (#425). In `a || b`, `a` and `b` both branch to where it holds, `b` alone to where
+    it does not."""
+    if not isinstance(cond, Joined):
+        return frozenset((head,))
+    right = _arm_ways(cond.right, cond.at, truth)
+    if truth == (cond.op == " || "):
+        return _arm_ways(cond.left, head, truth) | right
+    return right
+
+
 def _merge(dst: State, a: State, b: State):
     """Post-if state: keep registers/slots the two arms agree on, else drop to symbolic.
     A register the arms disagree about is LOST: its bare name reads like the entry value
@@ -5430,6 +5445,8 @@ class Lifter:
         #: with the section left out, and gains the label the goto names.
         self.joinable = None
         self.orphans: frozenset = frozenset()
+        #: The blocks no edge reaches, nor one the strip cut (`cut_off`).
+        self.dead: frozenset = frozenset()
         #: The blocks before those sections that a goto out of one of them jumps to, and
         #: whether the walk is in them yet. The code past such a label was worked out for
         #: the body's own ways in, so the goto says so (REJOIN); a block that leads
@@ -6089,6 +6106,7 @@ class Lifter:
                     lo |= live_in.get(s, 0)
                 return use[b] | (lo & ~dfn[b])
             self._backward(step, live_in, 0)
+            self._read_in = live_in
             after = self._read_ahead = {}
             for b, blk in self.blocks.items():
                 live = _or_all(live_in.get(s, 0) for s in blk.succ)
@@ -6098,6 +6116,19 @@ class Lifter:
                     live = us | (live & ~de)
         got = self._read_ahead.get(self._here)
         return want if got is None else want & got
+
+    def _join_live(self, join, live) -> int:
+        """`live`, what `_livein` says is live into `join`, less each FPU register no
+        row past it reads before every path there writes it again (`_fpu_read_ahead`).
+
+        A zeroing `eor v2.16b, v2.16b, v2.16b` on one path out of the join counts as a
+        read of d2, so d2 took a phi there that nothing prints a read of. Its arms then
+        read what each path left, and past a call that is the call's clobber, a name
+        declared and never set: `t11 = t7;` and `var t12 = t2;` for d2 and d4 in a
+        join of xeonjia, where the join used to be a label a goto reached."""
+        fpu = live & _ALL_FPU
+        self._fpu_read_ahead(0)
+        return live & (~fpu | self._read_in.get(join, fpu))
 
     def _pin_call(self, st: State, dying=None) -> list:
         """Name every live value that READS MEMORY, before a call that may rewrite it.
@@ -11652,6 +11683,14 @@ class Lifter:
         self._dnum = dom_numbers(self._idom)
         self._root_of = {n: r for r, nodes in trees for n in nodes}
 
+    def _ways_in(self, addr) -> set:
+        """The ways into goto-join `addr` each of which has to write its names: all but
+        one from a section no edge reaches. That section is printed apart, as its own
+        copy of what follows or with a goto that writes the names as any other does, and
+        asking for it kept a label past a joined test from naming at all (#425). Not a
+        slow path an edge the strip cut leads to: the machine takes that way in."""
+        return set(self._preds.get(addr, ())) - self.dead
+
     def _join_kill(self, addr, entry=False) -> tuple:
         """(registers, slots-too) a block reached by a `goto` may NOT assume it still has.
 
@@ -12605,6 +12644,34 @@ class Lifter:
             return f"a call to 0x{src:x}, which returns a Bool"
         return None
 
+    def _spelled(self, cond: str, head, st: State) -> tuple:
+        """(`cond` spelled from `st` and the flags of `head`, its negation or None where
+        negating the spelled text says the same), as the walk spells an `if`'s."""
+        cc = self._branch_cc(head, cond)
+        txt = self._lost_in(self._cond(cond, st, cc), st)
+        neg = (self._lost_in(self._cond(negate_cond(cond), st, cc), st)
+               if _FP_REG.search(cond) or (">> 4) & 1 " in cond
+                                           and ">> 4) & 1 " not in txt)
+               else None)
+        return txt, neg
+
+    def _joined(self, cond, head, st: State) -> tuple:
+        """`_spelled` for a condition two tests or more decide (cfg.Joined, #425): each
+        side from the flags of the block it ends, the rows of each block after the first
+        stepped between them, as the machine runs them. They are a compare and its
+        branch, which print nothing."""
+        def spell(c, at):
+            if not isinstance(c, Joined):
+                txt, neg = self._spelled(c, at, st)
+                return txt, neg if neg is not None else negate_cond(txt)
+            left, lneg = spell(c.left, at)
+            self._lift_block(c.at, st)
+            right, rneg = spell(c.right, c.at)
+            dual = " && " if c.op == " || " else " || "
+            return (c.op.join((_side(left, c.op), _side(right, c.op))),
+                    dual.join((_side(lneg, dual), _side(rneg, dual))))
+        return spell(cond, head)
+
     def _branch_cc(self, head, cond: str) -> str:
         """The condition code of the branch `cond` was spelled from: the one ending
         block `head`, where `cond` is that block's condition or its negation. `eq` for
@@ -13200,6 +13267,23 @@ class Lifter:
                         r for r in kill if r in live)
                     phis = self.join_phi.get(s[1], frozenset())
                     scout = not self.join_phi
+                    # Printed where no way runs on into it, the label is walked from what
+                    # `_reenter` left, its own register for each. A register no block
+                    # between the label and its dominator writes holds there what it held
+                    # on leaving the dominator, on every way in, and is read from that.
+                    # A goto out of a loop past a joined test printed `x3` for the value
+                    # the block before the loop loaded, where main, nesting the tests,
+                    # had walked to it and printed its name (#425).
+                    if not alive and len(self._preds.get(s[1], ())) > 1:
+                        left = self._exit.get(self._idom.get(s[1]))
+                        # Less the roles, which `_join_kill` leaves out of `kill`
+                        # whether or not a block between writes one.
+                        if left is not None:
+                            for r in live - kill - _SPECIAL:
+                                v = left.reg.get(r)
+                                if v is not None and (r not in st.reg
+                                                      or st.reg[r].text == r):
+                                    st.reg[r] = v
                     for r in sorted(kill):
                         if r in phis:
                             self._join_bound.add((s[1], r))
@@ -13218,7 +13302,32 @@ class Lifter:
                     # rule above kept a register a pin in a block between had renamed, and
                     # it read a name the other paths never declared (#121). What a block
                     # that dominates the join declares is on every path into it.
+                    tag = self._join_tag if scout else None
+                    held = self._carrying[-1][1] if self._carrying else ()
+                    named = [(r, v) for r, v in st.reg.items()
+                             if r in live and r not in kill and r in held
+                             and ("t" in v.text or (tag and id(v) in tag))]
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
+                    # One the ways in agree on but spell with a name declared on this
+                    # way alone, a join's on the way the walk fell in by: dropped, it
+                    # reads the machine register, where a loop holds it under its own
+                    # name and moves the register only at its back edge (#425). It is
+                    # named on every way in, as one they disagree about is. The first
+                    # walk has no names yet, and sees the join's tag on the bare value.
+                    # Only a register the loop the label is in carries: elsewhere the
+                    # bare register is the honest answer #121 gives.
+                    for r, v in named:
+                        if st.reg[r].text != r:
+                            continue
+                        if v.text == r and all(self._dominates(j, s[1])
+                                               for j, _r in tag[id(v)][1]):
+                            continue
+                        if r in phis:
+                            self._join_bound.add((s[1], r))
+                            st.reg[r] = V(self._join_named(s[1], r, st), P_ATOM)
+                            st.lost.discard(r)
+                        else:
+                            self._join_phi_set[s[1]].add(r)
                     if mem:
                         st.slot = _Slots()
                         st.dropped.clear()
@@ -13272,25 +13381,37 @@ class Lifter:
             elif kind == "if":
                 _, cond, then, els = s
                 head = self._last_block if self._last_block is not None else self.entry
-                cc = self._branch_cc(head, cond)
-                cond_txt = self._lost_in(self._cond(cond, st, cc), st)
-                # The negation of an ordering of doubles is not the reversed operator,
-                # and once the registers are substituted cfg no longer sees that they
-                # were doubles: negated here, from the registers (#402).
-                # So is the test of a Bool, whose negation is the `!` of its value and
-                # not of the text (#361).
-                neg_txt = (self._lost_in(self._cond(negate_cond(cond), st, cc), st)
-                           if _FP_REG.search(cond) or (">> 4) & 1 " in cond
-                                                       and ">> 4) & 1 " not in cond_txt)
-                           else None)
+                joined = isinstance(cond, Joined)
+                if joined:
+                    cond_txt, neg_txt = self._joined(cond, head, st)
+                else:
+                    cc = self._branch_cc(head, cond)
+                    cond_txt = self._lost_in(self._cond(cond, st, cc), st)
+                    # The negation of an ordering of doubles is not the reversed
+                    # operator, and once the registers are substituted cfg no longer
+                    # sees that they were doubles: negated here, from the registers
+                    # (#402). So is the test of a Bool, whose negation is the `!` of
+                    # its value and not of the text (#361). In line, as `_spelled`
+                    # does it, which ordinary code pays a call for at every `if`.
+                    bit = ">> 4) & 1 "
+                    neg_txt = (self._lost_in(self._cond(negate_cond(cond), st, cc), st)
+                               if _FP_REG.search(cond) or (bit in cond
+                                                           and bit not in cond_txt)
+                               else None)
                 a, b = st.copy(), st.copy()
+                if joined:
+                    a.via = _arm_ways(cond, head, True)
+                    b.via = _arm_ways(cond, head, False)
                 tlines, tfalls = self.walk(then, a, indent, depth + 1, joins[i])
                 elines, efalls = self.walk(els, b, indent, depth + 1, joins[i])
                 named = {}
                 if tfalls and efalls:
                     first = st.tmpc[0]
+                    live = self._livein.get(joins[i], 0)
+                    if live & _ALL_FPU:
+                        live = self._join_live(joins[i], live)
                     named, decls, entered, held = self._phi(
-                        st, a, b, tlines, elines, self._livein.get(joins[i], 0), pad,
+                        st, a, b, tlines, elines, live, pad,
                         indent, (then, els))
                     self.phi_names.update(named.values())
                     self.phi_minted.update(named.values())
@@ -15279,6 +15400,7 @@ def _v_defs(mn: str, op: str, note: str) -> set:
 
 #: Each of FPU_ARG_REGS as a mask (`_fpu_written`).
 _FPU_MASKS = [_reg_mask((r,)) for r in FPU_ARG_REGS]
+_ALL_FPU = _reg_mask(tuple(f"d{n}" for n in range(32)))
 
 
 def _args_convention(dart: str):
@@ -17340,7 +17462,8 @@ def _tier3_graph(ann, cut_end, mono):
             if len(blk.insns) == 1 and blk.cond and not blk.cexit:
                 blk.cond = _cond_for([], blk.insns[0][1], blk.insns[0][2])
         _conditions_from_the_block_before(blocks, stop=frozenset(roots))
-    stmts = structure(blocks, entry, orphans=True, cut=cut, entries=roots, rest=True)
+    stmts = structure(blocks, entry, orphans=True, cut=cut, entries=roots, rest=True,
+                      joins=True)
     if stmts and stmts[-1][0] == "rest":
         stmts[-1] = ("rest", _rest_sections(blocks, stmts[-1][1], ann, cut, mono))
     trapped = past_trap(blocks, entry, placed, cut)
@@ -17712,7 +17835,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # a goto out of the proven entry's body jumps to.
     unreached = set(blocks) - placed
     dead = unreached - second
-    rejoined = frozenset(t for b in dead - cut_off(blocks, unreached, g.cut)
+    gone = frozenset(dead - cut_off(blocks, unreached, g.cut))
+    rejoined = frozenset(t for b in gone
                          for t in blocks[b].succ if t in placed or t in second)
     rejoined_second = frozenset(t for b in second for t in blocks[b].succ if t in placed)
     rejoined_trap = frozenset(t for b in trapped for t in blocks[b].succ
@@ -17781,8 +17905,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     def unbound(lifter):
         """The pairs `lifter` named and read before every way in had set them."""
         return {(j, r) for j, r in lifter._join_bound
-                if not lifter._join_wrote.get((j, r), set())
-                >= set(lifter._preds.get(j, ()))}
+                if not lifter._join_wrote.get((j, r), set()) >= lifter._ways_in(j)}
 
     def walk(keep, carry=None, join_phi=None, printed_prior=None, hoist=None,
              phi_shown=None, facts=None):
@@ -17919,6 +18042,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                 lifter.pair, lifter._pair = pairs, None
         lifter.labels = labels
         lifter.joinable, lifter.orphans, lifter.rejoined = joinable, orphans, rejoined
+        lifter.dead = gone
         lifter.roots, lifter.placed, lifter.second = g.roots, frozenset(placed), second
         lifter.rejoined_second, lifter.rejoined_trap = rejoined_second, rejoined_trap
         lifter.keep = keep
@@ -18034,8 +18158,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # ways in disagree about and the code after it reads, where the walk prints every
     # edge into the join, so that every way in writes the name (#414). See _join_write.
     join_phi = {j: frozenset(rs) for j, rs in lifter._join_phi_set.items()
-                if rs and lifter._join_srcs.get(j, set())
-                >= set(lifter._preds.get(j, ()))}
+                if rs and lifter._join_srcs.get(j, set()) >= lifter._ways_in(j)}
     moved = None
     if hoist and not (keep is not None or carry or join_phi or printed_prior
                       or phi_shown):
