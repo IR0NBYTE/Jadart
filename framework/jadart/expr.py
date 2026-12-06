@@ -6137,7 +6137,8 @@ class Lifter:
         of ARG_REGS, the arguments descriptor or None, how the rest is read), or None
         where it prints `...`.
 
-        `site` is `_call_sites`'s (descriptor, cpu, fpu, words) for it. The last word is
+        `site` is `_call_sites`'s (descriptor, cpu, fpu, words, switch) for it. The last
+        word is
 
           desc   the descriptor counts them: `count - size` in registers and `size`
                  words pushed, a type-argument vector above those (`_plan_desc`);
@@ -6152,7 +6153,11 @@ class Lifter:
                  that has its receiver in a register: the first word pushed has to be
                  that object, or the list is not known (#383);
           fpu    the receiver or nothing in x1, and then the doubles in the V registers,
-                 the middle of the plan counting those (`_plan_fpu`).
+                 the middle of the plan counting those (`_plan_fpu`);
+          switch a switchable call's: what was pushed, and no register, exactly where it
+                 is as many words as the receiver load says, and one more where its
+                 stores pushed a type-argument vector above it, which then heads the
+                 list; the middle of the plan is (count, lead) (`switch`).
 
         A list is every argument or it is `...`, so each of the others declines
         where the rows show an argument it would leave out. A callee that reads x4 with
@@ -6168,7 +6173,7 @@ class Lifter:
 
         `fpu` is how many of FPU_ARG_REGS run up to the highest one written so, where
         `_call_reads` has counted them, and otherwise whether one was."""
-        desc, cpu, fpu, words = site
+        desc, cpu, fpu, words, switch = site
         ar = self.arity
         if ar is None:
             # No resolver: nothing is known of any callee or of the release, and the
@@ -6179,6 +6184,18 @@ class Lifter:
         if conv == "stack":
             cpu, fpu = -1, False
         if mn != "bl":
+            if switch is not None:
+                # EmitInstanceCallAOT sets x4 to 0 for a switchable call, and the stub
+                # it reaches loads the descriptor from the CallSiteData in x5: x4 is
+                # no descriptor, and every argument was pushed, the receiver read off
+                # the stack being argument zero (`_call_sites`). A generic call pushes
+                # its type-argument vector above them, one word more than the load
+                # says (SizeWithoutTypeArgs), and lists it first. Not known is a list
+                # where an argument register or a V register was written for the
+                # call: the call takes none, and the write says the shape is not this.
+                if conv == "reg" and (cpu >= 0 or fpu):
+                    return None
+                return 0, switch, "switch"
             if desc is not None:
                 return self._plan_desc(desc, cpu, fpu, words, conv, (),
                                        addr in self.dispatch)
@@ -9496,6 +9513,11 @@ class Lifter:
         got = list(pushed or ())
         if how in ("stack", "pushed"):
             return (got, None, 0) if got else None
+        if how == "switch":
+            # a generic call's type-argument vector heads the list, as `_desc_args`
+            # lists one: a lead that is no argument, and has no name
+            count, lead = d
+            return (got, None, lead) if len(got) == count + lead else None
         if how == "cached":
             return (got, None, 0) if got and len(got) == d else None
         if how == "all":
@@ -14775,10 +14797,22 @@ def _call_sites(insns) -> dict:
     every register, so a value written and left unread up to one is written for it. A
     register the call instruction itself reads is its target, `blr x2`, and not that.
     `words` is how many words the block stored off SP. Each call starts the counts
-    again."""
+    again.
+
+    A fifth item, `switch`, is (count, lead) for a switchable call, how many
+    arguments its receiver load says it was handed and whether a type-argument vector
+    was pushed above them, or None for any other call (`_switch_site`). The stubs it
+    reaches load the descriptor themselves and never read x4: the megamorphic one
+    loads it from the CallSiteData in x5, and ICCallThroughCode writes x4 and does
+    not read the caller's. The pair is `ldp x5, x30` up to 3.9 and `ldp x30, x5` from
+    3.10. So x4 holds no descriptor there, every argument was pushed, register
+    arguments being the first ones from 3.4 and the receiver argument zero, and x5 is
+    the CallSiteData and no argument: `cpu` leaves it out. x4 = 0 alone says none of
+    this: a runtime call through THR sets x4 to its argument count, 0 with saved
+    registers pushed in front."""
     out = {}
     x4, cpus, fpus, wanted = _SITE_MASKS
-    unread, desc, far, words = 0, None, None, 0
+    unread, desc, far, words, starts = 0, None, None, 0, None
     off_sp = "[" + _sp_reg()
     for i, (_a, mn, op, _n) in enumerate(insns):
         # `_def_use_masks`, from its memos: this runs once for every row of a block
@@ -14789,10 +14823,17 @@ def _call_sites(insns) -> dict:
         de, us = hit or _def_use_masks(mn, op)
         unread &= ~us
         if mn in _CALLS:
+            switch = None
+            if mn == "blr" and i and insns[i - 1][1] == "ldp":
+                if starts is None:
+                    starts = _branch_map(insns)[0]
+                switch = _switch_site(insns, i, starts)
+                if switch is not None:
+                    unread &= ~_X5_MASK      # the CallSiteData, and no argument
             hi = len(cpus) - 1
             while hi >= 0 and not unread & cpus[hi]:
                 hi -= 1
-            out[i] = (desc, hi, bool(unread & fpus), words)
+            out[i] = (desc, hi, bool(unread & fpus), words, switch)
             unread, desc, far, words = 0, None, None, 0
             continue
         if mn in _STORES and off_sp in op:
@@ -14819,6 +14860,158 @@ def _call_sites(insns) -> dict:
     return out
 
 
+
+
+def _add_imm(row, dst):
+    """The register `row` adds an immediate to into `dst`, `add dst, src, #imm{, lsl
+    #12}`, or None where it is no such row. The caller asks for an x register, and
+    `src` is only ever compared with one."""
+    if row[1] != "add":
+        return None
+    parts = [p.strip() for p in _split_ops(row[2])]
+    if (len(parts) not in (3, 4) or parts[0] != dst
+            or _imm(parts[2]) is None or (len(parts) == 4 and parts[3] != "lsl #12")):
+        return None
+    return parts[1]
+
+
+def _lr_set(insns, j, stop, starts) -> bool:
+    """Whether a row in front of row `j`, back to `stop`, a call, a branch or a row
+    `starts` has, wrote x30: a store of x30 there stores that value, and a store of it
+    with none stores the return address, which is no argument."""
+    lr = _reg_mask(("x30",))
+    for k in range(j - 1, stop, -1):
+        mn, op = insns[k][1], insns[k][2]
+        if (mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret") or cond_of(mn)
+                or k + 1 in starts):
+            return False
+        if _def_use_masks(mn, op)[0] & lr:
+            return True
+    return False
+
+
+def _switch_site(insns, i, starts):
+    """(count, lead) for the switchable call at row `i`, or None where the rows do not
+    say it is one. FlowGraphCompiler::EmitInstanceCallAOT (2.19.6 and 3.12.2) emits
+    its rows back to back, and only that run is read, backward from the `blr`:
+
+      mov x4, #0               LoadImmediate(R4, 0)
+      ldr x0, [SP, #k * 8]     LoadFromOffset(R0, SP, (SizeWithoutTypeArgs - 1) * 8)
+      the pool pair            LoadDoubleWordFromPoolIndex
+      blr x30                  the stub through LR
+
+    The pair is `ldp` of x5 and x30, either order, off PP, or off the
+    register the rows right before it build from PP: `add d, PP, #imm{, lsl #12}`, or
+    that and `add d, d, #imm`, or `movz d, #lo`, `movk`s, `add d, d, PP` for an offset
+    past 24 bits (assembler_arm64.cc), on x registers only. A row between them, a
+    blanked one (`nop`) too, is no such run, and so is one a branch enters past its
+    first row (`starts`, the rows a branch names).
+
+    The words are the block's own stores off SP in front of `mov x4, #0`, back to the
+    previous call or the block's start, a branch or a row `starts` has, and
+    `_SWITCH_BACK` rows at most: pushes (`[SP, #-n]!`) and stores at `[SP, #off]`
+    of x registers, `str`, `stur` and `stp` only, and of x30 only where a row in
+    front of it wrote x30, which otherwise holds the return address. Any other store
+    off SP, a narrow one over part of a slot or one off the native `sp`, any other
+    write of SP, and after the first push a blanked row, which may have moved SP, or
+    any other write of memory, which may land in a pushed slot through a copy of SP,
+    are no such words. They must fill exactly SP + 0 to SP + k * 8 as SP stands at
+    the receiver load, `lead` 0, or that and one word more, `lead` 1: a generic
+    call's type-argument vector, its first argument (dart_entry.h) and so pushed
+    first, above the receiver, and not counted in SizeWithoutTypeArgs."""
+    sp_reg = _sp_reg()
+    pp_reg = _PP_REG.get(sp_reg)
+    if pp_reg is None:
+        pp_reg = _PP_REG[sp_reg] = next((r for r, v in _T.roles.items() if v == "PP"), "")
+    parts = [p.strip() for p in _split_ops(insns[i - 1][2])]
+    if insns[i][2].strip() != "x30" or len(parts) != 3 or (
+            {parts[0], parts[1]} != {"x5", "x30"}):
+        return None
+    m = _mem(parts[2])
+    if not m or m[2] is not None or m[4] or not parts[2].startswith("[x"):
+        return None
+    j, base = i - 2, m[0]
+    if base != pp_reg:
+        # a far slot's address is built in TMP or TMP2; built in x0, SP or another
+        # register the run states, it overwrites what the run says
+        if j < 0 or base not in ("x16", "x17"):
+            return None
+        ops = [p.strip() for p in _split_ops(insns[j][2])]
+        if insns[j][1] == "add" and ops == [base, base, pp_reg]:
+            j, movks = j - 1, 0
+            while j >= 0 and insns[j][1] == "movk":
+                ops = [p.strip() for p in _split_ops(insns[j][2])]
+                if (movks == 3 or len(ops) != 3 or ops[0] != base or _imm(ops[1]) is None
+                        or ops[2] not in ("lsl #16", "lsl #32", "lsl #48")):
+                    return None
+                j, movks = j - 1, movks + 1
+            ops = [p.strip() for p in _split_ops(insns[j][2])] if j >= 0 else ()
+            if (not movks or insns[j][1] not in ("movz", "mov") or len(ops) != 2
+                    or ops[0] != base or _imm(ops[1]) is None):
+                return None
+        else:
+            src = _add_imm(insns[j], base)
+            if src == base and j:
+                j -= 1
+                src = _add_imm(insns[j], base)
+            if src != pp_reg:
+                return None
+        j -= 1
+    if j < 1:
+        return None
+    parts = [p.strip() for p in _split_ops(insns[j][2])]
+    m = _mem(parts[1]) if insns[j][1] == "ldr" and len(parts) == 2 else None
+    if (not m or parts[0] != "x0" or m[0] != sp_reg or m[2] is not None or m[4]
+            or m[1] < 0 or m[1] % 8):
+        return None
+    k = m[1] // 8
+    if insns[j - 1][1] not in ("mov", "movz") or (
+            insns[j - 1][2].replace(" ", "") != "x4,#0"):
+        return None
+    if any(r in starts for r in range(j, i + 1)):
+        return None
+    sp = _reg_mask((sp_reg,))
+    slots, delta, blank = set(), 0, False
+    stop = max(-1, j - 2 - _SWITCH_BACK)
+    for j in range(j - 2, stop, -1):
+        _a, mn, op, _n = insns[j]
+        if (mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret") or cond_of(mn)
+                or j + 1 in starts):
+            break
+        if mn == "nop":
+            blank = True
+            continue
+        ops = [p.strip() for p in _split_ops(op)]
+        at = next((o for o in ops if o.startswith("[")), None) if mn[:2] == "st" else None
+        m = _mem(at) if at else None
+        if m is None or _T.roles.get(m[0]) != "SP":
+            if _def_use_masks(mn, op)[0] & sp:
+                return None
+            # Any other write of memory after the first push may land in a pushed
+            # slot, through a register that copies SP or by a cache-line zero, and
+            # is read here as a blanked row is: `add x2, x15, #8; str x9, [x2]`,
+            # `dc zva, x15`, `ldadd x1, x2, [x15]`.
+            if (mn[:2] == "st" or mn == "dc" or _ATOMIC_OP_RE.match(mn)
+                    or _CAS_RE.match(mn)):
+                blank = True
+            continue
+        if (blank or mn not in ("str", "stur", "stp") or at[1:3] == "sp"
+                or m[2] is not None or not all(r.startswith("x") for r in ops[:-1])
+                or ("x30" in ops[:-1] and not _lr_set(insns, j, stop, starts))):
+            return None
+        at = delta if m[4] else delta + m[1]
+        slots.update(range(at, at + 8 * (len(ops) - 1), 8))
+        if m[4]:
+            delta -= m[1]
+    else:
+        if stop >= 0:
+            return None
+    for lead in (0, 1):
+        if slots == set(range(0, (k + 1 + lead) * 8, 8)):
+            return k + 1, lead
+    return None
+
+
 def _fpu_written(insns, i) -> int:
     """How many of FPU_ARG_REGS run up to the highest one the rows in front of the call
     at `i` wrote and nothing read since, back to the call before it: `_call_sites`'s
@@ -14840,6 +15033,12 @@ def _fpu_written(insns, i) -> int:
 #: the argument registers together.
 _SITE_MASKS = (_reg_mask(("x4",)), [_reg_mask((r,)) for r in ARG_REGS],
                _reg_mask(FPU_ARG_REGS), _reg_mask(ARG_REGS + FPU_ARG_REGS))
+#: The registers the switchable call's shape is read from (`_call_sites`): x0 and x5.
+_X5_MASK = _reg_mask(("x5",))
+#: Per Dart SP register, the pool register (`_switch_site`).
+_PP_REG: dict = {}
+#: How many rows in front of a switchable call's run `_switch_site` reads its pushes from.
+_SWITCH_BACK = 64
 #: A V register's number in a printed value, under any spelling (Lifter._doubles_known).
 _VNAME_RE = re.compile(r"(?<![\w.$@])[bhsdqv]([12]?\d|3[01])\b")
 #: A value that is an x register's bare name.

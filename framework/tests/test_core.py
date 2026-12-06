@@ -16356,8 +16356,8 @@ def test_the_rows_before_a_call_say_what_its_argument_registers_hold():
     from jadart.expr import _call_sites, _args_convention
 
     def sites(rows):
-        return list(_call_sites([(i * 4, mn, op, "") for i, (mn, op)
-                                 in enumerate(rows)]).values())
+        return [v[:4] for v in _call_sites([(i * 4, mn, op, "") for i, (mn, op)
+                                            in enumerate(rows)]).values()]
     assert sites([("mov", "x1, x0"), ("ldr", "x4, [x27, #0x58]"), ("bl", "#0x100"),
                   ("bl", "#0x100")]) == [(0x58, 0, False, 0), (None, -1, False, 0)]
     # a far slot, and a descriptor outlives a read of x4
@@ -16381,6 +16381,329 @@ def test_the_rows_before_a_call_say_what_its_argument_registers_hold():
                                           "3.13.0", "3.14.0", "", None)] == [
         None, "stack", "stack", "reg", "reg", None, None, None]
 
+
+#: A switchable call as EmitInstanceCallAOT emits it before 3.4: one word pushed, x4
+#: cleared, the receiver read back off the stack and the pool pair loaded near.
+_SWITCH_427 = [("ldr", "x16, [x29, #0x10]"), ("str", "x16, [x15, #-8]!"),
+               ("mov", "x4, #0"), ("ldr", "x0, [x15]"), ("ldp", "x5, x30, [x27, #0x40]"),
+               ("blr", "x30")]
+#: The same through a far pool slot, as xeonjia's _defaultToEncodable has it.
+_FAR_427 = _SWITCH_427[:4] + [("add", "x16, x27, #1, lsl #12"),
+                              ("add", "x16, x16, #0xdc0"), ("ldp", "x5, x30, [x16]"),
+                              ("blr", "x30")]
+#: The 3.12 shape: two words pushed, the receiver at SP + 8, the pair the other way.
+_NEW_427 = [("ldr", "x16, [x29, #0x10]"), ("stp", "x16, x0, [x15]"), ("mov", "x4, #0"),
+            ("ldr", "x0, [x15, #8]"), ("add", "x16, x27, #1, lsl #12"),
+            ("add", "x16, x16, #0xdc8"), ("ldp", "x30, x5, [x16]"), ("blr", "x30")]
+
+
+def _switch_427(rows):
+    """`_call_sites`'s switchable-call (count, lead) for each call in `rows`."""
+    from jadart.expr import _call_sites
+    return [v[4] for v in _call_sites([(i * 4, mn, op, "") for i, (mn, op)
+                                       in enumerate(rows)]).values()]
+
+
+def test_a_switchable_call_lists_its_pushed_arguments():
+    """A switchable call sets x4 to 0 for the GC (EmitInstanceCallAOT), and x4 so
+    written was taken for an arguments descriptor that could not be read: xeonjia's
+    _defaultToEncodable printed `field_0x9(...)` where it had printed `field_0x9(t0)`,
+    and the clean 3.12 fixture `pool_0x1dc8(...)`. The stub it reaches never reads x4,
+    and a receiver read off the stack says every argument was pushed, as many as the
+    load says. x5 is the CallSiteData the pair loaded, and no register argument."""
+    pool = _pool_358(*_POOL_358)
+    stack, reg = _callee_358(None, convention="stack"), _callee_358(None)
+    one = ["var t0 = FP.field_0x10;", "return pool_0x48(t0);"]
+    assert _lift_358(_SWITCH_427, pool, stack) == one
+    assert _lift_358(_FAR_427, pool, stack) == [one[0], "return pool_0x1dc8(t0);"]
+    assert _lift_358(_NEW_427, pool, reg) == [
+        "var t0 = FP.field_0x10;", "return pool_0x1dc8(x0, t0);"]
+    # the count is the receiver load's, near or far, in either order of the pair
+    deep = [("stp", "x16, x16, [x15, #-0x10]!")] + [
+        ("ldr", "x0, [x15, #0x10]") if r[1] == "x0, [x15]" else r for r in _SWITCH_427]
+    assert _switch_427(_SWITCH_427) == [(1, 0)] == _switch_427(_FAR_427)
+    assert _switch_427(_NEW_427) == [(2, 0)] and _switch_427(deep) == [(3, 0)]
+
+
+def test_a_switchable_call_is_read_from_its_whole_sequence():
+    """Each part of EmitInstanceCallAOT's sequence is asked for, and a call that
+    misses one is no switchable call: x4 set to 0 and unread, x0 loaded from an
+    aligned slot at or above SP and kept, SP not moved after, and the call's register
+    and x5 loaded by one `ldp` from the pool, near or through an `add` chain on PP,
+    and kept. A runtime call sets x4 to its argument count, 0 with saved registers
+    pushed in front of it, and is not one either."""
+    def swap(rows, old, new):
+        return [new if r == old else r for r in rows]
+
+    def after(rows, mark, row):
+        i = rows.index(mark) + 1
+        return rows[:i] + [row] + rows[i:]
+    recv, pair = ("ldr", "x0, [x15]"), ("ldp", "x5, x30, [x27, #0x40]")
+    far = ("add", "x16, x16, #0xdc0")
+    no = [None]
+    for rows in (swap(_SWITCH_427, ("mov", "x4, #0"), ("mov", "x4, #1")),
+                 after(_SWITCH_427, ("mov", "x4, #0"), ("mov", "x9, x4")),
+                 swap(_SWITCH_427, recv, ("ldr", "x0, [x29, #0x10]")),
+                 swap(_SWITCH_427, recv, ("ldr", "x0, [x15, #4]")),
+                 swap(_SWITCH_427, recv, ("ldr", "x0, [x15, #-8]")),
+                 swap(_SWITCH_427, recv, ("ldr", "x0, [x15, #8]!")),
+                 after(_SWITCH_427, recv, ("mov", "x0, x16")),
+                 after(_SWITCH_427, recv, ("str", "x1, [x15, #-8]!")),
+                 swap(_SWITCH_427, pair, ("ldp", "x6, x30, [x27, #0x40]")),
+                 swap(_SWITCH_427, pair, ("ldp", "x30, x6, [x27, #0x40]")),
+                 swap(_SWITCH_427, pair, ("ldp", "x5, x30, [x26, #0x40]")),
+                 after(_SWITCH_427, pair, ("mov", "x30, x1")),
+                 after(_SWITCH_427, pair, ("mov", "x5, x1")),
+                 swap(_SWITCH_427, ("blr", "x30"), ("blr", "x16")),
+                 swap(_FAR_427, ("add", "x16, x27, #1, lsl #12"),
+                      ("add", "x16, x29, #1, lsl #12")),
+                 after(_FAR_427, far, ("mov", "x16, x1")),
+                 [("str", "x16, [x15, #-8]!"), ("ldr", "x5, [x26, #0x100]"),
+                  ("mov", "x4, #0"), ("ldr", "x30, [x26, #0x210]"), ("blr", "x30")]):
+        assert _switch_427(rows) == no, rows
+    # a direct call is never one
+    assert _switch_427(_SWITCH_427[:-2] + [("bl", "#0x100")]) == no
+
+
+def test_a_switchable_call_lists_nothing_across_a_hidden_move_of_sp():
+    """strip_boilerplate blanks `add x15, x15, #8` and `sub x15, x15, #8`, and a move
+    of SP so hidden after the first push put the words or the receiver load somewhere
+    other than the rows say: `pool_0x48(33, 40)` while x0 held 40. Such a list is not
+    known. A blanked row before anything was pushed, a frame's or one before the call
+    in front, changes nothing."""
+    pool = _pool_358(*_POOL_358)
+    no = ["return pool_0x48(...);"]
+    pair = [("ldp", "x5, x30, [x27, #0x40]"), ("blr", "x30")]
+    up = [("mov", "x16, #0x21"), ("str", "x16, [x15, #0x10]"), ("mov", "x16, #0x28"),
+          ("str", "x16, [x15, #8]"), ("mov", "x4, #0"), ("ldr", "x0, [x15, #8]"),
+          ("add", "x15, x15, #8")] + pair
+    down = [("mov", "x16, #0x21"), ("str", "x16, [x15, #8]"), ("mov", "x4, #0"),
+            ("ldr", "x0, [x15, #8]"), ("sub", "x15, x15, #8"),
+            ("str", "x17, [x15]")] + pair
+    first = [("mov", "x16, #0x21"), ("str", "x16, [x15, #0x10]"), ("mov", "x16, #0x28"),
+             ("str", "x16, [x15, #8]"), ("add", "x15, x15, #8"), ("mov", "x4, #0"),
+             ("ldr", "x0, [x15, #8]")] + pair
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        assert _lift_358(up, pool, ar) == no
+        assert _lift_358(down, pool, ar) == no
+        assert _lift_358(first, pool, ar) == no
+    frame = [("sub", "x15, x15, #0x10")] + _SWITCH_427
+    for rows in (frame, up + _SWITCH_427):
+        assert _lift_358(rows, pool, _callee_358(None, convention="stack"))[-1].endswith(
+            "(t0);"), rows
+
+
+def test_a_switchable_call_reads_a_pool_offset_built_by_movz_and_movk():
+    """LoadDoubleWordFromPoolIndex reaches an offset no `add` immediate holds by
+    building it, `movz` and `movk`, and adding PP: the pair is still the pool's. Only
+    that: a register added that is not PP, a sum into another register or of another
+    register, a `movk` with no `movz` in front, another write first (a register
+    move, a `movn`), and a call in between are no pool slot."""
+    pool = _pool_358(*_POOL_358)
+    head = _SWITCH_427[:4]
+    build = [("mov", "x17, #0x2340"), ("movk", "x17, #0x1, lsl #16")]
+    tail = [("ldp", "x5, x30, [x17]"), ("blr", "x30")]
+    add = [("add", "x17, x17, x27")]
+    wide = head + build + add + tail
+    assert _lift_358(wide, pool, _callee_358(None, convention="stack"))[-1] == (
+        "return PP[0x12340 + 8](t0);")
+    assert _switch_427(wide) == [(1, 0)]
+    for rows in (head + build + [("add", "x17, x17, x1")] + tail,
+                 head + build + [("add", "x16, x17, x27"), ("ldp", "x5, x30, [x16]"),
+                                 ("blr", "x30")],
+                 head + build + [("add", "x17, x16, x27")] + tail,
+                 head + build[1:] + add + tail,
+                 head + build + [("mov", "x17, x1")] + build[1:] + add + tail,
+                 head + [("mov", "x17, #5"), ("movn", "x17, #0x2340")] + build[1:]
+                 + add + tail,
+                 build[:1] + [("bl", "#0x100")] + head + build[1:] + add + tail):
+        assert _switch_427(rows)[-1] is None, rows
+
+
+def test_guard_a_switchable_call_declines_what_its_shape_does_not_say():
+    """A switchable call lists exactly the words its receiver load says were pushed.
+    One word fewer, or two more, is a list that is not known. Under the
+    register convention an argument register or a V register written for the call
+    contradicts the shape: the call takes none. And x4 set to 0 says nothing alone:
+    a runtime call through THR, a target not from the pool, or x0 written after the
+    receiver load keep printing `...`."""
+    pool = _pool_358(*_POOL_358)
+    stack, reg = _callee_358(None, convention="stack"), _callee_358(None)
+    no = ["return pool_0x48(...);"]
+    short = [("ldr", "x0, [x15, #8]") if r[1] == "x0, [x15]" else r for r in _SWITCH_427]
+    assert _lift_358(short, pool, stack) == no
+    two = [("str", "x22, [x15, #-8]!"), ("str", "x22, [x15, #-8]!")] + _SWITCH_427
+    assert _lift_358(two, pool, stack) == no
+    for row in (("mov", "x1, #7"), ("fmov", "d0, #1.0")):
+        assert _lift_358(_SWITCH_427[:2] + [row] + _SWITCH_427[2:], pool, reg) == no
+    runtime = [("str", "x16, [x15, #-8]!"), ("ldr", "x5, [x26, #0x100]"),
+               ("mov", "x4, #0"), ("ldr", "x30, [x26, #0x210]"), ("blr", "x30")]
+    assert _lift_358(runtime, pool, stack)[-1].endswith("(...);")
+    assert _lift_358(_SWITCH_427[:-2] + [("ldr", "x30, [x0, #7]"), ("blr", "x30")],
+                     pool, stack)[-1].endswith("(...);")
+    assert _lift_358(_SWITCH_427[:-1] + [("mov", "x0, x16"), ("blr", "x30")], pool,
+                     stack)[-1].endswith("(...);")
+
+
+def test_a_switchable_call_is_read_only_from_one_unbroken_run():
+    """EmitInstanceCallAOT emits `mov x4, #0`, the receiver load, the pool pair and
+    the `blr` back to back, and the words were pushed in the call's own block. Rows
+    read out of order or across what may move SP printed a list that was not the
+    call's: pushes in a block a branch leaves, then a blanked `add x15, x15, #8`,
+    gave `pool_0x48(33)` while x0 held 40; a frame pop after the pair gave
+    `(dynamic call)(33, 40)`; a barrier stub between `movk` and the add of PP gave
+    `t0[PP + 8](33)`; and a receiver load before the stores gave `pool_0x48(33, 40)`.
+    Each is not known. So is a 32-bit sum taken for a pool slot, a one-operand `mov`
+    that raised IndexError, and pushes further back than `_SWITCH_BACK` rows."""
+    from jadart.expr import _SWITCH_BACK
+    pool = _pool_358(*_POOL_358)
+    wbn = "  ; -> _iso_stub_WriteBarrierWrappersStub"
+    push2 = [("mov", "x9, #0x21"), ("str", "x9, [x15, #8]"), ("mov", "x9, #0x28"),
+             ("str", "x9, [x15]")]
+    pair = [("ldp", "x5, x30, [x27, #0x40]"), ("blr", "x30"), ("ret", "")]
+    one = [("mov", "x9, #0x21"), ("str", "x9, [x15]"), ("mov", "x4, #0"),
+           ("ldr", "x0, [x15]")]
+    cases = {
+        "earlier block": push2 + [("cbz", "x11, #0x18"), ("mov", "x12, #1"),
+                                  ("mov", "x4, #0"), ("ldr", "x0, [x15]"),
+                                  ("add", "x15, x15, #8")] + pair,
+        "frame pop": [("mov", "x4, #0"), ("ldp", "x5, x30, [x27, #0x40]"),
+                      ("ldp", "x29, x30, [x15], #0x10")] + push2
+                     + [("ldr", "x0, [x15, #8]"), ("blr", "x30"), ("ret", "")],
+        "barrier": [("mov", "x17, #0x2340"), ("movk", "x17, #0x1, lsl #16"),
+                    ("tst", "x16, x28, lsr #32"), ("b.eq", "#0x14"),
+                    ("bl", "#0x9000", wbn)] + one
+                   + [("add", "x17, x17, x27"), ("ldp", "x5, x30, [x17]"),
+                      ("blr", "x30"), ("ret", "")],
+        "load first": [("mov", "x4, #0"), ("ldr", "x0, [x15, #8]")] + push2 + pair,
+        "32-bit sum": one + [("mov", "x17, #0x2340"), ("add", "w17, w17, w27"),
+                             ("ldp", "x5, x30, [x17]"), ("blr", "x30"), ("ret", "")],
+        "one operand": one + [("mov", "x17"), ("movk", "x17, #0x1, lsl #16"),
+                              ("add", "x17, x17, x27"), ("ldp", "x5, x30, [x17]"),
+                              ("blr", "x30"), ("ret", "")],
+        "far back": one[:2] + [("mov", "x9, x10")] * _SWITCH_BACK + one[2:] + pair,
+    }
+    for name, rows in cases.items():
+        for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+            got = _lift_358_noted(rows, pool, ar)
+            assert got[-1].endswith("(...);"), (name, got)
+    # the same with `_SWITCH_BACK` rows in front of `mov x4, #0` lists, and a store
+    # further back than that is not read past: the list is not known
+    near = one[:2] + [("mov", "x9, x10")] * (_SWITCH_BACK - 2) + one[2:] + pair
+    assert _switch_427(near[:-1]) == [(1, 0)]
+    beyond = [("str", "x9, [x15, #8]")] + near[:-1]
+    assert _switch_427(beyond) == [None]
+
+
+def test_a_switchable_call_declines_each_row_out_of_its_shape():
+    """Each row of the run is asked for as EmitInstanceCallAOT and
+    LoadDoubleWordFromPoolIndex emit it, and the pushes as the call's own block makes
+    them. Every row below breaks one of those and nothing else, and each is a call
+    whose list is not known."""
+    def swap(rows, old, new):
+        return [new if r == old else r for r in rows]
+    push, x4, recv = ("str", "x16, [x15, #-8]!"), ("mov", "x4, #0"), ("ldr", "x0, [x15]")
+    pair, call = ("ldp", "x5, x30, [x27, #0x40]"), ("blr", "x30")
+    near = [push, x4, recv, pair, call]
+    hi = ("mov", "x17, #0x2340")
+    movk, add = ("movk", "x17, #0x1, lsl #16"), ("add", "x17, x17, x27")
+    wide = [push, x4, recv, hi, movk, add, ("ldp", "x5, x30, [x17]"), call]
+    lo, lo2 = ("add", "x16, x27, #1, lsl #12"), ("add", "x16, x16, #0xdc0")
+    far = [push, x4, recv, lo, lo2, ("ldp", "x5, x30, [x16]"), call]
+    assert [_switch_427(r) for r in (near, wide, far)] == [[(1, 0)]] * 3
+    for rows in (swap(near, pair, ("ldp", "x5, x30, [x27, #0x40]!")),
+                 swap(near, pair, ("ldp", "x5, x30, [x27, x1]")),
+                 swap(near, pair, ("ldp", "x5, x30, [w27, #0x40]")),
+                 wide[:4] + [movk, ("movk", "x17, #0x2, lsl #32"),
+                             ("movk", "x17, #0x3, lsl #48"), movk] + wide[5:],
+                 swap(wide, movk, ("movk", "x17, #0x1, lsl #8")),
+                 swap(wide, movk, ("movk", "x17, x1, lsl #16")),
+                 swap(wide, hi, ("movn", "x17, #0x2340")),
+                 swap(wide, hi, ("mov", "x17, x1")),
+                 swap(far, lo, ("add", "x16, x27, x1")),
+                 swap(far, lo, ("add", "x16, x27, #1, lsl #2")),
+                 [push, x4, recv, ("add", "x0, x27, #1, lsl #12"),
+                  ("add", "x0, x0, #0xdc0"), ("ldp", "x5, x30, [x0]"), call],
+                 [push, x4, recv, ("add", "x15, x27, #1, lsl #12"),
+                  ("ldp", "x5, x30, [x15, #0x40]"), call],
+                 swap(near, recv, ("ldr", "x1, [x15]")),
+                 [push] + swap(near, recv, ("ldr", "x0, [x15, #8]!")),
+                 near + [("b", "#0x8")],
+                 [push, ("cbz", "x11, #0x100")] + near[1:],
+                 [push, ("mov", "x9, x10")] + near[1:] + [("b", "#0x4")],
+                 [push, ("nop", "")] + near[1:],
+                 [push, ("dc", "zva, x15")] + near[1:],
+                 [push, ("ldadd", "x1, x2, [x15]")] + near[1:],
+                 [push, ("casal", "x1, x2, [x15]")] + near[1:],
+                 [("add", "x2, x15, #0"), push, ("str", "x9, [x2]")] + near[1:],
+                 [push, ("stlr", "x9, [x2]")] + near[1:],
+                 [("mov", "x15, x29"), push] + near[1:],
+                 swap(near, push, ("str", "w16, [x15, #-8]!"))):
+        assert _switch_427(rows)[-1] is None, rows
+
+
+def test_a_switchable_call_lists_no_return_address_and_no_partial_word():
+    """A store over a pushed slot is the slot's value, and the walk skipped some:
+    `str x30, [x15]` with nothing writing x30 in front stores the return address,
+    and `pool_0x48(33, 40)` was printed where slot 0 held it (`stp x29, x30` gave
+    `(33, FP)`); `strb`, `strh`, `sturb` and `sturh` over a slot, another kind of
+    store, and a store off the native `sp`, were not read at all. Each is a list
+    that is not known. x30 a row in the block wrote, as xeonjia pushes it after
+    `ldr x30, [x29, #0x10]`, is that value. And the call is through x30, as
+    EmitInstanceCallAOT calls LR: `ldp x5, x0` and `blr x0` overwrote the receiver."""
+    pool = _pool_358(*_POOL_358)
+    push = [("mov", "x9, #0x21"), ("str", "x9, [x15, #8]"), ("mov", "x9, #0x28"),
+            ("str", "x9, [x15]")]
+    run = [("mov", "x4, #0"), ("ldr", "x0, [x15, #8]"),
+           ("ldp", "x5, x30, [x27, #0x40]"), ("blr", "x30")]
+    byte = [("mov", "x10, #0x7b")]
+    for rows in (push + [("str", "x30, [x15]")] + run,
+                 push + [("stp", "x29, x30, [x15]")] + run,
+                 push[:1] + [("ldr", "x30, [x29, #0x10]"), ("bl", "#0x4000")] + push[1:]
+                 + [("stur", "x30, [x15]")] + run,
+                 push + byte + [("strb", "w10, [x15]")] + run,
+                 push + byte + [("strh", "w10, [x15]")] + run,
+                 push + byte + [("sturb", "w10, [x15, #8]")] + run,
+                 push + byte + [("sturh", "w10, [x15, #8]")] + run,
+                 push + byte + [("str", "x10, [sp]")] + run,
+                 push + byte + [("str", "x10, [x15], #0")] + run,
+                 push + byte + [("stlr", "x10, [x15]")] + run,
+                 push + byte + [("stnp", "x10, x10, [x15]")] + run,
+                 push + run[:2] + [("ldp", "x5, x0, [x27, #0x40]"), ("blr", "x0")]):
+        assert _switch_427(rows)[-1] is None, rows
+        assert _lift_358(rows, pool, _callee_358(None, convention="stack"))[-1].endswith(
+            "(...);"), rows
+    scratch = [("ldr", "x30, [x29, #0x10]"), ("str", "x30, [x15, #-8]!")]
+    assert _lift_358(scratch + _SWITCH_427[2:], pool,
+                     _callee_358(None, convention="stack")) == [
+        "var t0 = FP.field_0x10;", "return pool_0x48(t0);"]
+    assert _switch_427(push + [("mov", "x30, #0x51"), ("str", "x30, [x15]")] + run) == [
+        (2, 0)]
+
+def _lift_358_noted(rows, pool, ar):
+    """`_lift_358` for rows that carry a note, a stub's name."""
+    from jadart.expr import lift_function
+    return [ln.strip() for ln in lift_function(
+        [(i * 4, r[0], r[1], r[2] if len(r) > 2 else "") for i, r in enumerate(rows)],
+        pool, arity=ar)]
+
+
+def test_a_generic_switchable_call_lists_its_type_arguments_first():
+    """A generic call pushes its type-argument vector first, so deepest, above the
+    words the receiver load counts (SizeWithoutTypeArgs, dart_entry.h), and printed
+    `...`: 176 of tsdm_client's 281 switchable calls. Its stores fill one word more
+    than the load says, and the vector heads the list as `_desc_args` lists one."""
+    pool = _pool_358(*_POOL_358)
+    tav = [("ldr", "x17, [x29, #0x18]"), ("str", "x17, [x15, #-8]!")]
+    old = tav[:1] + [("str", "x17, [x15, #0x10]")]
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        assert _lift_358(tav + _SWITCH_427, pool, ar) == [
+            "var t0 = FP.field_0x18;", "var t1 = FP.field_0x10;",
+            "return pool_0x48(t0, t1);"]
+        assert _lift_358(old + _NEW_427, pool, ar)[-1] == (
+            "return pool_0x1dc8(t0, x0, t1);")
+    assert _switch_427(tav + _SWITCH_427) == [(1, 1)]
+    assert _switch_427(old + _NEW_427) == [(2, 1)]
 
 def test_the_resolver_keeps_the_registers_a_callee_handed_a_descriptor_reads():
     """#358: `entry_arity` declines for a function that reads x4, and a call handed

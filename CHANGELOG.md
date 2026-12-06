@@ -232,6 +232,24 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A switchable call lists its pushed arguments again (#427).** Such a call sets x4
+  to 0 before it loads the receiver back off the stack and the stub's pair from the
+  pool, and x4 so written was taken for an arguments descriptor that could not be
+  read: xeonjia's `_defaultToEncodable` printed `pool_0x1dc8(...)` where it had
+  listed `t0`. The stubs such a call reaches never read x4, so the call is now read
+  from the run EmitInstanceCallAOT emits back to back, `mov x4, #0`, the receiver
+  load, the pool pair near, through `add` on PP or through a far slot `movz` and
+  `movk` build, and `blr x30`, with nothing between. Its list is the words the
+  call's own block pushed, which must fill exactly the slots the receiver load says,
+  or one more for a generic call, whose type-argument vector heads the list. A row
+  in the run, a branch, pushes in another block, a narrow store over a slot, a store
+  of x30 while it holds the return address, and after the first push a blanked row,
+  another write of SP or any other write of memory leave the call's `...`, and so
+  does an argument register written for it. A runtime call that sets x4 to 0 as its
+  count is not such a call and keeps its `...`. On the nine test binaries 1,466
+  such calls are found, 207 of them generic, and 1,442 list their arguments, all
+  11 on each FluBench fixture and all 195 on xeonjia among them. The other 24 keep
+  `...`, an argument register being written for each.
 - **Stores after many saves take time in step with the rows (#497).** A store to a
   field asked every slot the frame held whether its value reads that field, so a
   function that saves K values and then stores K times took K squared: 8,000 of each
