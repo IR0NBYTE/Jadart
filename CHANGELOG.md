@@ -232,6 +232,28 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **An object allocated in line prints as its `new` (#360).** A Double boxed in line
+  bumps the thread's top and writes its own header, and that printed as a field store
+  with a Smi note and the barrier as a raw line, `(t1 - 15).tags = 0x3e19c; // 127182
+  if Smi` and `dmb ishst`, beside a slow path that prints `new double()`. Where the
+  pointer is proven an inline allocation's (#329), the word stored at its offset 0 is
+  the header: the class id is bits 12 to 31 and the size tag bits 8 to 11, in units of
+  two words (raw_object.h). Where the size tag agrees with the bytes the bump
+  reserved, the store prints as the `new` of that class, `var t2 = new double();`,
+  spelled as the slow path's stub call spells it, a class of the program by the
+  allocation stub whose header names it, and the class id, `cid62`, where nothing
+  names it. The pointer is then that name in every register that holds it, so the join
+  with the slow path reads one value, the `dmb ishst` right after the store prints
+  nothing, and a header store that stays, off a pointer no allocation here made, has
+  no Smi note. The store is a birth only where `_addr_facts` has it as the first word
+  stored at offset 0 after its own bump, on every way in, with no loop's head between
+  them, and the bump reserved one size to check the tag against: a second header word
+  through the pointer, one in a loop the bump is outside of, or one after a join of
+  two bumps keeps its line. On each fixture all 570 header stores in 291 ranges print
+  as their `new`, `dmb` lines fall from 598 to 28, and the name the new top had, which
+  nothing reads now, goes with them: 569 lines. The header's class agrees with the
+  slow path's `new` at all 540 sites that have one. No other line changes but names:
+  temporaries renumber, and in 2 ranges a declaration moves.
 - **An outer loop reads by name what an inner loop in its `if` arm wrote (#504).** The
   join of an `if` whose other arm leaves took the falling arm's registers and not its
   marks, the ones that say a loop wrote a register and its exit dropped it, and a copy

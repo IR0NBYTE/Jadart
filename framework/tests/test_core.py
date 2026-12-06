@@ -24209,8 +24209,8 @@ def test_an_inline_allocation_makes_an_object_pointer_and_nothing_else_does():
     The rows prove it (`_addr_facts`), on every way in and with no table of thread
     offsets, and each thing the proof needs is taken away in turn."""
     lift = _lift_329
-    assert "(t0 - 31).tags = 0x3e19c;   // 127182 if Smi" in lift(*_ALLOC_OBJECT)
-    assert "(t0 + 1).tags = 0x5e09c;   // 192590 if Smi" in lift(*_ALLOC_ARRAY)
+    assert "(t0 - 31).tags = 0x3e19c;" in lift(*_ALLOC_OBJECT)
+    assert "(t0 + 1).tags = 0x5e09c;" in lift(*_ALLOC_ARRAY)
     assert "(t0 + 1).tags = x2 | 0x5e09c;" in lift(*_ALLOC_STUB)
     load, bump, back, tag, store = (("ldr", "x0, [x26, #0x50]"),
                                     ("add", "x1, x0, #0x30"),
@@ -34801,6 +34801,393 @@ def test_a_later_loop_reads_by_name_what_a_goto_into_its_label_held_bare():
     assert "var t0 = 5;" in got and "t6 = t3;" in got, got
     assert not _bare_504(got, "x2"), got
 
+
+#: The rows tier 3 is handed for a Double boxed in line, as `removeViewInsets` has them:
+#: the bump of the thread's top, the header the code builds, the barrier, and the slow
+#: path, which saves q1 and calls the stub. `{bump}` reserves the bytes and makes the
+#: pointer, `{lo}` and `{hi}` are the header word's halves and `{store}` its store;
+#: `{mid}` runs before the join.
+_INLINE_360 = """
+    {bump}
+    mov x4, #{lo}
+    movk x4, #{hi}, lsl #16
+    {store}
+    {mid}
+    JOIN:
+    stur d1, [x2, #7]
+    mov x0, x2
+    ret
+    SLOW:
+    str q1, [x15, #-0x10]!
+    bl {stub}
+    mov x2, x0
+    ldr q1, [x15], #0x10
+    b JOIN
+"""
+#: The two ways the pointer is made: off the new top less the size, as an inline
+#: allocation does, and off the old top plus the tag, as the allocation stubs do.
+_BUMPS_360 = ("""ldp x2, x4, [x26, #0x60]
+    add x2, x2, #0x10
+    cmp x4, x2
+    b.ls SLOW
+    str x2, [x26, #0x60]
+    sub x2, x2, #0xf""", """ldr x2, [x26, #0x60]
+    add x5, x2, #0x10
+    ldr x4, [x26, #0x68]
+    cmp x4, x5
+    b.ls SLOW
+    str x5, [x26, #0x60]
+    add x2, x2, #1""")
+
+
+def _inline_360(bump=_BUMPS_360[0], lo="0xe19c", hi="3", store="stur x4, [x2, #-1]",
+                mid="dmb ishst", stub="DOUBLE", allocs=None):
+    """Tier 3 of `_INLINE_360`, with the cid table of 3.12 unless `allocs` says what
+    to hand the lifter, False for nothing."""
+    src = _INLINE_360.format(bump=bump, lo=lo, hi=hi, store=store, mid=mid, stub=stub)
+    return _lift_360(src, allocs)
+
+
+def _lift_360(src, allocs=None):
+    """`src` lifted as `_inline_360` lifts its tier, a call of DOUBLE or COLOR to that
+    class's allocation stub."""
+    from jadart.cidtables import ERA_3_9
+    from jadart.fields import AllocLayout
+    rows = [(r[0], r[1], "  ; -> _iso_stub_AllocateDoubleStub") if r[1] == "DOUBLE"
+            else (r[0], "#0x9100", "  ; -> Color") if r[1] == "COLOR" else r
+            for r in _rows_485(src)]
+    if allocs is None:
+        allocs = AllocLayout()
+        allocs.cid_table = ERA_3_9
+    return _lift_noted(rows, 0x1000, allocs=allocs or None)
+
+
+def test_an_object_allocated_in_line_prints_as_the_new_its_header_names():
+    """A Double boxed in line bumps the thread's top and writes its own header, and
+    printed that as a field store with a Smi note and the barrier as a raw line,
+    `(t0 - 15).tags = 0x3e19c;   // 127182 if Smi` and `dmb ishst`, beside a slow
+    path that prints `new double()`: 570 header stores on each fixture. The pointer is
+    proven an inline allocation's (#329), and the word at its offset 0 is the header,
+    class id 62 in bits 12 and up and the size tag 1, sixteen bytes, which is what the
+    bump reserved. So the store is the `new` of the class the cid table names, the
+    barrier that publishes it prints nothing, and the join reads one name either way
+    the pointer is made. With no cid table the class id prints (#360)."""
+    for bump in _BUMPS_360:
+        body = _inline_360(bump=bump)
+        fast = body[body.index("THR.field_0x60 += 16;") + 1:body.index("} else {")]
+        slow = body[body.index("} else {") + 1:]
+        made = re.fullmatch(r"var (t\d+) = new double\(\);", fast[0])
+        join = re.fullmatch(r"(t\d+) = (t\d+);", fast[-1])
+        assert made and len(fast) == 2 and join.group(2) == made.group(1), body
+        assert re.fullmatch(r"var t\d+ = new double\(\);", slow[0]), body
+        assert body[-2:] == [f"{join.group(1)}.field_0x8 = d1;",
+                             f"return {join.group(1)};"], body
+        assert not [ln for ln in body if ".tags" in ln or "dmb" in ln], body
+    body = _inline_360(allocs=False)
+    assert re.fullmatch(r"var t\d+ = new cid62\(\);",
+                        body[body.index("THR.field_0x60 += 16;") + 1]), body
+
+
+def test_a_header_store_prints_no_smi_note():
+    """`x5.tags = 0x3e19c;` printed `// 127182 if Smi` after it. `.tags` is the
+    header word, off an object pointer only (#329): a class id and a size tag, never
+    a Smi. Off a pointer no allocation here made the store keeps its line, without
+    the note, and the barrier after it prints as it did (#360)."""
+    body = _lift_485("""
+        mov x4, #0xe19c
+        movk x4, #3, lsl #16
+        stur x4, [x5, #-1]
+        dmb ishst
+        stur x4, [x5, #7]
+        ret
+    """)
+    assert body[:3] == ["x5.tags = 0x3e19c;", "dmb ishst",
+                        "x5.field_0x8 = 0x3e19c;   // 127182 if Smi"], body
+
+
+def test_a_header_word_that_does_not_fit_the_allocation_keeps_its_line():
+    """The store at offset 0 of an object allocated in line is the `new` only where
+    the word reads as its header (#360): a size tag of two, 32 bytes, over a bump of
+    16, a tag of 0, which says the size does not fit four bits, over 16, no class id,
+    a 32-bit store, and a word from a register keep the store, and the barrier after
+    it."""
+    for kw in (dict(hi="3", lo="0xe29c"), dict(lo="0xe09c"), dict(hi="0", lo="0x19c"),
+               dict(store="stur w4, [x2, #-1]"), dict(store="stur x3, [x2, #-1]")):
+        body = _inline_360(**kw)
+        tags = [ln for ln in body if ".tags = " in ln]
+        assert len(tags) == 1 and "if Smi" not in tags[0], (kw, body)
+        assert "dmb ishst" in body and "new double();" not in " ".join(
+            body[:body.index("} else {")]), (kw, body)
+
+
+def test_only_the_barrier_right_after_the_header_store_prints_nothing():
+    """The `dmb ishst` that publishes an object allocated in line prints nothing
+    (#360). One a row further on is not that barrier, and prints as it did, after
+    the header or after that barrier."""
+    for mid in ("mov x5, #1\n    dmb ishst", "dmb ishst\n    mov x5, #1\n    dmb ishst"):
+        body = _inline_360(mid=mid)
+        assert body.count("dmb ishst") == 1, body
+        assert re.fullmatch(r"var t\d+ = new double\(\);",
+                            body[body.index("THR.field_0x60 += 16;") + 1]), body
+
+
+def test_an_object_of_a_program_class_allocated_in_line_names_its_fields():
+    """A header whose class id is no class the VM predefines names the class whose
+    allocation stub builds the same word (fields.recover_allocations), so the `new`
+    reads as the slow path's call to that stub and a field stored off it is named
+    from the class's map. With no class to name, the class id prints (#360)."""
+    from jadart.fields import AllocLayout, AllocSite
+    from jadart.cidtables import ERA_3_9
+    lay = AllocLayout()
+    lay.cid_table = ERA_3_9
+    lay.by_pc[0x9100] = AllocSite(class_ref=1, name="Color", fields={8: "value"},
+                                  instance_size=16, tags=(800 << 12) | (1 << 8))
+    kw = dict(lo="0x19c", hi="0x32", stub="COLOR",
+              mid="dmb ishst\n    stur d1, [x2, #7]")
+    body = _inline_360(allocs=lay, **kw)
+    at = body.index("THR.field_0x60 += 16;") + 1
+    name = re.fullmatch(r"var (t\d+) = new Color\(\);", body[at])
+    assert name and body[at + 1] == f"{name.group(1)}.value = d1;", body
+    assert re.fullmatch(r"var t\d+ = new Color\(\);",
+                        body[body.index("} else {") + 1]), body
+    lay.by_pc.clear()
+    body = _inline_360(allocs=lay, **kw)
+    assert re.fullmatch(r"var t\d+ = new cid800\(\);",
+                        body[body.index("THR.field_0x60 += 16;") + 1]), body
+
+
+def test_guard_two_reserves_of_two_sizes_give_a_new_object_pointer():
+    """A guard, which passes on main: `_addr_facts` carries the bytes a bump reserved
+    with each offset into them, for the header's size tag (#360). Two ways in that
+    reserved two amounts still agree on the offset, so the pointer made after the
+    join is a new object's: its header reads as `.tags`, not as the word at a
+    computed address."""
+    body = _lift_485("""
+        ldr x2, [x26, #0x60]
+        cbz x1, BIG
+        add x3, x2, #0x10
+        str x3, [x26, #0x60]
+        b JOIN
+        BIG:
+        add x3, x2, #0x20
+        str x3, [x26, #0x60]
+        JOIN:
+        add x0, x2, #1
+        ldur x5, [x0, #-1]
+        ldur x6, [x0, #7]
+        stur x4, [x0, #7]
+        stur x5, [x7, #7]
+        stur x6, [x7, #15]
+        ret
+    """)
+    assert body[-5:] == ["var t3 = (t2 + 1).field_0x8;", "(t2 + 1).field_0x8 = x4;",
+                         "x7.field_0x8 = (t2 + 1).tags;", "x7.field_0x10 = t3;",
+                         "return t2 + 1;"], body
+
+
+def test_a_class_the_vm_predefines_is_spelled_as_its_stub_call_is():
+    """The `new` an inline allocation's header names reads as the slow path's call
+    of the class's allocation stub does (`_classify_stub`): a Mint is `int`, a
+    growable array a `List` and a Float64 typed data array a `Float64List`, and
+    Float32x4 is itself (#360)."""
+    for cid, size, name in ((61, 16, "int"), (92, 32, "List"), (152, 48, "Float64List"),
+                            (64, 32, "Float32x4")):
+        bump = _BUMPS_360[0].replace("#0x10", f"#{size:#x}").replace(
+            "#0xf", f"#{size - 1:#x}")
+        tags = cid << 12 | size // 16 << 8 | 0x9c
+        body = _inline_360(bump=bump, lo=hex(tags & 0xFFFF), hi=hex(tags >> 16))
+        at = body.index(f"THR.field_0x60 += {size};") + 1
+        assert re.fullmatch(rf"var t\d+ = new {name}\(\);", body[at]), (name, body)
+
+
+def test_the_new_object_is_one_value_however_the_body_reads_it():
+    """The store of an inline allocation's header is the `new` of its class (#360),
+    and what follows reads that object: a copy of the pointer made before the header
+    is the object too, a value nothing reads is the `new` alone, with no name, and
+    one the next line returns is returned, as a call's result is."""
+    copy = _BUMPS_360[0] + "\n    mov x3, x2"
+    body = _inline_360(bump=copy, mid="dmb ishst\n    stur d1, [x3, #7]")
+    at = body.index("THR.field_0x60 += 16;") + 1
+    made = re.fullmatch(r"var (t\d+) = new double\(\);", body[at])
+    assert made and body[at + 1] == f"{made.group(1)}.field_0x8 = d1;", body
+    body = _inline_360(mid="dmb ishst\n    mov x2, #0")
+    assert body[body.index("THR.field_0x60 += 16;") + 1] == "new double();", body
+    body = _inline_360(mid="dmb ishst\n    mov x0, x2\n    ret")
+    assert body[body.index("THR.field_0x60 += 16;") + 1] == "return new double();", body
+
+
+def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():
+    """`removeViewInsets` on the clean fixture boxes a double in line, and printed
+    `(t1 - 15).tags = 0x3e19c;   // 127182 if Smi` and `dmb ishst` where the slow
+    path beside it prints `new double()`. `lift` hands the lifter the release's cid
+    table with the allocation stubs (fields.recover_allocations), so class id 62 is
+    `double`, both paths say so, and the field stored after the join is off the one
+    name they both write (#360)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    from jadart import cli
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["lift", CLEAN, "removeViewInsets"]) == 0
+    body = [ln.strip() for ln in out.getvalue().splitlines()]
+    at = body.index("THR.field_0x60 += 16;") + 1
+    made = re.fullmatch(r"var (t\d+) = new double\(\);", body[at])
+    assert made, body
+    end = body.index("} else {")
+    join = [ln.split(" = ")[0] for ln in body[at:end]
+            if ln.endswith(f" = {made.group(1)};")]
+    assert len(join) == 1, body
+    assert re.fullmatch(r"var t\d+ = new double\(\);", body[end + 1]), body
+    assert f"{join[0]}.field_0x8 = d1;" in body, body
+    assert not [ln for ln in body if ".tags" in ln or "dmb" in ln], body
+
+
+#: The slow path of the hand-written bodies below: the stub's call of `_INLINE_360`.
+_SLOW_360 = """
+    JOIN:
+    stur d1, [x2, #7]
+    mov x0, x2
+    ret
+    SLOW:
+    str q1, [x15, #-0x10]!
+    bl DOUBLE
+    mov x2, x0
+    ldr q1, [x15], #0x10
+    b JOIN
+"""
+_HDR_360 = """
+    mov x4, #{lo}
+    movk x4, #{hi}, lsl #16
+    stur x4, [{reg}, #-1]
+    dmb ishst"""
+
+
+def _hdr_360(lo="0xe19c", hi="3", reg="x2"):
+    return _HDR_360.format(lo=lo, hi=hi, reg=reg)
+
+
+def test_guard_a_header_stored_on_each_trip_of_a_loop_is_no_new():
+    """A guard, which passes on main: the store of a header is an object's birth
+    only where the bump that reserved it comes before it on every way in, with no
+    loop's head between (#360). One object reserved before a loop and its header
+    written on each trip is not a new object per trip, and printed as one, with a
+    field stored off a name nothing read after the loop. So the store keeps its line,
+    and only the slow path is a `new`."""
+    loop = _BUMPS_360[0] + """
+    mov x10, #0
+    LP:
+    cmp x10, x11
+    b.ge LE""" + _hdr_360() + """
+    stur x10, [x2, #7]
+    add x10, x10, #1
+    b LP
+    LE:"""
+    for tail in ("mov x0, x2\n    ret\n    SLOW:\n    bl DOUBLE\n    ret", _SLOW_360):
+        body = _lift_360(loop + "\n    " + tail)
+        tags = [ln for ln in body if ".tags = 0x3e19c" in ln]
+        assert len(tags) == 1 and "dmb ishst" in body, body
+        assert sum("new double()" in ln for ln in body) == 1, body
+        assert "new double()" in " ".join(body[body.index("} else {"):]), body
+
+
+def test_guard_a_second_header_word_through_a_made_object_is_no_new():
+    """A guard, which passes on main: an object is born once, at the first word
+    stored at offset 0 after its bump (#360). A second header word through the same
+    pointer, or through it after a later bump made another object, printed a `new`
+    per word, of a class whose size tag the reserve did not have (Float32x4, 32
+    bytes, over 16). It keeps its line."""
+    twice = _BUMPS_360[0] + _hdr_360() + _hdr_360(lo="0xd19c") + _SLOW_360
+    older = (_BUMPS_360[0] + _hdr_360() + "\n    " + _BUMPS_360[0].replace(
+        "x2", "x3") + _hdr_360(lo="0xd19c", reg="x3")
+        + _hdr_360(lo="0x29c", hi="4") + "\n    stur x3, [x2, #7]" + _SLOW_360)
+    for src, word, name in ((twice, "0x3d19c", "int"), (older, "0x4029c", "Float32x4")):
+        body = _lift_360(src)
+        assert [ln for ln in body if f".tags = {word}" in ln], body
+        assert not [ln for ln in body if f"new {name}()" in ln], body
+
+
+def test_guard_a_header_over_no_one_reserve_is_no_new():
+    """A guard, which passes on main: the size tag of a header is checked against
+    the bytes its bump reserved, and where the rows do not say one amount there is
+    nothing to check it against (#360): a bump of a register, or two ways in that
+    reserved 16 and 32 bytes. Two ways in that each reserved 16 bytes are two bumps,
+    and a store after them is the birth of neither, and one where a way in made no
+    bump is not that bump's. The store keeps its line."""
+    reg = _BUMPS_360[1].replace("#0x10", "x7")
+    sizes = """ldr x2, [x26, #0x60]
+    cbz x1, BIG
+    add x3, x2, #0x10
+    str x3, [x26, #0x60]
+    b J2
+    BIG:
+    add x3, x2, #0x20
+    str x3, [x26, #0x60]
+    J2:
+    add x2, x2, #1"""
+    end = _hdr_360() + "\n    mov x0, x2\n    ret"
+    for src, slow in ((reg + _hdr_360() + _SLOW_360, 1), (sizes + end, 0),
+                      (sizes.replace("#0x20", "#0x10") + end, 0),
+                      (sizes.replace("add x3, x2, #0x20\n    str x3, [x26, #0x60]",
+                                     "mov x2, x5") + end, 0)):
+        body = _lift_360(src)
+        assert [ln for ln in body if " = 0x3e19c;" in ln], body
+        assert sum("new double()" in ln for ln in body) == slow, body
+
+
+def test_a_copy_of_the_new_pointer_moved_away_and_back_is_the_new_object():
+    """The header stored through a copy of an inline allocation's pointer, moved off
+    it and back, is that object's `new` (#360), and every register holding the
+    pointer then holds the object: the join after it read the pointer the store had
+    left behind, a value detached from the `new` printed beside it."""
+    src = _BUMPS_360[0] + """
+    mov x3, x2
+    add x3, x3, #0x10
+    sub x3, x3, #0x10""" + _hdr_360(reg="x3") + _SLOW_360
+    body = _lift_360(src)
+    at = body.index("THR.field_0x60 += 16;") + 1
+    made = re.fullmatch(r"var (t\d+) = new double\(\);", body[at])
+    assert made and re.fullmatch(rf"t\d+ = {made.group(1)};", body[at + 1]), body
+    assert not [ln for ln in body if ".tags" in ln or "dmb" in ln], body
+
+
+
+def test_a_store_at_an_index_off_the_reserve_is_not_its_header():
+    """Only a store at offset 0 of the reserve, with no index, is its header word
+    (#360): one through the top before the tag is added, at a register's index, is
+    some word further in, and the header stored after it is still the object's
+    `new`."""
+    bump = _BUMPS_360[1].replace("add x2, x2, #1",
+                                 "str xzr, [x2, x6]\n    add x2, x2, #1")
+    body = _inline_360(bump=bump)
+    at = body.index("THR.field_0x60 += 16;")
+    assert [ln for ln in body[at:] if re.fullmatch(r"var t\d+ = new double\(\);", ln)
+            ][:1] and not [ln for ln in body if ".tags" in ln], body
+
+
+def test_guard_a_header_stored_after_a_loop_is_no_new():
+    """A guard, which passes on main: no loop's head is between an object's bump
+    and its birth (#360). A header stored after a loop the bump came before keeps
+    its line, as one stored inside it does."""
+    src = _BUMPS_360[0] + """
+    mov x10, #0
+    LP:
+    add x10, x10, #1
+    cmp x10, x11
+    b.lt LP""" + _hdr_360() + _SLOW_360
+    body = _lift_360(src)
+    assert [ln for ln in body if ".tags = 0x3e19c" in ln], body
+    assert sum("new double()" in ln for ln in body) == 1, body
+
+
+def test_a_word_stored_into_the_object_before_its_header_is_not_its_birth():
+    """The birth is the first word stored at offset 0 of the reserve (#360): a field
+    of the object stored before its header is not, and the header after it is still
+    the object's `new`."""
+    body = _inline_360(bump=_BUMPS_360[0] + "\n    stur xzr, [x2, #7]")
+    at = body.index("THR.field_0x60 += 16;")
+    assert [ln for ln in body[at:] if re.fullmatch(r"var t\d+ = new double\(\);", ln)
+            ][:1] and not [ln for ln in body if ".tags" in ln], body
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
