@@ -24047,7 +24047,7 @@ def test_a_body_walked_again_tells_the_reads_before_an_allocation_from_those_aft
         expr.Lifter.__init__ = init
     assert len(walks) == 2, walks
     assert got[-6:] == [
-        "t3 = THR.field_0x50;", "THR.field_0x50 += 48;", "(t3 + 1).tags = x2;",
+        "var t3 = THR.field_0x50;", "THR.field_0x50 += 48;", "(t3 + 1).tags = x2;",
         "var t4 = x12[t2];", "(t3 + 1).field_0x18 = t1;", "return x13[t2] + t4;"], got
 
 
@@ -28494,7 +28494,7 @@ def _rows_485(src, base=0x1000):
     and `bl SOVFF` the one that keeps the FPU registers, `bl TTS` a type-testing one,
     `bl WB` and `bl AWB` the write barriers, `bl MINT` and `bl MINT1` the stubs that
     allocate a Mint, `bl CALL` a function, and `bl THROW` and `bl RANGE` the stubs that
-    throw."""
+    throw, and `bl DBL` the one that boxes a double."""
     notes = {"SOVF": _STACK_424, "TTS": "  ; -> _iso_stub_DefaultTypeTestStub",
              "SOVFF": "  ; -> _iso_stub_StackOverflowSharedWithFPURegsStub",
              "WB": "  ; -> _iso_stub_WriteBarrierWrappersStub", "CALL": "  ; -> foo",
@@ -28502,7 +28502,8 @@ def _rows_485(src, base=0x1000):
              "MINT1": "  ; -> _iso_stub_AllocateMintStub",
              "MINTF": "  ; -> _iso_stub_AllocateMintSharedWithFPURegsStub",
              "THROW": "  ; -> _iso_stub_ThrowStub",
-             "RANGE": "  ; -> _iso_stub_RangeErrorSharedWithoutFPURegsStub"}
+             "RANGE": "  ; -> _iso_stub_RangeErrorSharedWithoutFPURegsStub",
+             "DBL": "  ; -> _iso_stub_AllocateDoubleStub"}
     at, rows = {}, []
     for ln in filter(None, (ln.strip() for ln in src.splitlines())):
         if ln.endswith(":"):
@@ -28583,8 +28584,8 @@ def test_a_register_a_loop_wrote_keeps_its_name_in_a_loop_with_a_stack_check():
     # count is a name no row sets (#510).
     got = _lift_485(_FIRST_485 % "mov x2, #7"
                     + _second_485("stur x2, [x8, #0x17]\n", slow="TTS"))
-    assert got[:2] == ["var t2;", "var t3;"] and got[2:9] == ["var t0 = x2;"] + want[1:7]
-    assert got[9:] == ["t2 = 0;", "while (true) {", "var t4 = t2;",
+    assert got[:1] == ["var t3;"] and got[1:8] == ["var t0 = x2;"] + want[1:7]
+    assert got[8:] == ["var t2 = 0;", "while (true) {", "var t4 = t2;",
                        "if (SP u<= THR.field_0x48) {", "t4 = t3;", "}", "if (t4 < 1) {",
                        "x8.field_0x18 = t0;", "} else {", "t2 = t4;", "break;", "}",
                        "t2 = t4 + 1;", "}", "return x0;"], got
@@ -35566,6 +35567,305 @@ def test_a_label_past_a_return_takes_no_role_register_from_its_dominator():
             ("ret", "", "")]
     body = "\n".join(lift_function([(i * 4, *r) for i, r in enumerate(rows)]))
     assert "x20.field_0x30 = x2;" not in body.split("L_0x6c:")[1], body
+
+
+#: A loop that calls on each trip and carries x2 and x3 out of it, its initialisers
+#: set at the top level of the body, and a value the call left read past its arm.
+_CARRY_486 = """mov x2, x0
+    mov x3, x1
+    L1:
+    cbz x3, L2
+    ldr x4, [x3, #7]
+    cbz x4, L3
+    ldr x5, [x4, #0x17]
+    cbz x5, L3
+    bl CALL
+    mov x2, x0
+    ldr x3, [x4, #0xf]
+    b L1
+    L2:
+    mov x0, x2
+    bl CALL
+    ret
+    L3:
+    bl THROW"""
+
+
+def _ahead_486(body):
+    """The names `body` declares with no value, `var tN;`."""
+    return {m.group(1) for ln in body
+            if (m := re.fullmatch(r"\s*var (t\d+);", ln)) is not None}
+
+
+def test_a_loop_initialiser_at_the_top_level_declares_its_name():
+    """The names declared ahead are the ones the walk that ships reads out of scope
+    (#486). The walk is made twice where a loop carries a register out, and the second
+    numbers its temporaries anew, but took the first walk's set by name: `t2`, the
+    value the call left that the first walk read past its arm, was declared ahead in
+    the second, where `t2` is x3 as the loop starts. That printed `var t2;` at the top
+    and `t2 = x1;` before the loop, where the line can declare it."""
+    body = _lift_485(_CARRY_486)
+    assert "var t2 = x1;" in body and "t2" not in _ahead_486(body), body
+    want = re.fullmatch(r"(t\d+) = foo\(\.\.\.\);", [
+        ln for ln in body if ln.endswith("= foo(...);")][0]).group(1)
+    assert want in _ahead_486(body), body
+
+
+def test_a_nested_loop_initialiser_declares_its_name():
+    """The same in an inner loop (#486): its initialiser stands at the top level of
+    the outer loop's arm, and the first walk's set, taken by name, declared it ahead
+    as `var t3;` at the top of the body with `t3 = t1;` where `var t3 = t1;` does."""
+    src = """mov x2, x0
+    mov x3, x1
+    L1:
+    cbz x3, L2
+    mov x6, x3
+    L4:
+    cbz x6, L5
+    bl CALL
+    mov x2, x0
+    ldr x6, [x0, #0xf]
+    b L4
+    L5:
+    ldr x3, [x2, #0x17]
+    b L1
+    L2:
+    mov x0, x2
+    ret"""
+    body = _lift_485(src)
+    assert "var t3 = t1;" in body and "t3" not in _ahead_486(body), body
+
+
+def test_call_perform_layout_declares_its_loop_name_where_it_is_set():
+    """`_callPerformLayout` on the clean fixture printed `var t3;` at the top and
+    `t3 = a2;` before its loop (#486): the second walk took the first walk's names
+    declared ahead by name, and the first walk's `t3` was the second's `t4`."""
+    _needs_capstone()
+    body = _lift_json("_callPerformLayout")["body"]
+    assert "var t3 = a2;" in body and "t3" not in _ahead_486(body), body
+    assert "t4" in _ahead_486(body), body
+
+
+def test_a_throw_of_a_value_made_once_prints_the_value():
+    """Where the throw prints at the branch to it (#424), the value thrown is made once
+    and read once, so it is inlined: `throw noElement();` (#486). Declared ahead by the
+    first walk's set, taken by name in the second, it was `t92 = noElement();` and
+    `throw t92;` in 14 ranges of each fixture, since a name declared ahead is never
+    inlined."""
+    _needs_capstone()
+    body = _lift_json("isolate+0x7498c")["body"]
+    at = [i for i, ln in enumerate(body) if ln.strip() == "throw noElement();"]
+    assert at and not [ln for ln in body if re.fullmatch(
+        r"\s*(var )?t\d+ = noElement\(\);", ln)], body
+
+
+def test_guard_a_name_read_out_of_scope_in_one_walk_is_declared_ahead():
+    """A guard, which passes on main: where the walk that ships is the first one, the
+    set is its own and a name its loop reads past the arm that set it is declared
+    ahead, `var t2;`, as before (#486). It is taken off that walk's own lines, with no
+    walk made again for it: the set is marked as that walk's, or the last step took it
+    for another walk's and walked once more to ask it again."""
+    src = """mov x2, x0
+    mov x3, x1
+    L1:
+    cbz x3, L2
+    bl CALL
+    mov x2, x0
+    ldr x3, [x2, #0xf]
+    b L1
+    L2:
+    mov x0, x2
+    bl CALL
+    tbz w0, #4, L5
+    mov x0, #1
+    ret
+    L5:
+    mov x0, #2
+    ret"""
+    from jadart import expr
+    walks, was = [0], expr.Lifter.__init__
+
+    def counted(self, *a, **kw):
+        walks[0] += 1
+        was(self, *a, **kw)
+
+    expr.Lifter.__init__ = counted
+    try:
+        body = _lift_485(src)
+    finally:
+        expr.Lifter.__init__ = was
+    assert _ahead_486(body) == {"t2"} and "t2 = foo(...);" in body, body
+    assert walks[0] == 1, walks
+
+
+def test_guard_a_name_a_carrying_walk_reads_out_of_scope_is_declared_ahead():
+    """A guard, which passes on main: where a loop carries a register out, the walk
+    made with the carry asks for its own names declared ahead and takes them (#486).
+    Its set here is `t2`, the same name the first walk asked for: kept as the first
+    walk's, it ended the asking with no walk to take it, and `var t2 = foo(...);`
+    stood in the arm that set it with the loop's tail reading it past the arm."""
+    src = """mov x2, x0
+    mov x3, x1
+    L1:
+    cbz x3, L2
+    ldr x4, [x3, #7]
+    cbz x4, L2
+    bl CALL
+    mov x2, x0
+    ldr x3, [x2, #0xf]
+    b L1
+    L2:
+    mov x0, x2
+    ret"""
+    body = _lift_485(src)
+    assert _ahead_486(body) == {"t2"} and "t2 = foo(...);" in body, body
+
+def test_a_value_used_once_is_inlined_past_a_bare_declaration():
+    """A name declared ahead is declared where its first set was, and that can be
+    between a value used once and its reader: fluffychat isolate+0x18e5e4 printed
+    `var t21 = any(t20, t19);`, `var t24;`, `if (t21) {` where main printed
+    `if (any(t20, t19)) {`. A bare `var` computes nothing, so the fold looks past it,
+    and past any run of them; a line that computes something still stops it."""
+    from jadart.expr import _inline_single_use
+    got = _inline_single_use(["  var t21 = any(t20, t19);", "  var t24;", "  var t25;",
+                              "  if (t21) {", "    t24 = 1;", "  }"], {"t21"})
+    assert got == ["  var t24;", "  var t25;", "  if (any(t20, t19)) {", "    t24 = 1;",
+                   "  }"], got
+    lines = ["  var t21 = any(t20, t19);", "  var t24 = f();", "  if (t21) {", "  }"]
+    assert _inline_single_use(lines, {"t21", "t24"}) == lines
+
+
+_SHORT_486 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+and x23, x1, #3
+L3:
+cbz x23, L4
+sub x23, x23, #1
+tbz w1, #2, L5
+cbnz x2, L6
+mov x25, x2
+cmp x1, x1
+b.eq L7
+L6:
+add x1, x25, #2
+L7:
+cbnz x24, L8
+cbz x1, L2
+cbnz x25, L10
+bl CALL
+L10:
+tbz w5, #5, L9
+L8:
+mov x3, x1
+L9:
+add x0, x5, x3
+L5:
+b L3
+L4:
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+L2:
+add x25, x4, #1
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+
+
+def test_a_walk_short_of_a_join_name_is_not_what_ships():
+    """The tries end on a walk that names every join, or the function is walked again
+    (#486). A walk whose last try ended short of a name read the value the function came
+    in with where the join met another: `t25 = x5 + x3;` for `add x0, x5, x3` under
+    L9, where x3 is the `mov x3, x1` of L8 on one way in. The CPU disagreed on 18 of
+    40 inputs. Each operand of the add is a name, as main printed `t39 = t38 + t37;`."""
+    body = _lift_485(_SHORT_486)
+    add = [ln.strip() for ln in body if re.fullmatch(r"\s*t\d+ = \S+ \+ \S+;", ln)
+           and not ln.rstrip(";").endswith(" 2")]
+    assert add and all(re.fullmatch(r"t\d+ = t\d+ \+ t\d+;", a) for a in add), body
+
+
+_SCOPE_486 = "\n".join(
+    ["ldur d0, [x0, #7]", "cbz x1, A1", "str q0, [x15, #-0x10]!", "bl DBL",
+     "ldr q0, [x15], #0x10", "cbz x2, A2", "A1:", "add x4, x4, #1", "A2:"]
+    + [ln for i in range(10) for ln in (
+        f"cbz x1, B{i}", f"ldur d0, [x5, #{7 + 8 * i}]", f"cbz x2, C{i}", f"B{i}:",
+        "add x4, x4, #1", f"C{i}:")]
+    + ["stur d0, [x11, #23]", "stur x4, [x11, #31]", "cmp x0, x4", "b.ge T1",
+       "mov x1, x4", "bl CALL", "mov x4, x0", "and x19, x4, #3", "M2:", "cbz x4, M5",
+       "cbz x3, M6", "mov x0, x1", "ret", "M6:", "M5:", "cbz x19, M3",
+       "sub x19, x19, #1", "b M2", "M3:", "ret", "T1:", "ldur x6, [x20, #39]",
+       "bl THROW"])
+
+
+def test_no_name_is_read_outside_the_scope_of_its_declaration():
+    """The set of names declared ahead is taken by the walk it was asked of, and a walk
+    made with other pairs in doubt is still that walk (#486): which pairs a try counted
+    changes nothing it prints. Keyed on them, the set was refused on every round and
+    seven walks shipped `var t14;` inside `if (x1 != 0) {` with reads after the block
+    closed, sixteen names in all. Main declared them at the top in three walks."""
+    from jadart.expr import _out_of_scope, _unbound
+    body = _lift_485(_SCOPE_486)
+    assert not _out_of_scope(body) and not _unbound(body), body
+
+
+_CALL_FIRST_486 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+bl CALL
+ldur x1, [x20, #31]
+add x2, x0, #6
+cbnz x1, E
+cbnz x2, E
+{arm}
+E:
+mov x0, {ret}
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+
+
+def _call_first_486(body):
+    """Each line of `body` that reads the field, and whether the call stands before it
+    in the text, which is the order Dart runs them in."""
+    return [(ln.strip(), "foo(" in ln and ln.index("foo(") < ln.index("field_0x20"))
+            for ln in body if "field_0x20" in ln]
+
+
+def test_a_call_is_not_folded_behind_a_field_read_and_an_and():
+    """A call made before a field read is not folded into a reader that reads the field
+    first (#486). With a declaration between the call's line and its reader, the fold
+    looked past the declaration and printed `if (x20.field_0x20 == 0 &&
+    (foo(...) + 6) == 0) {`: the field read first, and the call only when it was 0. The
+    CPU made the call on every input; the body made it on none of 40."""
+    body = _lift_485(_CALL_FIRST_486.format(arm="add x1, x24, #5\nb J\nJ:", ret="x1"))
+    assert body[0] == "var t0 = foo(...);", body
+    assert not any(first for _, first in _call_first_486(body)), body
+
+
+def test_a_call_is_not_folded_behind_a_field_read_with_nothing_between():
+    """The same with no declaration between the two lines, a fault main had too (#486):
+    a value used once is folded into its reader only where nothing the reader runs
+    before the name can skip it or run ahead of it. A load may still move past a load. A
+    value that is only arithmetic does nothing that can be seen and folds anywhere."""
+    body = _lift_485(_CALL_FIRST_486.format(arm="stur x24, [x20, #7]", ret="x24"))
+    assert body[0] == "var t0 = foo(...);", body
+    from jadart.expr import _fold_keeps_order
+    for value, reader, ok in (
+            ("f()", "  return t0;", True), ("f()", "  a.m(t0);", True),
+            ("f()", "  x.f = t0;", True), ("f()", "  if (t0 == 0) {", True),
+            ("a + b", "  if (x.a == 0 && t0 == 0) {", True),
+            ("new Closure(f, a1)", "  g(this.field_0x14, t0);", True),
+            ("f()", "  this._a@3352 = t0;", True),
+            ("f()", "  if (a0.toUnsigned(32) == (t0 << 1)) {", True),
+            ("f()", "  this.field_0x24.m(this.field_0x24, t0);", False),
+            ("f()", "  if (a || t0) {", False), ("x.f", "  foo(a.b, t0);", True),
+            ("x.f", "  foo(g(), t0);", False), ("f()", "  foo(a.b, t0);", False),
+            ("f()", "  foo(bar(x), t0);", False), ("f()", "  while (t0 != 0) {", False)):
+        assert _fold_keeps_order(value, reader, "t0") is ok, (value, reader)
+
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so

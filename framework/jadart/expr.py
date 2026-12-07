@@ -16591,6 +16591,55 @@ def _spells_own(text: str) -> bool:
     return any(_OWN_WORD.fullmatch(w) for w in _WORD_RE.findall(text))
 
 
+_BARE_VAR_RE = re.compile(r"\s*var t\d+;$")
+# What a value does that can be seen: a call, `f(` or `.m(`, a load, `.field` or `[i]`.
+_EFFECT_RE = re.compile(r"[\w)\]]\s*\(|\.[A-Za-z_]|\[")
+# The target of a plain store, which the reader evaluates after its value, not before.
+_STORE_TO_RE = re.compile(r"\s*(?:var )?[\w@$]+(?:\.[\w@$]+|\[\w+\])* = ")
+# Arithmetic spelled as a call, which runs nothing that can be seen.
+_PURE_CALL_RE = re.compile(r"\.to(?:Uns|S)igned\(\d+\)")
+_CALL_RE = re.compile(r"[\w)\]]\(")
+# A closure made of a function and names, which nothing can see made early or late.
+_NEW_CLOSURE_RE = re.compile(r"new Closure\([\w@$]+(?:, \w+)*\)")
+_LOOP_HEAD_RE = re.compile(r"\s*(?:\} )?(?:while|for|do)\b")
+
+
+def _fold_keeps_order(value: str, nxt: str, name: str) -> bool:
+    """Whether `value`, set the line before, can stand in `nxt` for `name`, its one read,
+    with nothing it does skipped, repeated or moved past something else (#486).
+
+    The machine made the value first, every time. In the reader, what comes before the
+    name in the text runs first: a call there now runs before the value, so does a field
+    read where the value is a call, and an `&&`, `||` or `?` there can skip it. `var t0
+    = f(); if (x.a == 0 && t0 == 0)` folded to `if (x.a == 0 && f() == 0)`, which reads
+    the field before the call and calls only when the field is 0. A loop head reads it
+    on every round. A value that is only arithmetic on names, or a closure of names,
+    does nothing that can be seen and folds anywhere."""
+    value = _QUOTED_RE.sub('""', value)
+    if not _EFFECT_RE.search(value) or _NEW_CLOSURE_RE.fullmatch(value):
+        return True
+    calls = _CALL_RE.search(value) is not None
+    if _LOOP_HEAD_RE.match(nxt):
+        return False
+    ahead = _QUOTED_RE.sub('""', nxt[:re.search(rf"\b{name}\b", nxt).start()])
+    ahead = _PURE_CALL_RE.sub("", ahead)
+    if any(op in ahead for op in ("&&", "||", " ? ", "??", "?.")):
+        return False
+    store = _STORE_TO_RE.match(ahead)
+    if store is not None:
+        ahead = ahead[store.end():]
+    # A call closed before the name ran first. One still open where the name stands
+    # runs after it, and so does its receiver when that is a plain name: `return
+    # foo(t0)`, `a.m(t0)`, `if (t0 == 0)`.
+    # A load is moved past another load with no harm: only a call can change what it
+    # reads.
+    while (g := re.search(r"([\w\]])?\(([^()]*)\)", ahead)) is not None:
+        if g.group(1):
+            return False
+        ahead = f"{ahead[:g.start()]} {g.group(2)} {ahead[g.end():]}"
+    return not calls or not _EFFECT_RE.search(re.sub(r"\.?\w+\(|\(", " ", ahead))
+
+
 def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
     """Fold `var t0 = f(x); return t0;` back into `return f(x);`.
 
@@ -16619,11 +16668,17 @@ def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
             counts[m.group(0)] = counts.get(m.group(0), 0) + 1
     out, skip = [], -1
     for i, ln in enumerate(lines):
-        if i == skip:
+        if i <= skip:
             continue
         m = _DECL_RE.match(ln)
-        if m and m.group(2) in names and counts.get(m.group(2)) == 2 and i + 1 < len(lines):
-            nxt = lines[i + 1]
+        # A bare `var tN;` computes nothing and reads nothing, so the value crosses no
+        # statement past it: one a declaration ahead was moved to stands between the
+        # name's line and its reader, `var t21 = any(t20, t19); var t24; if (t21) {`.
+        at = i + 1
+        while at < len(lines) and _BARE_VAR_RE.match(lines[at]):
+            at += 1
+        if m and m.group(2) in names and counts.get(m.group(2)) == 2 and at < len(lines):
+            nxt = lines[at]
             # A WORD-boundary match, not a substring one. `"t1" in "... = t10;"` is true,
             # and with `t1` used exactly twice and its real use further down, the fold
             # fired on a line that does not mention it: the substitution below matched
@@ -16635,7 +16690,8 @@ def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
             # into: the call would leave the code for the comment.
             use = _TMP_RE.findall(nxt)
             if (len(use) == 1 and use[0] == m.group(2)
-                    and m.group(2) in _TMP_RE.findall(nxt.split("   // ", 1)[0])):
+                    and m.group(2) in _TMP_RE.findall(nxt.split("   // ", 1)[0])
+                    and _fold_keeps_order(m.group(3), nxt, m.group(2))):
                 text = m.group(3)
                 if m.group(2) in wrap and not _one_term(text):
                     text = f"({text})"
@@ -16643,9 +16699,10 @@ def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
                     # A call to operator ==, `==(a, b)`, under the `!` of a test of a
                     # Bool, which `!==` would hide (#361).
                     text = f"({text})"
+                out += lines[i + 1:at]
                 out.append(re.sub(rf"\b{m.group(2)}\b", text.replace("\\", "\\\\"),
                                   nxt))
-                skip = i + 1
+                skip = at
                 continue
         out.append(ln)
     return out
@@ -17880,6 +17937,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     short: set = set()
     #: The lines `wants_hoist` last read, what ships of them, and its answer.
     shipped = [None, None, None]
+    #: What the walk the hoist was asked of was made with (`Lifter._naming`). The hoist
+    #: names that walk's temporaries, and a walk made with anything else numbers its
+    #: own anew: the same `t3` is another value there (#486).
+    hoist_on = [None]
     slot_more = [frozenset()]
     #: {pair: the pairs an edge held the name of where it would be lost without},
     #: from every walk made so far (`Lifter._join_dep`).
@@ -18053,7 +18114,16 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.join_firm = frozenset().union(*carry.values()) if carry else frozenset()
         for j, r in doubt:
             lifter.join_doubt.setdefault(j, set()).add(r)
-        lifter.hoist = hoist or frozenset()
+        # What the walk numbers its temporaries by. The hoist is taken only from a walk
+        # made the same way, since by name it means that walk's values and no other's:
+        # handed to one made with a carry, `t3` was declared ahead of a loop it was the
+        # initialiser of and the `t4` read out of scope stayed where it was (#486).
+        lifter._naming = (keep, frozenset((carry or {}).items()),
+                          frozenset((join_phi or {}).items()),
+                          printed_prior or frozenset(), phi_shown or frozenset(),
+                          slot_more[0])
+        lifter.hoist = (hoist if hoist and hoist_on[0] == lifter._naming
+                        else frozenset())
         st = State()
         # `State.set` mints a name for a value too long to inline, and it is the one such
         # site outside `_mint`. Sharing these makes those names hoistable too.
@@ -18144,6 +18214,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         return moved
 
     hoist = wants_hoist(lifter, lines) or None
+    hoist_on[0] = lifter._naming
     # ...and one no printed line writes, where the code after the loop goes on to
     # read it (`Lifter.lost_reads`). It has no line in the loop only because nothing
     # in the loop reads it, and bare after the loop it reads as the value the
@@ -18235,11 +18306,16 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # but about thirty want nothing further and none wants a third pass. Bounded anyway,
     # because the bound is the only thing standing between a pathological body and a loop.
     for _ in range(4):
+        if hoist_on[0] != lifter._naming:
+            # The walk that ships was made otherwise than the one the hoist was asked
+            # of, and took none of it: it is asked again of this walk's own names.
+            hoist = None
         more = wants_hoist(lifter, lines)
         if not more or more <= (hoist or frozenset()):
             break
         moved = hoisted(lifter, lines, more - (hoist or frozenset()))
         hoist = frozenset((hoist or frozenset()) | more)
+        hoist_on[0] = lifter._naming
         if moved is not None:
             lines = moved
             continue

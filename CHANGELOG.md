@@ -232,6 +232,30 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call is no longer folded behind what its reader runs first (#486).** A value
+  used once is put back into its one reader, the next line. Where that value was a
+  call or a load and the reader ran something before the name, the fold moved it:
+  `var t0 = foo(...);` then `if (x20.field_0x20 == 0 && (t0 + 6) == 0) {` printed as
+  `if (x20.field_0x20 == 0 && (foo(...) + 6) == 0) {`, which reads the field first and
+  makes the call only when it was 0, where the code made it every time. A call or load
+  now folds only where no `&&`, `||` or `?` stands before the name and no call runs
+  ahead of it, nor a field read ahead of a call; a loop head never takes one.
+  Arithmetic and a closure of names fold anywhere. Two ranges of each fixture change,
+  `layoutChild(this, _ScaffoldSlot@71420462.statusBar, t104);` among them.
+
+- **A name is declared ahead only where the walk that prints it needs that (#486).**
+  The body is walked again where a loop carries a register out, and that walk numbers
+  its temporaries anew, but took the names the first walk wanted declared ahead by
+  name: `_callPerformLayout` printed `var t3;` at the top and `t3 = a2;` before its
+  loop, where the first walk's `t3` was the second's `t4`. A walk now takes the set only
+  from a walk made the same way, and the one that ships asks for its own. A value used
+  once is now inlined past a bare `var tN;` too, which computes nothing: a declaration
+  moved to where its name is set could stand between `var t21 = any(t20, t19);` and
+  `if (t21) {`. 262 ranges of each fixture change, with 275 fewer declarations ahead,
+  and only where a declaration stands, a value made once and read once inlined,
+  `throw noElement();` for `t92 = noElement();` and `throw t92;`, and a load nothing
+  reads dropped.
+
 - **Two tests that share a way out print as one condition, not a goto (#425).** `if (a)
   goto S; if (b) goto S; T` has no nesting of plain ifs that reaches both S and T, so
   tier 3 printed the second test's way out as a goto: the class check at isolate+0x189f4
