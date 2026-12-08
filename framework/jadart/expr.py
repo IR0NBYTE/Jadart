@@ -17088,7 +17088,7 @@ def _unbound(lines: list) -> set:
 
 
 def _drop_dead_phis(lines: list, names: set) -> list:
-    """Drop the declaration and assignments of each phi name in `names` nothing reads.
+    """Drop the declaration and assignments of each of `names` nothing reads.
 
     `_phi` and `_render_loop` bind a name at a join or a loop header whenever the paths
     disagree about a register, before the body is printed and so before it is known
@@ -17096,54 +17096,102 @@ def _drop_dead_phis(lines: list, names: set) -> list:
     the writes to it on each arm say nothing: a value computed into a name no reader
     wants, `var t10 = t1;` on an allocation slow path among them (#169).
 
+    Nor does a name whose only readers are the lines of one that goes. A register a loop
+    or a join hands on is named again at each join it passes, so a value nothing reads
+    in the end is a chain, `var t25 = t12;` read only by `var t38 = t25;` read by nothing,
+    and a pass that takes what nothing reads took the last link alone (#491). Run again
+    and again it needed up to 20 rounds on the clean build, and the ranges this changes
+    on the nine binaries of the sweep held 9,940 names set and never read, 3,930 now.
+    So a name goes once every line that reads it goes, taken from a count of the reads
+    left, each line looked at once however long the chain. The caller hands in the
+    names the passes before this one take where nothing reads them too, a value
+    `_verbatim` or `_name_blind` named or a slot's: a load whose one reader was such a
+    copy is left unread once the copy goes.
+
+    A name its own lines read stays, as it did. `hash` on the clean build sums into
+    `t5 = (t5 & 0xffffffff) + t14 * 3 + ...` round its loop and reads the sum after it as
+    `(FP - 24).field_0x0`, the slot the loop stores it to: the printed body spells the
+    reader otherwise, and the sum is what the function returns.
+
     A phi's lines go together, declaration and every assignment, or the output would
     assign a name it never declares. They stay, whole, where dropping them would leave an
     if-arm or a loop body holding nothing else: the one line that an arm ran, which is the
-    walk's to render, as `_drop_unread_slots` keeps a slot name. An assignment whose value
-    makes a call is a side effect and is never dropped; a phi arm binds no call, so this
-    only guards against one reaching here by another path."""
+    walk's to render, as `_drop_unread_slots` keeps a slot name. One name kept is enough
+    for a block, and a block whose names go only with others of a block that keeps one
+    needs none: `t10 = x1;` beside `t9 = x1;` in the arm where `t9 = t6;` is all the
+    other one holds. An assignment whose value makes a call is a side effect and is never
+    dropped; a phi arm binds no call, so this only guards against one reaching here by
+    another path. A name kept goes on reading what its lines read, and those stay too."""
     if not names:
         return lines
-    read, lhs_of = set(), {}
+    reads, lines_of, left = [], {}, {}
     for i, ln in enumerate(lines):
         m = _SET_RE.match(ln)
-        read.update(_TMP_RE.findall(ln[m.end():] if m else ln))
+        reads.append(_TMP_RE.findall(ln[m.end():] if m else ln))
+        for n in reads[-1]:
+            left[n] = left.get(n, 0) + 1
         if m and m.group(1) in names:
-            lhs_of[i] = m.group(1)
-    dead = {n for n in names if n not in read}
-    if not dead:
+            lines_of.setdefault(m.group(1), []).append(i)
+    if all(left.get(n) for n in lines_of):
         return lines
-    # A phi's lines go together: group them, and never drop a name any of whose lines
-    # makes a call, or the kept call would reference a name no line declares.
-    by_name = {}
-    for i, n in lhs_of.items():
-        if n in dead:
-            by_name.setdefault(n, []).append(i)
-    by_name = {n: idxs for n, idxs in by_name.items()
-               if not any(_CALL_IN_LINE.search(lines[i]) for i in idxs)}
-    drop_line = {i: n for n, idxs in by_name.items() for i in idxs}
+    # Never drop a name any of whose lines makes a call, or the kept call would reference
+    # a name no line declares.
+    pinned = {n for n, idxs in lines_of.items()
+              if any(_CALL_IN_LINE.search(lines[i]) for i in idxs)}
+
+    def dead_with(pinned):
+        count, dead = dict(left), set()
+        work = [n for n in lines_of if n not in pinned and not count.get(n)]
+        while work:
+            n = work.pop()
+            if n in dead:
+                continue
+            dead.add(n)
+            for i in lines_of[n]:
+                for u in reads[i]:
+                    count[u] -= 1
+                    if not count[u] and u in lines_of and u not in pinned:
+                        work.append(u)
+        return dead
+
     # Keep whole a phi any of whose lines is in a block that would otherwise empty. A
     # block holding a NESTED one would not empty, whatever happens to its own lines, and
     # counting it as empty kept a dead phi alive for nothing: the lines it collects are a
     # block's direct ones, so a parent whose body is one dead declaration plus an `if`
     # looked bare. That is invisible while a live declaration sits beside the dead one and
     # shows the moment anything moves the live one away (#198).
-    keep, stack = set(), []
-    for i, ln in enumerate(lines):
-        s = ln.strip()
-        opens, closes = s.endswith("{"), s.startswith("}")
-        if closes and stack:
-            body, nested = stack.pop()
-            if body and not nested and all(j in drop_line for j in body):
-                keep.update(drop_line[j] for j in body)
-        if not opens and not closes and stack:
-            stack[-1][0].append(i)
-        if opens:
-            if stack:
-                stack[-1][1] = True
-            stack.append([[], False])
-    drop = {i for i, n in drop_line.items() if n not in keep}
-    return [ln for i, ln in enumerate(lines) if i not in drop]
+    #
+    # A block that holds one name keeps it, and then each block that keeps none yet
+    # keeps its first name some line read, which goes only with the names reading it:
+    # the one the block kept while the pass took only what nothing read, `t1 = FP[...];`
+    # for an optional argument a chain of copies read, not `t0 = 1;` beside it. The names
+    # kept are pinned and the reads of their lines counted again, which ends in one more
+    # round: pinning only takes names away, so a block that would empty then would have
+    # emptied before, and one of its names is pinned now.
+    while True:
+        dead = dead_with(pinned)
+        drop_line = {i: n for n in dead for i in lines_of[n]}
+        empty, stack = [], []
+        for i, ln in enumerate(lines):
+            s = ln.strip()
+            opens, closes = s.endswith("{"), s.startswith("}")
+            if closes and stack:
+                body, nested = stack.pop()
+                if body and not nested and all(j in drop_line for j in body):
+                    empty.append([drop_line[j] for j in body])
+            if not opens and not closes and stack:
+                stack[-1][0].append(i)
+            if opens:
+                if stack:
+                    stack[-1][1] = True
+                stack.append([[], False])
+        if not empty:
+            return [ln for i, ln in enumerate(lines) if i not in drop_line]
+        keep = {held[0] for held in empty if len(set(held)) == 1}
+        for held in empty:
+            if keep.isdisjoint(held):
+                keep.add(next((n for n in held if left.get(n)), held[0]))
+        pinned |= keep
 
 
 def _drop_unread_slots(lines: list, names: set) -> list:
@@ -18192,7 +18240,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
             shipped_body = _inline_single_use(
                 _drop_dead_phis(_drop_unread_slots(
                     _drop_unread(body, lf.raw_names | lf.blind_named), lf.slot_names),
-                    lf.phi_names),
+                    lf.phi_names | lf.raw_names | lf.blind_named | lf.slot_names),
                 lf.results | lf.slot_names, lf.slot_names)
             shipped[:] = (body, shipped_body,
                           frozenset(_out_of_scope(shipped_body)
@@ -18333,7 +18381,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lines = _drop_unread_slots(
             _drop_unread(lines, lifter.raw_names | lifter.blind_named),
             lifter.slot_names)
-        lines = _drop_dead_phis(lines, lifter.phi_names)
+        lines = _drop_dead_phis(lines, lifter.phi_names | lifter.raw_names
+                                | lifter.blind_named | lifter.slot_names)
         lines = _inline_single_use(lines, lifter.results | lifter.slot_names,
                                    lifter.slot_names)
     else:

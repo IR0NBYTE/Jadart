@@ -232,6 +232,21 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A name set only for another that nothing reads goes with it (#491).** A register
+  a join or a loop hands on is named again at each join it passes, and where nothing
+  read the last name the pass that drops such names took that one alone: the one
+  before it stayed, set and never read, `var t25 = t12;` once `var t38 = t25;` went.
+  `get:hashCode` on the clean fixture printed three such chains, for the q1 to q3 it
+  saves round three slow paths. A name now goes once every line reading it goes, and
+  so does a load whose one reader was such a copy. Where a dead name stays because its
+  block would hold nothing else, one name keeps the block, not every dead name in it.
+  A name its own lines read stays as before: `hash` sums into one round its loop and
+  reads the sum after it from the frame slot the loop stores it to. 2,637 of the
+  273,863 ranges of the nine binaries change and 33,434 lines go. Every line removed
+  sets a name the new body never reads, but for 57 values now used once and inlined
+  and 69 declarations joined to their first assignment. Names set and never read in
+  those ranges fall from 9,940 to 3,930, and names read and never set from 25 to 21.
+
 - **A call is no longer folded behind what its reader runs first (#486).** A value
   used once is put back into its one reader, the next line. Where that value was a
   call or a load and the reader ran something before the name, the fold moved it:
