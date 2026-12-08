@@ -29243,7 +29243,9 @@ def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
     # No join a goto reaches kept a name for d0: the store at the end reads it bare.
     assert not [ln for ln in large if re.fullmatch(r"\s*t\d+ = d0;", ln)], large[:30]
     assert re.fullmatch(r"t\d+\.field_0x18 = d0;", large[-3].strip()), large[-4:]
-    assert len(small) == 108 and len(large) == 628, (len(small), len(large))
+    # One fewer each since a declaration nothing reads, `var t4;`, goes with the rest
+    # of what nothing reads (#491).
+    assert len(small) == 107 and len(large) == 627, (len(small), len(large))
 
 
 def test_a_join_an_if_falls_into_is_named_on_the_way_in_from_each_arm():
@@ -35867,6 +35869,90 @@ def test_a_call_is_not_folded_behind_a_field_read_with_nothing_between():
         assert _fold_keeps_order(value, reader, "t0") is ok, (value, reader)
 
 
+def _set_never_read(body):
+    """The `tN` names a lifted body assigns and no line of it reads (#491)."""
+    from jadart.expr import _SET_RE, _TMP_RE
+    assigned, read = set(), set()
+    for ln in body:
+        m = _SET_RE.match(ln)
+        if m:
+            assigned.add(m.group(1))
+        read.update(_TMP_RE.findall(ln[m.end():] if m else ln))
+    return assigned - read
+
+
+def test_a_chain_of_join_names_nothing_reads_goes_whole():
+    """A register a join or a loop hands on is named again at each join it passes, and
+    where nothing reads the last name the whole chain says nothing. The pass took the
+    names nothing read once, so only the last link went and the one before it was left
+    set and never read (#491): `var t25 = t12;` once `var t38 = t25;` was gone. The
+    reader may come before the set, round a loop."""
+    from jadart.expr import _drop_dead_phis
+    chain = ["  var t1 = q1;", "  var t2;", "  if (c) {", "    t2 = t1;", "    f();",
+             "  } else {", "    t2 = x3;", "    g();", "  }", "  var t3 = t2;",
+             "  return x0;"]
+    out = _drop_dead_phis(chain, {"t1", "t2", "t3"})
+    assert out == ["  if (c) {", "    f();", "  } else {", "    g();", "  }",
+                   "  return x0;"], out
+    loop = ["  var t1 = x1;", "  while (true) {", "    var t2 = t1;", "    if (c) {",
+            "      break;", "    }", "    t1 = x2;", "    h();", "  }", "  return x0;"]
+    out = _drop_dead_phis(loop, {"t1", "t2"})
+    assert out == ["  while (true) {", "    if (c) {", "      break;", "    }",
+                   "    h();", "  }", "  return x0;"], out
+
+
+def test_a_block_that_would_empty_keeps_one_dead_name():
+    """A dead name stays where dropping it would leave a block holding nothing, and one
+    is enough. Every dead name of such a block stayed, so `t10 = x1;` beside `t9 = x1;`
+    stayed with it, though the arm keeps `t9 = x1;` for `t9 = t6;`, all the other arm
+    holds (`_handleStatusChanged` on the clean fixture once the chain behind `t9` goes,
+    #491)."""
+    from jadart.expr import _drop_dead_phis
+    lines = ["  var t9;", "  var t10 = t6;", "  if (c) {", "    t9 = t6;", "  } else {",
+             "    t9 = x1;", "    t10 = x1;", "  }", "  return x0;"]
+    out = _drop_dead_phis(lines, {"t9", "t10"})
+    assert out == ["  var t9;", "  if (c) {", "    t9 = t6;", "  } else {",
+                   "    t9 = x1;", "  }", "  return x0;"], out
+
+
+def test_guard_a_dead_name_kept_for_its_block_keeps_what_it_reads():
+    """A guard, which passes on main: a dead name kept so that its block does not empty
+    goes on reading what its lines read, so the name it copies stays even though the
+    only reader is that kept line (#491). Dropping both and keeping one would print
+    `t2 = t1;` with no line setting `t1`."""
+    from jadart.expr import _drop_dead_phis
+    lines = ["  var t1 = x1;", "  var t2;", "  if (c) {", "    t2 = t1;", "  }",
+             "  return x0;"]
+    assert _drop_dead_phis(lines, {"t1", "t2"}) == lines
+
+
+def test_guard_a_block_that_would_empty_keeps_the_name_a_line_read():
+    """A guard, which passes on main: where every name of a block that would empty
+    goes, the one kept is one some line read, which main kept as read, `t1 = FP[...];`
+    for an optional argument, not the count beside it nothing read (#491). Keeping the
+    block's first name printed `var t0;` with `t0 = 1;` and `t0 = 0;` in its place in
+    the prologue of an async function on one of the corpus builds."""
+    from jadart.expr import _drop_dead_phis
+    lines = ["  var t0;", "  var t1;", "  if (c) {", "    t0 = 1;", "    t1 = y;",
+             "  } else {", "    t0 = 0;", "    t1 = false;", "  }", "  var t2 = t1;",
+             "  return x0;"]
+    out = _drop_dead_phis(lines, {"t0", "t1", "t2"})
+    assert out == ["  var t1;", "  if (c) {", "    t1 = y;", "  } else {",
+                   "    t1 = false;", "  }", "  return x0;"], out
+
+
+def test_hash_code_and_solve_set_no_name_they_never_read():
+    """`get:hashCode` on the clean fixture saves q1 to q3 round each of three slow paths,
+    and each join named them again: `var t10 = q1;`, `var t24 = t11;` and `var t38 =
+    t25;` were set and never read, the chains behind three names the pass took. And
+    `solve()` read `var t25 = t21[t22 * t20 + t24];` only by a copy nothing reads, so it
+    is left unread once the copy goes unless the pass takes such a value too (#491)."""
+    _needs_capstone()
+    for target in ("isolate+0xfc2ac", "isolate+0x14cc44"):
+        body = _lift_json(target)["body"]
+        assert not _set_never_read(body), (target, _set_never_read(body))
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
@@ -35889,3 +35975,4 @@ if __name__ == "__main__":
 
 
 # ── field layout: the offset -> name map the snapshot still carries ───────────────
+
