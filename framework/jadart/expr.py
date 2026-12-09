@@ -5611,7 +5611,7 @@ class Lifter:
         #: The statements `walk` was first handed, the whole function's, and whether a
         #: loop of it with no block before it may anchor its names at its own first
         #: block (`_anchors_itself`); None until a loop asks.
-        self._tree = self._own_anchor = None
+        self._tree = self._own_anchor = self._heads = None
         #: Whether a frame address ever reaches a general register; see _frame_escaped.
         self._escaped = None
         #: {store: registers that may hold a frame address there}; see _frame_taint.
@@ -5797,6 +5797,16 @@ class Lifter:
         #: builds one, a name written on every edge in and read at the join, like `_phi`
         #: does for the if/else join. See _join_write and the `join` branch of walk.
         self._join_phi_set: dict = {}
+        #: {loop header a goto reaches: the latches the walk took back to the head as
+        #: the loop's own back edge, at its foot or by a `continue`}. The other ways
+        #: into it go through its label above the loop's names (#504).
+        self._back_edges: dict = {}
+        #: {loop header: its statements as `structure` laid them out}, and the blocks
+        #: those print outside any loop in it, `_loop_blocks`, made when first asked.
+        self._loop_body: dict = {}
+        self._loop_printed: dict = {}
+        #: The heads of the loops walked so far that a goto reaches (#504).
+        self._head_joins: list = []
         #: Input to the second walk, as `carry_more` is: join addr -> registers to phi.
         self.join_phi: dict = {}
         #: (join addr, register) -> the name its phi is bound to, minted once and written
@@ -11688,8 +11698,19 @@ class Lifter:
         one from a section no edge reaches. That section is printed apart, as its own
         copy of what follows or with a goto that writes the names as any other does, and
         asking for it kept a label past a joined test from naming at all (#425). Not a
-        slow path an edge the strip cut leads to: the machine takes that way in."""
-        return set(self._preds.get(addr, ())) - self.dead
+        slow path an edge the strip cut leads to: the machine takes that way in. Not a
+        latch the walk took back to the head of a loop at `addr` as the loop's own back
+        edge: it comes round below the label and the loop's names, and writes no name
+        of the label's (#504)."""
+        return (set(self._preds.get(addr, ())) - self.dead
+                - self._back_edges.get(addr, frozenset()))
+
+    def _back_edge(self, header, st: State) -> None:
+        """Record the way `st` comes round to `header`, whose head a goto reaches too, as
+        its loop's own back edge (`_back_edges`)."""
+        w = st.ways()
+        self._back_edges.setdefault(header, set()).update(
+            (w,) if isinstance(w, int) else w or ())
 
     def _join_kill(self, addr, entry=False) -> tuple:
         """(registers, slots-too) a block reached by a `goto` may NOT assume it still has.
@@ -11774,6 +11795,35 @@ class Lifter:
                                        self._writes_stack(back),
                                        self._writes_heap(back))
         return hit
+
+    def _latch_kill(self, header) -> tuple:
+        """What `_join_kill` says of a loop head's ways in, said of the latches a goto
+        may take back to it: (registers, frame roles, heap too) written on the trip from
+        the head to each, the head's own rows with it. A slot such a trip stores to is
+        the loop's own to forget, as `_loop_rewrites` reads the natural loop, these
+        trips with it: forgetting every slot there lost names the trip never touched,
+        a buffer kept in the frame read again at each use. Such a latch is a way in
+        through the label above the loop's names, and `_join_kill` leaves it out with
+        the others, as `_between` stops at every block the head dominates, which the
+        trip all is (#504). A latch the loop prints in its own body, and not in a loop
+        inside it, is surely its own back edge: `structure` makes every way to the head
+        from there a `continue` or the foot. One in a loop inside it is a `goto` unless
+        that loop leaves to the head, and is counted: a name too many is only a copy
+        too many."""
+        own = self._loop_blocks(header)
+        latched = [p for p in self._preds.get(header, ())
+                   if p not in own and self._dominates(header, p)]
+        if not latched:
+            return frozenset(), (), False
+        trip, stack = set(), latched
+        while stack:
+            n = stack.pop()
+            if n not in trip:
+                trip.add(n)
+                if n != header:
+                    stack.extend(self._preds.get(n, ()))
+        regs = frozenset(self._written(trip))
+        return regs - _SPECIAL, _frame_roles(regs), self._writes_heap(trip)
 
     def _between(self, d, addr, preds) -> set:
         """The blocks `_join_kill` asks about, for an `addr` in the entry's tree with `d`
@@ -12130,12 +12180,18 @@ class Lifter:
         # for the name: one it held bare lost the name and every pair that leaned on it,
         # and the walks ran out before the loop came to carry it.
         # Only at a join that meets: a block a goto alone reaches starts from the state
-        # its one way in left (`_reenter`), and a loop's head binds its own names.
+        # its one way in left (`_reenter`). A loop's head binds its own names, and is
+        # such a join only where a goto reaches it, as one more way in (#504).
         if (st.opaque and len(self._preds.get(addr, ())) > 1
-                and addr not in self.carried):
+                and (addr not in self.carried
+                     or addr in (self.labels if self.joinable is None
+                                 else self.joinable))):
             live = _mask_regs(self._livein.get(addr, 0)) & st.opaque
             if live:
-                kill = self._join_kill(addr)[0]
+                # At a loop's head, the meet its label makes (`walk`).
+                kill = (self._join_kill(addr)[0] if addr not in self.carried
+                        else self._join_kill(addr, entry=True)[0]
+                        | self._latch_kill(addr)[0])
                 self.lost_reads.update(r for r in live
                                        if r in kill and st.get(r).text == r)
         for r in self.join_doubt.get(addr, ()):
@@ -12154,7 +12210,10 @@ class Lifter:
                     self._join_dep.setdefault((addr, r), set()).add(owner[held])
             # The word, spelled out: the join reads the name before it has seen every
             # edge set it, so the name cannot say how each one holds its value (#478).
-            pairs.append((self._join_named(addr, r, st), _held(st.get(r)), r))
+            # Into a loop's head, an entry register no way wrote reads as its entry
+            # name, as the loop's own names start from it (`_render_loop`, #255).
+            v = self._leaf(r, st) if addr in self._loop_heads() else st.get(r)
+            pairs.append((self._join_named(addr, r, st), _held(v), r))
             self._join_wrote.setdefault((addr, r), set()).update(srcs)
         return pairs
 
@@ -12193,6 +12252,46 @@ class Lifter:
                     v = st.reg[r] = replace(v)
                     tag[id(v)] = (v, pairs)
 
+    def _loop_heads(self) -> frozenset:
+        """The heads of the loops `structure` laid out, off the statements (#504)."""
+        if self._heads is None:
+            heads, lists, k = set(), [self._tree or ()], 0
+            while k < len(lists):
+                for s in lists[k]:
+                    if s[0] == "if":
+                        lists += (s[2], s[3])
+                    elif s[0] == "loop":
+                        heads.add(s[1])
+                        lists.append(s[2])
+                k += 1
+            self._heads = frozenset(heads)
+        return self._heads
+
+    def _bind_phi(self, addr, r, st: State) -> None:
+        """Read register `r` as its phi's name at goto-join `addr`, in `st`."""
+        self._join_bound.add((addr, r))
+        st.reg[r] = V(self._join_named(addr, r, st), P_ATOM)
+        st.elem.pop(r, None)
+        st.poolbase.pop(r, None)
+        st._unpair(r)
+        st.lost.discard(r)
+
+    def _loop_blocks(self, header) -> frozenset:
+        """The blocks the loop at `header` prints in its own body, outside any loop
+        inside it, off its statements (#504)."""
+        got = self._loop_printed.get(header)
+        if got is None:
+            own, lists, k = set(), [self._loop_body.get(header, ())], 0
+            while k < len(lists):
+                for s in lists[k]:
+                    if s[0] == "if":
+                        lists += (s[2], s[3])
+                    elif s[0] in ("asm", "label"):
+                        own.add(s[1])
+                k += 1
+            got = self._loop_printed[header] = frozenset(own)
+        return got
+
     def _join_named(self, addr, r, st: State) -> str:
         """The name of register `r`'s phi at goto-join `addr`, minted at its first use:
         an edge that writes it, or the join itself where the walk gets there first."""
@@ -12213,9 +12312,11 @@ class Lifter:
 
     def _unset_at(self, k, addr) -> bool:
         """Whether a way into `addr` may not have set the temp numbered `k`: its anchor
-        does not dominate `addr`. A goto-join's own phi is set on every way into it."""
+        does not dominate `addr`. A goto-join's own phi is set on every way into it, and
+        a loop's name anchored at its own first block on every way to that block's
+        rows: its line stands right above them, below the label (#504)."""
         at = self._anchor.get(k)
-        if at == addr and k in self._join_nums:
+        if at == addr and (k in self._join_nums or addr in self.carried):
             return False
         return not self._dominates(at, addr)
 
@@ -13304,6 +13405,14 @@ class Lifter:
                     # that dominates the join declares is on every path into it.
                     tag = self._join_tag if scout else None
                     held = self._carrying[-1][1] if self._carrying else ()
+                    # ...and one a loop carries whose head a goto reaches, where this
+                    # label is on a way back to that head printed past the loop's body:
+                    # dropped here, the goto on hands the head's join a register no way
+                    # names, and the loop starts its count over on that way (#504).
+                    for h in self._head_joins:
+                        if (s[1] in self._back_loop(h)
+                                and s[1] not in self._loop_blocks(h)):
+                            held = {*held, *self.carried.get(h, ())}
                     named = [(r, v) for r, v in st.reg.items()
                              if r in live and r not in kill and r in held
                              and ("t" in v.text or (tag and id(v) in tag))]
@@ -13466,32 +13575,80 @@ class Lifter:
                 # block falls straight into them. With anything else there, or nothing,
                 # the loop's own first block anchors them where the walk's state can be
                 # trusted past a label (`_anchors_itself`, #505), and nothing otherwise.
+                # So too, before the block, where a goto reaches the head: its label is a
+                # join above the names, and every way in runs their lines (#504).
+                self._loop_body[s[1]] = s[2]
+                head_join = s[1] in (self.labels if self.joinable is None
+                                     else self.joinable)
                 prev = stmts[i - 1] if i and alive else None
                 self._loop_before = prev[1] if prev and prev[0] == "asm" else None
-                if self._loop_before is None and self._anchors_itself(s[1]):
+                if ((self._loop_before is None or head_join)
+                        and self._anchors_itself(s[1])):
                     self._loop_before = s[1]
+                came = st.ways() if head_join else None
                 if alive and (s[1] in self.roots or self._unjustified(s[1], st)):
                     self._reenter(s[1], st)      # the same way in, into a loop head
+                if head_join:
+                    self._head_joins.append(s[1])
+                    # The label stands above the loop's names, and a goto to it runs
+                    # their lines again from what it hands over: a goto join, its names
+                    # written on each way in as at any other (#504). Unnamed, the meet
+                    # dropped the registers the ways in disagree about to bare, and the
+                    # lines that set them on the way the walk fell in by printed nowhere.
+                    if alive:
+                        out.extend(pad + ln
+                                   for ln in self._join_write(s[1], st, "", src=came))
                 label(s[1])
-                if s[1] in (self.labels if self.joinable is None else self.joinable):
+                if head_join:
                     # A goto into the loop's head brings a state the walk never saw: the
-                    # goto join's meet, over the ways in and not the latches, before the
-                    # loop binds its names from it (#125).
+                    # goto join's meet, over the ways in and any latch a goto takes, and
+                    # not the latches the loop takes back itself, before the loop binds
+                    # its names from it (#125).
                     kill, mem, heap = self._join_kill(s[1], entry=True)
-                    for role in self._killroles[(s[1], True)]:
+                    roles = self._killroles[(s[1], True)]
+                    more, also, heap2 = self._latch_kill(s[1])
+                    for role in [*roles, *(r for r in also if r not in roles)]:
                         self._role_stale(st, role, None)
-                    for r in sorted(kill):
-                        st.forget(r)
+                    live = _mask_regs(self._livein.get(s[1], 0))
+                    self._join_phi_set.setdefault(s[1], set()).update(
+                        r for r in kill | more if r in live)
+                    phis = self.join_phi.get(s[1], frozenset())
+                    # A register the ways in disagree about drops to bare where no walk
+                    # names it, as at any goto join. One only a goto back writes keeps,
+                    # unnamed, what the way the walk fell in by holds, as before: a goto
+                    # back can hand it on lost, from a section past the body whose own
+                    # join drops it, and bare it read as the value the function came in
+                    # with on every trip, where the kept value is right on the first.
+                    for r in sorted(kill | more):
+                        if r in phis:
+                            self._bind_phi(s[1], r, st)
+                        elif r in kill:
+                            # Tagged with the label on the walk before any join has a
+                            # name, as at any goto join: a goto back that hands the bare
+                            # value on holds it so because of this label, and the count
+                            # of the walks to make (`join_facts`) does not take the name
+                            # for lost on that edge.
+                            st.forget(r)
+                            if not self.join_phi and r in live:
+                                self._join_tag[id(st.reg[r])] = (
+                                    st.reg[r], frozenset(((s[1], r),)))
                     if mem:
                         st.slot = _Slots()
                         st.dropped.clear()
                     else:
-                        self._stale_slots(st, kill)
-                    if heap:
+                        self._stale_slots(st, kill | more)
+                    if heap or heap2:
                         for r, v in sorted(st.reg.items()):
                             if v.text != r and self._reads_mem(v.text):
-                                st.forget(r)
-                        st.elem.clear()
+                                if r in phis:
+                                    self._bind_phi(s[1], r, st)
+                                    continue
+                                if r in live:
+                                    self._join_phi_set[s[1]].add(r)
+                                if heap:
+                                    st.forget(r)
+                        if heap:
+                            st.elem.clear()
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
                 self._arm_hand(out, self._render_loop(s[1], s[2], st, indent, depth))
                 st.src, st.via = frozenset(self._breakers.get(s[1], ())), None
@@ -13499,6 +13656,10 @@ class Lifter:
             elif kind in ("break", "continue"):
                 if kind == "break" and self._carrying:
                     self._note_break(st)
+                elif kind == "continue" and self._carrying:
+                    head = self._carrying[-1][0]
+                    if head in (self.labels if self.joinable is None else self.joinable):
+                        self._back_edge(head, st)
                 out.extend(self._carry_out(st, pad, kind == "break"))
                 out.append(pad + kind + ";")
                 falls = alive = False
@@ -13623,14 +13784,11 @@ class Lifter:
         one inside itself, the row the slow path comes back to, so its body read the
         registers bare: `x1.field_0x4c` where t13 held the node. Anchored at the first
         block, a name is read at every label that block dominates, in the loop and
-        after it, which says the register still holds it on each way in. Four things
+        after it, which says the register still holds it on each way in. Three things
         the walk does not account for make that false. With a block before the loop
         each prints a wrong name today, which is older than this; here the names stay
         unanchored, so the loop reads as it did before:
 
-        the label of a loop's first block is a goto target: it stands above the
-        declarations, and the goto runs them again, for a neighbouring loop's names too
-        (`_head_targeted`);
         a stack check's slow path is anything but a call to a stub that gives the file
         back and a branch to the row after the one check that jumps to it
         (`_slow_exact`): rows the label it comes back to does not count (#509), a way
@@ -13640,29 +13798,16 @@ class Lifter:
         an `if` has an arm that runs on to its end past a row that does not fall
         through (`_arm_cut`): the state after it leaves that way in out.
 
-        All four are asked of the whole function, once: a name kept at one label
-        reaches every row the first block dominates."""
-        if header in self.labels:
-            return False
+        All three are asked of the whole function, once: a name kept at one label
+        reaches every row the first block dominates. A fourth was a goto to the label
+        of a loop's first block, which stands above the declarations and ran them
+        again from what the walk fell in with, for a neighbouring loop's names too.
+        That label is a goto join now, and each way in writes the names the
+        declarations read (#504)."""
         if self._own_anchor is None:
-            self._own_anchor = (not self._head_targeted() and self._slow_exact()
-                                and not self._stub_leaks() and not self._arm_cut())
+            self._own_anchor = (self._slow_exact() and not self._stub_leaks()
+                                and not self._arm_cut())
         return self._own_anchor
-
-    def _head_targeted(self) -> bool:
-        """Whether the label of any loop's first block in the function is a goto
-        target. Every list of statements is read once, with no recursion."""
-        lists, k = [self._tree or ()], 0
-        while k < len(lists):
-            for s in lists[k]:
-                if s[0] == "if":
-                    lists += (s[2], s[3])
-                elif s[0] == "loop":
-                    if s[1] in self.labels:
-                        return True
-                    lists.append(s[2])
-            k += 1
-        return False
 
     def _slow_exact(self) -> bool:
         """Whether every stack check's slow path is `bl` to the stub and `b` to the row
@@ -13984,6 +14129,9 @@ class Lifter:
         self._carrying.append((header, names, set()))
         try:
             blines, _f = self.walk(body, loop_st, indent, depth + 1, header)
+            if _f and header in (self.labels if self.joinable is None
+                                 else self.joinable):
+                self._back_edge(header, loop_st)
         finally:
             _h, _n, copied = self._carrying.pop()
         walked = blines
@@ -13997,15 +14145,19 @@ class Lifter:
         # is an atom, and only then: substituting a compound expression into each use is the
         # duplication this whole exercise exists to stop.
         pairs, drop = [], set()
+        head_join = header in (self.labels if self.joinable is None else self.joinable)
         for r in sorted(carried):
             v = _held(loop_st.get(r))
             if v.text != names[r]:
                 pairs.append((names[r], v))
-            elif init[r].prec == P_ATOM and r not in copied:
+            elif init[r].prec == P_ATOM and r not in copied and not head_join:
                 # `copied` means an exit inside the body already assigned this name, so the
                 # register IS loop-carried even though the back edge leaves it alone, and
                 # substituting the entry value back in would rewrite that assignment's
                 # left-hand side into an expression.
+                # Nor where a goto reaches the head: its way back from a section printed
+                # past the body reads the name there, where the substitution does not
+                # reach, and the value it comes in with is the label's own name (#504).
                 drop.add(r)
         # The back edge assigns all of these AT ONCE, so any one that another reads has to
         # be captured before the group runs. See _parallel_copy.

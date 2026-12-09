@@ -13796,10 +13796,11 @@ _GOTO_SHAPES = {
                    (0x54ffff81, "b.ne", "#0x20"), (0x91000463, "add", "x3, x3, #1"),
                    (0xf100107f, "cmp", "x3, #4"), (0x54fffee1, "b.ne", "#0x18"),
                    (0x17fffff2, "b", "#8")],
-                  # t1, not t2: the loop no longer carries a register it does not
-                  # write, so one name fewer is minted before this one (#228).
-                  {"x1": 2, "x2": 1}, ["t1 += 1;", "break;"], "return t1 + 100;",
-                  "return t1 + 1 + 100;"),
+                  # t2: the loop no longer carries a register it does not write
+                  # (#228), and the outer loop's head, which the goto back reaches, is
+                  # a join whose name for x3 comes first (#504).
+                  {"x1": 2, "x2": 1}, ["t2 += 1;", "break;"], "return t2 + 100;",
+                  "return t2 + 1 + 100;"),
     # The same, but the break leaves before the increment and writes nothing back, so
     # x6, the copy of t2 the state past the loop has lost, still reads as t2.
     "via_break_kept": ([(0xd2800003, "mov", "x3, #0"), (0x14000005, "b", "#0x18"),
@@ -13811,7 +13812,7 @@ _GOTO_SHAPES = {
                         (0xf1000cbf, "cmp", "x5, #3"), (0x54ffff61, "b.ne", "#0x20"),
                         (0x91000463, "add", "x3, x3, #1"), (0xf100107f, "cmp", "x3, #4"),
                         (0x54fffec1, "b.ne", "#0x18"), (0x17fffff1, "b", "#8")],
-                       {"x1": 2, "x2": 1}, ["} else {", "break;"], "return t1 + 100;",
+                       {"x1": 2, "x2": 1}, ["} else {", "break;"], "return t2 + 100;",
                        "return x6 + 100;"),
 }
 
@@ -15452,11 +15453,17 @@ def test_a_goto_into_a_loop_head_reads_no_name_the_goto_skipped():
                  ("tbz", "x9, #63, #0x1c"), ("ret", "")])
     assert "x2.field_0x10 = x8;" in body and "goto L_0x1c;" in body, body
     # ...nor a value only the walked way in left in a register: the goto's way in still
-    # has the x9 it came with, and main stored the 5 the other way set.
+    # has the x9 it came with, and main stored the 5 the other way set. Each way in
+    # sets the name the store reads, 5 on the one the walk falls in by and x9 on the
+    # goto; the bare x9 read on both was the value the function came in with, and on
+    # 2 of 40 entry states the CPU stored the 5 (#504).
     body = lift([("and", "x10, x10, #7"), ("cbnz", "x5, #0x14"), ("mov", "x9, #5"),
                  ("cmp", "x6, x7"), ("b.ge", "#0x20"), ("stur", "x9, [x2, #0xf]"),
                  ("subs", "x10, x10, #1"), ("b.gt", "#0x14"), ("ret", "")])
-    assert "x2.field_0x10 = x9;" in body and "x2.field_0x10 = 5;" not in body, body
+    store = next(ln for ln in body if ln.startswith("x2.field_0x10 = "))
+    name = store[len("x2.field_0x10 = "):-1]
+    assert re.fullmatch(r"t\d+", name) and f"{name} = 5;" in body, body
+    assert body[body.index("goto L_0x14;") - 1] == f"{name} = x9;", body
     # An instruction that keeps part of its destination reads it, so a raw one says
     # what it held.
     assert _def_use("bfi", "x0, x1, #3, #8") == ({"x0"}, {"x0", "x1"})
@@ -20013,7 +20020,12 @@ def test_a_break_out_of_two_loops_writes_both_loops_names_back():
     store = next(ln for ln in got if ln.startswith("x2.field_0x60 = "))
     named = store[len("x2.field_0x60 = "):-1]
     assert re.fullmatch(r"t\d+", named), store
-    assert f"var {named} = x5 + x1;" in got, got
+    # ...through the name the outer loop's head is entered by, as the inner loop's
+    # second exit is a goto back to that head that comes round through its label
+    # (#504). Main set the name again from x5 + x1 there, and on the CPU all 40
+    # entry states declined where these agree.
+    init = next(ln for ln in got if ln.startswith(f"var {named} = "))
+    assert f"{init[len(f'var {named} = '):-1]} = x5 + x1;" in got, got
     # The inner loop assigns it from x7 on each way out, after the raw line that wrote
     # x7, and the outer loop carries it on to the store.
     assert sum(1 for ln in got if re.fullmatch(r"t\d+ = x7;", ln)) >= 2, got
@@ -28928,23 +28940,27 @@ def test_a_counting_loop_first_in_an_if_arm_keeps_its_names_past_the_label_in_it
     assert _named_505(got) and "t4 = t1 + 1;" in got and "t4 = t1 + 2;" in got, got
 
 
-def test_guard_a_loop_a_goto_enters_at_its_first_row_reads_registers_under_its_label():
-    """A guard (#505). The inner loop leaves to the first row of the outer one, so the
-    outer loop's own label is a goto target. It stands above the loop's declarations,
-    `L_0x100c:` and then `var t0 = 0;`, and the goto runs them again. Reading t0 and
-    t1 under the label in the loop then says the count starts over, where an arm64
-    CPU goes on counting: wrong in 30 of 40 states. The registers are read there as
-    before. With a block before the loop the same rows read the names today."""
+def test_a_loop_a_goto_enters_at_its_first_row_reads_its_names_under_its_label():
+    """The inner loop leaves to the first row of the outer one, so the outer loop's
+    own label is a goto target. It stood above the loop's declarations, `L_0x100c:`
+    and then `var t0 = 0;`, and the goto ran them again: read under the label, the
+    count started over where an arm64 CPU goes on counting, wrong in 30 of 40 states.
+    A guard here kept the loop reading the registers instead (#505), and those the CPU
+    disagreed with in 17 of 40 states, and the printed body ran on forever in the
+    other 23. The label is a goto join now: the goto sets the names the loop's own
+    start from, the count one up, and the loop reads its names (#504)."""
     src = ("mov x5, #0\nmov x6, #0\ncbz x20, LT0\nL1:\nCHECK\nadd x5, x5, #1\n"
            "cmp x5, x19\nb.ge LX\nmov x9, #0\nLI:\ncmp x9, #2\nb.ge LIX\nadd x9, x9, #1\n"
            "add x6, x6, x9\ncmp x9, x23\nb.eq L1\nb LI\nLIX:\nadd x6, x6, #3\nb L1\n"
            "LX:\nadd x0, x6, x5\nret\nLT0:\nbl THROW\n")
     got = _lift_485(_checks_485(src))
     at = got.index("L_0x100c:")
-    assert got[at + 1:at + 3] == ["var t0 = 0;", "var t1 = 0;"], got
-    assert "goto L_0x100c;" in got and "L_0x1018:" not in got, got
-    assert "if ((x5 + 1) < x19) {" in got and "t2 = x6;" in got, got
-    assert got.count("t0 = x5 + 1;") == 2 and "t1 = x6;" in got, got
+    assert got[at - 2:at + 3] == ["t0 = 0;", "t1 = 0;", "L_0x100c:", "t2 = t0;",
+                                  "var t3 = t1;"], got
+    assert "L_0x1018:" not in got and "if ((t2 + 1) < x19) {" in got, got
+    assert got[-4:] == ["L_0x1044:", "t0 = t2 + 1;", "t1 = t4 + 3;",
+                        "goto L_0x100c;"], got
+    assert not any(re.search(r"\bx[56]\b", ln) for ln in got), got
 
 
 def test_a_loop_whose_check_s_slow_path_does_more_than_call_the_stub_prints_it():
@@ -29037,28 +29053,36 @@ def test_a_loop_whose_slow_path_comes_back_elsewhere_prints_the_check():
            "add x0, x6, x5\nret\nLT0:\nbl THROW\nLS0:\nbl SOVF\nb LB0\n")
     got = _lift_485(two)
     assert "if (SP u> THR.field_0x48) {" in got and "goto L_0x106c;" in got, got
-    assert got[-2:] == ["L_0x106c:", "goto L_0x101c;"], got
-    # The first check is the compiled one and is cut. Its loop reads the registers
-    # under the label the shared path jumps back to, as before (#505).
-    assert "t0 = x5 + 1;" in got and "t1 = t3 + x5;" in got, got
-    assert "if (t0 >= x19) break;" not in got and "t0 += 1;" not in got, got
+    # The first check is the compiled one and is cut. The row the shared path jumps
+    # back to heads a loop, and its label is a goto join whose names the path sets: the
+    # loops read their names, where they read the registers (#505, #504).
+    assert got[-4:] == ["L_0x106c:", "t3 = t9;", "t4 = t8 + 1;", "goto L_0x101c;"], got
+    assert "if (t0 < x19) {" in got and "t0 += 1;" in got, got
+    assert not any(re.search(r"\bx[567]\b", ln) for ln in got), got
 
 
-def test_guard_loops_by_a_loop_whose_first_row_a_goto_targets_read_registers():
-    """A guard (#505). The outer loop's own label is no goto target, the first row of
-    the loop in it is: the innermost loop leaves to it. The goto runs the declarations
-    under that label again, here of the names the outer loop anchored at its first
-    block, so `t3 = t0;` under it reads a count that starts over: wrong on an arm64
-    CPU in 30 of 40 states. A goto to any loop's first row leaves every loop of the
-    function reading the registers as before."""
+def test_loops_by_a_loop_whose_first_row_a_goto_targets_read_their_names():
+    """The outer loop's own label is no goto target, the first row of the loop in it
+    is: the innermost loop leaves to it. The goto ran the declarations under that label
+    again, here of the names the outer loop anchored at its first block, so `t3 = t0;`
+    under it read a count that started over: wrong on an arm64 CPU in 30 of 40 states.
+    A guard here left every loop of the function reading the registers instead (#505),
+    and those the CPU disagreed with in 21 of 40 states, and the printed body ran on
+    forever in the other 19. The goto sets the names under the label now, and every
+    loop reads its own (#504)."""
     src = ("mov x5, #0\nmov x6, #0\nmov x7, #0\ncbz x20, LT0\nLA:\nCHECK\n"
            "add x7, x7, #1\ncmp x7, #3\nb.ge LXA\nL1:\nadd x5, x5, #1\ncmp x5, x19\n"
            "b.ge LA\nmov x9, #0\nLI:\ncmp x9, #2\nb.ge LIX\nadd x9, x9, #1\n"
            "add x6, x6, x9\ncmp x9, x23\nb.eq L1\nb LI\nLIX:\nadd x6, x6, #3\nb L1\n"
            "LXA:\nadd x0, x6, x5\nret\nLT0:\nbl THROW\n")
     got = _lift_485(_checks_485(src))
-    assert "if ((x7 + 1) < 3) {" in got and "t3 = x5;" in got, got
-    assert "t3 = t0;" not in got and "var t2 = 0;" not in got, got
+    at = got.index("L_0x1028:")
+    assert got[at - 2:at + 3] == ["t3 = t0;", "t4 = t1;", "L_0x1028:", "t5 = t3;",
+                                  "t6 = t4;"], got
+    assert "if ((t2 + 1) < 3) {" in got and "if ((t5 + 1) < x19) {" in got, got
+    assert got[-4:] == ["L_0x1054:", "t3 = t5 + 1;", "t4 = t7 + 3;",
+                        "goto L_0x1028;"], got
+    assert not any(re.search(r"\bx[567]\b", ln) for ln in got), got
 
 
 def test_x16_and_x17_do_not_live_through_a_stub_call():
@@ -35951,6 +35975,263 @@ def test_hash_code_and_solve_set_no_name_they_never_read():
     for target in ("isolate+0xfc2ac", "isolate+0x14cc44"):
         body = _lift_json(target)["body"]
         assert not _set_never_read(body), (target, _set_never_read(body))
+
+
+#: #504: one loop leaves past its exit to a block laid out after the `ret`, which jumps
+#: to the head of the loop after it.
+_INTO_504 = ("and x6, x6, #7\nmov x7, #0\nLh:\nldur x4, [x3, #0xf]\nand x4, x4, #7\n"
+             "cmp x7, x4\nb.ge Le1\nadd x2, x4, x7\ncmp x7, x5\nb.ge Le0\n"
+             "add x7, x7, #1\nb Lh\nLe1:\nmov x2, x6\nmov x13, #0\nLh9:\ncmp x13, x6\n"
+             "b.ge Lx9\nadd x13, x13, #1\nmov x9, x2\nb Lh9\nLx9:\nstur x9, [x3, #0x4f]\n"
+             "stur x2, [x3, #0x57]\nret\nLe0:\nmov x13, #1\nb Lh9\n")
+#: #504: an inner loop leaves to a block after the `ret` that jumps back to the head of
+#: the loop around it, a second back edge.
+_BACK_504 = ("and x5, x5, #7\nand x6, x6, #7\nmov x7, #0\n%sL1:\ncmp x7, x5\nb.ge LX\n"
+             "%sadd x7, x7, #1\nmov x8, #0\nL2:\ncmp x8, x6\nb.ge L3\n%scmp x8, #2\n"
+             "b.eq Lo\nadd x8, x8, #1\nb L2\nL3:\n%sb L1\nLX:\n%smov x0, #0\nret\nLo:\n"
+             "%sb L1\n")
+
+
+def test_a_goto_into_a_later_loop_s_head_writes_the_names_it_starts_from():
+    """The head's label stood above the second loop's names, and its meet dropped x2
+    and x13 to bare: the rows that set them on the way the walk falls in by, `mov x2,
+    x6` and `mov x13, #0`, and the goto's own `mov x13, #1`, printed nowhere. An arm64
+    CPU disagreed in 26 of 40 entry states and the printed body ran on forever in the
+    other 14. The label is a goto join now: each way in sets a name for each register
+    the ways disagree about, and the loop's names start from those (#504)."""
+    got = _lift_485(_INTO_504)
+    at = got.index("L_0x1034:")
+    assert got[at - 2:at + 2] == ["t1 = 0;", "t2 = x6 & 7;", "L_0x1034:",
+                                  "var t3 = t1;"], got
+    assert got[-4:] == ["L_0x1054:", "t1 = 1;", "t2 = (x3.field_0x10 & 7) + t0;",
+                        "goto L_0x1034;"], got
+    assert "t4 = t2;" in got and "x3.field_0x58 = t2;" in got, got
+
+
+def test_a_goto_back_to_a_loop_s_head_carries_on_from_where_it_left():
+    """The goto back went to the label above the outer loop's names and ran them
+    again from the values before the loop: the count started over at 0 and the store
+    read the x11 from before it, and the printed body ran on forever in 18 of 40 entry
+    states where an arm64 CPU returns. The way back through the label sets the names
+    the loop's own start from, the count one up and the x11 the inner loop left, and
+    the meet there counts the trip from the head to that back edge, which its own
+    walk stops short of (#504)."""
+    got = _lift_485(_BACK_504 % ("", "stur x11, [x3, #7]\n", "add x11, x8, x2\n",
+                                 "mov x11, x7\n", "", "add x12, x8, #1\n"))
+    at = got.index("L_0x100c:")
+    assert got[at - 2:at + 3] == ["t0 = x11;", "t1 = 0;", "L_0x100c:", "var t2 = t0;",
+                                  "var t3 = t1;"], got
+    assert got[-4:] == ["L_0x104c:", "t0 = t4 + x2;", "t1 = t3 + 1;",
+                        "goto L_0x100c;"], got
+
+
+def test_a_way_back_to_a_loop_s_head_reads_no_name_the_loop_took_back():
+    """The outer loop writes x11 only on the way back that a block past the `ret`
+    takes, and reads it nowhere. Main printed nothing on that way and ran on forever
+    in 18 of 40 entry states. Set there, `t0 = t4 + t2;` reads the outer loop's name
+    for x11, which the walk took back to the value it came in with, as nothing in the
+    loop it prints sets it, and no line set t2. An outer loop's name the state hands
+    a block printed outside that loop is kept, as one of the innermost loop's is
+    (#504)."""
+    got = _lift_485(_BACK_504 % ("mov x11, #3\n", "", "", "", "stur x11, [x3, #0xf]\n",
+                                 "add x11, x8, x11\n"))
+    assert "var t2 = t0;" in got and "x3.field_0x10 = t2;" in got, got
+    assert got[-4:] == ["L_0x1048:", "t0 = t4 + t2;", "t1 = t3 + 1;",
+                        "goto L_0x1010;"], got
+
+
+def test_a_goto_to_a_loop_s_head_from_a_loop_inside_it_carries_its_count_on():
+    """The inner loop jumps straight to the outer loop's head and leaves to another
+    block by more edges, so `structure` prints that jump as a goto inside the outer
+    loop. The goto ran the outer loop's names again from their first values, the count
+    from 0, and 23 of 40 entry states ran on forever. The meet at the head counts the
+    trip to a back edge in a loop inside it, which may be a goto, and the goto sets
+    the names the outer loop's own start from (#504)."""
+    got = _lift_485("and x5, x5, #7\nand x6, x6, #7\nmov x7, #0\nmov x10, #1\nL1:\n"
+                    "cmp x7, x5\nb.ge LX\nadd x7, x7, #1\nmov x8, #0\nL2:\ncmp x8, x6\n"
+                    "b.ge L3\nadd x10, x10, x8\ncmp x10, #30\nb.gt L3\nadd x8, x8, #1\n"
+                    "cmp x8, #2\nb.eq L1\nb L2\nL3:\nadd x10, x10, #5\nb L1\nLX:\n"
+                    "stur x10, [x3, #0xf]\nstur x7, [x3, #0x17]\nmov x0, #0\nret\n")
+    at = got.index("goto L_0x1010;")
+    assert got[at - 2:at] == ["t1 = t3 + 1;", "t0 = t4;"], got
+    at = got.index("L_0x1010:")
+    assert got[at - 2:at + 3] == ["t0 = 1;", "t1 = 0;", "L_0x1010:", "var t2 = t0;",
+                                  "var t3 = t1;"], got
+
+
+def test_a_field_read_a_goto_back_stores_over_is_one_name_on_each_way_in():
+    """x10 holds a field read made before the outer loop, and nothing writes it again,
+    while the way back that a block past the `ret` takes stores to that field. Main
+    read the field under the label the goto went back to, after the store, and ran on
+    forever in 23 of 40 entry states. The meet at the head drops a value that reads
+    memory a way in may store over, and such a register is named on every way in, as
+    one the ways disagree about is. The first walk tags it at the label, so the count
+    of the walks to make does not take the name for lost on the goto that hands it on
+    as it is (#504)."""
+    got = _lift_485("and x5, x5, #7\nand x6, x6, #7\n"
+                    "mov x7, #0\nldur x10, [x3, #0x1f]\nL1:\n"
+                    "cmp x7, x5\nb.ge LX\nadd x7, x7, #1\nmov x8, #0\nL2:\ncmp x8, x6\n"
+                    "b.ge L1\nadd x8, x8, #1\ncmp x8, #2\nb.eq Lo\nb L2\nLX:\n"
+                    "stur x10, [x3, #0xf]\nstur x7, [x3, #0x17]\nmov x0, #0\nret\nLo:\n"
+                    "stur x8, [x3, #0x1f]\nb L1\n")
+    at = got.index("L_0x1010:")
+    assert got[at - 2:at + 1] == ["t0 = x3.field_0x20;", "t1 = 0;", "L_0x1010:"], got
+    assert "x3.field_0x10 = t0;" in got, got
+    assert got[-3:] == ["x3.field_0x20 = t3;", "t1 = t2 + 1;", "goto L_0x1010;"], got
+
+
+def test_a_register_the_ways_into_a_loop_s_head_disagree_on_keeps_its_name():
+    """x11 is set on one way into the outer loop and not on the other, and the way back
+    a block past the `ret` takes leaves it as it is. That goto handed on the bare value
+    the first walk had left at the head, and the count of the walks to make took the
+    name for lost on that edge and walked on without it: the stores read the bare x11
+    where the CPU has the 3. Main disagreed in 14 of 40 entry states and ran on forever
+    in 23. The bare value the first walk leaves at the head is tagged with its label,
+    as at any other goto join (#504)."""
+    got = _lift_485("and x5, x5, #7\nand x6, x6, #7\n"
+                    "mov x7, #0\ncbz x6, L1\nmov x11, #3\n"
+                    "L1:\ncmp x7, x5\nb.ge LX\nstur x11, [x3, #7]\nadd x7, x7, #1\n"
+                    "mov x8, #0\nL2:\ncmp x8, x6\nb.ge L1\nadd x8, x8, #1\ncmp x8, #2\n"
+                    "b.eq Lo\nb L2\nLX:\nstur x11, [x3, #0xf]\nmov x0, #0\nret\nLo:\n"
+                    "add x12, x8, #1\nb L1\n")
+    at = got.index("L_0x1014:")
+    assert got[at - 2:at + 2] == ["t1 = t0;", "t2 = 0;", "L_0x1014:", "var t3 = t2;"], got
+    assert "x3.field_0x8 = t1;" in got and "x3.field_0x10 = t1;" in got, got
+
+
+def test_a_loop_a_goto_reaches_anchors_its_names_at_its_head():
+    """The second loop's head is a goto target, and its stack check's slow path, laid
+    out past the throw, comes back to the row after the check, where the names are
+    asked again. Main read the registers under the label and disagreed with an arm64
+    CPU in 23 of 40 entry states and ran on forever in 17. The names were anchored at
+    the block before the loop, which the goto passes by and so does not dominate that
+    row: they were dropped there and the loop read x13 bare. Every way in runs their
+    lines below the label, so they are anchored at the head (#504)."""
+    got = _lift_485(_checks_485(
+        "cbz x20, LT0\nand x6, x6, #7\nmov x7, #0\nLh:\nldur x4, [x3, #0xf]\n"
+        "and x4, x4, #7\ncmp x7, x4\nb.ge Le1\nadd x2, x4, x7\ncmp x7, x5\nb.ge Le0\n"
+        "add x7, x7, #1\nb Lh\nLe0:\nmov x13, #1\nb Lh9\nLe1:\nmov x2, x6\nmov x13, #0\n"
+        "Lh9:\nadd x13, x13, #0\nCHECK\ncmp x13, x6\nb.ge Lx9\nadd x13, x13, #1\n"
+        "mov x9, x2\nb Lh9\nLx9:\nstur x9, [x3, #0x4f]\nstur x2, [x3, #0x57]\nret\n"
+        "LT0:\nbl THROW\n"))
+    at = got.index("L_0x1040:")
+    assert got[at - 2:at + 3] == ["t2 = 1;", "t3 = t0;", "L_0x1040:", "var t4 = t2;",
+                                  "var t5 = x9;"], got
+    assert "if (t4 >= (x6 & 7)) break;" in got, got
+    assert not any(re.search(r"\bx13\b", ln) for ln in got), got
+
+
+def test_a_loop_with_a_continue_and_a_goto_back_names_its_head():
+    """The loop goes back to its head by a `continue` as well as at its foot, and a
+    block past the `ret` jumps back there too. The `continue` is the loop's own back
+    edge and comes round below the label, so it sets none of the label's names; left
+    off the record, it counted among the ways in that must, and the label went
+    unnamed. Main ran on forever in 9 of 40 entry states (#504)."""
+    got = _lift_485(
+        "cbz x20, LT0\nand x5, x5, #7\nand x6, x6, #7\nmov x7, #0\nmov x10, #1\nL1:\n"
+        "cmp x7, x5\nb.ge LX\nadd x7, x7, #1\ntbz x6, #0, Lm\ncmp x7, x19\nb.hs LT1\n"
+        "cmp x10, #20\nb.gt Lm\nadd x10, x10, #4\nb L1\nLm:\nadd x10, x10, x7\n"
+        "mov x8, #0\nL2:\ncmp x8, x6\nb.ge L1\nadd x8, x8, #1\ncmp x8, #3\nb.eq Lo\n"
+        "b L2\nLX:\nstur x10, [x3, #0xf]\nstur x7, [x3, #0x17]\nmov x0, #0\nret\nLo:\n"
+        "lsl x10, x10, #1\nb L1\nLT0:\nbl THROW\nLT1:\nbl THROW\n")
+    at = got.index("L_0x1014:")
+    assert got[at - 2:at + 3] == ["t0 = 1;", "t1 = 0;", "L_0x1014:", "var t2 = t0;",
+                                  "var t3 = t1;"], got
+    assert "continue;" in got, got
+    assert got[-3:] == ["t0 = t4 + t5 << 1;", "t1 = t5;", "goto L_0x1014;"], got
+
+
+def test_a_loop_on_a_way_back_carries_out_what_the_head_reads():
+    """The way back to the outer loop's head goes through a block past the `ret` with
+    a loop of its own, which writes x0 on every trip and reads it on none, so it
+    carried no name for it: the goto back handed x0 on lost, the head's join had no
+    value for it on that way, and its label kept the 5 the first way in set, which an
+    arm64 CPU contradicts in 18 of 40 entry states. Main ran on forever in 23. A
+    register a loop dropped that a loop head's join reads is recorded as at any goto
+    join, against the meet the head's label makes, and the loop carries it out
+    (#504)."""
+    got = _lift_485("and x5, x5, #7\nand x6, x6, #7\nmov x0, #5\nmov x7, #0\nL1:\n"
+                    "cmp x7, x5\nb.ge LX\nstur x0, [x3, #7]\nadd x7, x7, #1\n"
+                    "mov x8, #0\nL2:\ncmp x8, x6\nb.ge L1\nadd x8, x8, #1\ncmp x8, #2\n"
+                    "b.eq Lo\nb L2\nLX:\nmov x0, #0\nret\nLo:\nmov x9, #0\nLs:\n"
+                    "cmp x9, #2\nb.ge Lsx\nldur x0, [x3, #0x1f]\nadd x0, x0, x9\n"
+                    "add x9, x9, #1\nb Ls\nLsx:\nb L1\n")
+    at = got.index("L_0x1010:")
+    assert got[at - 2:at + 2] == ["t0 = 5;", "t1 = 0;", "L_0x1010:", "var t2 = t0;"], got
+    assert "x3.field_0x8 = t2;" in got and "t5 = x3.field_0x20 + t6;" in got, got
+    assert got[-3:] == ["t0 = t5;", "t1 = t3 + 1;", "goto L_0x1010;"], got
+
+
+def test_a_join_on_a_way_back_to_a_loop_s_head_names_the_count():
+    """The way back to the loop's head runs through joins printed past the body, and
+    the first of them held the count in x19 by a name one way in had made. The join
+    dropped it to bare, the goto handed the head nothing to name it by, and the head
+    kept the count's first value: the printed body ran on forever in 27 of 40 entry
+    states where an arm64 CPU returns, as on main. At a join on a way back to the head
+    of a loop a goto reaches, a register that loop carries is named on every way in,
+    as one the loop around the join carries is (#425, #504)."""
+    got = _lift_485("and x19, x6, #3\nL1:\ncbz x19, LX\nsub x19, x19, #1\n"
+                    "add x5, x5, x6\nL9:\ncbnz x5, L15\nmov x0, x5\nret\nL15:\n"
+                    "cmp x6, #2\nb.ge L16\nb L11\nL16:\ncbz x6, L17\nmov x3, #9\n"
+                    "cbz x5, L18\nL17:\nadd x4, x6, #2\nL18:\nb L3\nL11:\ncbz x25, L10\n"
+                    "b L9\nL10:\nL3:\nb L1\nLX:\nstur x5, [x20, #0xf]\n"
+                    "stur x4, [x20, #0x17]\nmov x0, #0\nret\n")
+    at = got.index("L_0x1004:")
+    assert got[at - 3:at + 4] == ["t0 = x6 & 3;", "t1 = x4;", "t2 = x5;", "L_0x1004:",
+                                  "var t3 = t0;", "var t4 = t1;", "var t5 = t2;"], got
+    at = got.index("L_0x1044:")
+    assert got[at - 3:at + 5] == ["t6 = t11;", "t7 = t12;", "t8 = t13;", "L_0x1044:",
+                                  "t0 = t6;", "t1 = t7;", "t2 = t8;",
+                                  "goto L_0x1004;"], got
+    assert "t11 = t3 - 1;" in got and "t9 = t3 - 1;" in got, got
+
+
+def test_guard_a_register_a_way_back_hands_on_lost_keeps_its_way_in_value():
+    """A guard (#504). The goto back to the loop's head hands x19 on with no value any
+    walk names, so the head's join names nothing for it. Dropped to bare there, the
+    count would start from the x19 the function came in with, where an arm64 CPU
+    counts down from x3 & 3, and 8 of 24 entry states disagreed. A register only a way
+    back writes keeps, where no walk names it, what the way the walk falls in by
+    holds: right on the first trip, and on the way back what main printed."""
+    got = _lift_485("and x19, x3, #3\nL3:\ncbz x19, L4\nsub x19, x19, #1\nL5:\n"
+                    "cbz x25, L6\ncbz x23, L8\nbl CALL\ncbnz x0, L2\nb L4\nL8:\n"
+                    "tbz w25, #1, L2\nb L5\nL6:\nb L3\nL4:\nret\nL2:\nmov x0, x3\n")
+    assert got[got.index("while (true) {") - 1] == "var t0 = x3 & 3;", got
+    assert not any(re.search(r"\bx19\b", ln) for ln in got), got
+
+
+def test_a_way_into_a_loop_s_head_names_a_parameter_by_its_name():
+    """The way the walk falls in by sets the head's name for x11, which holds the
+    parameter a1, and printed `t0 = x11;` where the loop's own names, and main's
+    `var t0 = a1;` under the same label, read the parameter's name. An entry register
+    no way wrote reads as its entry name into a loop's head too (#255, #504)."""
+    from jadart.expr import lift_function
+    rows = _rows_485(_BACK_504 % ("", "stur x11, [x3, #7]\n", "add x11, x8, x2\n",
+                                  "mov x11, x7\n", "", "add x12, x8, #1\n"))
+    got = [ln.strip() for ln in lift_function(
+        [(0x1000 + 4 * i, *r, *("",) * (3 - len(r))) for i, r in enumerate(rows)],
+        receiver={"x11": "a1"})]
+    at = got.index("L_0x100c:")
+    assert got[at - 2:at + 2] == ["t0 = a1;", "t1 = 0;", "L_0x100c:", "var t2 = t0;"], got
+    assert got[-3:] == ["t0 = t4 + x2;", "t1 = t3 + 1;", "goto L_0x100c;"], got
+
+
+def test_a_way_back_to_a_loop_s_head_keeps_a_frame_slot_it_never_stores_to():
+    """The way back to the loop's head stores to one frame slot, and the meet at the
+    head forgot every slot for it, so the read after the loop of another, saved before
+    it, printed the frame where the loop never touches it, and an arm64 CPU disagreed
+    in all 40 entry states. A slot the way back stores to is the loop's own to forget,
+    slot by slot (`_loop_rewrites`), and the meet keeps the others. Main's goto set
+    nothing, and the printed body ran on forever in 28 (#504)."""
+    got = _lift_485("stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nsub x15, x15, #0x40\n"
+                    "ldur x9, [x1, #7]\nstur x9, [x29, #-0x20]\nand x5, x5, #7\n"
+                    "and x6, x6, #7\nmov x7, #0\nL1:\ncmp x7, x5\nb.ge LX\n"
+                    "add x7, x7, #1\nmov x8, #0\nL2:\ncmp x8, x6\nb.ge L1\n"
+                    "add x8, x8, #1\ncmp x8, #2\nb.eq Lo\nb L2\nLX:\n"
+                    "ldur x0, [x29, #-0x20]\nmov x15, x29\nldp x29, x30, [x15], #0x10\n"
+                    "ret\nLo:\nstur x8, [x29, #-0x18]\nb L1\n")
+    assert got[-4:] == ["return x1.field_0x8;", "L_0x1058:", "t0 = t1 + 1;",
+                        "goto L_0x1020;"], got
 
 
 if __name__ == "__main__":
