@@ -232,6 +232,28 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A goto into a loop's head sets the names the loop starts from (#504).** The label
+  of a loop head a goto reaches stands above the loop's names, `L_0x1034:` and then
+  `var t3 = x13;`, and the goto runs them again. The walk dropped every register its
+  ways in disagree about to bare there and named none. On the way it fell in by, the
+  rows that set them printed nowhere, `mov x2, x6` and `mov x13, #0` before the second
+  of two loops; a second back edge printed as a goto, from a block past the `ret` or
+  out of a loop inside, ran the names again from the values before the loop and
+  started the count over. The label is a goto join now: each way in sets a name for
+  what the ways disagree about, a goto's back edge among them, and the loop's names
+  start from those, anchored at the head. The rule that kept every loop of a function
+  reading registers once any loop's head was a goto target (#505) is gone. A loop on
+  such a way back carries out what the head reads, a join on it names what the loop
+  carries, and the loop keeps a name it never sets in its body, which the way back
+  reads. A register only a goto back writes that no walk can name keeps what the way
+  in has, as before. On an arm64 CPU the issue's two programs went from 26 of 40 entry
+  states disagreeing and 14 running on forever, and 18 running on forever, to 40 of 40
+  agreeing. Of the 10,900 generated programs of #486's review none loses an agreeing
+  state, 1,431 states come to agree and hard ones go from 282 to 205; 15 programs show
+  a disagreement on a state where main ran on forever or could not be judged. 170 of
+  the 273,863 ranges of the nine binaries change, none in error and none shorter by a
+  fifth, with 1,468 lines more, most of them the copies each way in makes, and in those
+  ranges lines that copy a bare register into a name go from 1,533 to 1,441.
 - **A name set only for another that nothing reads goes with it (#491).** A register
   a join or a loop hands on is named again at each join it passes, and where nothing
   read the last name the pass that drops such names took that one alone: the one
