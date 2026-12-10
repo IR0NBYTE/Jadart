@@ -232,6 +232,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A write barrier and a stack check are cut only in the form compiled code has
+  (#509).** A call anywhere inside the write barrier wrappers stub was taken for a
+  barrier, and a `bl` 8 bytes into one of its entries was blanked with its test and
+  printed nowhere. The stub has 20 entries of 0x20 bytes, and all 51,176 calls into it
+  in the nine binaries land on an entry's start; a call to any other address in it now
+  prints. A stack check's limit load with a pre or post index write back moves THR and
+  was blanked with the check; it now prints, `x26 = THR + 72;`. No load off THR in the
+  nine binaries writes back, and none of their 273,863 functions changes.
+
 - **A loop copies a name only where its register is read next (#504).** A loop names
   each register it carries and copied the name at its foot and on each way out, from
   what the register held there, whether or not anything after read it. Where a join in

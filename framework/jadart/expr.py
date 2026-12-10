@@ -3119,10 +3119,11 @@ def _barrier_rows(ann: list, i: int) -> int:
     stub, to the row right after it, and where the function has no frame the push of
     LR before the call and its pop after it (816 of the 74,785 in the nine binaries).
     The stub is the one the note names, or the call lands inside the wrappers stub,
-    which has an entry for each register and a name at the first alone
-    (`disasm.Annotated.barrier`). Any conditional branch to anywhere, two stores of
-    anything, a `bl` to anything and a load off SP were blanked before: a call, a
-    store, and the rest of the function where the branch went elsewhere (#509)."""
+    which has an entry for each register and a name at the first alone, on the start
+    of an entry (`disasm.Annotated.barrier`). Any conditional branch to anywhere, two
+    stores of anything, a `bl` to anything and a load off SP were blanked before: a
+    call, a store, and the rest of the function where the branch went elsewhere
+    (#509)."""
     n = len(ann)
     s = int(i + 4 < n and ann[i + 2][1] == "str" and _row_op(ann[i + 2], True, _lr())
             and _row_op(ann[i + 4], False, _lr()))
@@ -3248,8 +3249,11 @@ def strip_boilerplate(ann: list, slow: set = None, writes: dict = None) -> list:
         elif mn == "push" and set(_regs_in_list(op)) <= {"r11", "r14"}:
             nop(i)
         # stack-overflow check: ldr TMP,[THR,#imm]; cmp SP,TMP; b.ls/b.lo <slowpath>
+        # The limit load is the plain offset form alone. A pre or post index one moves
+        # THR, and an index register is no field, so neither is the check (#509).
         elif (mn in ("ldr", "ldur") and (m := _mem(op))
-              and _T.roles.get(m[0]) == "THR"
+              and _T.roles.get(m[0]) == "THR" and _addr(ops) == (m, 0)
+              and not m[4] and m[2] is None
               and i + 2 < n and ann[i + 1][1] == "cmp"):
             cmp_ops = _split_ops(ann[i + 1][2])
             br = ann[i + 2]
