@@ -31598,10 +31598,10 @@ def test_a_barrier_s_call_into_the_wrappers_stub_is_known_by_where_it_lands():
     from jadart import disasm, signatures
     from jadart.expr import lift_function
     rows = [(0x1000, "mov", "x12, #7"), (0x1004, "tst", "x16, x28, lsr #32"),
-            (0x1008, "b.eq", "#0x1010"), (0x100c, "bl", "#0x9010"),
+            (0x1008, "b.eq", "#0x1010"), (0x100c, "bl", "#0x9020"),
             (0x1010, "stur", "x12, [x20, #0x17]"), (0x1014, "ret", "")]
     kinds = [(None, None)] * 6
-    kinds[2], kinds[3] = ("cjump", 0x1010), ("call", 0x9010)
+    kinds[2], kinds[3] = ("cjump", 0x1010), ("call", 0x9020)
     names = disasm.Names({0x9000: "_iso_stub_WriteBarrierWrappersStub", 0x9100: "foo"})
     assert names.wrappers == (0, 0)
 
@@ -31609,7 +31609,7 @@ def test_a_barrier_s_call_into_the_wrappers_stub_is_known_by_where_it_lands():
         ann = disasm.annotate(rows, names, None, kinds=kinds)
         return ann, [ln.strip() for ln in lift_function(ann)]
     ann, body = lift(names)
-    assert not ann.barrier and "var t1 = sub_0x9010(...);" in body, body
+    assert not ann.barrier and "var t1 = sub_0x9020(...);" in body, body
     names.wrappers = (0x9000, 0x9100)
     ann, body = lift(names)
     assert ann.barrier == {0x100c} and ann[3][3] == "" and body == _KEPT_509, body
@@ -31635,6 +31635,57 @@ def test_a_barrier_s_call_into_the_wrappers_stub_is_known_by_where_it_lands():
         names, functions, end_pos = {}, [], 0
     found = disasm.function_name_by_pc(Image(), Snapshot())
     assert found.wrappers == (0x9000, 0x9100) and found[0x8000] == "foo", found
+
+
+def test_a_call_into_the_wrappers_stub_off_an_entry_s_start_is_printed():
+    """Each entry of the write barrier wrappers stub is 0x20 bytes, and every call into
+    it in the nine binaries lands on an entry's start. Any address inside the stub
+    was taken for a barrier, so a `bl` 8 bytes into an entry, which runs the entry's
+    call of the barrier with no object moved in and returns, was blanked with its
+    test. It is no barrier: the test, the branch and the call print (#509)."""
+    from jadart import disasm
+    from jadart.expr import lift_function
+    rows = [(0x1000 + 4 * i, *r) for i, r in enumerate(
+        [("mov", "x12, #7"), ("tst", "x16, x28, lsr #32"), ("b.eq", "#0x1010"),
+         ("bl", "#0x9028"), ("stur", "x12, [x20, #0x17]"), ("ret", "")])]
+    names = disasm.Names({0x9000: "_iso_stub_WriteBarrierWrappersStub"})
+    names.wrappers = (0x9000, 0x9280)
+    for at, cut in ((0x9028, False), (0x9008, False), (0x927c, False),
+                    (0x9020, True), (0x9260, True)):
+        kinds = [(None, None)] * 6
+        kinds[2], kinds[3] = ("cjump", 0x1010), ("call", at)
+        rows[3] = (0x100c, "bl", f"#0x{at:x}")
+        ann = disasm.annotate(rows, names, None, kinds=kinds)
+        body = [ln.strip() for ln in lift_function(ann)]
+        assert (ann.barrier == {0x100c}) == cut, at
+        assert (body == _KEPT_509) == cut, (at, body)
+        if not cut:
+            assert f"var t1 = sub_0x{at:x}(...);" in body, body
+
+
+def test_a_stack_check_whose_limit_load_moves_thr_is_printed():
+    """`ldr x16, [x26, #0x48]!` loads the limit as the check does and moves x26, the
+    thread register, by 0x48, and so does the post index form. Both were taken for a
+    stack check and blanked, and every load off THR after it read the wrong field
+    with nothing printed to say so. Compiled code loads the limit with the plain
+    offset, and none of the nine binaries loads off x26 with a write back (#509)."""
+    for load in ("ldr x16, [x26, #0x48]!", "ldr x16, [x26], #0x48",
+                 "ldur x16, [x26, #0x48]!"):
+        src = _CUT_509.replace("ldr x16, [x26, #0x48]", load) % "bl SOVF\n"
+        got = _lift_485(src)
+        assert "x26 = THR + 72;" in got and "b.ls" not in _cut_509(src), (load, got)
+    # An index register is no field either.
+    src = _CUT_509.replace("#0x48]", "x1]") % "bl SOVF\n"
+    assert "b.ls" not in _cut_509(src)
+
+
+def test_guard_a_stack_check_s_plain_limit_load_is_still_cut():
+    """A guard (#509). The limit load at a plain offset, by `ldr` or `ldur`, and the
+    check under it print nothing."""
+    for load in ("ldr x16, [x26, #0x48]", "ldur x16, [x26, #0x48]",
+                 "ldr x16, [x26, #0x38]"):
+        src = _CUT_509.replace("ldr x16, [x26, #0x48]", load) % "bl SOVF\n"
+        assert _lift_485(src) == _KEPT_509 and "b.ls" in _cut_509(src), load
 
 
 def test_a_cut_write_barrier_leaves_nothing_known_of_what_its_stub_may_write():

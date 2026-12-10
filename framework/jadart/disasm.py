@@ -765,6 +765,11 @@ class Names(dict):
 
 #: The stub of `Names.wrappers`, as the VM's own symbols spell it.
 _WRAPPERS = "_iso_stub_WriteBarrierWrappersStub"
+#: The bytes of each of its entries: push LR and the object register, move the
+#: register in, load and call the barrier's entry, pop both, return. 20 entries of 8
+#: rows in each of the nine binaries, and every one of their 51,176 calls into the stub
+#: lands on an entry's start. A call to any other address in it is no barrier (#509).
+_WRAPPER_ENTRY = 0x20
 
 
 def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
@@ -1332,9 +1337,10 @@ def pool_load_offset(op: str, far_base: dict):
 
 class Annotated(list):
     """What `annotate` returns: the rows, and `pool_at` beside them, and `barrier`,
-    the rows whose call lands inside the write barrier wrappers stub past its first
-    entry (`Names.wrappers`). The note of such a row is empty as it was: the callee
-    has no name of its own, and expr.strip_boilerplate asks here what it is (#509)."""
+    the rows whose call lands on the start of an entry of the write barrier wrappers
+    stub past its first (`Names.wrappers`, `_WRAPPER_ENTRY`). The note of such a row
+    is empty as it was: the callee has no name of its own, and
+    expr.strip_boilerplate asks here what it is (#509)."""
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -1369,7 +1375,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
             nm = pc_to_name.get(target)
             if nm:
                 note = f"  ; -> {nm}"
-            elif lo < target < hi:
+            elif lo < target < hi and (target - lo) % _WRAPPER_ENTRY == 0:
                 ann.barrier.add(addr)
         # A branch is never a load, so this and the callee name above cannot both apply.
         if pool_map and mn in ("ldr", "ldur"):
