@@ -31750,6 +31750,103 @@ def test_a_smi_box_is_cut_only_where_its_fall_through_boxes_a_mint():
     assert _cut_509(odd % box + "ret\n") == []
 
 
+def test_a_smi_box_is_cut_only_with_the_operands_compiled_code_has():
+    """`sbfiz x0, x2, #1, #31; cmp x2, x0, asr #1` tests that x2 fits in a Smi. Any
+    sbfiz with a shift of one and any `asr` was taken for it: the tag into the
+    register it tags, another width, w registers and another shift were cut too,
+    and each tests another thing, so `return x2` printed for a value the rows do not
+    leave. Compiled code has the one form; any other prints as the test it is (#509)."""
+    box = "bl MINT\nstur x2, [x0, #7]\n"
+    assert _cut_509(_SMI_509 % box + "ret\n") == ["cmp", "b.eq"]
+    test = "if (x2 != ((x2.toSigned(8) << 1) >> 1)) {"
+    assert test in _lift_485(_SMI_509.replace("#31", "#8") % box + "ret\n")
+    for old, new in (("#31", "#8"), ("#31", "#0x3f"), ("asr #1", "asr #2"),
+                     ("x0, x2, #1, #31\ncmp x2, x0", "w0, w2, #1, #31\ncmp w2, w0"),
+                     ("x0, x2, #1, #31\ncmp x2, x0", "x0, w2, #1, #31\ncmp x2, x0"),
+                     ("cmp x2, x0, asr #1", "cmp x2, x0, asr #1, lsl #1")):
+        assert _cut_509(_SMI_509.replace(old, new) % box + "ret\n") == [], new
+    same = "sbfiz x0, x0, #1, #31\ncmp x0, x0, asr #1\nb.eq LE\n%sLE:\nret\n"
+    assert _cut_509(same % "bl MINT\nstur x0, [x0, #7]\n") == []
+    # The w halves compared test a 32 bit value, one the Mint takes widened (the
+    # slow path test has it cut). With the value stored whole the test is of the low
+    # half only and prints.
+    half = _SMI_509.replace("cmp x2, x0", "cmp w2, w0")
+    assert _cut_509(half % box + "ret\n") == []
+
+
+#: A call to the Code a far pool slot holds, as a deferred unit calls a stub of the
+#: root unit, and the note annotate gives the stub that allocates a Mint.
+_POOL_509 = ("add x30, x27, #0x45, lsl #12\nldr x30, [x30, #0xef8]\n"
+             "ldur x30, [x30, #7]\nblr x30\n")
+
+
+def _lift_pooled_509(src, held="_iso_stub_AllocateMintSharedWithoutFPURegsStub"):
+    """Tier 3 of `src`, read as `_rows_485` reads it, where annotate read that the
+    pool slot each `ldr x30, [x30, ...]` loads holds the Code named `held`
+    (`Annotated.code_at`); with `held` None it read nothing there."""
+    from jadart.disasm import Annotated
+    from jadart.expr import lift_function
+    ann = Annotated(_noted_509(_rows_485(src), 0x1000))
+    if held:
+        ann.code_at = {r[0]: held for r in ann if r[1:3] == ("ldr", "x30, [x30, #0xef8]")}
+    return [ln.strip() for ln in lift_function(ann)]
+
+
+def test_a_call_through_a_pool_slot_is_cut_only_where_the_slot_holds_the_mint_stub():
+    """A Smi box whose fall through calls the Code a pool slot holds was cut whatever
+    the slot held: the call to a function there was printed nowhere. It is cut only
+    where annotate read the slot and it holds the stub that allocates a Mint. With a
+    function there, another stub, or a slot the pool says nothing of, the call is a
+    call and the test prints (#509)."""
+    test = "if (x2 != ((x2.toSigned(31) << 1) >> 1)) {"
+    src = _SMI_509 % (_POOL_509 + "stur x2, [x0, #7]\n") + "ret\n"
+    assert _lift_pooled_509(src) == ["return x2;"]
+    for held in ("foo", "_iso_stub_AllocateDoubleStub", None):
+        assert test in _lift_pooled_509(src, held), held
+    # The stub that is not a shared one keeps no register, as its `bl` does not.
+    src = "mov x12, #7\n" + _SMI_509 % (_POOL_509 + "stur x2, [x0, #7]\n") + _STORE_509
+    assert _lift_pooled_509(src, "_iso_stub_AllocateMintStub") == [
+        "var t0;", "x20.field_0x18 = t0;", "return x2;"]
+    assert _lift_pooled_509(src) == ["x20.field_0x18 = 7;", "return x2;"]
+
+
+def test_annotate_reads_which_code_a_pool_slot_holds():
+    """A pool slot holding a Code gets no label, so a call through it has no note.
+    annotate reads the slot's ref and the Code's pc (`Names.codes`) and says the
+    name at that pc beside the rows (`Annotated.code_at`), near load or far; a slot
+    holding anything else, or rows with no pool, say nothing (#509)."""
+    from jadart import held as H
+    from jadart.disasm import Names, PoolMap, annotate
+    from jadart.versions import Arch
+    fr = _held_fr([("ref", 50), ("ref", 51), ("imm", 3), ("ref", 52)],
+                  strings={52: "s"})
+    names = Names({0x9000: "_iso_stub_AllocateMintStub", 0x9100: "foo"})
+    names.codes = {50: 0x9000, 51: 0x9100, 53: 0x9000}
+    pool = PoolMap({0x28: '"s"'})
+    pool.held = H.Holdings(fr, Arch(name="arm64", word_size=8, compressed=True))
+    dis = [(0, "ldr", "x30, [x27, #0x10]"), (4, "ldr", "x30, [x27, #0x18]"),
+           (8, "ldr", "x30, [x27, #0x20]"), (12, "ldr", "x30, [x27, #0x28]"),
+           (16, "add", "x30, x27, #0, lsl #12"), (20, "ldr", "x30, [x30, #0x10]")]
+    ann = annotate(dis, names, pool, kinds=[(None, None)] * len(dis))
+    assert ann.code_at == {0: "_iso_stub_AllocateMintStub", 4: "foo",
+                           20: "_iso_stub_AllocateMintStub"}
+    assert annotate(dis, names, None, kinds=[(None, None)] * len(dis)).code_at == {}
+    assert annotate(dis, dict(names), pool, kinds=[(None, None)] * len(dis)).code_at == {}
+
+
+def test_function_name_by_pc_says_where_each_code_starts():
+    """`Names.codes` is each Code's ref and its pc, read from the snapshot, and the
+    stub that allocates a Mint is among them by its name (#509)."""
+    if not _capstone_available():
+        _skip("  SKIP test_function_name_by_pc_says_where_each_code_starts (no capstone)")
+    from jadart.disasm import load_instructions, function_name_by_pc
+    image, fr, _ = load_instructions(CLEAN)
+    names = function_name_by_pc(image, fr)
+    assert 0 < len(names.codes) <= len(fr.codes)
+    got = {names.get(pc) for pc in names.codes.values()}
+    assert "_iso_stub_AllocateMintSharedWithoutFPURegsStub" in got
+
+
 #: A Mint allocated in line into x1 for the value in x2, as a Smi box has it where it
 #: calls no stub: the bump off the thread's top, the header, the store of the value,
 #: the rows given after the box and, after the function's last row, the slow path of
@@ -31780,12 +31877,15 @@ def test_guard_the_smi_boxes_compiled_code_has_are_still_cut():
     a box-or-tag check are cut as before, and the value reads as the integer it is:
     the stub called, called with a frame around it, called as the Code a pool slot
     holds, and the Mint allocated in line with a slow path of its own, which pushes
-    one register or several and widens a value of 32 bits before it stores it."""
-    pool = ("add x30, x27, #0x45, lsl #12\nldr x30, [x30, #0xef8]\n"
-            "ldur x30, [x30, #7]\nblr x30\n")
-    for call in ("bl MINT\n", "bl MINTF\n", _FRAMED_509 % "MINT", pool):
+    one register or several and widens a value of 32 bits before it stores it. The
+    operands are those of every box in the nine binaries, the width spelled either way."""
+    for call in ("bl MINT\n", "bl MINTF\n", _FRAMED_509 % "MINT"):
         got = _lift_485(_SMI_509 % (call + "stur x2, [x0, #7]\n") + "ret\n")
         assert got == ["return x2;"], (call, got)
+    got = _lift_pooled_509(_SMI_509 % (_POOL_509 + "stur x2, [x0, #7]\n") + "ret\n")
+    assert got == ["return x2;"], got
+    box = _SMI_509.replace("#31", "#0x1f") % "bl MINT\nstur x2, [x0, #7]\n"
+    assert _lift_485(box + "ret\n") == ["return x2;"]
     for slow in (_SAVE_509, _SAVES_509):
         assert _lift_485(_INLINE_509 % ("", slow)) == ["return x2;"], slow
     wide = (_INLINE_509 % ("", _SAVE_509)).replace(
@@ -31865,11 +31965,10 @@ def test_a_cut_smi_box_leaves_nothing_known_of_what_its_mint_path_may_write():
            + "stur x30, [x20, #0x17]\nstur x17, [x20, #0x1f]\nret\n")
     assert _lift_485(src % (_FRAMED_509 % "MINT" + "stur x2, [x0, #7]\n")) == [
         "var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;", "return x2;"]
-    pool = ("add x30, x27, #0x45, lsl #12\nldr x30, [x30, #0xef8]\n"
-            "ldur x30, [x30, #7]\nblr x30\nstur x2, [x0, #7]\n")
-    assert _lift_485(src % pool) == ["var t0;", "var t1;", "x20.field_0x18 = t1;",
-                                     "x20.field_0x20 = t0;", "return x2;"]
-    assert _lift_485(src.replace("x30", "x12") % pool) == [
+    pool = _POOL_509 + "stur x2, [x0, #7]\n"
+    assert _lift_pooled_509(src % pool) == ["var t0;", "var t1;", "x20.field_0x18 = t1;",
+                                            "x20.field_0x20 = t0;", "return x2;"]
+    assert _lift_pooled_509(src.replace("x30", "x12") % pool) == [
         "var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;", "return x2;"]
     # A stub that is not a shared one keeps nothing.
     got = _lift_485("mov x12, #7\n" + _SMI_509 % "bl MINT1\nstur x2, [x0, #7]\n"

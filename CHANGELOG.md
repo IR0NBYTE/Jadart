@@ -232,6 +232,17 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A Smi box is cut only where its operands and its call are the ones compiled code
+  has (#509).** A box whose fall through called through a pool slot was cut whatever
+  Code the slot held, so a call to any function there printed nowhere; it is cut now
+  only where the slot holds the stub that allocates a Mint, as all 683 such calls in
+  the nine binaries do. The `sbfiz` test was cut for any shift by one and any shifted
+  compare: the same register twice, another width or w registers were all taken for
+  the box, which printed a value the rows do not leave. It now takes two x registers,
+  width 31, and the compare of the two, or of their w halves where the Mint stores the
+  value widened by an `sxtw`. All 28,246 boxes in the nine binaries, Dart 2.19 to
+  3.13, are one of those, and none of their 273,863 functions changes.
+
 - **A write barrier and a stack check are cut only in the form compiled code has
   (#509).** A call anywhere inside the write barrier wrappers stub was taken for a
   barrier, and a `bl` 8 bytes into one of its entries was blanked with its test and

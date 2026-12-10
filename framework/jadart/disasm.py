@@ -758,9 +758,12 @@ class Names(dict):
     them, where the write barrier wrappers stub starts and ends, (0, 0) where nothing
     names it.
     The stub has an entry for each register and a name at the first alone, so a
-    barrier's `bl` lands inside it at an address with no name (#509)."""
+    barrier's `bl` lands inside it at an address with no name (#509).
+    `codes` is each Code object's ref -> its pc: a call through the Code a pool slot
+    holds names no address in its rows, and this is where its callee is read (#509)."""
 
     wrappers = (0, 0)
+    codes: dict = {}
 
 
 #: The stub of `Names.wrappers`, as the VM's own symbols spell it.
@@ -813,6 +816,9 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
         if nm:
             pc_to_name[cr.pc_offset] = nm      # snapshot name wins over ELF backfill
     names = Names(pc_to_name)
+    pcs, first = getattr(image, "pcs", None) or (), getattr(image, "first_code", 0)
+    names.codes = {ref: pcs[first + ci] for ref, _owner, ci in getattr(fr, "codes", ())
+                   if 0 <= first + ci < len(pcs)}
     for cr in getattr(image, "all_ranges", None) or ():
         if pc_to_name.get(cr.pc_offset) == _WRAPPERS:
             names.wrappers = (cr.pc_offset, cr.pc_offset + cr.size)
@@ -1340,12 +1346,16 @@ class Annotated(list):
     the rows whose call lands on the start of an entry of the write barrier wrappers
     stub past its first (`Names.wrappers`, `_WRAPPER_ENTRY`). The note of such a row
     is empty as it was: the callee has no name of its own, and
-    expr.strip_boilerplate asks here what it is (#509)."""
+    expr.strip_boilerplate asks here what it is (#509).
+    `code_at` is row address -> the name of the Code the pool slot it loads holds
+    (`Names.codes`), which no note says either: a pool slot holding a Code gets no
+    label, and a call through it was taken for a stub's whatever the slot held (#509)."""
 
     def __init__(self, *a):
         super().__init__(*a)
         self.pool_at = {}
         self.barrier = set()
+        self.code_at = {}
 
 
 def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> list:
@@ -1367,6 +1377,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
     ann = Annotated()
     strs = getattr(pool_map, "strs", None) or ()
     lo, hi = getattr(pc_to_name, "wrappers", (0, 0))
+    codes, held = getattr(pc_to_name, "codes", None), getattr(pool_map, "held", None)
     far_base = {}   # reg -> pp-relative byte offset established by `add reg, x27, #hi`
     for i, (addr, mn, op) in enumerate(dis):
         note = ""
@@ -1384,6 +1395,10 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
                 note = f"  ; = {pool_map[off]}"
                 if off in strs:
                     ann.pool_at[addr] = off
+            ref = held.ref(off) if off is not None and codes and held else None
+            nm = pc_to_name.get(codes.get(ref)) if ref is not None else None
+            if nm:
+                ann.code_at[addr] = nm
 
         # maintain far-load base registers: `add xD, x27, #hi` establishes xD; any
         # later instruction that overwrites a tracked reg invalidates it (the far load

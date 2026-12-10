@@ -3140,16 +3140,33 @@ def _barrier_rows(ann: list, i: int) -> int:
 _SAVES = 8
 
 
+def _is_x(reg: str) -> bool:
+    """Whether `reg` is spelled as a 64 bit general register, `x0` to `x30`."""
+    return reg[:1] == "x" and reg[1:].isdigit() and int(reg[1:]) <= 30
+
+
+def _pool_stub(ann: list, k: int) -> str:
+    """The note a `bl` to the Code the pool slot `ann[k]` loads would have, from what
+    annotate read of the slot (`Annotated.code_at`); empty where it read nothing."""
+    nm = getattr(ann, "code_at", {}).get(ann[k][0]) if k < len(ann) else None
+    return f"  ; -> {nm}" if nm else ""
+
+
 def _mint_box(ann: list, k: int, d: str, s: str):
     """Where the rows from `ann[k]` run into and what they may write other than `d`,
     where they box the integer in `s` as a Mint in `d` and do nothing else; None for
     any other rows (#509). They are the fall through of a Smi box, which
     strip_boilerplate cuts off, and in the nine binaries one of three: a call to the
     AllocateMint stub (`_stub_call`, 27,441) or to the Code a pool slot holds
-    (`_POOL_CALL`, 683, and which Code is not read here), then `stur s, [x0, #7]`; or
+    (`_POOL_CALL`, 683), then `stur s, [x0, #7]`; or
     the Mint allocated in line (`_MINT_INLINE`, 112), whose own slow path pushes the
     registers that are live, `s` among them, calls the stub, moves the Mint to `d`,
     pops them in turn and goes back to the row that stores the value.
+
+    The slot of `_POOL_CALL` is any slot, so its rows are the box only where the pool
+    says it holds the stub's Code (`disasm.Annotated.code_at`, `_pool_stub`), all 683
+    of them in the two binaries that have it; where it holds another Code or the pool
+    cannot say, the call is a call and prints.
 
     What they may write is what the call may, less the d registers (`_no_fpu`): a
     shared stub gives the register file back but for x16 and x17, any other is a call
@@ -3165,7 +3182,12 @@ def _mint_box(ann: list, k: int, d: str, s: str):
                 else _no_fpu(_call_forgets("bl", note)))
         gone = gone - ({x0, lr} if w == 5 else {x0})
     elif _POOL_CALL.match(_row_text(ann[k:k + 4])):
-        w, gone = 4, _STUB_SCRATCH | {lr}
+        note = _pool_stub(ann, k + 1)
+        if _stub_base(note) == "AllocateMint":
+            # The `blr` writes LR, whichever stub it is.
+            w = 4
+            gone = ((_STUB_SCRATCH if "Shared" in note
+                     else _no_fpu(_call_forgets("bl", note))) | {lr}) - {x0}
     if w:
         store = ann[k + w] if k + w < n else ann[k]
         ok = d == x0 and store[1] == "stur" and _split_ops(store[2]) == (s, f"[{x0}, #7]")
@@ -3289,14 +3311,24 @@ def strip_boilerplate(ann: list, slow: set = None, writes: dict = None) -> list:
         # Only where the rows the cut hides are the box and run into the branch's target
         # (`_mint_box`): `b.ne`, a target behind, or anything else on the fall through
         # hid the Smi path, the rest of the function or a call (#509).
+        # And only with the operands compiled code has: two x registers, not one, the
+        # 31 bits of a Smi, and the compare of the two, or of their w halves where the
+        # value is 32 bits wide and the Mint takes it widened (`sxtw`, in line). Every
+        # box in the nine binaries is one of those (28,246, Dart 2.19 to 3.13). With XD
+        # as XS, another width, w registers, or a 32 bit compare for a value the Mint
+        # stores whole, the test is another and the value printed was not the one the
+        # rows leave (#509).
         elif (mn == "sbfiz" and i + 2 < n and ann[i + 1][1] == "cmp"
               and ann[i + 2][1] == "b.eq"):
             so, co = ops, _split_ops(ann[i + 1][2])
-            if (len(so) >= 3 and _imm(so[2]) == 1 and len(co) >= 3
-                    and canon(co[0]) == canon(so[1]) and canon(co[1]) == dst0
-                    and "asr" in co[2] and "#" in ann[i + 2][2]
+            wide = len(so) > 1 and co == ("w" + so[1][1:], "w" + so[0][1:], "asr #1")
+            if (len(so) == 4 and _imm(so[2]) == 1 and _imm(so[3]) == 31
+                    and so[0] != so[1] and all(_is_x(r) for r in so[:2])
+                    and (wide or co == (so[1], so[0], "asr #1")) and "#" in ann[i + 2][2]
                     and (box := _mint_box(ann, i + 3, dst0, canon(so[1]))) is not None
-                    and box[0] == _target(ann[i + 2][2])):
+                    and box[0] == _target(ann[i + 2][2])
+                    and (not wide or any(r[1] == "sxtw" for r in ann[i + 3:i + 16]
+                                         if r[0] < box[0]))):
                 nop(i + 1)
                 if writes is not None:
                     writes[ann[i + 1][0]] = box[1]
