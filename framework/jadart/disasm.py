@@ -40,7 +40,7 @@ except Exception as exc:                       # noqa: BLE001 - reported, not sw
 from .macho import open_container
 from .branches import code_target, printed_number
 from .objstore import stub_names
-from .vmstubs import vm_stub_names
+from .vmstubs import thread_slots, vm_stub_names
 from .fill import quoted
 from .stream import ReadStream, TruncatedSnapshot
 from . import versions
@@ -760,10 +760,15 @@ class Names(dict):
     The stub has an entry for each register and a name at the first alone, so a
     barrier's `bl` lands inside it at an address with no name (#509).
     `codes` is each Code object's ref -> its pc: a call through the Code a pool slot
-    holds names no address in its rows, and this is where its callee is read (#509)."""
+    holds names no address in its rows, and this is where its callee is read (#509).
+    `thread_slots` is the snapshot's vmstubs.ThreadSlots, the Thread offsets its
+    release puts the stack overflow entries and the top of new space at, None where
+    the release or the target has none: a call through the thread or a Mint bumped
+    off it is cut only at those (#509)."""
 
     wrappers = (0, 0)
     codes: dict = {}
+    thread_slots = None
 
 
 #: The stub of `Names.wrappers`, as the VM's own symbols spell it.
@@ -822,6 +827,7 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
     for cr in getattr(image, "all_ranges", None) or ():
         if pc_to_name.get(cr.pc_offset) == _WRAPPERS:
             names.wrappers = (cr.pc_offset, cr.pc_offset + cr.size)
+    names.thread_slots = thread_slots(image)
     return names
 
 
@@ -1349,13 +1355,15 @@ class Annotated(list):
     expr.strip_boilerplate asks here what it is (#509).
     `code_at` is row address -> the name of the Code the pool slot it loads holds
     (`Names.codes`), which no note says either: a pool slot holding a Code gets no
-    label, and a call through it was taken for a stub's whatever the slot held (#509)."""
+    label, and a call through it was taken for a stub's whatever the slot held (#509).
+    `thread_slots` is the names' (`Names.thread_slots`), for the strip to read."""
 
     def __init__(self, *a):
         super().__init__(*a)
         self.pool_at = {}
         self.barrier = set()
         self.code_at = {}
+        self.thread_slots = None
 
 
 def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> list:
@@ -1378,6 +1386,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
     strs = getattr(pool_map, "strs", None) or ()
     lo, hi = getattr(pc_to_name, "wrappers", (0, 0))
     codes, held = getattr(pc_to_name, "codes", None), getattr(pool_map, "held", None)
+    ann.thread_slots = getattr(pc_to_name, "thread_slots", None)
     far_base = {}   # reg -> pp-relative byte offset established by `add reg, x27, #hi`
     for i, (addr, mn, op) in enumerate(dis):
         note = ""

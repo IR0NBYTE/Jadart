@@ -11449,8 +11449,8 @@ def test_a_slow_path_laid_out_after_a_throw_keeps_its_goto():
     notes = {0x1084: "  ; -> _iso_stub_RangeErrorSharedWithoutFPURegsStub",
              0x108c: "  ; -> _iso_stub_AllocateMintStub"}
     from jadart.expr import lift_function, REJOIN
-    ann = [(0x1000 + i * 4, mn, op, notes.get(0x1000 + i * 4, ""))
-           for i, (mn, op) in enumerate(rows)]
+    ann = _slots_509([(0x1000 + i * 4, mn, op, notes.get(0x1000 + i * 4, ""))
+                      for i, (mn, op) in enumerate(rows)])
     body = [ln.strip() for ln in lift_function(ann)]
     assert body[-6:] == ["L_0x1070:", "x0.field_0x8 = x2 << 32 >> 32;", "goto L_0x1078;",
                          "L_0x1088:", "var t3 = new int();", "goto L_0x1070;"], body
@@ -28565,16 +28565,36 @@ def _rows_485(src, base=0x1000):
     return out
 
 
-def _lift_485(src, base=0x1000):
-    """Tier 3 of `src`, read as `_rows_485` reads it."""
-    return _lift_noted(_rows_485(src, base), base)
+def _lift_485(src, base=0x1000, dart="3.12.2"):
+    """Tier 3 of `src`, read as `_rows_485` reads it, as rows of a snapshot of the
+    release `dart` (`_slots_509`)."""
+    from jadart.expr import lift_function
+    ann = _slots_509(_noted_509(_rows_485(src, base), base), dart)
+    return [ln.strip() for ln in lift_function(ann)]
 
 
-def _cut_509(src):
+def _slots_509(rows, dart="3.12.2", compressed=True):
+    """`rows` as `annotate` hands them on for an arm64 snapshot of the release `dart`,
+    with the Thread offsets the release has (`vmstubs.thread_slots`); none where
+    `dart` is None or the tree has no table."""
+    from types import SimpleNamespace as NS
+    from jadart import disasm, versions
+    ann = disasm.Annotated(rows)
+    try:
+        from jadart.vmstubs import thread_slots
+    except ImportError:                    # a tree from before the table (#509)
+        return ann
+    epoch = next((e for e in versions._EPOCHS.values() if e.dart == dart), None)
+    image = NS(epoch=epoch, arch=NS(name="arm64", compressed=compressed))
+    ann.thread_slots = thread_slots(image)
+    return ann
+
+
+def _cut_509(src, dart="3.12.2"):
     """The mnemonics of the rows of `src` that strip_boilerplate blanks or rewrites: a
     cut stack check gives its `b.ls`, a barrier its `tst`, a box its `b.eq`."""
     from jadart.expr import strip_boilerplate
-    rows = _noted_509(_rows_485(src), 0x1000)
+    rows = _slots_509(_noted_509(_rows_485(src), 0x1000), dart)
     return [a[1] for a, b in zip(rows, strip_boilerplate(rows)) if a[1:3] != b[1:3]]
 
 
@@ -31386,7 +31406,14 @@ _KEPT_509 = ["x20.field_0x18 = 7;", "return x0;"]
 _LOST_509 = ["var t0;", "x20.field_0x18 = t0;", "return x0;"]
 _FRAMED_509 = ("stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nbl %s\nmov x15, x29\n"
                "ldp x29, x30, [x15], #0x10\n")
-_THREAD_509 = "ldr x30, [x26, #0x700]\nblr x30\n"
+_THREAD_509 = "ldr x30, [x26, #0x240]\nblr x30\n"
+#: The two stack overflow entries and the top of new space of each release, compressed,
+#: as runtime_offsets_extracted.h has them; the guards below hold the table to them.
+_THREAD_SLOTS_509 = {
+    "2.19.6": (0x288, 0x290, 0x60), "3.3.4": (0x228, 0x230, 0x50),
+    "3.5.4": (0x238, 0x240, 0x50), "3.6.2": (0x238, 0x240, 0x50),
+    "3.11.5": (0x240, 0x248, 0x60), "3.12.2": (0x240, 0x248, 0x60),
+    "3.13.0": (0x240, 0x248, 0x60)}
 _BARRIER_509 = "tst x16, x28, lsr #32\nb.eq LA\n%sLA:\n"
 _SPILL_509 = "str x30, [x15, #-8]!\nbl WB\nldr x30, [x15], #8\n"
 _SMI_509 = "sbfiz x0, x2, #1, #31\ncmp x2, x0, asr #1\nb.eq LE\n%sLE:\n"
@@ -31472,17 +31499,35 @@ def test_a_call_through_the_thread_is_cut_only_in_the_rows_a_deferred_unit_has()
     holds, `ldr x30, [x26, #N]`, `blr x30` and `b` back, and that slow path is cut.
     The same call through another register, or of another register than the one
     loaded, is not those rows and prints (#509). x17 is lost past it as past the stub
-    by name; which stub the entry is, no name says, and a double is kept."""
+    by name, and a double where the entry is that of the stub that keeps no FPU
+    register."""
     assert _lift_485(_CUT_509 % _THREAD_509) == _KEPT_509
     got = _lift_485(_CUT_509 % _THREAD_509.replace("x30", "x9"))
-    assert "var t1 = THR.field_0x700(...);" in got and _KEPT_509[0] not in got, got
+    assert "var t1 = THR.field_0x240(...);" in got and _KEPT_509[0] not in got, got
     got = _lift_485(_CUT_509 % _THREAD_509.replace("blr x30", "blr x12"))
     assert "var t1 = 7(...);" in got and _KEPT_509[0] not in got, got
     for reg, want in (("x17", _LOST_509), ("x30", _LOST_509), ("x12", _KEPT_509)):
         assert _lift_485(_CUT_509.replace("x12", reg) % _THREAD_509) == want, reg
-    src = "ldur d1, [x2, #7]\n" + _CHECK_509 + "stur d1, [x20, #0x17]\nret\nLS:\n%sb LB\n"
-    assert _lift_485(src % _THREAD_509) == ["x20.field_0x18 = x2.field_0x8;",
-                                            "return x0;"]
+
+
+def test_a_call_through_the_thread_is_cut_only_at_a_stack_overflow_entry():
+    """`ldr x30, [x26, #N]`, `blr x30` and `b` back was cut for any N, and the
+    thread holds the entries of stubs that throw and of one that calls a native
+    pointer held in a register: any of them was called unseen. It is cut only where
+    N is the entry of a stack overflow stub at the Thread offset the snapshot's
+    release has it (`vmstubs.THREAD_SLOTS`), and where the release is not known
+    neither is the entry, and the path prints (#509)."""
+    for off in ("0x250", "0x280", "0x60", "0x700"):
+        got = _lift_485(_CUT_509 % _THREAD_509.replace("0x240", off))
+        assert f"var t1 = THR.field_{off}(...);" in got and _KEPT_509[0] not in got, got
+    # 3.3.4 has the two entries at 0x228 and 0x230.
+    got = _lift_485(_CUT_509 % _THREAD_509, dart="3.3.4")
+    assert "var t1 = THR.field_0x240(...);" in got, got
+    assert _lift_485(_CUT_509 % _THREAD_509.replace("0x240", "0x230"),
+                     dart="3.3.4") == _KEPT_509
+    for dart in (None, "1.0.0"):
+        got = _lift_485(_CUT_509 % _THREAD_509, dart=dart)
+        assert "var t1 = THR.field_0x240(...);" in got, (dart, got)
 
 
 def test_guard_the_stack_checks_compiled_code_has_are_still_cut():
@@ -31492,6 +31537,13 @@ def test_guard_the_stack_checks_compiled_code_has_are_still_cut():
     a register the stub hands back reads as it was set."""
     for slow in ("bl SOVF\n", "bl SOVFF\n", _FRAMED_509 % "SOVF", _FRAMED_509 % "SOVFF"):
         assert _lift_485(_CUT_509 % slow) == _KEPT_509, slow
+    # In a deferred unit, through either stack overflow entry of the thread at the
+    # offset each release has it: 0x240 in the 7,042 of the nine binaries, which are
+    # 3.11.5 and 3.13.0.
+    for dart, row in _THREAD_SLOTS_509.items():
+        for off in row[:2]:
+            got = _lift_485(_CUT_509 % _THREAD_509.replace("0x240", hex(off)), dart=dart)
+            assert got == _KEPT_509, (dart, hex(off), got)
 
 
 def test_a_cut_stack_check_leaves_nothing_known_of_what_its_stub_may_write():
@@ -31508,13 +31560,10 @@ def test_a_cut_stack_check_leaves_nothing_known_of_what_its_stub_may_write():
     # The limit loaded into another register: it is not the 7 from before the check.
     assert _lift_485("mov x5, #7\n" + _CHECK_509.replace("x16", "x5")
                      + "stur x5, [x20, #0x17]\nret\n" + slow % "SOVF") == _LOST_509
-    # A d register is left as it was, whichever stub is called. Compiled code calls
-    # the one that keeps no FPU register only where none is live, and the walk takes
-    # one for live there all the same in ranges of the binaries, which would read a
-    # name no row sets.
+    # A d register is left as it was where the stub keeps the FPU registers. Where
+    # it keeps none it is lost, as test_a_double_is_lost_at_a_cut_that_keeps_no_fpu has.
     src = "ldur d1, [x2, #7]\n" + _CHECK_509 + "stur d1, [x20, #0x17]\nret\n" + slow
-    for stub in ("SOVF", "SOVFF"):
-        assert _lift_485(src % stub) == ["x20.field_0x18 = x2.field_0x8;", "return x0;"]
+    assert _lift_485(src % "SOVFF") == ["x20.field_0x18 = x2.field_0x8;", "return x0;"]
     # With the frame around the call the pop gives LR back; x17 is lost all the same.
     got = _lift_485("mov x30, #7\nmov x17, #9\n" + _CHECK_509
                     + "stur x30, [x20, #0x17]\nstur x17, [x20, #0x1f]\nret\nLS:\n"
@@ -31853,9 +31902,9 @@ def test_function_name_by_pc_says_where_each_code_starts():
 #: the bump as given. That path pushes what is live, calls the stub, moves the Mint
 #: over and pops: the value alone, or the value and more, one or two to a row.
 _INLINE_509 = ("sbfiz x1, x2, #1, #31\ncmp x2, x1, asr #1\nb.eq LE\n"
-               "ldp x1, x3, [x26, #0x50]\nadd x1, x1, #0x10\ncmp x3, x1\nb.ls LS\n"
-               "str x1, [x26, #0x50]\nsub x1, x1, #0xf\nmov x3, #0x3204\n"
-               "movk x3, #0x1, lsl #16\nstur x3, [x1, #-1]\nLK:\nstur x2, [x1, #7]\n"
+               "ldp x1, x3, [x26, #0x60]\nadd x1, x1, #0x10\ncmp x3, x1\nb.ls LS\n"
+               "str x1, [x26, #0x60]\nsub x1, x1, #0xf\nmov x3, #0xd19c\n"
+               "movk x3, #0x3, lsl #16\nstur x3, [x1, #-1]\nLK:\nstur x2, [x1, #7]\n"
                "LE:\n%smov x0, x1\nret\nLS:\n%sb LK\n")
 _SAVE_509 = "str x2, [x15, #-8]!\nbl MINT1\nmov x1, x0\nldr x2, [x15], #8\n"
 
@@ -31932,11 +31981,192 @@ def test_a_mint_allocated_in_line_is_cut_only_with_the_rows_it_has():
     # The slow path is the row its branch names: with the rows from it on four bytes
     # further, no row stands there, and the box is not cut.
     from jadart.expr import strip_boilerplate
-    rows = _noted_509(_rows_485(src), 0x1000)
+    rows = _slots_509(_noted_509(_rows_485(src), 0x1000))
     at = [r[1] for r in rows].index("ret") + 1
-    gap = rows[:at] + [(r[0] + 4,) + r[1:] for r in rows[at:]]
+    gap = _slots_509(rows[:at] + [(r[0] + 4,) + r[1:] for r in rows[at:]])
     assert strip_boilerplate(rows)[2][1] == "b"
     assert strip_boilerplate(gap)[2][1] == "b.eq"
+
+
+
+def _mint_at_509(top="0x60", header=(0xd19c, 0x3)):
+    """The Mint allocated in line of `_INLINE_509`, with `top` the Thread slot it
+    bumps and `header` the halves of the header word it stores."""
+    src = _INLINE_509 % ("", _SAVE_509)
+    src = src.replace("#0x60]", f"#{top}]").replace("#0xd19c", f"#{header[0]:#x}")
+    return src.replace("#0x3, lsl", f"#{header[1]:#x}, lsl")
+
+
+def test_a_mint_allocated_in_line_is_cut_only_at_the_top_and_header_of_its_release():
+    """The Mint allocated in line was cut for a bump of any Thread slot and any
+    header word, so an object of any class taken out of any slot was a Mint the
+    strip blanked. It is cut only where the slot is the top of new space the
+    snapshot's release has (`vmstubs.THREAD_SLOTS`) and, where the release's profile
+    says how a header holds its class, the class is Mint's. Where the release is not
+    known the box prints (#509)."""
+    test = "if (x2 != ((x2.toSigned(31) << 1) >> 1)) {"
+    assert _lift_485(_mint_at_509()) == ["return x2;"]
+    for src, dart in ((_mint_at_509("0x68"), "3.12.2"),
+                      (_mint_at_509("0x50"), "3.12.2"),
+                      (_mint_at_509(header=(0xd19c, 0x4)), "3.12.2"),
+                      (_mint_at_509(header=(0xd19c, 0x0)), "3.12.2"),
+                      (_mint_at_509(), None), (_mint_at_509(), "1.0.0"),
+                      (_mint_at_509(), "3.3.4"),
+                      (_mint_at_509("0x50", (0xd15c, 0x3)), "3.5.4")):
+        got = _lift_485(src, dart=dart)
+        assert test in got and "THR.field_" in "".join(got), (dart, src, got)
+    # Before 3.4 the header packs the class another way and is not read.
+    assert _lift_485(_mint_at_509("0x50", (0x1, 0x0)), dart="3.3.4") == ["return x2;"]
+
+
+def test_a_mint_allocated_in_line_is_cut_at_each_release_the_binaries_have():
+    """The top slot and header word of the 112 Mints allocated in line in the nine
+    binaries, by release, are each cut (#509)."""
+    for dart, top, header in (("3.13.0", "0x60", (0xd19c, 0x3)),
+                              ("3.12.2", "0x60", (0xd19c, 0x3)),
+                              ("3.11.5", "0x60", (0xd15c, 0x3)),
+                              ("3.6.2", "0x50", (0xd15c, 0x3)),
+                              ("3.5.4", "0x50", (0xc15c, 0x3)),
+                              ("3.3.4", "0x50", (0xc148, 0x3)),
+                              ("2.19.6", "0x60", (0xc108, 0x3))):
+        got = _lift_485(_mint_at_509(top, header), dart=dart)
+        assert got == ["return x2;"], (dart, got)
+
+
+def test_a_double_is_lost_at_a_cut_that_keeps_no_fpu():
+    """A cut stack check or Mint box whose stub is the one that keeps no FPU
+    register left a double as it was past the cut, so a value the stub may have
+    written printed as the one loaded before it. Compiled code calls that stub
+    where no FPU register is live, so a double read past it is a name no row sets.
+    The stub that keeps them leaves it as it was (#509)."""
+    lost, kept = ["var t0;", "x20.field_0x18 = t0;"], ["x20.field_0x18 = x2.field_0x8;"]
+    src = "ldur d1, [x2, #7]\n" + _CHECK_509 + "stur d1, [x20, #0x17]\nret\nLS:\n%sb LB\n"
+    for slow, want in (("bl SOVF\n", lost), (_FRAMED_509 % "SOVF", lost),
+                       (_THREAD_509, lost), ("bl SOVFF\n", kept),
+                       (_FRAMED_509 % "SOVFF", kept),
+                       (_THREAD_509.replace("0x240", "0x248"), kept)):
+        assert _lift_485(src % slow) == want + ["return x0;"], slow
+    lost, kept = ["var t0;", "x20.field_0x18 = t0;"], ["x20.field_0x18 = x20.field_0x8;"]
+    box = "ldur d1, [x20, #7]\n" + _SMI_509 + "stur d1, [x20, #0x17]\nret\n"
+    for slow, want in (("bl MINT\n", lost), (_FRAMED_509 % "MINT", lost),
+                       ("bl MINTF\n", kept)):
+        got = _lift_485(box % (slow + "stur x2, [x0, #7]\n"))
+        assert got == want + ["return x2;"], (slow, got)
+    inline = "ldur d1, [x20, #7]\n" + _INLINE_509
+    for stub, want in (("MINT", lost), ("MINTF", kept), ("MINT1", kept)):
+        got = _lift_485(inline % ("stur d1, [x20, #0x17]\n", _SAVE_509.replace(
+            "MINT1", stub)))
+        assert got == want + ["return x2;"], (stub, got)
+    # The walk asks which FPU registers a row past the cut reads at the row it is
+    # on, and at a cut row that is the cut: d1 read only on the path through it.
+    src = ("ldur d1, [x2, #7]\ncbz x4, LX\nldr x16, [x26, #0x48]\ncmp x15, x16\nLT:\n"
+           "b.ls LS\nLB:\nstur d1, [x20, #0x17]\nret\nLX:\nmov x0, #1\ncbz x6, LT\n"
+           "fmov d1, d2\nstur d1, [x20, #0x1f]\nret\nLS:\nbl SOVF\nb LB\n")
+    got = _lift_485(src)
+    assert "x20.field_0x18 = t1;" in got, got
+    assert "x20.field_0x18 = x2.field_0x8;" not in got, got
+
+
+def test_the_thread_offsets_go_from_the_image_to_the_strip():
+    """`function_name_by_pc` hands on the Thread offsets of the image's release
+    beside the names, `signatures.merge` keeps them and `annotate` puts them on the
+    rows the strip reads. With no release, a release with no row, another target or
+    no pointer model there are none, and nothing the table keys is cut (#509)."""
+    from types import SimpleNamespace as NS
+    from jadart import disasm, signatures, versions
+    from jadart.vmstubs import THREAD_SLOTS, thread_slots
+    epoch = next(e for e in versions._EPOCHS.values() if e.dart == "3.12.2")
+
+    class Snapshot:
+        names, functions, end_pos = {}, [], 0
+    image = NS(all_ranges=[], symbol_names={}, code_ranges={}, data=b"", epoch=epoch,
+               arch=NS(name="arm64", compressed=True))
+    found = disasm.function_name_by_pc(image, Snapshot())
+    got = found.thread_slots
+    assert (got.so_nofpu, got.so_fpu, got.top) == (0x240, 0x248, 0x60), vars(got)
+    assert got.mint[2] == epoch.cid_table.get("MintCid") == 61, got.mint
+    assert got.mint_header(0x3d19c) and not got.mint_header(0x4d19c)
+    merged, _n = signatures.merge(found, {})
+    assert merged.thread_slots is got
+    rows = [(0x1000, "ret", "")]
+    assert disasm.annotate(rows, merged, None, kinds=[(None, None)]).thread_slots is got
+    assert disasm.annotate(rows, {}, None, kinds=[(None, None)]).thread_slots is None
+    image.arch = NS(name="arm64", compressed=False)
+    assert thread_slots(image).so_nofpu == 0x238
+    for arch in (NS(name="arm", compressed=True), NS(name="arm64", compressed=None)):
+        image.arch = arch
+        assert thread_slots(image) is None, arch
+    image.arch = NS(name="arm64", compressed=True)
+    for e in (None, NS(dart="1.0.0"), NS(dart=None)):
+        image.epoch = e
+        assert thread_slots(image) is None, e
+    # Every release the profiles know has a row; before 3.4 the header is not read.
+    for e in versions.known_epochs():
+        assert e.dart in THREAD_SLOTS, e.dart
+        image.epoch = e
+        slots = thread_slots(image)
+        assert (slots.mint is None) == (e.tag.packing != "objectheader"), e.dart
+
+
+
+def _offsets_509(so, comp, n):
+    """Made-up rows of runtime_offsets_extracted.h: the five constants gen_thread_slots
+    reads, from `so`, for `comp` "1" or "0", and `n` rows of a slot it does not."""
+    names = ("stack_overflow_shared_without_fpu_regs_entry_point", "end",
+             "stack_overflow_shared_with_fpu_regs_entry_point", "stack_limit", "top")
+    vals = (so, 0x68 - 8 * (comp == "0"), so + 8, 0x48, 0x60 - 8 * (comp == "0"))
+    rows = [f"static constexpr dart::word AOT_Thread_{a}_offset = {v:#x};"
+            for a, v in zip(names, vals)]
+    rows.insert(2, "static constexpr dart::word AOT_Thread_isolate_offset =\n    0x10;")
+    other = f"static constexpr dart::word AOT_Thread_vm_tag_offset = {n};"
+    return "\n".join(rows + [other])
+
+
+def test_the_thread_slot_tool_reads_both_layouts_of_the_offsets_header():
+    """tools/gen_thread_slots.py reads the PRODUCT arm64 offsets of a release out of
+    runtime_offsets_extracted.h. To 3.1 PRODUCT is an outer #if/#else around every
+    target, and from 3.2 on it is in each section's own condition; rows of other
+    targets, of the non-PRODUCT build and of the JIT stand beside them (#509)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import gen_thread_slots as g
+    want = {True: (0x240, 0x248, 0x48, 0x60, 0x68),
+            False: (0x238, 0x240, 0x48, 0x58, 0x60)}
+    old = "\n".join([
+        "#if !defined(PRODUCT)",
+        "#if defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS)",
+        _offsets_509(0x700, "0", 1), "#endif",
+        "#else  // !defined(PRODUCT)",
+        "#if defined(TARGET_ARCH_ARM) && !defined(DART_COMPRESSED_POINTERS)",
+        _offsets_509(0x100, "0", 2), "#endif",
+        "#if defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS)",
+        _offsets_509(0x238, "0", 3), "#endif",
+        "#if defined(TARGET_ARCH_ARM64) && defined(DART_COMPRESSED_POINTERS)",
+        _offsets_509(0x240, "1", 4), "#endif",
+        "#endif  // !defined(PRODUCT)"])
+    new = "\n".join([
+        "#if defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS) && \\",
+        "    !defined(PRODUCT)", _offsets_509(0x700, "0", 1),
+        "#elif defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS) && \\",
+        "    defined(PRODUCT)", _offsets_509(0x238, "0", 3), "#endif",
+        "#if defined(TARGET_ARCH_X64) && defined(PRODUCT)",
+        _offsets_509(0x300, "1", 2), "#endif",
+        "#if !defined(PRODUCT)",
+        "#if defined(TARGET_ARCH_ARM64) && defined(DART_COMPRESSED_POINTERS)",
+        _offsets_509(0x710, "1", 1), "#endif", "#endif",
+        "#if defined(TARGET_ARCH_ARM64) && defined(DART_COMPRESSED_POINTERS) && "
+        "defined(PRODUCT)", _offsets_509(0x240, "1", 4), "#endif"])
+    for text in (old, new):
+        assert g.parse(text) == want, g.parse(text)
+    # A model with a constant missing is left out, and one given twice must agree.
+    assert g.parse(new.replace("AOT_Thread_top_offset", "AOT_Thread_x_offset")) == {}
+    with pytest.raises(ValueError):
+        g.parse(old + "\n" + old.replace("0x240;", "0x250;"))
+    line = g.row("3.12.2", want)
+    assert line.strip() == ("'3.12.2': ((0x240, 0x248, 0x48, 0x60, 0x68), "
+                            "(0x238, 0x240, 0x48, 0x58, 0x60)),"), line
+    # What it prints is what the table holds, for the release the tool was run on.
+    from jadart.vmstubs import THREAD_SLOTS
+    assert THREAD_SLOTS["3.12.2"] == (want[True], want[False])
 
 
 def test_a_cut_smi_box_leaves_nothing_known_of_what_its_mint_path_may_write():
@@ -31951,10 +32181,11 @@ def test_a_cut_smi_box_leaves_nothing_known_of_what_its_mint_path_may_write():
     for reg, want in (("x16", lost), ("x17", lost), ("x30", lost), ("x12", kept)):
         got = _lift_485(f"mov {reg}, #7\n" + box + f"stur {reg}, [x20, #0x17]\nret\n")
         assert got == want + ["return x2;"], (reg, got)
-    # A d register is left as it was, as at a cut stack check: at a shared stub, at
-    # one that is a call, and at the Mint allocated in line.
+    # A d register is left as it was, as at a cut stack check: at the shared stub
+    # that keeps the FPU registers, at one that is a call, and at the Mint allocated
+    # in line. The shared stub that keeps none loses it.
     src = "ldur d1, [x20, #7]\n" + _SMI_509 + "stur d1, [x20, #0x17]\nret\n"
-    for stub in ("MINT", "MINTF", "MINT1"):
+    for stub in ("MINTF", "MINT1"):
         assert _lift_485(src % f"bl {stub}\nstur x2, [x0, #7]\n") == [
             "x20.field_0x18 = x20.field_0x8;", "return x2;"], stub
     got = _lift_485("ldur d1, [x20, #7]\n" + _INLINE_509 % (
@@ -36484,6 +36715,18 @@ def test_a_goto_that_copies_no_name_still_names_the_value_its_target_reads():
     at = got.index("goto L_0x1030;")
     assert got[at - 1] == "t2 = x6[t0 + 1];", got
     assert got[got.index("L_0x1030:") + 1] == "return t2 + 7;", got
+
+
+def test_a_double_is_lost_at_a_pool_call_box_that_keeps_no_fpu():
+    """A Smi box whose fall through calls the stub through a pool slot is cut as the
+    one that calls it with a `bl` is, and the stub's name says the same: the one that
+    keeps no FPU register may write a double, and one read past the box is a name no
+    row sets. The stub that keeps them leaves it as it was (#509)."""
+    src = ("ldur d1, [x20, #7]\n" + _SMI_509 % (_POOL_509 + "stur x2, [x0, #7]\n")
+           + "stur d1, [x20, #0x17]\nret\n")
+    assert _lift_pooled_509(src) == ["var t0;", "x20.field_0x18 = t0;", "return x2;"]
+    assert _lift_pooled_509(src, "_iso_stub_AllocateMintSharedWithFPURegsStub") == [
+        "x20.field_0x18 = x20.field_0x8;", "return x2;"]
 
 
 if __name__ == "__main__":

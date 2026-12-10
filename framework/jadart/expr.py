@@ -2996,17 +2996,19 @@ def _regs_in_list(op: str) -> list:
 #: or below the limit. arm32 also makes the branch the call itself, `blls`.
 _CHECK_BRANCHES = frozenset(("b.ls", "b.lo", "bls", "blo", "blls", "bllo"))
 #: How a deferred unit calls a stub of the root unit, which no `bl` of its own reaches:
-#: through the entry the thread holds, and through the Code a far pool slot holds.
-_THREAD_CALL = re.compile(r"ldr x30, \[x26, #\w+\];blr x30;")
+#: through the entry the thread holds, and through the Code a far pool slot holds. The
+#: group is the thread's slot.
+_THREAD_CALL = re.compile(r"ldr x30, \[x26, (#\w+)\];blr x30;")
 _POOL_CALL = re.compile(
     r"add x30, x27, #\w+, lsl #12;ldr x30, \[x30, #\w+\];ldur x30, \[x30, #7\];blr x30;")
 #: A Mint allocated in line, where a Smi box calls no stub for it: the bump off the
 #: thread's top with a slow path of its own, the header, and the value, widened first
 #: where it is 32 bits wide. The groups: the Mint, the temporary, the top's slot, the
-#: slow path, the widening and its source, and the register stored.
+#: slow path, the header's two halves, the widening and its source, and the register
+#: stored.
 _MINT_INLINE = re.compile(
     r"ldp (x\d+), (x\d+), \[x26, (#\w+)\];add \1, \1, #0x10;cmp \2, \1;b\.ls #(\w+);"
-    r"str \1, \[x26, \3\];sub \1, \1, #0xf;mov \2, #\w+;movk \2, #\w+, lsl #16;"
+    r"str \1, \[x26, \3\];sub \1, \1, #0xf;mov \2, #(\w+);movk \2, #(\w+), lsl #16;"
     r"stur \2, \[\1, #-1\];(?:dmb ishst;)?(sxtw \2, w(\d+);)?stur (x\d+), \[\1, #7\];")
 
 
@@ -3072,6 +3074,13 @@ def _no_fpu(regs) -> frozenset:
     return frozenset(r for r in regs if r[0] != "d")
 
 
+def _fpu_lost(lost: bool) -> frozenset:
+    """The d registers of `_CALL_CLOBBERS` where `lost`, the stub of a cut keeping no
+    FPU register, as `_call_forgets` has them at that stub called in line; else none.
+    `_CALL_CLOBBERS` is read here and not bound at import: arm32 rebinds it."""
+    return frozenset(r for r in _CALL_CLOBBERS if r[0] == "d") if lost else frozenset()
+
+
 def _check_writes(ann: list, b: int):
     """What the slow path of the stack check whose branch is `ann[b]` may leave other
     than the check found it, where that path is one compiled code has; None for any
@@ -3086,14 +3095,16 @@ def _check_writes(ann: list, b: int):
     a function of more than MAX_INSNS rows (216), cannot be read and is not cut.
 
     The stub gives the file back but for x16 and x17. LR is the `bl`'s, and with the
-    frame around the call the pop puts it back. Which entry of the thread the third
-    shape calls is not known here, so it is read as the stub.
+    frame around the call the pop puts it back. The third shape is cut only where N is
+    a stack overflow entry of the snapshot's release (`Annotated.thread_slots`): any
+    other entry of the thread was called unseen, among them ones that throw. Where the
+    release is not known, nor is the entry, and the path is code.
 
-    A stub named WithoutFPURegs keeps no d register either, and those are left as the
-    walk has them (`_no_fpu`). The compiler calls that stub only where no FPU register
-    is live, but what the walk takes for live is coarser: a zeroing `eor v0, v0, v0`
-    reads d0, and so does a join one way sets. Forgotten here, a d register read as a
-    name no row sets, and the text of 593 ranges in seven binaries changed for it."""
+    A stub that keeps no FPU register, the one named WithoutFPURegs or the thread's
+    entry of it, writes the d registers too, as it does called in line (#508), and the
+    walk forgets them (`_fpu_lost`). A value set in d0 before such a check printed as
+    stored after it. The walk names one only where a row past the check reads it
+    (`Lifter._stub_clobber`), so the 0.0 a zeroing `eor` makes takes no name there."""
     br, n = ann[b], len(ann)
     if br[1] in ("blls", "bllo"):
         return (_STUB_SCRATCH | {_lr()}
@@ -3103,10 +3114,14 @@ def _check_writes(ann: list, b: int):
     if not 0 <= k < n - 1 or ann[k][0] != to:
         return None
     w = _stub_call(ann, k, "StackOverflow")
+    slots = getattr(ann, "thread_slots", None)
     if w:
         gone = _STUB_SCRATCH if w == 5 else _STUB_SCRATCH | {_lr()}
-    elif _THREAD_CALL.match(_row_text(ann[k:k + 2])):
-        w, gone = 2, _STUB_SCRATCH | {_lr()}
+        gone |= _fpu_lost("WithoutFPURegs" in ann[k + w // 2][3])
+    elif ((m := _THREAD_CALL.match(_row_text(ann[k:k + 2]))) and slots is not None
+          and _imm(m.group(1)) in (slots.so_nofpu, slots.so_fpu)):
+        w = 2
+        gone = _STUB_SCRATCH | {_lr()} | _fpu_lost(_imm(m.group(1)) == slots.so_nofpu)
     else:
         return None
     back = ann[k + w] if k + w < n else br
@@ -3161,7 +3176,12 @@ def _mint_box(ann: list, k: int, d: str, s: str):
     (`_POOL_CALL`, 683), then `stur s, [x0, #7]`; or
     the Mint allocated in line (`_MINT_INLINE`, 112), whose own slow path pushes the
     registers that are live, `s` among them, calls the stub, moves the Mint to `d`,
-    pops them in turn and goes back to the row that stores the value.
+    pops them in turn and goes back to the row that stores the value. In line the
+    bump is cut only off the top of new space where the snapshot's release has it
+    (`Annotated.thread_slots`), and only with a header that says Mint where the
+    release says how a header holds the class: off any other slot of the thread the
+    rows bumped that field by 16 and stored through what it held, unseen. Where the
+    release is not known the rows are code.
 
     The slot of `_POOL_CALL` is any slot, so its rows are the box only where the pool
     says it holds the stub's Code (`disasm.Annotated.code_at`, `_pool_stub`), all 683
@@ -3170,7 +3190,8 @@ def _mint_box(ann: list, k: int, d: str, s: str):
 
     What they may write is what the call may, less the d registers (`_no_fpu`): a
     shared stub gives the register file back but for x16 and x17, any other is a call
-    (`_call_forgets`). LR is the call's but where a frame around it puts it back. In
+    (`_call_forgets`). A stub named WithoutFPURegs writes the d registers as well
+    (`_fpu_lost`). LR is the call's but where a frame around it puts it back. In
     line what is pushed and popped is not written, and the temporary is, pushed or
     not: the rows before the slow path write it. The walk never walks these rows and
     forgets those registers all the same, as it does at a cut stack check."""
@@ -3180,21 +3201,26 @@ def _mint_box(ann: list, k: int, d: str, s: str):
         note = ann[k + w // 2][3]
         gone = (_STUB_SCRATCH | {lr} if "Shared" in note
                 else _no_fpu(_call_forgets("bl", note)))
-        gone = gone - ({x0, lr} if w == 5 else {x0})
+        gone = gone - ({x0, lr} if w == 5 else {x0}) | _fpu_lost("WithoutFPURegs" in note)
     elif _POOL_CALL.match(_row_text(ann[k:k + 4])):
         note = _pool_stub(ann, k + 1)
         if _stub_base(note) == "AllocateMint":
             # The `blr` writes LR, whichever stub it is.
             w = 4
-            gone = ((_STUB_SCRATCH if "Shared" in note
-                     else _no_fpu(_call_forgets("bl", note))) | {lr}) - {x0}
+            gone = (((_STUB_SCRATCH if "Shared" in note
+                      else _no_fpu(_call_forgets("bl", note))) | {lr}) - {x0}
+                    | _fpu_lost("WithoutFPURegs" in note))
     if w:
         store = ann[k + w] if k + w < n else ann[k]
         ok = d == x0 and store[1] == "stur" and _split_ops(store[2]) == (s, f"[{x0}, #7]")
         return (store[0] + 4, gone) if ok else None
     m = _MINT_INLINE.match(_row_text(ann[k:k + 12]))
-    if (m is None or m.group(1) != d or m.group(7) != (m.group(2) if m.group(5) else s)
-            or m.group(5) and "x" + m.group(6) != s):
+    slots = getattr(ann, "thread_slots", None)
+    if (m is None or m.group(1) != d or m.group(9) != (m.group(2) if m.group(7) else s)
+            or m.group(7) and "x" + m.group(8) != s or slots is None
+            or _imm(m.group(3)) != slots.top
+            or not slots.mint_header(
+                (_imm(m.group(5)) or 0) | (_imm(m.group(6)) or 0) << 16)):
         return None
     rows, to, mv = m.group().count(";"), int(m.group(4), 16), int(d != x0)
     q = c = k + (to - ann[k][0]) // 4
@@ -3207,12 +3233,13 @@ def _mint_box(ann: list, k: int, d: str, s: str):
     e = 2 * c - q + 1 + mv                         # the branch back, after the pops
     if e >= n or s not in kept or d in kept or _stub_call(ann, c, "AllocateMint") != 1:
         return None
-    back = ann[k + rows - 1 - bool(m.group(5))][0]
+    back = ann[k + rows - 1 - bool(m.group(7))][0]
     ok = (all(_row_op(a, True, *g) and _row_op(b, False, *g)
               for a, g, b in zip(ann[q:c], saved, reversed(ann[c + 1 + mv:e])))
           and (not mv or ann[c + 1][1:3] == ("mov", f"{d}, {x0}"))
           and ann[e][1] == "b" and _target(ann[e][2]) == back)
     gone = (_no_fpu(_call_forgets("bl", ann[c][3])) - kept | {m.group(2)}) - {d}
+    gone |= _fpu_lost("WithoutFPURegs" in ann[c][3])
     return (ann[k][0] + 4 * rows, gone) if ok else None
 
 
@@ -12472,8 +12499,11 @@ class Lifter:
                 # ends here. Its rows set the flags and its stub may write these
                 # registers, as one called in line may (`_stub_clobber`), and the walk
                 # steps neither: a value set in x17 before a check printed as kept
-                # after it (#509).
+                # after it (#509). What a row past it reads is asked of this row: the
+                # stub of a check may write the d registers (`_fpu_lost`), and
+                # `_fpu_read_ahead` answers by `_here`, which still names the row before.
                 self._flags = None
+                self._here = a
                 self._stub_clobber(st, self.cut_writes[a])
             shift = a in shifts
             if shift:
