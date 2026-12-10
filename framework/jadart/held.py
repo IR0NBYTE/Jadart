@@ -115,6 +115,15 @@ class Holdings:
             return {"kind": "runtime entry"}
         return self.object(val)
 
+    def ref(self, off: int):
+        """The ref of the object the slot at `off` holds, or None where `off` is not a
+        slot or the slot holds no object."""
+        idx = self.index(off)
+        if idx is None:
+            return None
+        kind, val = self.fr.pool[idx]
+        return val if kind == "ref" else None
+
     def text(self, off: int, label=None):
         """The slot as `xrefs pool` heads it: the pool map's label where it has one, so
         a string slot answers as it always has, else what `slot` says, in one line."""
