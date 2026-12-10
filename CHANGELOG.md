@@ -232,6 +232,23 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A loop copies a name only where its register is read next (#504).** A loop names
+  each register it carries and copied the name at its foot and on each way out, from
+  what the register held there, whether or not anything after read it. Where a join in
+  the loop had dropped the register, the copy printed it bare: `t2 = x8;` at the foot
+  and before two gotos out of labplus `0x482ffc`'s loop, and `var t2 = x8;` on the way
+  in, values the function never had there and no line reads. A `break` or a goto now
+  copies a name only where the block it goes to reads the register, and a register no
+  line at the loop's head reads, carried for one exit (#517), has no value on the way
+  in and no copy at the foot or at a `continue`. A way out of the function writes every
+  name, and a value a goto hands on that is spelled with a name it no longer copies is
+  written out first, as before. On an arm64 CPU no state of the generated programs that
+  agreed disagrees, and 171 more agree. Across the nine binaries 7,723 of 273,863
+  functions change and none grows: their lines go from 913,279 to 877,890 and their
+  bare copies from 31,178 to 11,453. Eleven read a register where they read a name, a
+  name set only from that same register, or a closure call's arguments, which go on the
+  stack and print wrong either way.
+
 - **A goto into a loop's head sets the names the loop starts from (#504).** The label
   of a loop head a goto reaches stands above the loop's names, `L_0x1034:` and then
   `var t3 = x13;`, and the goto runs them again. The walk dropped every register its

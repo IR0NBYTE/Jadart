@@ -5807,6 +5807,12 @@ class Lifter:
         self._loop_printed: dict = {}
         #: The heads of the loops walked so far that a goto reaches (#504).
         self._head_joins: list = []
+        #: {loop header: the registers it carries that no printed line reads at its head}:
+        #: each is carried for an exit that reads it, and its name is set there alone
+        #: (`_render_loop`, #504).
+        self._dead_carried: dict = {}
+        #: {loop header: the block printed after its loop, where a `break` goes} (#504).
+        self._loop_exit: dict = {}
         #: Input to the second walk, as `carry_more` is: join addr -> registers to phi.
         self.join_phi: dict = {}
         #: (join addr, register) -> the name its phi is bound to, minted once and written
@@ -11336,7 +11342,7 @@ class Lifter:
 
     # block + tree walk
     def _carry_out(self, st: State, pad: str, leaving: bool, target=None,
-                   join=None) -> list:
+                   join=None, brk=False) -> list:
         """Write the enclosing loop's carried names back before an edge that skips the tail.
 
         `_render_loop` binds each loop-carried register to a name, and assigns the name at
@@ -11382,8 +11388,30 @@ class Lifter:
         # tail and here, and no one of them knows what the others hold (`_held`).
         here = [(r, _held(st.get(r))) for r in sorted(names)]
         here = [(r, v) for r, v in here if v.text != names[r]]
+        spelled = None
+        if here:
+            # A name is set on a way out only where the way's target reads its register:
+            # anywhere else the copy is a dead store of what the register held there,
+            # the bare register where a join in the loop had dropped it, `t2 = x8;` at
+            # each goto out of labplus 0x482ffc's loop (#504). Dropped for one name
+            # alone, a loop around it still copied that name out on its own way, and
+            # read it where nothing had set it. A `break` goes to the block printed
+            # after the loop (`_loop_exit`): its ways out, read off the state, can be an
+            # inner loop's, which stay in this one. A `continue` comes round to the
+            # head, where a name no line there reads is set by nothing. A way out of
+            # the function writes every name: what reads it there is not printed.
+            if not leaving:
+                dead = self._dead_carried.get(header, ())
+                here = [(r, v) for r, v in here if r not in dead]
+            elif target is not None or brk:
+                after = target if target is not None else self._loop_exit.get(header)
+                if after is not None:
+                    keep = _mask_regs(self._livein.get(after, 0))
+                    spelled = {names[r]: r for r, _v in here if r not in keep}
+                    here = [(r, v) for r, v in here if r in keep]
         pins = ([] if target is None else
-                self._arrive(target, st, {names[r]: r for r, _v in here}, pad))
+                self._arrive(target, st, {names[r]: r for r, _v in here}, pad,
+                             spelled))
         group, first, after = [(names[r], v) for r, v in here], [], []
         if join is not None:
             moved = {r for r, _v in here}
@@ -11419,7 +11447,8 @@ class Lifter:
             copied.update(r for r in names if r in live)
         return out
 
-    def _arrive(self, addr, st: State, moved: dict, pad: str = "") -> list:
+    def _arrive(self, addr, st: State, moved: dict, pad: str = "",
+                spelled=None) -> list:
         """Record the state a goto hands `addr`; return what to write out first (#106).
 
         `_reenter` gave a block only a jump reaches the exit state of its one predecessor,
@@ -11470,7 +11499,12 @@ class Lifter:
         else:
             got = st.copy()
         self._goto_lost(addr, got)
-        moves = _mentions(moved)
+        # ...and a value spelled with a name the goto leaves as it is, as its target
+        # does not read the register (`_carry_out`): written out here while the goto's
+        # path declares its names. Handed on, one the loop then drops for its entry
+        # value was declared nowhere the target could see, and the target read the
+        # register bare, fluffychat 0x8bbf18's `return x11 > x0` (#504).
+        moves = _mentions({**moved, **spelled} if spelled else moved)
         now = {}
         for n in sorted(moved, reverse=True):
             now[_held(got.get(moved[n])).text] = n      # as `_carry_out` sets it
@@ -13650,6 +13684,7 @@ class Lifter:
                         if heap:
                             st.elem.clear()
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
+                self._loop_exit[s[1]] = joins[i]
                 self._arm_hand(out, self._render_loop(s[1], s[2], st, indent, depth))
                 st.src, st.via = frozenset(self._breakers.get(s[1], ())), None
                 alive = True
@@ -13660,7 +13695,8 @@ class Lifter:
                     head = self._carrying[-1][0]
                     if head in (self.labels if self.joinable is None else self.joinable):
                         self._back_edge(head, st)
-                out.extend(self._carry_out(st, pad, kind == "break"))
+                out.extend(self._carry_out(st, pad, kind == "break",
+                                           brk=kind == "break"))
                 out.append(pad + kind + ";")
                 falls = alive = False
             elif kind == "rest":
@@ -14126,6 +14162,17 @@ class Lifter:
                 loop_st.slot[_LOST] = V("", P_ATOM)
         # The names have to be visible to the walk, because the tail below is only ONE of
         # the loop's exits. See _carry_out.
+        # One no printed line reads at the head is carried only for an exit that reads
+        # it, put there by `carry_more` (#517). Its value on the way in and its copy at
+        # the back edge are dead stores: where a join in the loop had dropped it, the
+        # copy printed the bare register, `t2 = x8;` at labplus 0x482ffc's foot, a
+        # value the function never had there (#504).
+        dead = self.carry_more.get(header)
+        if dead:
+            dead = dead - _mask_regs(self._livein.get(header, 0))
+            if dead:
+                self._dead_carried[header] = dead
+        dead = dead or frozenset()
         self._carrying.append((header, names, set()))
         try:
             blines, _f = self.walk(body, loop_st, indent, depth + 1, header)
@@ -14149,7 +14196,8 @@ class Lifter:
         for r in sorted(carried):
             v = _held(loop_st.get(r))
             if v.text != names[r]:
-                pairs.append((names[r], v))
+                if r not in dead:
+                    pairs.append((names[r], v))
             elif init[r].prec == P_ATOM and r not in copied and not head_join:
                 # `copied` means an exit inside the body already assigned this name, so the
                 # register IS loop-carried even though the back edge leaves it alone, and
@@ -14204,7 +14252,10 @@ class Lifter:
                 # Declared at the top; the INITIALISER stays here, because it is the value
                 # from before the loop and reads a different state at the top (`_phi`).
                 self.hoisted.add(names[r])
-                out.append(f"{pad}{names[r]} = {init[r].text};")
+                if r not in dead:
+                    out.append(f"{pad}{names[r]} = {init[r].text};")
+            elif r in dead:
+                out.append(f"{pad}var {names[r]};")
             else:
                 out.append(f"{pad}var {names[r]} = {init[r].text};")
         out.append(f"{pad}while (true) {{")
