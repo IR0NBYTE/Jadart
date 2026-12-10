@@ -232,6 +232,24 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A stack check's thread call and a Mint allocated in line are cut only at their
+  release's own slots, and a double does not live through a stub that keeps none
+  (#509).** A stack check whose slow path calls through the thread was cut for any
+  Thread offset, so a call to any runtime entry printed nowhere, and a Mint allocated
+  in line was cut for a bump of any thread slot with any header. Each is now cut only
+  at the offsets the snapshot's release has, the stack overflow entries and the top of
+  new space, and with Mint's class id in the header where the release says how a header
+  holds it (3.4 on). The offsets are a table in the package for every release Jadart
+  reads, from the SDK's `runtime_offsets_extracted.h`, which `tools/gen_thread_slots.py`
+  regenerates; with no release known nothing is cut. All 7,042 thread calls and 112 in
+  line Mints in the nine binaries are at their release's slots. A stub that keeps no
+  FPU register now writes the d registers at a cut, as it does called in line, so a
+  double set before it reads as a name no row sets after it. Of the nine binaries'
+  273,863 functions 5 change: four only renumber their names, and tsdm `0x63bf2c`
+  returns a name no row sets in place of the `d0` a stack check's stub may have written.
+  A stub is known by the name the snapshot gives its code; a snapshot that names other
+  code as a stub is not caught.
+
 - **A Smi box is cut only where its operands and its call are the ones compiled code
   has (#509).** A box whose fall through called through a pool slot was cut whatever
   Code the slot held, so a call to any function there printed nowhere; it is cut now

@@ -912,3 +912,83 @@ def thread_jumps(image) -> dict | None:
         return None
     offs = row[0] if compressed else row[1]
     return {off: stub for off, (_slot, stub) in zip(offs, THREAD_JUMP_STUBS)}
+
+
+#: For each SDK release, the byte offsets in the Thread of the slots a cut of
+#: expr.strip_boilerplate reads, for compressed pointers and then for not: the entries
+#: of the stack overflow stubs without and with FPU registers saved, the stack limit,
+#: and the top and end of new space. They are the `AOT_Thread_<slot>_offset` constants
+#: of the PRODUCT TARGET_ARCH_ARM64 sections of
+#: runtime/vm/compiler/runtime_offsets_extracted.h at each release's tag, for every
+#: release versions.py registers, read by tools/gen_thread_slots.py. The VM refuses a
+#: snapshot whose version hash is not its own, so the release fixes the layout, where
+#: the rows of a binary could say anything (#509).
+#:
+#: On the nine arm64 binaries read (all compressed), each of the 7,042 slow paths of a
+#: stack check that calls through the thread does so through one of the two stack
+#: overflow entries at its release's offset, and each of the 112 Mints allocated in
+#: line bumps the top at its release's offset.
+THREAD_SLOTS: dict[str, tuple] = {
+    # (so_nofpu, so_fpu, stack_limit, top, end)
+    '2.19.0-444.2.beta':
+        ((0x288, 0x290, 0x38, 0x60, 0x68), (0x288, 0x290, 0x38, 0x60, 0x68)),
+    '2.19.6': ((0x288, 0x290, 0x38, 0x60, 0x68), (0x288, 0x290, 0x38, 0x60, 0x68)),
+    '3.0.1': ((0x228, 0x230, 0x38, 0x50, 0x58), (0x220, 0x228, 0x38, 0x48, 0x50)),
+    '3.0.6': ((0x228, 0x230, 0x38, 0x50, 0x58), (0x220, 0x228, 0x38, 0x48, 0x50)),
+    '3.1.5': ((0x228, 0x230, 0x38, 0x50, 0x58), (0x220, 0x228, 0x38, 0x48, 0x50)),
+    '3.2.6': ((0x228, 0x230, 0x38, 0x50, 0x58), (0x220, 0x228, 0x38, 0x48, 0x50)),
+    '3.3.0-174.2.beta':
+        ((0x228, 0x230, 0x38, 0x50, 0x58), (0x220, 0x228, 0x38, 0x48, 0x50)),
+    '3.3.4': ((0x228, 0x230, 0x38, 0x50, 0x58), (0x220, 0x228, 0x38, 0x48, 0x50)),
+    '3.4.4': ((0x230, 0x238, 0x38, 0x50, 0x58), (0x228, 0x230, 0x38, 0x48, 0x50)),
+    '3.5.4': ((0x238, 0x240, 0x38, 0x50, 0x58), (0x230, 0x238, 0x38, 0x48, 0x50)),
+    '3.6.2': ((0x238, 0x240, 0x38, 0x50, 0x58), (0x230, 0x238, 0x38, 0x48, 0x50)),
+    '3.7.2': ((0x238, 0x240, 0x38, 0x50, 0x58), (0x230, 0x238, 0x38, 0x48, 0x50)),
+    '3.8.1': ((0x230, 0x238, 0x38, 0x50, 0x58), (0x228, 0x230, 0x38, 0x48, 0x50)),
+    '3.9.2': ((0x240, 0x248, 0x38, 0x50, 0x58), (0x238, 0x240, 0x38, 0x48, 0x50)),
+    '3.10.9': ((0x238, 0x240, 0x48, 0x60, 0x68), (0x230, 0x238, 0x48, 0x58, 0x60)),
+    '3.11.5': ((0x240, 0x248, 0x48, 0x60, 0x68), (0x238, 0x240, 0x48, 0x58, 0x60)),
+    '3.12.0': ((0x240, 0x248, 0x48, 0x60, 0x68), (0x238, 0x240, 0x48, 0x58, 0x60)),
+    '3.12.2': ((0x240, 0x248, 0x48, 0x60, 0x68), (0x238, 0x240, 0x48, 0x58, 0x60)),
+    '3.13.0': ((0x240, 0x248, 0x48, 0x60, 0x68), (0x238, 0x240, 0x48, 0x58, 0x60)),
+}
+#: The columns of THREAD_SLOTS, as tools/gen_thread_slots.py names them.
+THREAD_SLOT_NAMES = ("so_nofpu", "so_fpu", "stack_limit", "top", "end")
+
+
+class ThreadSlots:
+    """What `thread_slots` returns: the Thread offsets of THREAD_SLOTS for one release
+    and pointer model, by their column names, and `mint`, how a Mint's header word
+    says its class: the shift and width of the class id and Mint's id, or None where
+    the release's profile does not give them."""
+
+    def __init__(self, row, mint=None):
+        for name, off in zip(THREAD_SLOT_NAMES, row):
+            setattr(self, name, off)
+        self.mint = mint
+
+    def mint_header(self, word: int) -> bool:
+        """Whether `word`, the header a Mint allocated in line stores, says Mint, where
+        the class id can be read out of it, and True where it cannot."""
+        if self.mint is None:
+            return True
+        shift, bits, cid = self.mint
+        return (word >> shift) & ((1 << bits) - 1) == cid
+
+
+def thread_slots(image) -> ThreadSlots | None:
+    """THREAD_SLOTS for `image`'s release and pointer model, or None where the release
+    has no row here or the target is not arm64, as `thread_jumps` (#509). The class
+    id of a header is read where the release's header is the one its cluster tags
+    use, from 3.4 on (versions.TagLayout); before that the tag is packed another way
+    and the profile does not say how the header holds it."""
+    arch, epoch = getattr(image, "arch", None), getattr(image, "epoch", None)
+    row = THREAD_SLOTS.get(getattr(epoch, "dart", None))
+    compressed = getattr(arch, "compressed", None)
+    if row is None or getattr(arch, "name", None) != "arm64" or compressed is None:
+        return None
+    tag, table = getattr(epoch, "tag", None), getattr(epoch, "cid_table", None)
+    cid = table.get("MintCid") if table is not None else -1
+    mint = ((tag.cid_shift, tag.cid_bits, cid)
+            if getattr(tag, "packing", "") == "objectheader" and cid >= 0 else None)
+    return ThreadSlots(row[0] if compressed else row[1], mint)
