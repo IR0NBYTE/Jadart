@@ -41,7 +41,7 @@ from .errors import JadartError
 from .keep import in_session, kept
 
 from .disasm import (CodeRange, MissingDisassembler, UnsupportedArch, disassemble_range,
-                     va_of, build_pool_map, _mem_base_disp, _add_imm_from_pp,
+                     va_of, pool_byte_offset, _mem_base_disp, _add_imm_from_pp,
                      require_decoder,
                      MAX_INSNS, A64Words, A64_BL, A64_BLR, A64_DISPATCH, _PP, _word_load,
                      _word_add_pp, _word_loadstore, _word_loads_x)
@@ -109,8 +109,26 @@ def own_names(fr):
                    _names=None)
 
 
+def _function_slots(fr, arch=None) -> dict:
+    """Pool byte offset -> function name, for every slot build_pool_map labels `&name`.
+
+    The graph reads nothing else of the pool map, and the map labels every entry: on
+    FluffyChat its strings and lists were 0.4 s of a one-name `functions` (#353). A slot
+    is labelled `&name` where it holds a ref that is not a string and names a function
+    with a name, which is what _pool_label tests, in that order."""
+    fname = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
+    strings = fr.strings
+    out = {}
+    for i, (kind, val) in enumerate(fr.pool):
+        if kind == "ref" and strings.get(val) is None:
+            nm = fname.get(val)
+            if nm:
+                out[pool_byte_offset(i, arch)] = nm
+    return out
+
+
 def selector_targets(image, fr, offsets, extra_names: dict = None,
-                     reach: set = None) -> dict:
+                     reach: set = None, ctx: tuple = None) -> dict:
     """Selector call-site immediate -> the set of functions a site could reach.
 
     This is what makes a virtual edge real rather than a label. The dispatch table maps
@@ -143,26 +161,20 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
     class id `k - sel`, so an offset no such row lines up with has nothing to offer. The
     offsets that are kept get the whole vote, so their sets are the ones the call without
     `reach` returns, which is what an overload count needs.
+
+    `ctx` is what _selector_ctx returned for the same `reach`, for a caller that has
+    already read the table once.
     """
     from collections import Counter
-    from .dispatch import find_dispatch_table, ORIGIN_ELEMENT_ARM64, _slot_names
-    if not offsets or not image.data or not image.data_length:
+    from .dispatch import ORIGIN_ELEMENT_ARM64
+    if not offsets:
         return {}
-    found = find_dispatch_table(image.data, fr.end_pos, image.data_length,
-                                fr.code_first_ref, len(image.pcs) + 1)
-    if not found:
+    if ctx is None:
+        ctx = _selector_ctx(image, fr, reach)
+    if ctx is None:
         return {}
-    _pos, entries, _end = found
-    slot_name = _slot_names(own_names(fr), image)
-    cids = sorted({cid & 0xFFFFFFFF for _r, _n, cid, _s in fr.classes})
+    entries, slot_name, cids, cidset, rows = ctx
     npc, nrows = len(image.pcs), len(entries)
-    rows = None
-    if reach is not None:
-        rows = [k for k, ci in enumerate(entries)
-                if ci is not None and 0 < ci <= npc and image.pcs[ci - 1] in reach]
-        cidset = set(cids)
-        if len(rows) > len(cids):
-            rows = None                         # the test would cost more than the vote
     out = {}
     for off in offsets:
         sel = off + ORIGIN_ELEMENT_ARM64        # call-site immediate back to row space
@@ -198,6 +210,34 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
     return out
 
 
+def _selector_ctx(image, fr, reach: set = None):
+    """What selector_targets reads before it votes: (entries, slot names, class ids, the
+    same as a set, and the rows holding a pc of `reach` or None), or None when the
+    snapshot has no dispatch table. Split out so that a query naming one function reads
+    the table once for both the questions it asks of it (_settle_dispatch)."""
+    from .dispatch import find_dispatch_table, _slot_names
+    if not image.data or not image.data_length:
+        return None
+    found = find_dispatch_table(image.data, fr.end_pos, image.data_length,
+                                fr.code_first_ref, len(image.pcs) + 1)
+    if not found:
+        return None
+    _pos, entries, _end = found
+    cids = sorted({cid & 0xFFFFFFFF for _r, _n, cid, _s in fr.classes})
+    cidset = set(cids)
+    npc = len(image.pcs)
+    rows = None
+    if reach is not None:
+        rows = [k for k, ci in enumerate(entries)
+                if ci is not None and 0 < ci <= npc and image.pcs[ci - 1] in reach]
+        if len(rows) > len(cids):
+            rows = None                         # the test would cost more than the vote
+    # With no row to line up with, every offset is passed over and nothing is voted, so
+    # the names the vote reads are not read either.
+    slot_name = {} if rows == [] else _slot_names(own_names(fr), image)
+    return entries, slot_name, cids, cidset, rows
+
+
 @kept
 def build_index(image, fr=None, virtual: bool = True,
                 extra_names: dict = None, only: set = None) -> CallIndex:
@@ -226,8 +266,9 @@ def build_index(image, fr=None, virtual: bool = True,
     them, and the selector sets they belong to, each one what the whole graph holds for
     them. Every range is still read, since any one of them may call these, but one that
     is not in `only` is decoded only where a call into `only` could hide in it: a pool
-    load naming one of them, or a dispatch site. Nothing about any other range is
-    complete. This is what a query naming one function pays instead of the whole image.
+    load naming one of them, or a dispatch site whose offset can reach one of them
+    (_settle_dispatch). Nothing about any other range is complete, its dispatch sites
+    included. This is what a query naming one function pays instead of the whole image.
     """
     idx = CallIndex()
     ranges = image.all_ranges
@@ -236,9 +277,8 @@ def build_index(image, fr=None, virtual: bool = True,
     arch_name = require_decoder(image) if ranges else None
     starts = {cr.pc_offset for cr in ranges}
     own = own_names(fr) if fr is not None else None
-    pool = build_pool_map(own, getattr(image, "arch", None)) if fr is not None else {}
-    # A pool entry that names a function: `&name` is build_pool_map's spelling.
-    fn_by_pool = {off: lbl[1:] for off, lbl in pool.items() if lbl.startswith("&")}
+    fn_by_pool = (_function_slots(own, getattr(image, "arch", None))
+                  if fr is not None else {})
     name_to_pc = {}
     if fr is not None:
         from .disasm import function_name_by_pc
@@ -257,6 +297,9 @@ def build_index(image, fr=None, virtual: bool = True,
     into = fn_offsets if only is None else {
         off for off, nm in fn_by_pool.items() if name_to_pc.get(nm) in only}
 
+    # With `only`, a range outside it that is decoded for its dispatch sites alone is
+    # put off until the offsets that can reach `only` are known (_settle_dispatch).
+    deferred = [] if only is not None and words is not None and want_virtual else None
     for cr in ranges:
         src = cr.pc_offset
         keep = None if only is None or src in only else only
@@ -267,6 +310,12 @@ def build_index(image, fr=None, virtual: bool = True,
             rw = _RangeWords(None, 0, want_virtual, True, None)
         if not (rw.need_virtual or rw.need_pool):
             _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
+            continue
+        if deferred is not None and keep is not None and not rw.need_pool:
+            # Its direct edges and blr count come off the words whether it is decoded
+            # or not, so they are taken now, in range order as the decoded path does.
+            _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
+            deferred.append((cr, rw.last_blr))
             continue
         # detect_dispatch answers each `blr` from the instructions before it, so a range
         # decoded only for dispatch can stop at its last `blr`. Nothing past that point
@@ -288,12 +337,7 @@ def build_index(image, fr=None, virtual: bool = True,
             idx.undecodable.append(cr.pc_offset)
             continue
         if rw.need_virtual:
-            disp = detect_dispatch(dis)
-            for blr_addr, (_recv, off) in disp.items():
-                if off is None:
-                    continue
-                idx.sites.setdefault(src, []).append((blr_addr, off))
-                idx.virtual_sites += 1
+            _add_sites(idx, src, detect_dispatch(dis))
         if not rw.need_pool:
             # Decoded for detect_dispatch alone. The words already hold every `bl` and
             # `blr` in order, so re-reading them from text would only cost the time.
@@ -340,6 +384,11 @@ def build_index(image, fr=None, virtual: bool = True,
             elif far:
                 far.pop(op.split(",", 1)[0].strip(), None)
 
+    sel_targets = None
+    if deferred:
+        sel_targets = _settle_dispatch(idx, image, fr, words, deferred, only,
+                                       extra_names, detect_dispatch)
+
     # Every register call the dispatch detector could not attribute is a closure call or
     # a call through a captured context, and on arm32, where the detector reads only
     # arm64's `blr` off x21, a virtual call as well. Counting them is the difference
@@ -348,7 +397,12 @@ def build_index(image, fr=None, virtual: bool = True,
 
     if want_virtual and idx.sites:
         offsets = {off for sites in idx.sites.values() for _a, off in sites}
-        idx.sel_targets = selector_targets(image, fr, offsets, extra_names, reach=only)
+        if sel_targets is not None:
+            idx.sel_targets = {off: sel_targets[off] for off in offsets
+                               if off in sel_targets}
+        else:
+            idx.sel_targets = selector_targets(image, fr, offsets, extra_names,
+                                               reach=only)
         for caller, sites in idx.sites.items():
             for _addr, off in sites:
                 for t in idx.sel_targets.get(off, ()):
@@ -357,6 +411,159 @@ def build_index(image, fr=None, virtual: bool = True,
                     idx.may_call.setdefault(caller, set()).add(t)
                     idx.may_be_called_by.setdefault(t, set()).add(caller)
     return idx
+
+
+def _add_sites(idx: CallIndex, src: int, disp: dict) -> None:
+    """Record the dispatch sites detect_dispatch found in range `src`."""
+    for blr_addr, (_recv, off) in disp.items():
+        if off is None:
+            continue
+        idx.sites.setdefault(src, []).append((blr_addr, off))
+        idx.virtual_sites += 1
+
+
+#: How many (offset, row) tests, and then (offset, class id) votes, _settle_dispatch may
+#: make before it gives the narrowing up and decodes every range it put off, as the
+#: whole graph does. The rows are the table rows holding a pc of `only`, at most one per
+#: class id (_selector_ctx), and the offsets at most the distinct values the put-off
+#: ranges spell, so on a crafted image either could reach millions; a name inherited by
+#: thousands of classes is cheaper decoded than tested.
+SETTLE_TESTS = 1 << 22
+
+
+def _settle_dispatch(idx: CallIndex, image, fr, words, deferred: list, only: set,
+                     extra_names, detect_dispatch) -> dict:
+    """Decode the put-off ranges whose dispatch sites can reach `only`, and no others.
+    Returns the selector sets voted on the way (offset -> pcs), each the whole set
+    selector_targets gives that offset with `reach=only`.
+
+    A query naming one function used to decode every range with a dispatch site, about
+    7,200 of FluffyChat's 88,618, only to learn which selector offsets they call, since a
+    virtual caller count and an overload count are true only over the offsets some site
+    really uses (#353). Most of those sites call selectors that cannot reach `only`, and
+    which ones those are is a question about the table, not about the sites.
+
+    So the order is turned around. A site's offset is a number the range spells: an
+    add or sub immediate onto the class id, or a value a move put in the register added,
+    or nothing at all (a copy of the class id, offset 0). _dispatch_values reads every
+    such number off a range's words, a superset of what detect_dispatch can return for
+    it. The vote then runs over those numbers, passing over the ones no row of `only`
+    lines up with as selector_targets does, and a range is decoded when it spells an
+    offset whose set holds a pc of `only`. A range that spells none of them has no site
+    that can reach `only`, so leaving it undecoded changes no count of `only`'s rows.
+    The ranges in `only` are put off by build_index never, so their own sites, which a
+    callee graph reads (graph._virtual_callees), are all there.
+    """
+    from .dispatch import ORIGIN_ELEMENT_ARM64
+    ctx = _selector_ctx(image, fr, only)
+    if ctx is not None and ctx[4] == []:
+        return {}                     # no row holds a pc of `only`: no site can reach it
+    values = []
+    if ctx is not None and ctx[4] is not None:
+        values = [_dispatch_values(words, cr.pc_offset, lim) for cr, lim in deferred]
+    cand = set().union(*values) if values else set()
+    if values:
+        # The vote's own reach test, taken first so that it can be bounded. Offsets
+        # already seen at a decoded site are voted as well: the sets returned stand in
+        # for selector_targets over every offset build_index saw.
+        cand.update(off for ss in idx.sites.values() for _a, off in ss)
+        rows, cidset = ctx[4], ctx[3]
+        if len(cand) * max(1, len(rows)) > SETTLE_TESTS:
+            values = []
+        else:
+            cand = {off for off in cand
+                    if any(k - (off + ORIGIN_ELEMENT_ARM64) in cidset for k in rows)}
+            if len(cand) * len(ctx[2]) > SETTLE_TESTS:
+                values = []                     # and the vote over what is left
+    if not values:
+        # No table, no rows to narrow by, or too many: decode them all.
+        for cr, lim in deferred:
+            _decode_sites(idx, image, cr, lim, detect_dispatch)
+        return None
+    sets = selector_targets(image, fr, cand, extra_names, reach=only, ctx=ctx)
+    hit = {off for off, pcs in sets.items() if not only.isdisjoint(pcs)}
+    for (cr, lim), vals in zip(deferred, values):
+        if not hit.isdisjoint(vals):
+            _decode_sites(idx, image, cr, lim, detect_dispatch)
+    return sets
+
+
+def _decode_sites(idx: CallIndex, image, cr, limit: int, detect_dispatch) -> None:
+    """Decode one range for its dispatch sites, as build_index's loop does."""
+    try:
+        dis = disassemble_range(image, cr, limit)
+    except (MissingDisassembler, UnsupportedArch):
+        raise
+    except Exception:
+        idx.undecodable.append(cr.pc_offset)
+        return
+    _add_sites(idx, cr.pc_offset, detect_dispatch(dis))
+
+
+def _bitmask_imm(w: int):
+    """The value of an arm64 logical immediate (DecodeBitMasks), or None."""
+    sf, n, immr, imms = w >> 31, (w >> 22) & 1, (w >> 16) & 63, (w >> 10) & 63
+    if not sf and n:
+        return None
+    combined = (n << 6) | (~imms & 63)
+    length = combined.bit_length() - 1
+    if length < 1:
+        return None
+    size = 1 << length
+    levels = size - 1
+    s, r = imms & levels, immr & levels
+    if s == levels:
+        return None
+    elem = (1 << (s + 1)) - 1
+    elem = ((elem >> r) | (elem << (size - r))) & ((1 << size) - 1)
+    width = 64 if sf else 32
+    v = 0
+    for i in range(width // size):
+        v |= elem << (i * size)
+    return v
+
+
+def _dispatch_values(words, pc_offset: int, nwords: int) -> frozenset:
+    """Every selector offset detect_dispatch could read in the first `nwords` words from
+    `pc_offset`, and more: a superset is all _settle_dispatch needs, and a value missing
+    here would hide a site, so each number is taken with both signs and at both widths.
+
+    detect_dispatch takes an offset from three places. An `add` or `sub` immediate onto
+    the class id, twelve bits, shifted left by twelve or not. A register added to it whose
+    value a `mov` with an immediate set, which capstone prints for movz, movn and an orr
+    of a logical immediate with the zero register; a 32-bit one is read masked to 32
+    bits. And a copy of the class id, offset 0, which no word spells."""
+    data = words.words
+    first = pc_offset // 4
+    out = {0}
+    for i in range(first, min(first + nwords, len(data))):
+        w = data[i]
+        top = (w >> 23) & 0x3F
+        if top == 0x22 or top == 0x23:                 # add/sub (immediate)
+            v = ((w >> 10) & 0xFFF) << (12 if (w >> 22) & 1 else 0)
+            out.add(v)
+            out.add(-v)
+            continue
+        if top == 0x25:                                # move wide
+            opc = (w >> 29) & 3
+            if opc == 1 or opc == 3:                   # unallocated, movk
+                continue
+            v = ((w >> 5) & 0xFFFF) << (16 * ((w >> 21) & 3))
+            if opc == 0:
+                v = ~v
+        elif top == 0x24 and (w >> 29) & 3 == 1 and (w >> 5) & 31 == 31:
+            v = _bitmask_imm(w)                        # orr rd, zr, #imm
+            if v is None:
+                continue
+        else:
+            continue
+        v32 = v & 0xFFFFFFFF
+        v64 = v & 0xFFFFFFFFFFFFFFFF
+        for x in (v32, v64, v64 - (1 << 64) if v64 >> 63 else v64,
+                  v32 - (1 << 32) if v32 >> 31 else v32):
+            out.add(x)
+            out.add(-x)
+    return frozenset(out)
 
 
 def _words_edges(idx: CallIndex, src: int, targets: list, nblr: int, starts: set,

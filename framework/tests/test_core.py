@@ -13023,7 +13023,8 @@ def test_the_listing_helper_leaves_no_stand_in_behind():
     prog = ("import sys; sys.path.insert(0, 'tests'); import test_core as T; "
             "T._arm64_disasm_sample_sha('obf'); "
             "from jadart import callgraph, disasm; "
-            "assert callgraph.build_pool_map is disasm.build_pool_map")
+            "assert getattr(callgraph, 'build_pool_map', disasm.build_pool_map)"
+            " is disasm.build_pool_map")
     out = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True,
                          cwd=os.path.join(ROOT, "framework"))
     assert out.returncode == 0, out.stderr[-600:]
@@ -36808,6 +36809,187 @@ def test_guard_reference_compares_need_proof():
     assert "if (this.toUnsigned(32) == x2.toUnsigned(32)) {" in got, got
     got = _lift_415(_cmp_415("", _SENTINEL_415), dart=None)
     assert "if (x0.toUnsigned(32) == THR.field_0x90.toUnsigned(32)) {" in got, got
+
+
+def _graph_answers(image, fr, hdr, needle):
+    """Everything a one-name query prints about `needle`, off the graph as it is built:
+    every column of the `functions -f` rows and their notes, the `xrefs function`
+    answer, and the depth-1 call graph around the ranges (#353)."""
+    from jadart import callgraph, graph
+
+    def only(f):
+        return needle.lower() in f.label.lower()
+    rows, err, notes = callgraph.function_table(image, fr, hdr, only=only)
+    kept = [vars(f) for f in rows if only(f)]
+    pcs = [f["pc_offset"] for f in kept]
+    xr = {t: {"direct": [c.pc_offset for c in r["direct"]],
+              "virtual": [c.pc_offset for c in r["virtual"]],
+              "overloads": r["overloads"]}
+          for t, r in callgraph.callers_of(image, fr, pcs).items()}
+    g = graph.call_graph(image, fr, pcs[:3], depth=1) if pcs else None
+    return kept, err, notes, xr, g
+
+
+def test_one_name_decodes_only_the_dispatch_sites_that_can_reach_it():
+    """After #380 and #388 a one-name `functions -f` still decoded every range with a
+    dispatch site, 7,247 of FluffyChat's 88,618, to learn which selector offsets the
+    image calls: 2.70 s against 1.00 s for `symbols -f` (#353). The offsets that can
+    reach a name are now settled off the table first and only the ranges that spell one
+    are decoded. Every field of every answer is compared, on both fixtures, against the
+    path it replaces (SETTLE_TESTS at 0 decodes every range, as before), for plain
+    functions, getters, names with many overloads and with virtual callers, a name that
+    is not there and the obfuscated forms; and fewer ranges are decoded."""
+    _needs_capstone()
+    from jadart import callgraph
+    from jadart.disasm import load_instructions
+    real = callgraph.disassemble_range
+    decoded = [0]
+
+    def counting(*a, **k):
+        decoded[0] += 1
+        return real(*a, **k)
+
+    cases = ((CLEAN, ("benchWithdraw", "get:buffer", "toString", "removeLast",
+                      "markNeedsLayout", "get:hashCode", "zzNoSuchName")),
+             (OBF, ("Ug", "_al@0150898", "get:offsetInBytes", "dyn:+", "get:hashCode",
+                    "zzNoSuchName")))
+    limit = callgraph.SETTLE_TESTS
+    callgraph.disassemble_range = counting
+    try:
+        fewer = _settle_cases(callgraph, load_instructions, decoded, cases, limit)
+    finally:
+        callgraph.disassemble_range = real
+        callgraph.SETTLE_TESTS = limit
+    # Every name but the ones whose graph never reaches a dispatch site decodes less.
+    assert fewer >= 9, fewer
+
+
+def _settle_cases(callgraph, load_instructions, decoded, cases, limit):
+    """The comparisons of the test above; returns how many names decoded less."""
+    fewer = 0
+    for lib, names in cases:
+        image, fr, hdr = load_instructions(lib)
+        for nm in names:
+            decoded[0] = 0
+            new = _graph_answers(image, fr, hdr, nm)
+            n_new = decoded[0]
+            callgraph.SETTLE_TESTS = 0
+            decoded[0] = 0
+            try:
+                old = _graph_answers(image, fr, hdr, nm)
+            finally:
+                callgraph.SETTLE_TESTS = limit
+            n_old = decoded[0]
+            assert new[0] == old[0], (lib, nm, "functions rows")
+            assert new[1:3] == old[1:3], (lib, nm, "error and notes")
+            assert new[3] == old[3], (lib, nm, "xrefs function")
+            assert new[4] == old[4], (lib, nm, "call graph")
+            assert n_new <= n_old, (lib, nm, n_new, n_old)
+            fewer += n_new < n_old
+    return fewer
+
+
+def _dispatch_words_353(variant):
+    """An arm64 dispatch-table call whose selector offset `variant` puts on the class
+    id, as words: ldur x1, [x0, #-1]; ubfx x1, x1, #12, #20; <variant>;
+    ldr x30, [x21, x30, lsl #3]; blr x30."""
+    ldur = 0xF8400000 | 0x1FF << 12 | 0 << 5 | 1
+    ubfx = 0xD3400000 | 12 << 16 | 31 << 10 | 1 << 5 | 1
+    ldr = 0xF8600000 | 30 << 16 | 0x7800 | 21 << 5 | 30
+    blr = 0xD63F03C0
+    return [ldur, ubfx, *variant, ldr, blr]
+
+
+def test_the_word_reading_of_a_dispatch_offset_holds_every_offset_decoded():
+    """_settle_dispatch leaves a range undecoded when none of the numbers its words spell
+    is an offset that can reach the queried name (#353), so a number missed there would
+    hide a virtual caller. Each way detect_dispatch takes an offset is crafted here: an
+    add or sub immediate, shifted or not, and a register added or subtracted whose value
+    a movz, a movn or an orr of a logical immediate set, at both widths. The offset the
+    decoded rows give must be one _dispatch_values reads off the words."""
+    _needs_capstone()
+    from jadart.callgraph import _dispatch_values
+    from jadart.disasm import A64Words, _decoder
+    from jadart.expr import detect_dispatch
+    add_r = 0x8B000000 | 17 << 16 | 1 << 5 | 30            # add x30, x1, x17
+    sub_r = 0xCB000000 | 17 << 16 | 1 << 5 | 30            # sub x30, x1, x17
+    imm = lambda base, sh, v: base | sh << 22 | v << 10 | 1 << 5 | 30     # noqa: E731
+    variants = {
+        "add #imm": [imm(0x91000000, 0, 0x123)],
+        "sub #imm": [imm(0xD1000000, 0, 0x7)],
+        "add #imm, lsl #12": [imm(0x91000000, 1, 0x2)],
+        "sub #imm, lsl #12": [imm(0xD1000000, 1, 0x1)],
+        "movz x": [0xD2800000 | 1 << 21 | 0x3 << 5 | 17, add_r],
+        "movz w": [0x52800000 | 0x4D2 << 5 | 17, sub_r],
+        "movn x": [0x92800000 | 0x5 << 5 | 17, add_r],
+        "movn w": [0x12800000 | 0x5 << 5 | 17, sub_r],
+        "orr x": [0xB2000000 | 1 << 22 | 0 << 16 | 0x3 << 10 | 31 << 5 | 17, add_r],
+        "orr w": [0x32000000 | 0x4 << 16 | 0x3C << 10 | 31 << 5 | 17, sub_r],
+        "orr x rotated": [0xB2000000 | 0 << 22 | 0x2 << 16 | 0x3A << 10 | 31 << 5 | 17,
+                          add_r],
+        "copy": [0xAA0103FE],                                   # mov x30, x1
+    }
+    md = _decoder("arm64")
+    for name, variant in variants.items():
+        words = _dispatch_words_353(variant)
+        text = b"".join(w.to_bytes(4, "little") for w in words)
+        dis = [(a, mn, op) for (a, _s, mn, op) in md.disasm_lite(text, 0)]
+        assert len(dis) == len(words), (name, dis)
+        offs = {off for _r, off in detect_dispatch(dis).values()}
+        assert offs and None not in offs, (name, dis, offs)
+        got = _dispatch_values(A64Words(text), 0, len(words))
+        assert offs <= got, (name, dis, offs)
+
+
+def test_every_fixture_dispatch_offset_is_one_its_words_spell():
+    """The same holds over every dispatch site of both fixtures: each offset
+    detect_dispatch reads in a range is among the numbers _dispatch_values reads off
+    that range's words, over the window build_index decodes it for (#353)."""
+    _needs_capstone()
+    from jadart import callgraph
+    from jadart.disasm import A64Words, MAX_INSNS, disassemble_range, load_instructions
+    from jadart.expr import detect_dispatch
+    sites = 0
+    for lib in (CLEAN, OBF):
+        image, _fr, _hdr = load_instructions(lib)
+        words = A64Words(image.text)
+        for cr in image.all_ranges:
+            if cr.pc_offset % 4:
+                continue
+            rw = callgraph._read_words(words, image, cr, set(), True)
+            if not rw.need_virtual:
+                continue
+            offs = {off for _r, off in detect_dispatch(
+                disassemble_range(image, cr, MAX_INSNS)).values() if off is not None}
+            sites += len(offs)
+            got = callgraph._dispatch_values(words, cr.pc_offset, rw.last_blr)
+            assert offs <= got, (lib, hex(cr.pc_offset), sorted(offs - got))
+    assert sites > 1000, sites
+
+
+def test_the_graph_reads_function_slots_without_labelling_the_pool():
+    """A call graph reads only the pool slots that name a function, and those must be
+    the ones build_pool_map labels `&name`, without building that map: its strings and
+    lists cost a one-name query on FluffyChat 0.4 s (#353)."""
+    _needs_capstone()
+    from jadart import callgraph, disasm
+    from jadart.disasm import load_instructions
+    for variant in (CLEAN, OBF):
+        image, fr, _hdr = load_instructions(variant)
+        own = callgraph.own_names(fr)
+        arch = getattr(image, "arch", None)
+        pool = disasm.build_pool_map(own, arch)
+        want = {o: lbl[1:] for o, lbl in pool.items() if lbl.startswith("&")}
+        assert want and callgraph._function_slots(own, arch) == want, variant
+        real = disasm.build_pool_map
+
+        def refuse(*_a, **_k):
+            raise AssertionError("the graph built the whole pool map")
+        disasm.build_pool_map = refuse
+        try:
+            callgraph.build_index(image, fr, only={image.pcs[0]})
+        finally:
+            disasm.build_pool_map = real
 
 
 if __name__ == "__main__":
