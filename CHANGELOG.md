@@ -125,6 +125,20 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **A 32 bit compare of a small value reads it without a conversion (#417, #418).** A
+  name had no bounds of its own, so a value a mask, a zero extending load or a loop's
+  w writes held in 32 bits printed a conversion once it was named:
+  `t3.toUnsigned(32) == 0xbc` for `t3 = ((a0.tags >> 12) & 0xfffff) << 1`. A name now
+  keeps the bounds of the value it stands for, for the compare only; a join name keeps
+  the weaker of its arms', a loop carried name is bounded where it comes in bounded and
+  every write in the loop is to its w view, and a byte or half word element is under
+  2^8 or 2^16. And a small integer's tagged word compared in 32 bits,
+  `(x8 << 1).toUnsigned(32) == 0x44`, reads `x8 == 0x22` where x8 is proved under 2^30
+  and the literal is even. A class id compare keeps its tagged literal, and an
+  unproved value or an odd literal keeps the exact form. Across the nine binaries 1,352
+  of 273,863 functions change, 3,385 lines, each a dropped conversion or a tagged
+  compare read untagged.
+
 - **`functions -f NAME` and `xrefs function NAME` read about what one name needs
   (#353).** A query for one name decoded every range that holds a dispatch site, 7,247
   of FluffyChat's 88,618, to learn which selector offsets the image calls, and built

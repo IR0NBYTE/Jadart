@@ -24731,8 +24731,10 @@ def test_a_store_finds_the_spellings_it_covers_as_its_pattern_did():
 #: recorded when #346 took the lift back to what it cost: 60,408 before it. Moved only
 #: by a change that means to make ordinary code cost more, and says so. #502 adds 64:
 #: each call asks whether it hands back a second value in x1, and the rows left in
-#: its block that name x1 say.
-_CALLS_346 = 58096
+#: its block that name x1 say. #417 adds 160: a 32-bit compare asks what bounds its
+#: operands' names keep, and a loop-carried register is checked once per loop. #418
+#: adds 56: a shift left by one asks whether it tags a value proved small.
+_CALLS_346 = 58312
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
@@ -36990,6 +36992,126 @@ def test_the_graph_reads_function_slots_without_labelling_the_pool():
             callgraph.build_index(image, fr, only={image.pcs[0]})
         finally:
             disasm.build_pool_map = real
+
+
+def _cmp_417(head, cmp="cmp w5, #3\nb.ne L\n"):
+    """`head`, then a 32-bit compare of x5 that picks which of 1 and 2 to return."""
+    return _lift_485(head + cmp + "mov x0, #1\nret\nL:\nmov x0, #2\nret\n")
+
+
+def test_a_name_keeps_the_bounds_of_the_value_it_names_for_a_32_bit_compare():
+    """A value named before a store that may change what it read was a bare atom, so
+    `and x5, x2, #0xff` compared with `cmp w5, #3` printed `t0.toUnsigned(32) == 3`.
+    The name keeps the 8 bits its mask gave it (#417)."""
+    got = _cmp_417("ldur x2, [x1, #7]\nand x5, x2, #0xff\nstur x6, [x1, #7]\n")
+    assert got[:3] == ["var t0 = x1.field_0x8 & 255;", "x1.field_0x8 = x6;",
+                       "if (t0 == 3) {"], got
+
+
+def test_a_byte_read_by_name_compares_signed_with_no_conversion():
+    """A byte a load zero-extended is under 2**8, so a signed 32-bit compare of the name
+    it got reads it as it is: `t0 >= 3`, not `t0.toSigned(32) >= 3` (#417)."""
+    got = _cmp_417("ldurb w5, [x1, #7]\nstur x6, [x1, #7]\n", "cmp w5, #3\nb.lt L\n")
+    assert got[:3] == ["var t0 = x1.field1_0x8;", "x1.field_0x8 = x6;",
+                       "if (t0 >= 3) {"], got
+
+
+def test_a_byte_element_read_by_name_compares_signed_with_no_conversion():
+    """The same for a byte read as an element, at a register index (#417)."""
+    got = _cmp_417("ldrb w5, [x1, x2]\nstur x6, [x1, #7]\n", "cmp w5, #3\nb.lt L\n")
+    assert got[:3] == ["var t0 = x1[x2];", "x1.field_0x8 = x6;", "if (t0 >= 3) {"], got
+
+
+def test_a_join_name_both_arms_bound_compares_with_no_conversion():
+    """A name an `if` joins, under 2**8 on one way in and 2**8 on the other, is under
+    2**8 after it (#417)."""
+    got = _cmp_417("cbz x3, A\nand x5, x2, #0xff\nb B\nA:\nand x5, x4, #0xf0\nB:\n")
+    assert got[6] == "if (t0 == 3) {", got
+
+
+def test_guard_a_join_name_one_arm_leaves_unbounded_keeps_its_conversion():
+    """...but where one arm sets it to a whole register, its low 32 bits are what the
+    compare reads, and the conversion stays (#417)."""
+    got = _cmp_417("cbz x3, A\nand x5, x2, #0xff\nb B\nA:\nmov x5, x4\nB:\n")
+    assert got[6] == "if (t0.toUnsigned(32) == 3) {", got
+
+
+_LOOP_417 = "%s\nL:\ncmp w5, #0x20\nb.eq E\n%s\nb L\nE:\nmov x0, x5\nret\n"
+
+
+def test_a_loop_carried_name_written_as_a_w_register_compares_with_no_conversion():
+    """A name a loop carries, entered under 2**32 and written only through w5, which
+    zero-extends, is under 2**32 at each test: `t0 == 0x20`, as clean 0xc480 tests its
+    `t11` (#417)."""
+    got = _lift_485(_LOOP_417 % ("and x5, x2, #0xffffffe0", "sub w5, w5, #0x20"))
+    assert got == ["var t0 = x2 & 0xffffffe0;", "while (true) {",
+                   "if (t0 == 0x20) break;", "t0 = (t0 - 32).toUnsigned(32);", "}",
+                   "return t0;"], got
+
+
+def test_guard_a_loop_carried_name_written_whole_or_entered_wide_keeps_conversion():
+    """...but not one the loop writes through x5, which may carry above 2**32, or one
+    it enters with a whole register (#417)."""
+    got = _lift_485(_LOOP_417 % ("and x5, x2, #0xffffffe0", "sub x5, x5, #0x20"))
+    assert got[2] == "if (t0.toUnsigned(32) == 0x20) break;", got
+    got = _lift_485(_LOOP_417 % ("mov x5, x2", "sub w5, w5, #0x20"))
+    assert got[2] == "if (t0.toUnsigned(32) == 0x20) break;", got
+
+
+def _tag_418(head, cmp="cmp w6, #0x44\nb.ne L\n"):
+    """`head`, then a 32-bit compare of x6 that picks which of 1 and 2 to return."""
+    return _lift_485(head + cmp + "mov x0, #1\nret\nL:\nmov x0, #2\nret\n")
+
+
+_BYTE_418 = "ldurb w8, [x1, #7]\nlsl x6, x8, #1\n"
+_NAMED_418 = "ldur x2, [x1, #7]\nand x8, x2, #0xff\nstur x6, [x1, #7]\nlsl x6, x8, #1\n"
+
+
+def test_a_tagged_word_of_a_small_value_compares_as_the_value_against_half():
+    """`lsl x6, x8, #1; cmp w6, #0x44` of a byte printed `(x8 << 1).toUnsigned(32) ==
+    0x44`. A value under 2**30 tagged is its double, low half and all, so the compare
+    reads the value against half the literal (#418), the same for an order."""
+    assert _tag_418(_BYTE_418)[0] == "if (x1.field1_0x8 == 0x22) {"
+    assert _tag_418(_NAMED_418)[2] == "if (t0 == 0x22) {"
+    assert _tag_418(_NAMED_418, "cmp w6, #0x44\nb.lo L\n")[2] == "if (t0 >= 0x22) {"
+    assert _tag_418(_NAMED_418, "cmp w6, #0x44\nb.lt L\n")[2] == "if (t0 >= 0x22) {"
+    two = ("ldur x2, [x1, #7]\nand x8, x2, #0xff\nand x9, x2, #0xf0\nstur x6, [x1, #7]\n"
+           "lsl x6, x8, #1\nlsl x7, x9, #1\n")
+    assert _tag_418(two, "cmp w6, w7\nb.ne L\n")[3] == "if (t0 == t1) {"
+
+
+def test_a_name_given_a_tagged_word_keeps_the_bound_of_the_value():
+    """A name an `if` gives two such words is under 2**9, so it needs no conversion
+    either (#418)."""
+    got = _tag_418("cbz x3, A\nldurb w8, [x1, #7]\nlsl x6, x8, #1\nb B\nA:\n"
+                   "ldurb w8, [x1, #9]\nlsl x6, x8, #1\nB:\n")
+    assert got[6] == "if (t0 == 0x44) {", got
+
+
+def test_guard_a_tagged_word_not_proved_small_or_odd_or_unconverted_keeps_its_form():
+    """An unbounded register shifted, an odd literal, a value under 2**31 but not 2**30,
+    and a word that reads with no conversion, as a class id does, print as before
+    (#418)."""
+    assert _tag_418("lsl x6, x8, #1\n")[0] == "if ((x8 << 1).toUnsigned(32) == 0x44) {"
+    assert _tag_418(_NAMED_418, "cmp w6, #0x43\nb.ne L\n")[2] == (
+        "if ((t0 << 1).toUnsigned(32) == 0x43) {")
+    wide = ("ldur x2, [x1, #7]\nand x8, x2, #0x7fffffff\nstur x6, [x1, #7]\n"
+            "lsl x6, x8, #1\n")
+    assert _tag_418(wide)[2] == "if ((t0 << 1).toUnsigned(32) == 0x44) {"
+    assert _tag_418("and x8, x2, #0xffff\nlsl x6, x8, #1\n")[0] == (
+        "if (((x2 & 0xffff) << 1) == 0x44) {")
+    assert _tag_418(_NAMED_418, "cmp w6, #0x44\nb.mi L\n")[2] == (
+        "if (((t0 << 1) - 0x44).toSigned(32) >= 0) {")
+
+
+def test_guard_a_tagged_word_whose_operand_converts_inside_keeps_its_form():
+    """A class id read off an element whose index the compare's operand converts, `(x2
+    - 2).toSigned(32)`, still reads with no conversion of its own, so it is compared
+    tagged like any class id (#418)."""
+    got = _tag_418("sub w9, w2, #2\nadd x9, x1, w9, sxtw #3\nldur x8, [x9, #7]\n"
+                   "ubfx x8, x8, #12, #20\nlsl x6, x8, #1\n")
+    assert got[0] == ("if (((((x1 + ((x2 - 2).toSigned(32) << 3)).field_0x8 >> 12) & "
+                      "0xfffff) << 1) == 0x44) {"), got
 
 
 if __name__ == "__main__":
