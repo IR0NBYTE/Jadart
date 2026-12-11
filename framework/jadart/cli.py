@@ -31,7 +31,7 @@ EXIT_INTERNAL = 3    # a bug in jadart, not a problem with the input
 _COMMANDS = ("info", "libraries", "classes", "disasm", "lift", "decompile",
              "selectors", "strings", "constants", "verify", "export", "xrefs",
              "signatures",
-             "functions", "ffi", "symbols", "hook", "serve")
+             "functions", "ffi", "symbols", "hook", "serve", "diff")
 
 #: The bounds of `xrefs --graph`, kept here for the help text; graph.py holds them.
 _GRAPH_MAX_DEPTH, _GRAPH_NODES, _GRAPH_EDGES = 6, 200, 5
@@ -49,6 +49,7 @@ examples:
   jadart verify libapp.so                  byte-exact acceptance gates
   jadart symbols libapp.so --format r2     radare2 script naming every function (also ida, ghidra)
   jadart hook app.apk Foo.bar > hook.js    Frida script logging one function's calls
+  jadart diff old.apk new.apk              what changed between two builds of one app
   jadart serve libapp.so --socket ~/.jadart/s   keep the binary loaded for the
   jadart --server ~/.jadart/s lift libapp.so f    commands that name the socket
 
@@ -740,6 +741,295 @@ def cmd_functions(args) -> int:
               f"{f.callers:>5} {vin:>5}  {f.label}{lib}")
     if args.limit > 0 and len(rows) > args.limit:
         print(dim(f"... {len(rows) - args.limit} more (raise with -n, or -n 0 for all)"))
+    return EXIT_OK
+
+
+def cmd_diff(args) -> int:
+    """What changed between two builds of one app: the functions matched across the two,
+    and of those the ones shown to differ and the ones not shown either way (diff.py)."""
+    from . import diff as D
+    from .disasm import UnsupportedArch, addr_label
+    from .fill import quoted
+    try:
+        d = D.compare(args.old, args.new)
+    except UnsupportedArch:
+        raise                   # said the way every command that reads code says it
+    except JadartError as e:
+        return _fail(e)
+    old, new = d.old, d.new
+    as_json = getattr(args, "json", False)
+    notes = [f"{which}: the vm snapshot is not read, so what only it names is left "
+             f"unnamed: {side.vm_refused}"
+             for which, side in (("old", old), ("new", new)) if side.vm_refused]
+    if not d.named:
+        notes.append("names are obfuscated in " + " and ".join(
+            w for w, s in (("old", old), ("new", new)) if s.obfuscated)
+            + ": matched by code, never by a name alone")
+    if d.identical:
+        # Said of the snapshot, which is all that was read: two APKs with one
+        # libapp.so and another library beside it are not the same bytes (#445).
+        said = "the two snapshots are the same bytes: every function is itself"
+        if any(side.src.member for side in (old, new)):
+            said += (". Only the snapshot was read out of what was given: what else "
+                     "the two hold is not compared")
+        notes.append(said)
+    else:
+        for which, side in (("old", old), ("new", new)):
+            if side.static_offset is None:
+                notes.append(f"{which}: the static field table was not found, so a "
+                             f"function that reads a static field is listed undecided")
+            elif side.initial is None:
+                notes.append(f"{which}: the first values of the static fields were "
+                             f"not read, so a function that reads a static field is "
+                             f"listed undecided")
+        if old.vm_id != new.vm_id:
+            notes.append("the two vm snapshots differ, so an object only they hold is "
+                         "never shown equal, a runtime stub with the same place and "
+                         "instructions apart: a function that loads one is listed "
+                         "undecided")
+        if not d.cids_agree:
+            notes.append("class ids are not shown to be the same numbers in both "
+                         "builds: an instruction that holds one is compared as the "
+                         "number it holds")
+        if d.proof_spent:
+            notes.append(f"the bound on comparing pool objects ({D._PROOF_TOTAL} of "
+                         f"them) was reached: the functions left are listed undecided")
+    want = (args.filter or "").lower()
+    rank = {r: k for k, r in enumerate(D.REASONS)}
+
+    def keep(i, j):
+        """Whether the pair is listed: no filter, or it is in either side's name."""
+        return (not want or (i >= 0 and want in old.label(i).lower())
+                or (j >= 0 and want in new.label(j).lower()))
+    changed = sorted(((i, j, why) for i, j, why, _w in d.changed if keep(i, j)),
+                     key=lambda c: (rank[c[2][0]], old.starts[c[0]]))
+    undecided = sorted(((i, j, why) for i, j, why, _w in d.undecided if keep(i, j)),
+                       key=lambda c: (rank[c[2][0]], old.starts[c[0]]))
+    placed = []
+    removed = [i for i in d.removed if keep(i, -1)]
+    added = [j for j in d.added if keep(-1, j)]
+    groups = [(a, b) for a, b in d.groups
+              if any(keep(i, -1) for i in a) or any(keep(-1, j) for j in b)]
+    same = []
+    if args.only:
+        changed = changed if args.only == "changed" else []
+        undecided = undecided if args.only == "undecided" else []
+        removed = removed if args.only == "removed" else []
+        added = added if args.only == "added" else []
+        groups = groups if args.only == "lookalike" else []
+        if args.only == "unchanged":
+            same = [i for i in d.unchanged if keep(i, d.pair_old[i])]
+        if args.only == "position":
+            placed = [(i, j, why) for i, j, why, _w in d.by_position if keep(i, j)]
+    cut = (lambda rows: rows) if args.limit <= 0 else (lambda rows: rows[:args.limit])
+    counts, sets = d.counts(), d.sets()
+    # A call through the dispatch table is compared by the offset it carries. What
+    # the table holds is said here, beside the counts it is not part of (#445).
+    table = d.table_diff()
+    if not table["compared"]:
+        tabled = "dispatch table: not compared (" + ", ".join(
+            f"{which} " + ("not read" if n is None else f"{n} entries")
+            for which, n in (("old", table["old_entries"]),
+                             ("new", table["new_entries"]))) + ")"
+    else:
+        tabled = (f"dispatch table: {table['compared']} entries, {table['same']} "
+                  f"hold the same function, {table['differ']} another, "
+                  f"{table['undecided']} not shown either way")
+        if table["first"] is not None:
+            k, x, y = table["first"]
+            tabled += (f"  (first entry {k}: "
+                       f"{'nothing' if x is None else old.label(x)} -> "
+                       f"{'nothing' if y is None else new.label(y)})")
+    if table["same"] != table["compared"] or not table["compared"]:
+        tabled += (". A call through the table is compared by the offset it carries, "
+                   "not by what the table holds there: an unchanged function can "
+                   "reach other code through an entry that is not the same")
+    # Unchanged by position is said for what it is wherever a count of it is: the
+    # number alone reads as a proof (#445).
+    rests = counts["unchanged_by_position"]
+    if rests:
+        taken = {"class id": "a class taken by its class id",
+                 "superclass": "a class taken as the superclass of a pair",
+                 "field offset": "a field taken by its offset",
+                 "field order": "a field taken by its order in its class"}
+        on = [f"{n} on {taken[place]}"
+              for place, n in counts["unchanged_by_position_on"].items() if n]
+        resting = (f"unchanged by position {rests}: the same instructions, resting on "
+                   "what no name and no matched function identifies, "
+                   + ", ".join(on) + ". Class ids shift between versions of an app, "
+                   "so these are unchanged only where the two builds number their "
+                   "classes alike")
+        if as_json:
+            notes.append(resting)
+    bodies = []
+    if args.body:
+        shower = D.BodyDiff(d)
+        for i, j, _w in cut(changed)[:D.BODIES]:
+            lines, more = shower.lines(i, j)
+            bodies.append((i, j, lines, more))
+
+    def one(side, i):
+        return {"name": side.label(i), **side.row(i)}
+
+    if as_json:
+        doc = {"ok": True,
+               "old": {"file": old.src.label, "dart": old.dart, "functions": old.n,
+                       "obfuscated": old.obfuscated},
+               "new": {"file": new.src.label, "dart": new.dart, "functions": new.n,
+                       "obfuscated": new.obfuscated},
+               "summary": counts,
+               "dispatch_table": {
+                   **{k: v for k, v in table.items() if k != "first"},
+                   # What the counts are not, said where they are read (#445).
+                   "compares": "the two tables entry by entry. A call through the "
+                               "table is compared by the offset it carries, not by "
+                               "what the table holds there: an unchanged function "
+                               "can reach other code through an entry that is not "
+                               "the same",
+                   "first_differing": None if table["first"] is None else {
+                       "entry": table["first"][0],
+                       "old": None if table["first"][1] is None
+                       else one(old, table["first"][1]),
+                       "new": None if table["first"][2] is None
+                       else one(new, table["first"][2])}},
+               "listed": {"changed": len(changed), "undecided": len(undecided),
+                          "removed": len(removed), "added": len(added),
+                          "lookalike": len(groups)},
+               "changed": [{"reasons": list(why), "matched_by": D.BY[d.by[i]],
+                            "old": one(old, i), "new": one(new, j)}
+                           for i, j, why in cut(changed)],
+               "undecided": [{"reasons": list(why), "matched_by": D.BY[d.by[i]],
+                              "old": one(old, i), "new": one(new, j)}
+                             for i, j, why in cut(undecided)],
+               "removed": [one(old, i) for i in cut(removed)],
+               "added": [one(new, j) for j in cut(added)],
+               "lookalike": [{"old_count": len(a), "new_count": len(b),
+                              "old": [one(old, i) for i in cut(a)],
+                              "new": [one(new, j) for j in cut(b)]}
+                             for a, b in cut(groups)]}
+        if args.only == "unchanged":
+            doc["listed"]["unchanged"] = len(same)
+            doc["unchanged"] = [{"basis": ["proof"], "matched_by": D.BY[d.by[i]],
+                                 "old": one(old, i), "new": one(new, d.pair_old[i])}
+                                for i in cut(same)]
+        if args.only == "position":
+            doc["listed"]["unchanged_by_position"] = len(placed)
+            doc["unchanged_by_position"] = [
+                {"basis": list(why), "matched_by": D.BY[d.by[i]], "old": one(old, i),
+                 "new": one(new, j)} for i, j, why in cut(placed)]
+        for what, (gone, came) in sets.items():
+            doc[what] = {"removed": len(gone), "added": len(came),
+                         "removed_names": [quoted(s, D.TEXT_CUT) for s in cut(gone)],
+                         "added_names": [quoted(s, D.TEXT_CUT) for s in cut(came)]}
+        if args.body:
+            doc["bodies"] = [{"old": one(old, i), "new": one(new, j), "diff": lines,
+                              "more_lines": more} for i, j, lines, more in bodies]
+        doc["notes"] = notes
+        return emit(doc)
+
+    for note in notes:
+        print(comment(f"// {note}"), file=sys.stderr)
+    for which, side in (("old", old), ("new", new)):
+        print(comment(f"// {which}  {side.src.label}  Dart {side.dart}  "
+                      f"{side.n} functions"))
+    by = counts["matched_by"]
+    alike = counts["lookalike"]
+    print(comment(f"// matched {counts['matched']}  unchanged {counts['unchanged']}  "
+                  + (f"unchanged by position {rests}  " if rests else "")
+                  + f"changed {counts['changed']}  undecided {counts['undecided']}  "
+                  f"removed {counts['removed']}  added {counts['added']}  look-alike "
+                  f"{alike['old']} old, {alike['new']} new in {alike['groups']} groups"))
+    print(comment("// matched by " + ", ".join(f"{k} {v}" for k, v in by.items() if v)))
+    for word in ("changed", "undecided"):
+        if counts[word]:
+            print(comment(f"// {word} in " + ", ".join(
+                f"{k} {v}" for k, v in counts[word + "_by"].items())))
+    print(comment(f"// {tabled}"))
+
+    def more(rows):
+        if args.limit > 0 and len(rows) > args.limit:
+            print(dim(f"... {len(rows) - args.limit} more (raise with -n, or -n 0 for "
+                      f"all)"))
+    for name, (gone, came) in sets.items():
+        some = [f"{word} {quoted(rows[0], D.TEXT_CUT)}"
+                for word, rows in (("removed", gone), ("added", came)) if rows]
+        print(comment(f"// {name}: {len(gone)} removed, {len(came)} added"
+                      + (f"  (first {', '.join(some)})" if some else "")))
+    for title, rows, said in (
+            ("changed", changed, ""),
+            ("undecided", undecided, "the same instructions, with an operand not shown "
+                                     "to be the same thing or another: not counted "
+                                     "unchanged, not counted changed")):
+        if not rows:
+            continue
+        print(heading(f"{title} {len(rows)}"))
+        if said:
+            print(dim(said))
+        print(heading(f"{'old':<14} {'new':<14} {'size':>7} {'new size':>8}  "
+                      f"{'why':<16} {'by':<8}  name"))
+        for i, j, why in cut(rows):
+            a, b = old.label(i), new.label(j)
+            print(f"{addr_label(old.image, old.starts[i]):<14} "
+                  f"{addr_label(new.image, new.starts[j]):<14} "
+                  f"{old.ends[i] - old.starts[i]:>7} {new.ends[j] - new.starts[j]:>8}  "
+                  f"{','.join(why):<16} {D.BY[d.by[i]]:<8}  {a}"
+                  + ("" if a == b else f" -> {b}"))
+        more(rows)
+    if same:
+        print(heading(f"unchanged {len(same)}"))
+        print(heading(f"{'old':<14} {'new':<14} {'size':>7}  {'by':<8}  name"))
+        for i in cut(same):
+            j = d.pair_old[i]
+            a, b = old.label(i), new.label(j)
+            print(f"{addr_label(old.image, old.starts[i]):<14} "
+                  f"{addr_label(new.image, new.starts[j]):<14} "
+                  f"{old.ends[i] - old.starts[i]:>7}  {D.BY[d.by[i]]:<8}  {a}"
+                  + ("" if a == b else f" -> {b}"))
+        more(same)
+    if placed:
+        print(heading(f"unchanged by position {len(placed)}"))
+        print(dim("the same instructions, resting on a class or field taken by where "
+                  "it sits: not counted unchanged"))
+        print(heading(f"{'old':<14} {'new':<14} {'size':>7}  {'rests on':<24} "
+                      f"{'by':<8}  name"))
+        for i, j, why in cut(placed):
+            a, b = old.label(i), new.label(j)
+            print(f"{addr_label(old.image, old.starts[i]):<14} "
+                  f"{addr_label(new.image, new.starts[j]):<14} "
+                  f"{old.ends[i] - old.starts[i]:>7}  {','.join(why):<24} "
+                  f"{D.BY[d.by[i]]:<8}  {a}" + ("" if a == b else f" -> {b}"))
+        more(placed)
+    for title, side, rows in (("removed", old, removed), ("added", new, added)):
+        if not rows:
+            continue
+        print(heading(f"{title} {len(rows)}"))
+        print(heading(f"{'address':<14} {'size':>7}  name"))
+        for i in cut(rows):
+            print(f"{addr_label(side.image, side.starts[i]):<14} "
+                  f"{side.ends[i] - side.starts[i]:>7}  {side.label(i)}")
+        more(rows)
+    if groups:
+        print(heading(f"look-alike {len(groups)}"))
+        print(dim("the same code on both sides with nothing to say which is which: "
+                  "not paired, not counted unchanged"))
+        print(heading(f"{'old':>4} {'new':>4} {'size':>7}  names"))
+        for a, b in cut(groups):
+            names = sorted({old.label(i) for i in a} | {new.label(j) for j in b})
+            print(f"{len(a):>4} {len(b):>4} {old.ends[a[0]] - old.starts[a[0]]:>7}  "
+                  + ", ".join(names[:3]) + (dim(f" and {len(names) - 3} more")
+                                             if len(names) > 3 else ""))
+        more(groups)
+    for i, j, lines, cutoff in bodies:
+        print()
+        if not lines:
+            print(comment(f"// {old.label(i)}: the two bodies read the same at tier 3; "
+                          f"the difference is in what an operand points at"))
+        for ln in lines:
+            print(ln)
+        if cutoff:
+            print(dim(f"... {cutoff} more lines"))
+    if rests:
+        print(comment(f"// {resting}"))
     return EXIT_OK
 
 
@@ -1824,6 +2114,48 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true", help="show the owning library")
     _add_sigs(p)
     p.set_defaults(func=cmd_functions)
+
+    p = sub.add_parser("diff", parents=[common],
+                       help="what changed between two builds of one app",
+                       description="Match the functions of two builds of one app and "
+                                   "list the pairs shown to differ, the pairs that "
+                                   "could not be shown either way, the functions only "
+                                   "OLD has and the ones only NEW has. A pair is made "
+                                   "by a qualified name both builds have once, by code "
+                                   "no other function has, or by where it sits (a call "
+                                   "site, an owner, a dispatch table entry); identical "
+                                   "code nothing pairs is a look-alike group. Unchanged "
+                                   "is a proof: every word is the same and every "
+                                   "operand that moves is shown equal, a call by its "
+                                   "partner, a pool slot by its content, a static "
+                                   "field by its partner and its first value. A call "
+                                   "through the dispatch table is compared by the "
+                                   "offset it carries: what the two tables hold is "
+                                   "compared apart and printed on its own line. "
+                                   "Changed is a difference that "
+                                   "was read, with the reason code, call, pool or "
+                                   "static, and only for a pair made by name or by "
+                                   "code. Unchanged by position is the same "
+                                   "instructions resting on a class or field taken by "
+                                   "its number, which two versions of an app need not "
+                                   "share. Undecided is none of these. arm64 only.")
+    p.add_argument("old", metavar="<old>",
+                   help="the earlier build: libapp.so, APK or IPA")
+    p.add_argument("new", metavar="<new>", help="the later build")
+    p.add_argument("-f", "--filter", metavar="STR",
+                   help="list only functions whose name in either build matches")
+    p.add_argument("--only", choices=("changed", "undecided", "added", "removed",
+                                      "unchanged", "position", "lookalike"),
+                   help="list only that one of the four, the look-alike groups, the "
+                        "pairs proven unchanged, or the pairs unchanged by position; "
+                        "the last two are where a function of OLD went in NEW")
+    p.add_argument("-n", "--limit", type=int, default=50, metavar="N",
+                   help="list at most N of each (default 50; 0 for all)")
+    p.add_argument("--body", action="store_true",
+                   help="also diff the two tier 3 bodies of the changed functions "
+                        "listed, the first 5 of them and 200 lines of each. Narrow "
+                        "with -f. Needs capstone, which nothing else here does")
+    p.set_defaults(func=cmd_diff)
 
     p = _add(sub, common, "symbols",
              "every function with the addresses IDA, Ghidra, radare2 and Frida use")

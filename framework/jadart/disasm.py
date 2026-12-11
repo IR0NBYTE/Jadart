@@ -241,6 +241,9 @@ class InstrImage:
     #: of the release's VM_STUB_CODE_LIST, or () (baseobjects.BaseObjects.stub_code).
     #: What names the stubs the isolate roots stop short of (vmstubs.py).
     vm_stubs: tuple = ()
+    #: The ref each of those is in the vm snapshot, in the same order: what a Type
+    #: of this snapshot holds as the stub that tests it (#445).
+    vm_stub_refs: tuple = ()
 
 
 def check_image_size(text: bytes, pcs: list, arch, symbol: str) -> None:
@@ -381,7 +384,9 @@ def load_instructions(path):
                       anchor_va=anchor_va, anchor_file_offset=anchor_off,
                       container="macho" if type(elf).__name__ == "MachO64" else "elf",
                       entry_offsets=entry_offsets,
-                      vm_stubs=getattr(base, "stub_code", ())), fr, hdr
+                      vm_stubs=getattr(base, "stub_code", ()),
+                      vm_stub_refs=tuple((getattr(base, "stub_source", ()) or
+                                          ((),) * 6)[5])), fr, hdr
 
 
 # One cap for every path into the disassembler. `decompile` and `export` used to pass a

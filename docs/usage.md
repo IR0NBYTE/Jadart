@@ -658,3 +658,100 @@ is the useful half of the split: after a match pass, what is still anonymous is 
 somebody wrote. On the CTF binary the flag builder and its XOR routine both correctly come
 back unnamed.
 
+## What changed between two builds
+
+`jadart diff OLD NEW` matches the functions of two builds of one app and sorts each
+pair into unchanged, unchanged by position, changed or undecided, then lists the
+functions only OLD has and the ones only NEW has. Addresses, pool offsets and
+`sub_0x...` names all move when one function grows by an instruction, so the code is
+compared with what moves taken out: a call is the function it reaches, a pool load is
+what the slot holds, a static field is the field and what it starts with. A rebuild
+that only moved things reports nothing.
+
+```
+$ jadart diff clean/lib/arm64-v8a/libapp.so obf/lib/arm64-v8a/libapp.so \
+    -f benchFetch --only position
+// names are obfuscated in new: matched by code, never by a name alone
+// the two vm snapshots differ, so an object only they hold is never shown equal, a runtime stub with the same place and instructions apart: a function that loads one is listed undecided
+// old  clean/lib/arm64-v8a/libapp.so  Dart 3.12.2  8194 functions
+// new  obf/lib/arm64-v8a/libapp.so  Dart 3.12.2  8188 functions
+// matched 7505  unchanged 5061  unchanged by position 1554  changed 47  undecided 843  removed 65  added 61  look-alike 624 old, 622 new in 333 groups
+// matched by name 301, shape 5722, callsite 1366, owner 116
+// changed in code 0, call 0, pool 47, static 0
+// undecided in call 422, pool 372, static 49
+// dispatch table: 29190 entries, 27417 hold the same function, 2 another, 1771 not shown either way  (first entry 9814: _ZoomExitTransition.createState -> sub_0x19e634). A call through the table is compared by the offset it carries, not by what the table holds there: an unchanged function can reach other code through an entry that is not the same
+// strings: 6227 removed, 3262 added  (first removed "#action#initializer", added "ADb")
+unchanged by position 1
+the same instructions, resting on a class or field taken by where it sits: not counted unchanged
+old            new               size  rests on                 by        name
+0x1ee7b8       0x25fbbc           120  class id                 shape     benchFetchToken -> sub_0x25fbbc
+// unchanged by position 1554: the same instructions, resting on what no name and no matched function identifies, 1461 on a class taken by its class id, 100 on a class taken as the superclass of a pair, 125 on a field taken by its offset. Class ids shift between versions of an app, so these are unchanged only where the two builds number their classes alike
+```
+
+That is the clean fixture against the obfuscated build of the same source: nothing in
+the second has a name, 7505 of 8194 functions are paired anyway, and `benchFetchToken`
+is at `0x25fbbc` there with the same instructions. It holds a class of the app, which
+the obfuscated build does not name, so the class is taken by its id and the result
+says so.
+
+What the words mean:
+
+- The same function: a qualified name each build has once, else code that one
+  function on each side has, else where it sits (the same call site of a pair with the
+  same code, the same owner, the same dispatch table entries). The `by` column says
+  which. Identical code that nothing pairs is a look-alike group, counted and not
+  paired.
+- `unchanged` is proven: the same instructions, and every direct call, pool slot and
+  static field in them shown to be the same thing in both builds. A call through the
+  dispatch table is compared by the offset it carries and not by what the table
+  holds there: see the `dispatch table` line below.
+- `unchanged by position` is the same instructions where that proof goes through a
+  class or a field no name and no matched function identifies, taken by its class id,
+  as the superclass of a pair, or by its offset or order in a class. `rests on` names
+  which. Two builds of one source number their classes alike, so there it is as good
+  as unchanged. Two versions of an app need not: a class added in front of others
+  moves their ids, so across versions read it as not known. The last line of the
+  output counts these by what they rest on.
+- `changed` is a difference that was read: other instructions (`code`), or the same
+  instructions reaching another function (`call`), holding another constant (`pool`)
+  or reading another static field or one that starts with another value (`static`).
+  Only a pair made by name or by code is ever changed.
+- `undecided` is the rest: the same instructions with something in them that could be
+  shown neither the same nor another. It is not a quieter `changed` and not a weaker
+  `unchanged`; read the function before you lean on it either way.
+- `removed` and `added` have no partner. A function with no name whose instructions
+  changed shows as one of each.
+
+A number inside an instruction (a class id, a dispatch table offset, a field offset)
+is compared as that number. A new release of Dart or of the framework renumbers them,
+so across releases many functions are `code` for that reason alone.
+
+The `dispatch table` line compares the two tables entry by entry: how many entries
+hold the same function, how many another, how many could not be shown either way,
+and the first that holds another. A virtual call is unchanged where its offset is,
+so where the line counts an entry that holds another function, an unchanged caller
+can reach other code through it. Which calls reach which entry is not worked out.
+Between a clean and an obfuscated build of one source it counts the classes whose
+ids moved.
+
+A function that uses the pool register for anything but a pool load (copies it,
+stores it, writes it) is undecided, never unchanged: what it reads from the pool
+cannot be seen. A constant is compared with everything it holds, and that takes in
+what the VM keeps in it for itself: the stub that tests a type, a cached hash. Where
+one of those is another and nothing else is, the function that loads the constant is
+undecided, not changed: both are made from class ids, which two builds need not
+number alike. Two files with the same snapshot are reported as the same snapshot;
+what else two APKs hold is not compared.
+
+`-f STR` narrows by name, `--only
+changed|undecided|added|removed|unchanged|position|lookalike` picks one list
+(`unchanged` and `position` are where a function of OLD went in NEW, which names an
+obfuscated build from a clean one of the same source), `-n` bounds each list, and
+`--body` prints a unified diff of the two tier 3 bodies of the first 5 changed
+functions listed. `-j` carries the same rows with `pc_offset`, `va` and `size` for both
+sides, `reasons` and `matched_by` for each changed or undecided pair, and `basis` for
+each unchanged one: `["proof"]`, or the places an unchanged by position pair rests on.
+`dispatch_table` holds the counts of the table line, its first differing entry, and
+under `compares` what the counts are not: a call through the table is compared by
+the offset it carries, not by what the table holds there.
+arm64 only. DESIGN.md section 14 states the rules exactly.

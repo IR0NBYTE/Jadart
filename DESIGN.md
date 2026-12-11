@@ -1646,6 +1646,190 @@ of the same number, and bounded by `instance_size` the way `recover_fields` boun
 map. Where a name cannot be reached that way the byte offset stands, which is Ghidra's
 documented spelling for exactly this, and the reader can see that it is opaque.
 
+## 14. Two builds of one app (jadart/diff.py)
+
+`jadart diff OLD NEW` says which functions of OLD are in NEW, and of those which are
+proven unchanged, which are unchanged only by position, which are shown to differ, and
+which it cannot tell. It reads raw
+instruction words and lifts nothing unless `--body` asks.
+
+**The same function.** A pair is made by the first rule that applies, and only where
+the rule leaves one candidate.
+
+1. Name. (library, class, name) with the per-build key of a private name dropped, where
+   OLD has exactly one function of that key and NEW has exactly one. A closure has no
+   key. Where either build is obfuscated (a library url with no `:`), a name is the
+   build's own word, so the two must also have the same normalised code.
+2. Shape. The normalised code of the function, what its pool slots hold, and the same
+   of what it calls, six levels down, then of the function alone: exactly one function
+   on each side has it, and it is 8 instructions or more. Shorter ones differ from
+   each other in a class id or nothing, so alike is not the same.
+3. Where it sits: the same call site of two paired functions with the same code
+   (`callsite`), a stub with the same code made for an object shown the same
+   (`owner`), the same dispatch table entries where the two tables agree on every
+   pair already made (`dispatch`). Each wants the two to have the same normalised
+   code and every site that mentions either to agree.
+
+A pair by rule 1 or 2 is pinned: it is that function, whatever else is so. A pair by
+rule 3 only says where the two sit. Functions with the same code that no rule pairs
+are a look-alike group, counted and never paired. The rest of OLD is `removed` and the
+rest of NEW `added`: a function with no name whose instructions changed has no partner
+and shows as one of each.
+
+**Unchanged** is a proof. The words of the two are the same with every operand that
+moves taken out, each taken out at the same place, and every operand taken out is
+shown to be the same thing:
+
+- a call or a jump out lands at the same offset of the partner of what the other
+  side's lands in;
+- a pool slot holds the same thing: a string by its text, a number by its bits, a
+  class, field or library by its name where names are comparable, a function or a
+  Code by its partner, a const object by its class and everything it holds, to the
+  bottom. That takes in what the VM derived and keeps in the object for itself: the
+  stub that tests a Type, by its partner, or where it is one of the vm snapshot's by
+  its place in the release's list of stubs and its instructions; a cached hash and
+  a const map's hash mask, by value. Matching leaves those out, since they are no
+  part of what the object is. A proof does not, since a Type with another stub
+  answers `is` another way;
+- a pool slot the VM patches while the program runs (a native's entry point, the
+  cache of a call site, an address looked up once) states only its kind, and what it
+  comes to hold is decided by the code that goes through it. It is the same slot
+  where its kind is the same and the sites that load it are the same sites of
+  partner functions, with no other site on either side; a native's also wants every
+  function that loads it to name the native its partner names, since the slot is
+  bound to whichever runs first. A list or a typed data the program can write is
+  compared the same way where the pool has more than one with its content;
+- a static field is the partner of the other side's and starts with the same value.
+
+A call through the dispatch table is not in that list. It carries an offset into the
+table and is compared as that number; which function the table holds there for a
+class is the table's and no function's. So the two tables are compared apart, entry
+by entry, an entry being the same where both are empty or the two functions are a
+pinned pair or a rule 3 pair that is itself unchanged, and the result is one line of
+the output and `dispatch_table` in `-j`: how many entries hold the same function, how
+many another, how many are not shown either way, and the first that holds another.
+Where not every entry is the same the line says that an unchanged function can reach
+other code through one. Which entries a given call can reach is not worked out.
+
+**Unchanged by position.** A class or a field with no name to compare (an obfuscated
+build) is the partner by the functions rules 1 and 2 pin: the class that owns them, the
+field they get, set or initialise. A vote of a rule 3 pair is not heard, and where
+names are comparable no vote is heard over two names that differ. One with no such
+function is taken by where it sits:
+
+- `class id`: a class by its class id, where every class pinned that way has one id in
+  both builds;
+- `superclass`: a class as the superclass of a pair;
+- `field offset`: an instance field by its offset and kind in a paired class;
+- `field order`: a field by its place among the fields of a paired class.
+
+That is a place, not a proof of what is behind it. A pair whose proof goes through one
+is not `unchanged`: it is `unchanged by position`, and names the places it rests on.
+The proof goes through one where a pool object holds the class or field, where a
+static's first value does, where a stub was paired by an owner taken that way, and
+where a rule 3 pair it depends on is itself unchanged by position. A call into a
+pinned function does not pass it on. Two builds of one source number their classes
+alike; two versions of an app need not, so across versions these read as not known.
+The text ends with one line that counts them by place and says so, and each `-j` row
+carries `basis`: `["proof"]` for unchanged, the places for unchanged by position.
+
+Where the partner is a pair by rule 3, the proof holds only where that pair is itself
+unchanged. `unchanged` is the largest set of pairs for which all of that holds
+together, so a call moved to a look-alike is never proven by the pair the move made.
+
+**Changed** is a difference that was read, in a pinned pair: the words differ (`code`),
+or the words are the same and a call lands in a function pinned to another (`call`), a
+slot holds another string, number or shape of object, or a native slot of its own
+whose function names another native (`pool`), a static is a field of another name or
+the same field starting with another value (`static`).
+
+**Undecided** is everything between: the same words, no operand shown to be another
+thing, and at least one not shown to be the same. A callee nothing pairs, an object of a
+kind that is not read back (a Record), an object only one vm snapshot holds (a stub of
+one release with the same place in its list and the same instructions, none of them
+reading the pool or leaving the stub, is the same stub), a Type whose test stub or
+cached hash is another one (both are made from class ids, which two builds need not
+share, so another one is not a difference that was read), a proof past its bound, a
+patched slot that another site loads on one side only, a static whose first value was
+not read. Every difference in a rule 3 pair is undecided too, since what sits there now
+may be another function. It is listed with the reason and counted apart.
+
+Numbers an instruction holds are compared as numbers and nothing is said about what
+they index: a class id, a dispatch table offset, a field offset, a thread offset. A
+build that renumbers one makes the function `code`. Where the classes both builds pin
+do not all have one id in both, a note says so. A stub the VM specialised for one
+Type is class ids and nothing else: where two classes swapped ids between two builds
+(the clean and the obfuscated fixture have one such pair) the two stubs are paired
+crosswise by their code and each reads unchanged, the two Types that hold them are
+not shown the same, and what loads one is undecided.
+
+**Normalised.**
+
+- `b`, `bl`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`, `adr` whose target is in another
+  function: the displacement is cleared. A target inside the function is relative.
+- A pool access, `ldr`, `str` or `ldp` off x27, or `add xD, x27, #imm` (once more
+  `add xD, xD, #imm`) and then a load, store or pair off xD: the offset is cleared.
+- A static field, `ldr xA, [x26, #T]` then `ldr` or `str xB, [xA, #index * 8]`: the
+  index is cleared. T is read off the binary, from the functions that load a static
+  Field object beside such a pair (409 loads agree on 0x78 in the clean fixture), and
+  without 8 that agree nothing is cleared and a read of the table is undecided.
+
+A use of x27, or a branch that lands in no function, that is none of these shapes is
+left as it is and makes its function undecided.
+
+A pool access is found by its base register, so the pool has to be read through x27
+and nothing else. A function that copies x27 to another register, stores it, uses it
+as an index or writes it is undecided for `pool`, and a slot seen to differ in it is
+not `changed`: `mov x16, x27; ldr x0, [x16, #0x98]` reads a slot no load shows. The
+one write left alone is the VM's reload, `ldr x27, [x26, #T]; sub x27, x27, #1`, and
+only while every reload in the image is from one T. Seven stubs of the 26 MB library
+push and pop x27 and are undecided for it. Not followed: the register a far access
+leaves pointing into the pool. Code crafted in both builds to read a second slot
+through it after the access that was recognised is not seen, and neither is a store
+into a slot.
+
+Code is compared word for word: the digests (16 bytes) only find the candidates.
+
+Two snapshots that are the same bytes are not matched: every function is itself. The
+note says snapshots, and where either was read out of an APK, an IPA or a directory
+it says that nothing else in the two was compared.
+
+**Measured.** Each fixture against itself with the matching run anyway: every function
+paired with itself, 8194 of 8194 and 8188 of 8188 unchanged, none by position, none
+changed, none undecided. The clean fixture with one immediate of one function flipped: that function
+`code`, the other 8193 unchanged. Clean against obfuscated, one source: 7505 of 8194
+paired (301 by name, 5722 by shape, 1366 by call site, 116 by owner), 5061 unchanged,
+1554 unchanged by position (1461 rest on a class id, 100 on a superclass, 125 on a field
+offset, a pair counted under each), 47 changed (a renamed identifier kept as a
+constant), 843 undecided, 65 removed, 61 added, 624 in look-alike groups. Of the
+29190 dispatch table entries 27417 hold the same function, 2 another (two classes
+whose ids the obfuscated build swapped) and 1771 are not shown either way. Every
+`bench*` function is paired with its obfuscated self and none is changed: six are
+unchanged, two rest on a class id, one is undecided. A 26 MB library of 88618 functions against itself, matching
+run anyway: 88577 unchanged, 41 undecided, none changed, all 162897 table entries the
+same. Of the 41, 7 are the stubs that push and pop x27 and 34 load an object that is
+not shown equal to itself (22 an instance of one class, 7 a const set, 3 a Record, a
+const map and a list). The clean fixture with the stub of its `String` Type pointed
+at another Code, two bytes of the snapshot: the 136 functions that load that Type are
+undecided, the other 8058 unchanged. One word
+changed in each of 150 functions at a time, 14 times over each fixture (an
+immediate, a condition, a register, a pool slot, a call target, a call moved to a
+look-alike): no function with a changed word was reported unchanged or unchanged by
+position (2401 changed, 530 undecided, the rest left with no partner), and no other
+function was reported changed.
+
+**Cost.** Linear in the two images: one pass over the words, a fixed number of passes
+over the references, and at most 4,000,000 looks at an object by all the pool proofs
+together, a look at one compared before counted like any other (41 thousand for a
+fixture against itself, 339 thousand for the 26 MB library). What a class or a field
+rests on is kept once a place, four at most, whatever the depth of the superclass chain.
+What a proof leans on is kept once too, and every function that loads the object leans
+on that one set: 16000 loaders of an object that holds 2000 functions paired by call
+site are 0.3 s and 107 MB, where a copy for each loader was 1.1 s and 955 MB. Clean
+against obfuscated: 0.7 s, 120 MB. The 26 MB library against itself: 1.8 s and 0.6 GB
+when the bytes are seen to be the same, 7.8 s with the matching run (read 1.6 s, shape
+2.3 s, match 2.3 s, prove 1.6 s), 1.0 GB at the peak with both builds read.
+
 ## Follow-ups (UNVERIFIED items to close)
 - wire-ref signed/unsigned history: `git log -p runtime/vm/datastream.h` across tags.
 - exact 2.18 / 3.4 stream deltas: diff app_snapshot.cc / class_id.h between those tags.
