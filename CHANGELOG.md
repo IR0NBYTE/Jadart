@@ -125,6 +125,20 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **A 32 bit compare of two references reads as their identity (#415, #416).** On a
+  compressed pointer build two references share the heap's upper half, so `cmp w1, w2`
+  is their identity test, and tier 3 printed it as two numbers:
+  `this.toUnsigned(32) == a1.toUnsigned(32)` for `this == a1`, and a static field's
+  value against the sentinel the thread keeps with both sides converted. Where one side
+  is proved a reference, the receiver, a slot of the thread's block of cached objects
+  (the null object, the sentinel, true and false, the stubs' Code) at the release's
+  offsets, or a static field's value off the field table, the compare reads whole. The
+  compiler compares a reference in 32 bits only against another tagged value, so the
+  other side needs only to be a value the body did not compute. On an uncompressed
+  build, or where neither side is proved, the exact form stays. On the clean fixture
+  534 of the 793 such equalities read whole; across the nine binaries 15,199 of
+  273,863 functions change, each line only by the conversions it lost.
+
 - **Four kinds of file Jadart does not read are refused by name (#463).** A module
   snapshot from the modular AOT compiler, an arm64e build, a Dart bytecode file and a
   Windows PE file were refused with a message about something else: an unknown format

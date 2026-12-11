@@ -369,6 +369,9 @@ _UNTAGGED = ARM64.untagged
 _THR = "THR"
 #: A word read whole off the thread, as `_rebase` spells it: `THR.field_0x280`.
 _THR_SLOT = re.compile(r"THR\.field_0x([0-9a-f]+)")
+#: A word read off the static field table the thread points at:
+#: `THR.field_0x78.field_0x981`.
+_STATIC_SLOT = re.compile(r"THR\.field_0x([0-9a-f]+)\.field_0x[0-9a-f]+")
 
 # NULL_REG + offset -> Bool singleton. Getting these backwards would invert a boolean,
 # which is the worst thing this file could do quietly, so they are measured rather than
@@ -5387,6 +5390,10 @@ class Lifter:
     _reload_blind = False
     #: Thread slot offset -> the stub whose entry point it holds (lift_function).
     thread_jumps = None
+    #: Whether pointers are compressed, and the release's Thread offsets
+    #: (vmstubs.ThreadSlots), both set by lift_function; see `_heap_ref`.
+    compressed = False
+    heap_slots = None
 
     def __init__(self, blocks, pool_map=None, receiver=None, arity=None, dispatch=None,
                  selectors=None, entry=None, fields=None, allocs=None, casts=None):
@@ -7641,7 +7648,38 @@ class Lifter:
                      or v.text.startswith(('"', "pool_0x")) or v.text in self._held_refs)
                 or v.text.endswith(_BOOL_ARMS)):
             return "ref"
+        if self._heap_ref(v):
+            return "ref"
         return "u32" if self._low32.get(id(v)) is v else ""
+
+    def _heap_ref(self, v: V) -> bool:
+        """Whether `v` is proved a reference into the heap of a compressed pointer build,
+        which `_known32` reads as `ref` (#415, #416): the receiver, a Thread slot of the
+        block that caches the VM's objects (the null object, the sentinel, true, false,
+        the stubs' Code), or a static field's value, a word of the field table the
+        thread points at, which holds an object for every static. The offsets are the
+        release's (vmstubs.THREAD_SLOTS), so a slot of another release is not one.
+
+        Two references share the heap's upper half, so `cmp w1, w2` is their identity
+        test. The compiler compares a reference in 32 bits only against another tagged
+        value, so the other side needs only to be a value the body did not compute
+        (`_cond32`): `inSameErrorZone` printed `this.toUnsigned(32) ==
+        a1.toUnsigned(32)`, two numbers, for `this == a1`. An uncompressed build
+        compares references in all 64 bits, and a `cmp w` of one there tests something
+        else, so nothing is proved there."""
+        if not self.compressed or v.calc or v.smi:
+            return False
+        if v.text == _RECEIVER:
+            return True
+        slots = self.heap_slots
+        if slots is None:
+            return False
+        m = _THR_SLOT.fullmatch(v.text)
+        if m is not None:
+            off = int(m.group(1), 16)
+            return slots.objects <= off < slots.objects_end and not off % 8
+        m = _STATIC_SLOT.fullmatch(v.text)
+        return m is not None and int(m.group(1), 16) == slots.field_table
 
     def _join_low32(self, st: State, a: State, b: State):
         """Past a join, `_low32` for the values the two arms agreed on. `_joined` keeps
@@ -18403,6 +18441,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.sp_at = spat
         lifter.stack_names = stack or {}
         lifter.thread_jumps = thread
+        lifter.compressed = bool(compressed)
+        lifter.heap_slots = getattr(ann, "thread_slots", None)
         lifter.stack_skip = frozenset(a for b in skip for a, *_r in blocks[b].insns)
         lifter.fp_at = fpat
         lifter.shift_rows = shift_rows
