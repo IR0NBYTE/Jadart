@@ -29,8 +29,12 @@ HEADER = "compiler/runtime_offsets_extracted.h"
 SLOTS = {"Thread_stack_overflow_shared_without_fpu_regs_entry_point_offset": "so_nofpu",
          "Thread_stack_overflow_shared_with_fpu_regs_entry_point_offset": "so_fpu",
          "Thread_stack_limit_offset": "stack_limit", "Thread_top_offset": "top",
-         "Thread_end_offset": "end"}
-COLUMNS = ("so_nofpu", "so_fpu", "stack_limit", "top", "end")
+         "Thread_end_offset": "end",
+         "Thread_field_table_values_offset": "field_table",
+         "Thread_object_null_offset": "objects",
+         "Thread_write_barrier_entry_point_offset": "objects_end"}
+COLUMNS = ("so_nofpu", "so_fpu", "stack_limit", "top", "end", "field_table", "objects",
+           "objects_end")
 _ROW = re.compile(r"\bAOT_(Thread_\w+_offset) = (0x[0-9a-fA-F]+|\d+);")
 
 
@@ -49,8 +53,9 @@ def _holds(stack, what):
 
 def parse(text: str) -> dict:
     """The PRODUCT arm64 offsets of `text`, a runtime_offsets_extracted.h, as
-    {compressed: (so_nofpu, so_fpu, stack_limit, top, end)}, for each pointer model
-    with all five. A constant given twice for one model must agree."""
+    {compressed: (so_nofpu, so_fpu, stack_limit, top, end, field_table, objects,
+    objects_end)}, for each pointer model with all eight. A constant given twice for
+    one model must agree."""
     text = re.sub(r"=\s*\n\s*", "= ", text.replace("\\\n", " "))
     stack, got = [], {}
     for line in text.splitlines():
@@ -78,9 +83,7 @@ def row(tag: str, rows: dict) -> str:
     """The line of THREAD_SLOTS for `tag`, compressed first."""
     def cols(c):
         return "(" + ", ".join(f"{v:#x}" for v in rows[c]) + ")"
-    both = f"({cols(True)}, {cols(False)}),"
-    line = f"    '{tag}': {both}"
-    return line if len(line) <= 90 else f"    '{tag}':\n        {both}"
+    return f"    '{tag}':\n        ({cols(True)},\n         {cols(False)}),"
 
 
 def main(argv=None) -> int:

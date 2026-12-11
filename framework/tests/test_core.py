@@ -32110,11 +32110,14 @@ def test_the_thread_offsets_go_from_the_image_to_the_strip():
 
 
 def _offsets_509(so, comp, n):
-    """Made-up rows of runtime_offsets_extracted.h: the five constants gen_thread_slots
+    """Made-up rows of runtime_offsets_extracted.h: the eight constants gen_thread_slots
     reads, from `so`, for `comp` "1" or "0", and `n` rows of a slot it does not."""
     names = ("stack_overflow_shared_without_fpu_regs_entry_point", "end",
-             "stack_overflow_shared_with_fpu_regs_entry_point", "stack_limit", "top")
-    vals = (so, 0x68 - 8 * (comp == "0"), so + 8, 0x48, 0x60 - 8 * (comp == "0"))
+             "stack_overflow_shared_with_fpu_regs_entry_point", "stack_limit", "top",
+             "field_table_values", "object_null", "write_barrier_entry_point")
+    less = 8 * (comp == "0")
+    vals = (so, 0x68 - less, so + 8, 0x48, 0x60 - less, 0x78 - less, 0x88 - less,
+            0x200 - less)
     rows = [f"static constexpr dart::word AOT_Thread_{a}_offset = {v:#x};"
             for a, v in zip(names, vals)]
     rows.insert(2, "static constexpr dart::word AOT_Thread_isolate_offset =\n    0x10;")
@@ -32129,8 +32132,8 @@ def test_the_thread_slot_tool_reads_both_layouts_of_the_offsets_header():
     targets, of the non-PRODUCT build and of the JIT stand beside them (#509)."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     import gen_thread_slots as g
-    want = {True: (0x240, 0x248, 0x48, 0x60, 0x68),
-            False: (0x238, 0x240, 0x48, 0x58, 0x60)}
+    want = {True: (0x240, 0x248, 0x48, 0x60, 0x68, 0x78, 0x88, 0x200),
+            False: (0x238, 0x240, 0x48, 0x58, 0x60, 0x70, 0x80, 0x1f8)}
     old = "\n".join([
         "#if !defined(PRODUCT)",
         "#if defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS)",
@@ -32162,8 +32165,9 @@ def test_the_thread_slot_tool_reads_both_layouts_of_the_offsets_header():
     with pytest.raises(ValueError):
         g.parse(old + "\n" + old.replace("0x240;", "0x250;"))
     line = g.row("3.12.2", want)
-    assert line.strip() == ("'3.12.2': ((0x240, 0x248, 0x48, 0x60, 0x68), "
-                            "(0x238, 0x240, 0x48, 0x58, 0x60)),"), line
+    assert " ".join(line.split()) == (
+        "'3.12.2': ((0x240, 0x248, 0x48, 0x60, 0x68, 0x78, 0x88, 0x200), "
+        "(0x238, 0x240, 0x48, 0x58, 0x60, 0x70, 0x80, 0x1f8)),"), line
     # What it prints is what the table holds, for the release the tool was run on.
     from jadart.vmstubs import THREAD_SLOTS
     assert THREAD_SLOTS["3.12.2"] == (want[True], want[False])
@@ -36727,6 +36731,83 @@ def test_a_double_is_lost_at_a_pool_call_box_that_keeps_no_fpu():
     assert _lift_pooled_509(src) == ["var t0;", "x20.field_0x18 = t0;", "return x2;"]
     assert _lift_pooled_509(src, "_iso_stub_AllocateMintSharedWithFPURegsStub") == [
         "x20.field_0x18 = x20.field_0x8;", "return x2;"]
+
+
+def _lift_415(src, compressed=True, dart="3.12.2", receiver=None):
+    """Tier 3 of `src` as `_lift_485` lifts it, for an arm64 build whose pointers are
+    `compressed` or not, of the release `dart`, with `receiver` its register names."""
+    from types import SimpleNamespace as NS
+    from jadart.expr import lift_function
+    ann = _slots_509(_noted_509(_rows_485(src), 0x1000), dart, compressed)
+    arch = NS(name="arm64", compressed=compressed)
+    return [ln.strip() for ln in lift_function(ann, receiver=receiver, arch=arch)]
+
+
+def _cmp_415(a, b):
+    """Rows that compare `a` with `b` in 32 bits and return one of two numbers."""
+    return (a + b + "cmp w0, w16\nb.ne L\nmov x0, #1\nret\nL:\nmov x0, #2\nret\n")
+
+
+#: A static field's value, the word of the field table at THR + 0x78 on 3.12.2, and the
+#: sentinel, the Thread slot at 0x90 of the block of objects 0x88 to 0x200 (#415).
+_STATIC_415 = "ldr x0, [x26, #0x78]\nldr x0, [x0, #0x980]\n"
+_SENTINEL_415 = "ldr x16, [x26, #0x90]\n"
+
+
+def test_static_field_against_sentinel_reads_whole():
+    """`_getLocaleClosure` tests a late static against the sentinel the thread keeps:
+    two references in one compressed heap, whose identity test the low halves are.
+    It printed both sides with `.toUnsigned(32)` (#415)."""
+    _needs_capstone()
+    got = _lift_415(_cmp_415(_STATIC_415, _SENTINEL_415))
+    assert "if (THR.field_0x78.field_0x981 == THR.field_0x90) {" in got, got
+
+
+def test_thread_object_slot_reads_whole():
+    """A Thread slot of the release's block of objects is a reference on its own:
+    against a register the compiler compares it as one, at both ends of the block. A
+    slot past it holds an address, and keeps the exact low halves (#415)."""
+    _needs_capstone()
+    for off, whole in ((0x90, True), (0x88, True), (0x1f8, True), (0x200, False),
+                       (0x80, False), (0x8c, False)):
+        got = _lift_415(_cmp_415("", f"ldr x16, [x26, #{off:#x}]\n"))
+        want = (f"if (x0 == THR.field_0x{off:x}) {{" if whole else
+                f"if (x0.toUnsigned(32) == THR.field_0x{off:x}.toUnsigned(32)) {{")
+        assert want in got, (hex(off), got)
+
+
+def test_static_field_value_reads_whole():
+    """A word of the field table is a static field's value, an object, against a
+    register too; a word read the same way off another Thread slot is not (#415)."""
+    _needs_capstone()
+    got = _lift_415(_cmp_415(_STATIC_415, "mov x16, x2\n"))
+    assert "if (THR.field_0x78.field_0x981 == x2) {" in got, got
+    got = _lift_415(_cmp_415("ldr x0, [x26, #0x70]\nldr x0, [x0, #0x980]\n",
+                             "mov x16, x2\n"))
+    assert ("if (THR.field_0x70.field_0x981.toUnsigned(32) == x2.toUnsigned(32)) {"
+            in got), got
+
+
+def test_receiver_against_argument_reads_whole():
+    """`inSameErrorZone` compares its receiver with its argument, `cmp w1, w2`: the
+    identity test of two tagged values in a compressed heap, `this == x2` (#416)."""
+    _needs_capstone()
+    src = "cmp w1, w2\nb.ne L\nmov x0, #1\nret\nL:\nmov x0, #2\nret\n"
+    got = _lift_415(src, receiver={"x1": "this"})
+    assert "if (this == x2) {" in got, got
+
+
+def test_guard_reference_compares_need_proof():
+    """Nothing is proved of two registers neither of which is the receiver, of the
+    receiver of an uncompressed build, which compares references in 64 bits, or of a
+    Thread slot of a release with no offsets: each keeps the exact low halves (#416)."""
+    _needs_capstone()
+    src = "cmp w1, w2\nb.ne L\nmov x0, #1\nret\nL:\nmov x0, #2\nret\n"
+    assert "if (x1.toUnsigned(32) == x2.toUnsigned(32)) {" in _lift_415(src)
+    got = _lift_415(src, compressed=False, receiver={"x1": "this"})
+    assert "if (this.toUnsigned(32) == x2.toUnsigned(32)) {" in got, got
+    got = _lift_415(_cmp_415("", _SENTINEL_415), dart=None)
+    assert "if (x0.toUnsigned(32) == THR.field_0x90.toUnsigned(32)) {" in got, got
 
 
 if __name__ == "__main__":
