@@ -125,6 +125,19 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **`functions -f NAME` and `xrefs function NAME` read about what one name needs
+  (#353).** A query for one name decoded every range that holds a dispatch site, 7,247
+  of FluffyChat's 88,618, to learn which selector offsets the image calls, and built
+  the whole pool map to read the slots that name a function. The offsets a range can
+  spell are now read off its words, the dispatch table is voted only at the offsets
+  whose row holds the name, only the ranges that spell one are decoded, and the graph
+  reads only the pool slots that name a function. On FluffyChat `functions -f
+  get:avatarUrl` goes from 2.88 to 1.43 s and `xrefs function` from 2.69 to 1.25 s,
+  against 1.05 s for `symbols -f`, cold, best of 3. A name whose rows outnumber the
+  class ids, such as `toString` or `==`, takes the old path, as do the reach tests past
+  a cap. Output is the same bytes as before for both fixtures and 20 FluffyChat names,
+  in text and `-j`.
+
 - **A 32 bit compare of two references reads as their identity (#415, #416).** On a
   compressed pointer build two references share the heap's upper half, so `cmp w1, w2`
   is their identity test, and tier 3 printed it as two numbers:
