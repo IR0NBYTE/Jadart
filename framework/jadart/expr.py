@@ -948,7 +948,8 @@ _CC_SIGN = frozenset({"mi", "pl"})
 _MAY_REF = frozenset({"ref", "u32", "obj"})
 
 
-def _cond32(text: str, cc: str, read, known=lambda tok, v: "") -> "str | None":
+def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
+            tagged=lambda v: None) -> "str | None":
     """A 32-bit condition skeleton spelled over the low halves it tests, or None where
     `text` compares no w register and reads as it is.
 
@@ -976,7 +977,11 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "") -> "str | None":
     31, so its low half is the value, and `ref` where it is a reference to an object the
     VM keeps, which an equality with another reference reads whole. A single bit under
     32, `tbz`, is the same bit of the whole register. `?` where the condition code is
-    not known or the skeleton is not one of these: a gap, not a guess."""
+    not known or the skeleton is not one of these: a gap, not a guess.
+
+    `tagged(value)` gives the value a register holds as a Smi's word, where a shift
+    proved it in the 31-bit range, or None. Such a word that would print a conversion
+    compares as the value it tags (`_untagged`, #418)."""
     if not _W_REG.search(text):
         return None
     neg = text.startswith("!(") and text.endswith(")")
@@ -991,6 +996,7 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "") -> "str | None":
         if cc not in _CC_UNSIGNED:
             return "?"
         rel = rel[len(_UNSIGNED):]
+    tags = {}                                   # id of a word: the value it tags
 
     def operand(tok):
         m = _COND_OPND.fullmatch(tok)
@@ -1007,6 +1013,8 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "") -> "str | None":
                 v = replace(v, bits=32)
             elif not how and not v.calc and not _INT_LITERAL.match(v.text):
                 how = "obj"                     # what a register, a field or a call holds
+            elif tagged(v) is not None:
+                tags[id(v)] = tagged(v)
         else:
             v, how = replace(_num(int(atom, 0)), text=atom), ""
         if m.group(3):
@@ -1072,6 +1080,27 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "") -> "str | None":
     if a is None or b is None:
         return "?"
     (a, a_how), (b, b_how) = a, b
+    out = _cond32_pair(a, a_how, b, b_how, cc, eq, done, low, zero)
+    if tags and _converts(out, a, b):
+        # A Smi's word the compare would convert, compared as the value it tags
+        # (`_untagged`, #418). One that reads with no conversion prints as it did: a
+        # class id is compared tagged, `(cid << 1) != 0xbc`.
+        got = _untagged(a, tags.get(id(a)), b, tags.get(id(b)), eq, cc)
+        if got is not None:
+            return done(*got)
+    return out
+
+
+def _converts(out: str, a: V, b: V) -> bool:
+    """Whether the compare `out` adds a 32-bit conversion to its operands. One inside
+    an operand, an index `(x4.field_0x14 - 2).toSigned(32)`, is not the compare's."""
+    return any(out.count(c) > a.text.count(c) + b.text.count(c)
+               for c in (".toUnsigned(32)", ".toSigned(32)"))
+
+
+def _cond32_pair(a: V, a_how: str, b: V, b_how: str, cc: str, eq: bool, done, low,
+                 zero) -> str:
+    """The tail of `_cond32` for a relation of two operands, as their words read."""
     if eq:
         # Two references, one object or two. Only where the other side may be a
         # reference as well: a loaded field, a register, a name. A number the body
@@ -1093,6 +1122,36 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "") -> "str | None":
 
 #: `V.smi`.
 _SMI_TAG, _SMI_BOX = 1, 2
+
+
+def _untagged(a: V, ua: "V | None", b: V, ub: "V | None", eq: bool, cc: str):
+    """The operands of a 32-bit comparison of a Smi's word, `a` or `b`, read as the
+    values they tag (`ua`, `ub`), or None. `lsl x6, x8, #1; cmp w6, #0x44; b.ne`
+    printed `(x8 << 1).toUnsigned(32) == 0x44` for `x8 == 0x22` (#418). A value in
+    the 31-bit range tagged is its double, low half and all, so two words compare as
+    the values, and a word and an even literal as the value and half the literal: 2t
+    is K exactly when t is K/2, and orders alike signed. Unsigned only where neither
+    value is negative. An odd literal, a word against a register, and `mi` and `pl`
+    are compared as words, as before."""
+    if ua is not None and ub is not None:
+        if eq or cc in _CC_SIGNED or (cc in _CC_UNSIGNED and ua.bits <= 30
+                                      and ub.bits <= 30):
+            return ua, ub
+        return None
+    flip = ua is None
+    u, k = (ub, a) if flip else (ua, b)
+    if u is None or not _INT_LITERAL.match(k.text):
+        return None
+    n = int(k.text, 0) & 0xffffffff
+    if eq or cc in _CC_SIGNED:
+        n = n - (1 << 32) if n >> 31 else n
+    elif not (cc in _CC_UNSIGNED and u.bits <= 30 and n < 1 << 31):
+        return None
+    if n & 1:
+        return None
+    n >>= 1
+    lit = replace(_num(n), text=hex(n) if "0x" in k.text else str(n))
+    return (lit, u) if flip else (u, lit)
 
 
 def _fits31(v: V) -> bool:
@@ -5713,6 +5772,13 @@ class Lifter:
         #: the names given to them; see _known32. By identity, since `V` has no field
         #: for it and two reads that print alike need not be as wide.
         self._low32: dict = {}
+        #: {id: (name, bits, sext)} of the names given to a value whose bounds hold it in
+        #: 32 bits, which the name's own `V` does not carry; see _name_of.
+        self._fit: dict = {}
+        self._fit_loop: dict = {}       # (header, reg): (bits, sext) or None
+        #: {id: (word, value)} of a register a shift left by one left holding `value`
+        #: tagged as a Smi's word, where `value` is under 2**30; see _fitted (#418).
+        self._tagged: dict = {}
         #: Names `_phi` and `_render_loop` bind at a join or loop header (#169).
         self.phi_names: set = set()
         #: ({slot: bit}, {block: (live, crossing) masks}) from _slot_crossings, and the
@@ -6250,7 +6316,7 @@ class Lifter:
                 continue
             tmp, decl = self._mint(st, v.text)
             out.append(decl)
-            st.reg[key] = _named(tmp, v)
+            st.reg[key] = self._name_of(tmp, v)
         return out
 
     def _call_reads(self, insns) -> dict:
@@ -7168,9 +7234,7 @@ class Lifter:
             # after it, and SP may move between the two.
             (self.raw_names if off_sp else self.slot_names).add(tmp)
             out.append(decl)
-        name = _named(tmp, v)
-        if self._low32.get(id(v)) is v:
-            self._low32[id(name)] = name
+        name = self._name_of(tmp, v)
         if st.reg.get(reg) == v:
             st.reg[reg] = name
         st.slot[key] = name
@@ -7461,7 +7525,7 @@ class Lifter:
                     if pat.search(v.text):
                         name, decl = self._mint(st, v.text)
                         out.append(decl)
-                        vals[r] = _named(name, v)
+                        vals[r] = self._name_of(name, v)
             self._flags = (mn, op, vals, regs)
         elif mn in _FLAG_KILL:
             self._flags = None
@@ -7559,9 +7623,7 @@ class Lifter:
                 tmp, decl = self._mint(st, text)
                 out.append(decl)
                 self.raw_names.add(tmp)
-                new = _named(tmp, v)
-                if self._low32.get(id(v)) is v:
-                    self._low32[id(new)] = new
+                new = self._name_of(tmp, v)
             else:
                 continue
             if vals is None:
@@ -7587,8 +7649,9 @@ class Lifter:
         text = _cond_text((0, mn, op, ""), "b." + cc, "")
         if "?" in text:
             return None
-        low = _cond32(text, cc, lambda r: vals.get(canon(r), V(canon(r), P_ATOM)),
-                      self._known32)
+        low = _cond32(text, cc,
+                      lambda r: self._fitted(vals.get(canon(r), V(canon(r), P_ATOM))),
+                      self._known32, self._tag_value)
         if low is not None:
             return None if low == "?" else low
 
@@ -7681,6 +7744,103 @@ class Lifter:
         m = _STATIC_SLOT.fullmatch(v.text)
         return m is not None and int(m.group(1), 16) == slots.field_table
 
+    def _name_of(self, tmp: str, v: V) -> V:
+        """What `tmp` holds once the body prints `tmp = <v's text>` (`_named`), with what
+        a 32-bit comparison may use of `v` kept by the name's identity, as `_low32` is.
+        A name is an atom and has no bounds of its own, so `var t3 = ((a0.tags >> 12) &
+        0xfffff) << 1;` compared by `cmp w5, #0xbc` printed `t3.toUnsigned(32) == 0xbc`,
+        where t3 is under 2**21 and its upper half is zero (#417). Only the compare reads
+        them (`_fitted`): every other line that reads the name prints as before."""
+        name = _named(tmp, v)
+        if self._low32.get(id(v)) is v:
+            self._low32[id(name)] = name
+        got = self._bound32(v)
+        if got is not None:
+            self._fit[id(name)] = (name, *got)
+        return name
+
+    def _bound32(self, v: V | None) -> "tuple | None":
+        """(bits, sext) that hold `v` in 32 bits, unsigned or signed, or None: a name's
+        (`_fit`), a zero-extending load's (`_low32`), or the value's own. Not a Smi,
+        where the register holds the word and the text names the value."""
+        if v is None:
+            return None
+        got = self._tagged.get(id(v))
+        if got is not None and got[0] is v:
+            return got[1].bits + 1, 64            # the word of a value under 2**30
+        if v.smi:
+            return None
+        got = self._fit.get(id(v))
+        if got is not None and got[0] is v:
+            return got[1], got[2]
+        if self._low32.get(id(v)) is v:
+            return min(v.bits, 32), v.sext
+        return (v.bits, v.sext) if min(v.bits, v.sext) <= 32 else None
+
+    def _fitted(self, v: V) -> V:
+        """`v` as a 32-bit comparison reads it: a name with the bounds of the value it
+        names (`_name_of`). Not one `_low32` knows, whose identity `_known32` reads,
+        unless it is under 2**31: a byte read signed compares as it is, no conversion."""
+        got = self._fit.get(id(v))
+        if got is None or got[0] is not v or (self._low32.get(id(v)) is v
+                                              and got[1] > 31):
+            return v
+        return replace(v, bits=got[1], sext=min(got[2], got[1] + 1))
+
+    def _fit_carried(self, header, nodes, r: str, init: V, name: V):
+        """Bound `name`, the name of `r` a loop at `header` carries, for a 32-bit
+        comparison (`_fit`), where each value r holds in the loop is held in 32 bits: the
+        one it comes in with, bounded, and each one an instruction of the loop writes
+        it, which a w destination zero-extends. The body is walked before its tail says
+        what the back edge brings round, so it is read off the instructions and not off
+        the values: `t11 = (t11 - 32).toUnsigned(32)` round a loop entered with `t11 =
+        x1 & 0xffffffe1` compared `t11.toUnsigned(32) == 0x20` (#417). Not where a call
+        or a frame move in the loop may write it, or a block of the loop has a way in
+        that is not the header's, or the header more than the one from before it."""
+        key = (header, r)
+        if key not in self._fit_loop:
+            self._fit_loop[key] = self._fit_verdict(header, nodes, r, init)
+        got = self._fit_loop[key]
+        if got is not None:
+            self._fit[id(name)] = (name, got[0], got[1])
+
+    def _fit_verdict(self, header, nodes, r: str, init: V):
+        """The (bits, sext) `_fit_carried` gives the names of `r` round the loop at
+        `header`, or None: asked once for the header name and reused past the loop."""
+        got = self._bound32(init)
+        if r[0] != "x" or got is None or got[0] > 32:
+            return None
+        preds = self._preds
+        if sum(p not in nodes for p in preds.get(header, ())) != 1 or any(
+                p not in nodes for b in nodes if b != header for p in preds.get(b, ())):
+            return None
+        n = r[1:]
+        x, w = "x" + n, "w" + n
+        for b in nodes:
+            for (a, mn, o, _n) in self.blocks[b].insns:
+                if (a in self.cut_writes and r in self.cut_writes[a]
+                        or a in self.frame_moves and r in self._moved_regs(a)):
+                    return None
+                # Only a call or a row naming r may write it; the text test costs no
+                # call, and ordinary code is counted in calls (#346).
+                if not (mn in _CALLS or x in o or w in o) or r not in _def_use(mn, o)[0]:
+                    continue
+                if mn in _CALLS or any(m == "x" + n for m in _REG_RE.findall(o)):
+                    return None
+        return max(got[0], 32), max(got[1], 33)
+
+    def _tag_value(self, v: V) -> "V | None":
+        """The value `v` is the Smi word of (`_tagged`), or None (#418)."""
+        got = self._tagged.get(id(v))
+        return got[1] if got is not None and got[0] is v else None
+
+    def _tag_of(self, st: State, dst: str, word: V, src: V):
+        """Record that `dst` holds `word`, `src` shifted left by one, as the Smi word of
+        `src` where `src` is proved under 2**30 (`_tagged`, #418)."""
+        got = self._bound32(src)
+        if got is not None and got[0] <= 30 and st.reg.get(canon(dst)) is word:
+            self._tagged[id(word)] = (word, replace(src, bits=got[0], smi=0, wide=None))
+
     def _join_low32(self, st: State, a: State, b: State):
         """Past a join, `_low32` for the values the two arms agreed on. `_joined` keeps
         one arm's value where the two print alike, and a four-byte and an eight-byte
@@ -7694,6 +7854,38 @@ class Lifter:
                     x, y = one.get(k), two.get(k)
                     if low.get(id(x)) is not x or low.get(id(y)) is not y:
                         held[k] = replace(v)
+        # ...and `_fit` the same way: a name one arm minted and the other set to
+        # something else prints alike on both, and is bounded only by the weaker of
+        # the two (#417).
+        fit = self._fit
+        for held, one, two in ((st.reg, a.reg, b.reg), (st.slot, a.slot, b.slot)):
+            for k, v in held.items():
+                got = fit.get(id(v))
+                if got is None or got[0] is not v:
+                    continue
+                x, y = self._bound32(one.get(k)), self._bound32(two.get(k))
+                if x is None or y is None:
+                    held[k] = replace(v)        # both loaded it so: neither is None
+                elif x != got[1:] or y != got[1:]:
+                    held[k] = w = replace(v)
+                    fit[id(w)] = (w, max(x[0], y[0]), max(x[1], y[1]))
+                    if low.get(id(v)) is v:
+                        low[id(w)] = w
+        # ...and `_tagged`: a word is the tag of a value under 2**30 past the join only
+        # where it is on both ways in, and of the wider of the two (#418).
+        tag = self._tagged
+        for held, one, two in ((st.reg, a.reg, b.reg), (st.slot, a.slot, b.slot)):
+            for k, v in held.items():
+                got = tag.get(id(v))
+                if got is None or got[0] is not v:
+                    continue
+                x, y = tag.get(id(one.get(k))), tag.get(id(two.get(k)))
+                if (x is None or y is None or x[0] is not one.get(k)
+                        or y[0] is not two.get(k)):
+                    held[k] = replace(v)
+                elif x[1].bits != y[1].bits:
+                    held[k] = w = replace(v)
+                    tag[id(w)] = (w, x[1] if x[1].bits >= y[1].bits else y[1])
 
     def _select(self, st: State, mn: str, ops, g) -> list | None:
         """`csel` and friends -> a conditional expression, or None to leave it raw."""
@@ -8130,7 +8322,7 @@ class Lifter:
                 tmp, decl = self._mint(st, v.text)
                 self.raw_names.add(tmp)     # one only the moving row read goes unread
                 out.append(decl)
-                st.reg[r] = _named(tmp, v)
+                st.reg[r] = self._name_of(tmp, v)
                 st.elem.pop(r, None)
                 st.poolbase.pop(r, None)
             else:
@@ -8270,7 +8462,7 @@ class Lifter:
                     continue
                 tmp, decl = self._mint(st, v.text)
                 out.append(decl)
-                holder[key] = _named(tmp, v)
+                holder[key] = self._name_of(tmp, v)
         for key, (b, i, *_r) in list(st.elem.items()):
             if pat.search(b.text) or pat.search(i.text):
                 del st.elem[key]
@@ -8329,7 +8521,7 @@ class Lifter:
                 continue                      # feeds a later self-referential store
             tmp, decl = self._mint(st, v.text)
             out.append(decl)
-            st.reg[key] = _named(tmp, v)
+            st.reg[key] = self._name_of(tmp, v)
             st.elem.pop(key, None)
             st.poolbase.pop(key, None)
         return out
@@ -8560,7 +8752,7 @@ class Lifter:
             tmp, decl = self._mint(st, v.text)
             out.append(decl)
             self.raw_names.add(tmp)
-            st.reg[key] = _named(tmp, v)
+            st.reg[key] = self._name_of(tmp, v)
             if flags is not None:
                 flags[key] = (v.text, st.reg[key])
         if flags is not None:
@@ -8646,7 +8838,7 @@ class Lifter:
                     tmp, decl = self._mint(st, v.text)
                     out.append(decl)
                     self.raw_names.add(tmp)
-                    v = _named(tmp, v)
+                    v = self._name_of(tmp, v)
                 got.append(v)
             st.elem[key] = (got[0], got[1], *_r)
         return out
@@ -10869,6 +11061,11 @@ class Lifter:
                 elem = self._elem_access(base, index, scale, st, disp)
                 if elem is not None:
                     elem = _signed_load(self._elem_read(elem), mn, ops[0])
+                    if mn in ("ldrb", "ldurb", "ldrh", "ldurh"):
+                        # Zero-extended from a byte or a half word, so under 2**8 or
+                        # 2**16, which a 32-bit comparison reads (`_fitted`, #417).
+                        elem = replace(elem)
+                        self._fit[id(elem)] = (elem, 8 if mn[-1] == "b" else 16, 64)
                     st.set(dst, elem)
                     return self._bump(st, base, delta)
                 # Not one the lifter can show is an element: the load from the address
@@ -10956,6 +11153,10 @@ class Lifter:
                         # value of its own, so nothing else that prints alike is.
                         v = replace(v)
                         self._low32[id(v)] = v
+                        if wk <= 2:
+                            # ...and a byte or a half word is under 2**8 or 2**16,
+                            # which a name given to it keeps (`_name_of`, #417).
+                            self._fit[id(v)] = (v, 8 * wk, 64)
                 got.append((r, v))
             for r, v in got:
                 st.set(r, v)
@@ -11244,7 +11445,10 @@ class Lifter:
                 # neither.
                 src = (_bin(src, "&", V("0xffffffff", P_ATOM, bits=32), P_AND) if mn == "lsr"
                        else _to_signed(src, 32))
-            st.set(dst, _bin(src, sym, rhs, P_SHIFT))
+            word = _bin(src, sym, rhs, P_SHIFT)
+            st.set(dst, word)
+            if mn == "lsl" and amt == 1 and not narrow and not g(ops[1]).smi:
+                self._tag_of(st, dst, word, src)
             return []
         if mn in ("ubfx", "sbfx") and len(ops) >= 4:
             lsb, width = _imm(ops[2]), _imm(ops[3])
@@ -12814,8 +13018,8 @@ class Lifter:
         def read(r):
             r = canon(r)
             v = vals.get(r)
-            return v if v is not None else self._leaf(r, st)
-        low = _cond32(cond, cc, read, self._known32)
+            return self._fitted(v if v is not None else self._leaf(r, st))
+        low = _cond32(cond, cc, read, self._known32, self._tag_value)
         if low is not None:
             return low
 
@@ -13321,6 +13525,17 @@ class Lifter:
                 else:
                     pre = _held(pre)
                     arms = [(lines, _held(v)) for lines, v in arms]
+            if r not in held:
+                # Bounded where the value on each way in is, by the weaker of the two:
+                # what an arm sets it to, the value before the `if` where an arm sets
+                # nothing, and the register itself, unbounded, where an arm lost it
+                # (#417). Only a 32-bit comparison reads it (`_fitted`).
+                got = [None if g else self._bound32(v if assign else pre)
+                       for (_lines, v), assign, g in zip(arms, sets, gone)]
+                if None not in got:
+                    held[r] = nm = V(name, P_ATOM)
+                    self._fit[id(nm)] = (nm, max(x[0] for x in got),
+                                         max(x[1] for x in got))
             if name in self.hoist:
                 # Declared at the top instead, because a reader outside this `if`'s scope
                 # needs it. The INITIALISER stays here: it is the value from before this
@@ -13672,7 +13887,7 @@ class Lifter:
                                                     indent, neg_txt), tlines, elines)
                 if tfalls and efalls:
                     _merge(st, a, b)
-                    if self._low32:
+                    if self._low32 or self._fit or self._tagged:
                         self._join_low32(st, a, b)
                     # ...and the join value of a named phi is that name, not the register
                     # `_merge` dropped to. Same second half as `_render_loop`: naming the
@@ -14116,7 +14331,7 @@ class Lifter:
                     continue
                 tmp, decl = self._mint(st, v.text)
                 out.append(decl)
-                st.reg[key] = _named(tmp, v)
+                st.reg[key] = self._name_of(tmp, v)
                 st.elem.pop(key, None)
                 st.poolbase.pop(key, None)
         # Anchored above the loop, as a carried name is. A goto out of the loop hands its
@@ -14234,6 +14449,7 @@ class Lifter:
         for r in sorted(carried):
             loop_st._stale_lost(r)      # its lost value is gone, carried as a name (#140)
             loop_st.reg[r] = V(names[r], P_ATOM)
+            self._fit_carried(header, nodes, r, init[r], loop_st.reg[r])
             loop_st.elem.pop(r, None)
             loop_st.poolbase.pop(r, None)
             loop_st.lost.discard(r)
@@ -14438,6 +14654,7 @@ class Lifter:
         # phi collapsed keeps its entry value, which the loop did not change.
         for r in sorted(names):
             st.reg[r] = V(names[r], P_ATOM)
+            self._fit_carried(header, nodes, r, init[r], st.reg[r])
             st.opaque.discard(r)      # it holds the carried name, not an unknown (#208)
         for r in sorted(carried - set(names)):
             st.reg[r] = init[r]
