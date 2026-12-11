@@ -158,6 +158,7 @@ will bury the answer along with your context budget.
 | What data tables are embedded? | `jadart constants <path>` |
 | What is in the table a body names as `@0xb9b0`? | `jadart constants <path> @0xb9b0` |
 | Who touches this string or function? | `jadart xrefs <path> <kind> <what>` |
+| What did the update change? | `jadart diff <old> <new>` |
 | What are the virtual calls really calling? | `jadart selectors <path>` |
 | What native code does it reach into? | `jadart ffi <path>` |
 | Did the parse actually work? | `jadart verify <path>` |
@@ -288,6 +289,32 @@ Names are gone, so stop looking for them. Structure, strings, xrefs and const da
 survive. Search by *shape* instead of by name: table lengths, recognisable constants,
 string cross-references, call-graph position. `jadart selectors` may recover far fewer
 names than on a clean build; that is expected, not a malfunction.
+
+### Two versions of one app
+
+`jadart diff old.apk new.apk` pairs the functions across the two and sorts each pair
+into `unchanged`, `unchanged by position`, `changed` or `undecided`, then lists what
+only one build has, with
+the address in each build. Read the summary line first, then the `changed` rows with
+the reason `code`: those are different instructions. Across two Dart or framework
+releases many `code` rows are renumbered class ids.
+
+```
+jadart diff old.apk new.apk -f Auth --body      # what changed in them, as a diff
+jadart diff clean.so obf.so --only unchanged -f benchCheckSecret -j  # where it went
+jadart diff clean.so obf.so --only position -f benchRunAll -j    # and what it rests on
+```
+
+`unchanged` is proven. `unchanged by position` is the same instructions resting on a
+class or field taken by its class id or offset (the row's `basis` says which): good
+between two builds of one source, not known between two versions of an app, where
+class ids shift. The last line of the output counts them. `undecided` means the instructions are the same and something
+they refer to could not be shown the same or another: treat it as unknown, not as
+unchanged. A function with no partner is listed as removed or added, and a look-alike
+group is identical code nothing tells apart. Do not pair either by hand from their
+order in the list. A virtual call is compared by its dispatch table offset, not by
+what the table holds: the `dispatch table` line counts the entries that hold another
+function, and where it counts any, an unchanged caller can reach other code.
 
 ---
 

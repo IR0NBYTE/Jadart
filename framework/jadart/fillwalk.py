@@ -201,6 +201,16 @@ class FillResult:
     #: refs at the positions the release's stub list gives those names, which is what
     #: ties the generated stub table to this binary (objstore.stub_anchors).
     code_stub_refs: list = field(default_factory=list)
+    #: The objects of the clusters the fill reads and keeps nothing of (Type arguments,
+    #: Closures, const maps, FunctionTypes and the like), each read back from the
+    #: snapshot when asked (Objects). `jadart diff` compares a pool slot by what it holds
+    #: and needs them; nothing else does, and the fill keeps one position a cluster.
+    objects: Mapping = field(default_factory=dict)
+    #: Each class ref's `fields` Array ref, its fields in declaration order.
+    class_fields: dict = field(default_factory=dict)
+    #: Pool index -> the entry's behavior, for the entries read as "empty": what the VM
+    #: puts there at load time (ObjectPool::SnapshotBehavior), which is all they state.
+    pool_behavior: dict = field(default_factory=dict)
     #: From 3.13, cluster index -> the lengths the FILL pass read for a sized cluster
     #: (Closure, ContextScope, LocalVarDescriptors), in order. The alloc pass read the
     #: same lengths into Cluster.lengths, and nothing else ties the two: the fill reads
@@ -282,6 +292,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     arrays: dict = dict(base.arrays) if base is not None else {}
     doubles = Doubles()
     instances = Instances(st.data)
+    objects = Objects(st.data)
+    class_fields: dict = {}
+    pool_behavior: dict = {}
     functions: list = []
     fields: list = []
     classes: list = []
@@ -310,6 +323,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     for cl in clusters:
         name = cl.name
         n = cl.count
+        at = st.pos
+        grammar = None
         # --- dispatch, mirroring ReadFill order (fill.go) ---
         if cl.pattern == RODATA:
             # RODataDeserializationCluster::ReadFill is empty (app_snapshot.cc:3765): these
@@ -341,7 +356,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 code_stub_refs.append(pair)
         elif name == "ObjectPoolCid":
             pools_with_entries += _fill_object_pool(
-                st, cl, pool, epoch.objpool_has_behavior, epoch.objpool_tagged_first)
+                st, cl, pool, epoch.objpool_has_behavior, epoch.objpool_tagged_first,
+                pool_behavior)
             if epoch.merged and pools_with_entries > 1:
                 # `pool` is read as THE pool, the one PP points at, and every
                 # `pool_0x...` is an index into it. 3.13 also writes the empty pool
@@ -354,6 +370,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                     f"holds the global pool and the empty one, so jadart will not "
                     f"guess which of these the code indexes.")
         elif name in ("ArrayCid", "ImmutableArrayCid"):
+            grammar = ("array",)
             for i in range(n):
                 ln = st.read_unsigned()
                 st.read_ref_id()       # type_arguments
@@ -364,6 +381,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 for _ in range(ln):
                     st.read_ref_id()
         elif name == "TypeArgumentsCid":
+            grammar = ("targs",)
             for _ in range(n):
                 ln = st.read_unsigned()
                 st.read_int()          # hash
@@ -401,6 +419,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
         elif name in epoch.fill_sized:
             # Ahead of _INLINE_BYTES and _refs on purpose: LocalVarDescriptors and
             # Closure are in those tables with the shape an older release gives them.
+            grammar = ("sized",) + tuple(epoch.fill_sized[name])
             sized_lengths[cl.index] = _fill_sized(st, cl, epoch.fill_sized[name])
         elif name in _INLINE_BYTES:
             for _ in range(n):
@@ -408,23 +427,28 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 st.read_bytes(ln)
         elif epoch.typed_data_kind(cl.cid) == "internal":
             esz = _td_element_size(cl.cid, epoch)
+            grammar = ("bytes", esz)
             for _ in range(n):
                 ln = st.read_unsigned()
                 st.read_bytes(ln * esz)
         elif cl.name == "ClassCid":
             _fill_class(st, cl, classes, class_sizes, class_library, class_unboxed,
-                        class_state, class_interfaces)
+                        class_state, class_interfaces, class_fields)
         elif cl.name == "TypeCid":
+            grammar = ("refs", 3, (U,))
             _fill_type(st, cl, types, epoch.type_class_id_shift)
         elif cl.cid >= boundary or cl.name == "InstanceCid":
             _fill_instance(st, cl, arch, instances)
         elif name in _refs:
+            grammar = ("refs", _refs[name][0], tuple(_refs[name][1]))
             _fill_refs(st, cl, _refs[name], functions, fields, func_code_index,
                        libraries, meta)
         else:
             raise FillError(f"no fill grammar for cluster #{cl.index} cid {cl.cid} "
                             f"({name}) at 0x{st.pos:x}")
 
+        if grammar is not None:
+            objects.add(cl.start_ref, n, name, at, st.pos, grammar)
         if oracle is not None:
             exp = oracle.get(cl.index)
             if exp is not None and st.pos != exp:
@@ -455,6 +479,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       func_signature=meta["fsig"], ftype_params=meta["ftparams"],
                       ftype_counts=meta["fcount"],
                       arrays=arrays, doubles=doubles, instances=instances,
+                      objects=objects, class_fields=class_fields,
+                      pool_behavior=pool_behavior,
                       spans=[(cl.start_ref, cl.start_ref + cl.count, cl.cid, cl.name)
                              for cl in clusters],
                       base_first_ref=base.first_ref if base is not None else 0,
@@ -626,7 +652,7 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
 
 
 def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unboxed=None,
-                class_state=None, class_interfaces=None):
+                class_state=None, class_interfaces=None, class_fields=None):
     top_level = 1 << 20
     for i in range(cl.count):
         refs = [st.read_ref_id() for _ in range(13)]
@@ -640,6 +666,8 @@ def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unb
             class_library[cl.start_ref + i] = refs[7]
         if class_interfaces is not None:
             class_interfaces[cl.start_ref + i] = refs[5]
+        if class_fields is not None:
+            class_fields[cl.start_ref + i] = refs[3]
         class_id = st.read_int()
         instance_size = st.read_int()
         next_field_offset = st.read_int()
@@ -808,6 +836,68 @@ class Instances(_ByRef):
         got = self._memo[key] = (cid, bitmap, tuple(fields))
         return got
 
+class Objects(_ByRef):
+    """Each ref of a cluster the fill reads past to (cluster name, scalars, refs), read
+    back from the snapshot's bytes when one of its objects is asked for. The fill keeps
+    where the cluster starts and ends and the grammar it was read with; the first ask
+    reads the whole cluster again with that grammar, and where it does not end where
+    the fill did, every object of it is None rather than a guess.
+
+    `scalars` are the values the grammar reads that are not refs, in order, and a typed
+    data object's bytes; `refs` the refs in the order the stream has them."""
+
+    def __init__(self, data=b""):
+        super().__init__()
+        self._data = data
+        self._read: dict = {}
+
+    def add(self, start, count, name, pos, end, grammar) -> None:
+        self._put(start, count, (name, pos, end, grammar, count))
+
+    def _value(self, i, run):
+        got = self._read.get(id(run))
+        if got is None:
+            try:
+                got = _reread(self._data, run)
+            except JadartError:
+                got = ()
+            self._read[id(run)] = got
+        return got[i] if i < len(got) else None
+
+
+def _reread(data, run) -> list:
+    name, pos, end, grammar, count = run
+    st = ReadStream(data, pos)
+    ref = st.read_ref_id
+    out = []
+    kind = grammar[0]
+    for _ in range(count):
+        if kind == "refs":
+            refs = tuple(ref() for _ in range(grammar[1]))
+            out.append((name, tuple(_scalar(st, op) for op in grammar[2]), refs))
+        elif kind == "array":
+            ln = st.read_unsigned()
+            out.append((name, (ln,), tuple(ref() for _ in range(ln + 1))))
+        elif kind == "targs":
+            ln = st.read_unsigned()
+            head = (ln, st.read_int(), st.read_unsigned())
+            out.append((name, head, tuple(ref() for _ in range(ln + 1))))
+        elif kind == "sized":
+            _, head, fixed, per = grammar
+            ln = st.read_unsigned()
+            scal = (ln,) + tuple(_scalar(st, op) for op in head)
+            out.append((name, scal,
+                        tuple(ref() for _ in range(fixed + (per or 0) * ln))))
+        elif kind == "bytes":
+            ln = st.read_unsigned()
+            out.append((name, (ln, bytes(st.read_bytes(ln * grammar[1]))), ()))
+        else:
+            return []
+    if st.pos != end:
+        raise FillError(f"{name} read back ends at 0x{st.pos:x}, the fill at 0x{end:x}")
+    return out
+
+
 def _fill_sized(st, cl, spec):
     """A cluster whose objects each state a length that sizes a run of their refs.
 
@@ -867,7 +957,8 @@ def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
     return pair
 
 
-def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: bool = False):
+def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: bool = False,
+                      behaviors=None):
     """Append every entry of this cluster's pools to `pool`; returns how many of the
     pools had any."""
     nonempty = 0
@@ -894,6 +985,8 @@ def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: boo
                     # kMegamorphicCallEntryPoint all resolve to a runtime address the VM
                     # fills in, so none of them carries a value in the stream. The last two
                     # were removed in 3.3.
+                    if typ != 2 and behaviors is not None:
+                        behaviors[len(pool)] = 0x100 | typ
                     pool.append(("native" if typ == 2 else "empty", 0))
                 else:
                     raise FillError(f"objpool bad type {typ} bits 0x{bits:02x}")
@@ -910,6 +1003,8 @@ def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: boo
                 else:
                     raise FillError(f"objpool bad type {typ} bits 0x{bits:02x}")
             elif behavior in (1, 2, 3, 4):
+                if behaviors is not None:
+                    behaviors[len(pool)] = bits
                 pool.append(("empty", 0))
             else:
                 raise FillError(f"objpool bad behavior {behavior} bits 0x{bits:02x}")

@@ -2,7 +2,7 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1008](https://img.shields.io/badge/tests-1008-brightgreen.svg)](#tests)
+[![tests: 1040](https://img.shields.io/badge/tests-1040-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
@@ -174,6 +174,7 @@ jadart export app.apk out/                 # the whole browsable tree on disk
 jadart symbols app.apk --format r2         # name every function in radare2 (also ida, ghidra)
 jadart hook app.apk Vault.unlock           # a Frida script that logs that function's calls
 jadart serve app.apk --socket ~/.jadart/s  # keep it loaded: later calls take a tenth
+jadart diff old.apk new.apk                # what an update added, removed and changed
 ```
 
 It takes an APK, a directory or a bare `libapp.so`. You do not unzip anything first, and
@@ -525,7 +526,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1008 tests
+cd framework && python3 -m pytest tests -q     # 1040 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -533,7 +534,7 @@ cd framework && python3 -m pytest tests -q     # 1008 tests
 Some tests need something this repository does not ship: a multi-version corpus, an
 `--obfuscate` build of another app, `unicorn` for the differential oracles. Those skip
 with the reason named, and pytest reports them as skips rather than passes. On a fresh
-clone with capstone installed, expect about 974 of the 1008 to run and the other 34 to
+clone with capstone installed, expect about 1006 of the 1040 to run and the other 34 to
 skip for one of those reasons.
 
 The arm64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh clone runs

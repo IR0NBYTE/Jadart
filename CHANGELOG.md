@@ -13,6 +13,27 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`diff OLD NEW` says what changed between two builds of an app (#445).** Two exports
+  diffed as text say everything changed, as every address, pool offset and `sub_0x`
+  name moves when one function grows. `diff` pairs the functions of two builds, by a
+  qualified name each has once, by code one function on each side has, or by where it
+  sits (a call site, an owner, a dispatch table entry), and compares each pair on its
+  raw instruction words with what moves taken out. A pair is `unchanged` only where that
+  is proven: the same words, each operand taken out at the same place, and every call,
+  pool slot, patched slot and static field, its initial value included, shown to be
+  the same thing. `changed` is a difference read in a pair a name or its code pins;
+  `undecided` is the rest, with the reason. In an obfuscated build a class taken by its
+  class id, a superclass or a field offset makes a pair `unchanged by position`, named in
+  each row and in `-j` and counted at the end, as class ids shift between versions. The
+  dispatch tables are compared entry by entry on a line of their own, not per call.
+  Functions only one build has are listed as added or removed; `--body` prints a changed
+  pair's tier 3 bodies side by side. Each fixture against itself: all unchanged. Clean
+  against obfuscated: 7,505 of 8,194 paired, 5,061 unchanged, 1,554 by position, 47
+  changed, 843 undecided, in 0.8 s. FluffyChat against itself: 1.8 s, or 7.8 s and
+  1.0 GB with the matching run forced. Time and memory stay linear in the input on two
+  very different or crafted builds. A class id held only as an instruction's operand
+  is compared as a number, not as the class it names.
+
 - **The call graph around a function, and one function's blocks, as a graph (#446).**
   Reading the shape of the code meant chaining `xrefs` by hand. `xrefs ... function NAME
   --graph` now writes the function, its callers and callees, `--depth N` levels out (1 to
