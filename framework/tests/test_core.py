@@ -11212,11 +11212,12 @@ _MONO_ROWS = [("ldr", "x16, [x26, #0x258]"), ("br", "x16"), ("ldur", "x16, [x0, 
 
 def _nested_ifs(base, n):
     """`n` conditionals nested in each other from `base`, each `cbz` to the same `ret`:
-    a section of 2n + 1 rows that `structure` nests n deep."""
+    a section of 2n + 1 rows that `structure` nests n deep. Each test is followed by a
+    store, which no fold may step inside a condition, so the tests stay apart (#425)."""
     end = base + 8 * n
     rows = []
     for i in range(n):
-        rows += [("cbz", f"x{i % 8}, #{end:#x}"), ("add", "x9, x9, #1")]
+        rows += [("cbz", f"x{i % 8}, #{end:#x}"), ("str", "x9, [x10]")]
     return rows + [("ret", "")]
 
 
@@ -11257,7 +11258,7 @@ def test_a_section_too_deep_to_structure_prints_its_rows():
     body = _at_default_limit(lambda: _lift_rows(_MONO_ROWS[:6] + _nested_ifs(0x1018, 50),
                                                 0x1000, mono=0x1008))
     assert "// " + MONOMORPHIC_ENTRY in body and "// " + TOO_DEEP not in body, body
-    assert len(body) == 108 and body[-1] == "return x0;", body[-3:]
+    assert len(body) == 157 and body[-1] == "return x0;", body[-3:]
 
 
 def test_tier3_graph_too_deep_raises_its_own_error_and_lift_prints_flat():
@@ -21442,7 +21443,9 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
         assert (f"No {arch}/uncompressed-pointers build of Dart 3.13.0 has passed the "
                 f"acceptance gates") in str(e.value), str(e.value)
         assert "RODataDeserializationCluster" not in str(e.value)
-    assert versions.known_epochs()[-1] is epoch, "3.13.0 is the newest release registered"
+    order = versions.known_epochs()
+    assert [e.dart for e in order[order.index(epoch) + 1:]] == ["3.14.0-315.3.beta"], (
+        "3.13.0 is the newest stable release registered, and the 3.14 beta follows it")
 
     # The cid table is 3.12's with LinkedHashBase given a cid at 96 and everything from
     # there up one higher (class_id.h at 3.13.0, through tools/gen_cids.py).
@@ -21470,7 +21473,8 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
     assert roots.class_base + 161 + 171 == roots.count, "then the 171 ObjectStore fields"
     # Before 3.13 the roots hold no class table, and the layouts say so.
     assert all(l.class_base == -1 and not l.class_cids
-               for dart, l in LAYOUTS.items() if dart != "3.13.0")
+               for dart, l in LAYOUTS.items() if versions._release_order(dart)
+               < versions._release_order("3.13.0"))
 
 
 def test_dart_3_13_passes_the_gates_on_a_real_app():
@@ -34091,7 +34095,8 @@ def test_the_fixture_jumps_through_thread_slots_its_release_names():
     """Every `ldr xN, [x26, #off]; br xN` on the clean fixture, 426 of them, is through
     a slot the table names for its release, and the type-testing stub of the issue
     prints its tail call through each surface that lifts: the API, `lift` and
-    `decompile`, and `export` and `ffi` below (#365)."""
+    `decompile`, and `export` and `ffi` below (#365). Since #425 it is the else of the
+    one condition the stub's tests join into."""
     _needs_capstone()
     import contextlib, io, struct
     import jadart
@@ -34109,11 +34114,11 @@ def test_the_fixture_jumps_through_thread_slots_its_release_names():
             seen[off] = seen.get(off, 0) + 1
     assert sum(seen.values()) == 426 and set(seen) <= set(thread), seen
     want = "goto SlowTypeTest;"
-    assert jadart.decompile(CLEAN, "0x136b3c")[0]["body"][-1] == want
+    assert jadart.decompile(CLEAN, "0x136b3c")[0]["body"][-2:] == [want, "}"]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         assert cli.main(["lift", "--color", "never", CLEAN, "0x136b3c"]) == 0
-    assert out.getvalue().splitlines()[-2].strip() == want, out.getvalue()
+    assert out.getvalue().splitlines()[-3].strip() == want, out.getvalue()
     text = decompile_class(CLEAN, "Offset")
     assert "goto SwitchableCallMiss;" in text and "THR.field_0x258" not in text
 
@@ -34157,7 +34162,8 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     """`ffi --full` prints the whole lifted body of each function that reads a library
     name, lifted with the binary's Thread slots. No fixture names a library, so the
     test hands `ffi` one pool entry as a library and the type-testing stub of #365 as
-    the code that reads it: its body ends in `goto SlowTypeTest;` (#365)."""
+    the code that reads it: its body ends in `goto SlowTypeTest;` (#365), the else of
+    the one condition its three tests join into since #425."""
     _needs_capstone()
     import contextlib, importlib, io, json
     from jadart import cli
@@ -34175,7 +34181,8 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     refs = [r for e in json.loads(out.getvalue())["libraries"]
             for r in e["referenced_by"]]
     assert len(refs) == 1 and refs[0]["pc_offset"] == 0xbc, refs
-    assert refs[0]["lines"][-1].strip() == "goto SlowTypeTest;", refs
+    tail = [ln.strip() for ln in refs[0]["lines"][-2:]]
+    assert tail == ["goto SlowTypeTest;", "}"], refs
 #: A call through the dispatch table at offset 0x40, its result tested by bit 4, the
 #: bit that tells false (NULL + 0x30) from true (NULL + 0x20), and a store on one way.
 _EQ_361 = """
@@ -35654,24 +35661,27 @@ def test_two_tests_that_share_a_way_out_print_as_one_condition():
     goto, since each has two ways in. Tier 3 printed the second test's way to T as
     `goto L_0x1020;` with T after the outer `if`. The second test is a compare and its
     branch and nothing else, so it finishes the first: one condition with two ways out,
-    `x5 == 1 || x5 == 2`, and T is what the outer `if` falls through to (#425)."""
+    `x5 == 1 || x5 == 2`. The load of x9 before them is carried into the condition too,
+    since only S reads it and S prints the field it read, so the Smi test joins them
+    and T is the else of one `if` (#425)."""
     got = [ln.strip() for ln in _lift_485(_TAIL_425)]
-    assert got == ["if (x0 & 1 != 0) {", "if (x5 == 1 || x5 == 2) {",
-                   "x3.field_0x10 = x3.field_0x8;", "return x0;", "}", "}",
-                   "x3.field_0x18 = x6;", "return x0;"], got
+    assert got == ["if (x0 & 1 != 0 && (x5 == 1 || x5 == 2)) {",
+                   "x3.field_0x10 = x3.field_0x8;", "return x0;", "} else {",
+                   "x3.field_0x18 = x6;", "return x0;", "}"], got
 
 
 def test_the_class_id_check_of_issue_425_prints_without_a_goto():
     """The function at isolate+0x189f4 on the clean fixture returns x0 when it is a heap
     object of class 0x87c or 0x87f and jumps through the thread otherwise. Both the Smi
     test and the second class test go to that jump, and the second printed as
-    `goto L_0x18a14;` to a label over it (#425)."""
+    `goto L_0x18a14;` to a label over it (#425). The class id load between the Smi test
+    and the compares is carried into the condition, so all three tests are one."""
     _needs_capstone()
     body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x189f4")
             for ln in f["body"]]
     cid = "((x0.tags >> 12) & 0xfffff)"
-    assert body == ["if (x0 & 1 != 0) {", f"if ({cid} == 0x87c || {cid} == 0x87f) {{",
-                    "return x0;", "}", "}", "goto SlowTypeTest;"], body
+    assert body == [f"if (x0 & 1 != 0 && ({cid} == 0x87c || {cid} == 0x87f)) {{",
+                    "return x0;", "} else {", "goto SlowTypeTest;", "}"], body
 
 
 def test_a_chain_of_tests_whose_failures_go_to_one_block_joins_with_and():
@@ -35827,7 +35837,7 @@ def test_cfgcheck_reads_a_joined_condition_off_the_tests_it_holds():
                 find(s[2])
                 find(s[3])
     find(g.stmts)
-    assert len(joined) == 1 and joined[0][1].blocks() == [0x1010], g.stmts
+    assert len(joined) == 1 and joined[0][1].blocks() == [0x1004, 0x1010], g.stmts
     bad, placed = cfgcheck.check_function(g.blocks, g.stmts)
     assert bad == [] and sorted(placed) == sorted(g.blocks), (bad, placed)
     _, cond, then, els = joined[0]
@@ -35836,9 +35846,14 @@ def test_cfgcheck_reads_a_joined_condition_off_the_tests_it_holds():
         return [new if s is joined[0] else
                 ("if", s[1], swap(s[2], new), swap(s[3], new)) if s[0] == "if" else s
                 for s in ss]
+    # The Smi test holds the class tests' pair, its load carried in front (#425).
+    pair = cond.right
+
+    def outer(c):
+        return Joined(cond.op, cond.left, cond.at, c)
     for new in (("if", cond, els, then),
-                ("if", Joined(" || ", cond.left, 0x1018, cond.right), then, els),
-                ("if", Joined(" && ", cond.left, cond.at, cond.right), then, els)):
+                ("if", outer(Joined(" || ", pair.left, 0x1018, pair.right)), then, els),
+                ("if", outer(Joined(" && ", pair.left, pair.at, pair.right)), then, els)):
         assert cfgcheck.check_function(g.blocks, swap(g.stmts, new))[0], new
 
 
@@ -38778,6 +38793,254 @@ def test_behavior_on_the_obf_fixture_says_what_it_could_not_name():
     # `main` is a name in the snapshot; what is missing is a function row for it.
     assert "no function row the snapshot places carries a top-level main" in text, \
         text[:400]
+
+
+DART_3_14_BETA = "6b959e9909a17b8e29b0663a6d99e646"
+CORPUS_3_14 = os.path.join(CORPUS, "3.14.0-315.3.beta", "libapp.so")
+
+
+def test_dart_3_14_beta_is_registered_with_its_shifted_class_ids():
+    """Dart 3.14 made LocalVarDescriptor a class of its own at cid 28 (#449).
+
+    Every cid from 28 up is one higher than in 3.13, so reading a 3.14 snapshot with the
+    3.13 table names every class from there on wrongly, and the roots grew by nine. The
+    beta is registered on what was checked: arm64 android compressed, nothing else."""
+    from jadart import versions
+    from jadart.cidtables import ERA_3_13, ERA_3_14
+    from jadart.objstore import LAYOUTS
+    from jadart.vmstubs import THREAD_JUMPS, THREAD_SLOTS
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    assert (epoch.name, epoch.dart) == ("objectheader-3.14", "3.14.0-315.3.beta")
+    assert epoch.cid_table is ERA_3_14 and len(ERA_3_14.names) == 177
+    assert ERA_3_14.names[28] == "LocalVarDescriptorCid"
+    assert all(ERA_3_14.names[c] == ERA_3_13.names[c] for c in range(28))
+    assert all(ERA_3_14.names[c + 1] == ERA_3_13.names[c]
+               for c in range(28, 176)), "one insertion, nothing else"
+    assert epoch.td_int8_cid == ERA_3_13.cid("TypedDataInt8ArrayCid") + 1 == 114
+    assert epoch.td_byte_data_view_cid == 170 and epoch.tag.immutable_bit == 7
+    assert epoch.merged and versions.known_epochs()[-1] is epoch
+    # No ReadFill an AOT snapshot reaches changed, so every switch 3.13 needed holds.
+    e13 = versions._EPOCHS[DART_3_13]
+    assert epoch.fill_sized == e13.fill_sized and "ClosureCid" in epoch.fill_sized
+    assert epoch.fill_overrides == e13.fill_overrides and epoch.code_stub_refs
+    assert epoch.closure_sized and not epoch.class_alloc_predefined
+
+    got = versions.resolve(DART_3_14_BETA,
+                           "product no-dwarf_stack_traces_mode arm64 android "
+                           "compressed-pointers")
+    assert got.epoch is epoch and str(got.arch) == "arm64/compressed-pointers"
+    with pytest.raises(versions.UnsupportedTarget):
+        versions.resolve(DART_3_14_BETA, "product arm64 ios no-compressed-pointers")
+
+    roots = LAYOUTS["3.14.0-315.3.beta"]
+    assert epoch.roots is roots and roots.count == 1698 == LAYOUTS["3.13.0"].count + 9
+    assert len(roots.stubs) == 176 and roots.class_base == 1365
+    assert len(roots.class_cids) == 162
+    assert ERA_3_14.cid("LocalVarDescriptorCid") in roots.class_cids
+    assert roots.class_base + 162 + 171 == roots.count
+    # The Thread fields the stubs read sit below the ones 3.14 moved.
+    assert THREAD_JUMPS[epoch.dart] == THREAD_JUMPS["3.13.0"]
+    assert THREAD_SLOTS[epoch.dart] == THREAD_SLOTS["3.13.0"]
+
+
+
+def test_code_state_bits_do_not_decide_the_code_fill():
+    """A Code's state_bits word says nothing about how much of its fill is written (#449).
+
+    The serializer allocates no discarded Code from 2.19 on, so every Code in the cluster
+    has payload info and six refs. 3.14 put CanBeDeoptimizedBit in front of AliveBit and
+    DiscardedBit, so bit 3, once DiscardedBit, is AliveBit and is set on every live
+    Code. Read as DiscardedBit it cut each fill to one ref and the Function cluster
+    after it desynced on the first 3.14 build."""
+    from jadart import versions
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    arch = versions.Arch("arm64", 8, True)
+    alive, optimized = 1 << 3, 1 << 0
+    tag = _ws(epoch.cid_table.cid("CodeCid") << 12)
+    # Codes 8 and 9, none deferred; they are also the two stubs the fill opens with.
+    alloc = tag + _wu(2) + _ws(alive) + _ws(alive | optimized) + _wu(0)
+    code = lambda owner: _wref(owner) + _wref(1) * 5           # noqa: E731
+    fill = _wref(8) + _wref(9) + _wu(0) + code(2) + _wu(1) + code(3)
+    st = ReadStream(alloc + fill + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 9, 1, epoch=epoch, arch=arch)
+    assert [(c.name, c.count, c.main_count) for c in clusters] == [("CodeCid", 2, 2)]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(alloc + fill), "the fill did not end where it was written"
+    assert fr.codes == [(8, 2, 0), (9, 3, 1)], "a live Code was read as discarded"
+    assert fr.code_stub_refs == [(8, 9)] and fr.code_payload_info == {0: 0, 1: 1}
+
+
+def test_dart_3_14_beta_passes_the_gates_on_its_own_build():
+    """The corpus app built by Flutter 3.50.0-0.4.pre, Dart 3.14.0-315.3.beta (#449).
+
+    Every gate that applies passes, the 176 stub roots are the Code the fill reads, and
+    the four Thread slots the stubs jump through are the ones the code loads and calls.
+    On main the hash is unknown, and with only the cids registered the Function fill
+    desyncs because every Code reads as discarded."""
+    import collections
+    from jadart.disasm import disassemble_range, load_instructions
+    from jadart.dispatch import find_dispatch_table
+    from jadart.objstore import stub_names
+    from jadart.snapshot import parse_libapp_with_anchor
+    from jadart.stream import ReadStream
+    from jadart.verify import verify_file
+    from jadart.vmstubs import THREAD_JUMPS
+
+    if not os.path.exists(CORPUS_3_14):
+        _skip("no 3.14 corpus build: build_corpus.py --build 3.50.0-0.4.pre")
+    _needs_capstone()
+    heads, anchor = parse_libapp_with_anchor(CORPUS_3_14)
+    hdr = heads["isolate"]
+    assert list(heads) == ["isolate"] and anchor["symbol"] == "_kDartSnapshotText"
+    assert (hdr.version_hash, hdr.epoch.dart, hdr.kind_name, hdr.num_base_objects) == (
+        DART_3_14_BETA, "3.14.0-315.3.beta", "kFullAOT", 7)
+
+    rep = verify_file(CORPUS_3_14)
+    ran = [g for g in rep.tier_a if not g.skipped]
+    assert rep.supported and not [g.gate for g in ran if not g.passed]
+    assert len(ran) == 13, [g.gate for g in rep.tier_a if g.skipped]
+    checks = {g.gate: g.checks for g in ran}
+    assert checks["G3 class table roots vs class ids"] == 162
+    assert checks["G16 stub roots vs Code fill refs"] == 2
+    tier_b = [g for g in rep.gates if g.tier == "B"]
+    assert len(tier_b) == 3 and all(g.passed and not g.skipped for g in tier_b)
+
+    image, fr, hdr = load_instructions(CORPUS_3_14)
+    assert len(image.pcs) == hdr.instr_table_len == len(fr.codes) == 9050
+    layout = hdr.epoch.roots
+    st = ReadStream(image.data, fr.end_pos)
+    roots = [st.read_ref_id() for _ in range(layout.count)]
+    for _table in range(2):
+        for _ in range(st.read_unsigned()):
+            st.read_ref_id()
+    found = find_dispatch_table(image.data, fr.end_pos, image.data_length,
+                                fr.code_first_ref, len(image.pcs) + 1)
+    assert found is not None and st.pos == found[0], "1698 roots, then the tables"
+    codes = {ref for ref, _owner, _ci in fr.codes}
+    assert {i for i, ref in enumerate(roots) if ref in codes} == set(layout.stubs)
+    names = stub_names(image, fr, hdr.epoch)
+    assert len(names) == 176 == len(set(names.values()))
+
+    # Each slot is loaded off THR (x26) and branched to within three instructions.
+    called = collections.Counter()
+    for cr in image.all_ranges:
+        ins = list(disassemble_range(image, cr))
+        for k, (_a, mn, op) in enumerate(ins):
+            m = re.match(r"(x\d+), \[x26, #(0x[0-9a-f]+)\]$", op) if mn == "ldr" else None
+            if m and any(mn2 in ("blr", "br") and op2 == m.group(1)
+                         for _a2, mn2, op2 in ins[k + 1:k + 4]):
+                called[int(m.group(2), 16)] += 1
+    slow_tt, miss, alloc, alloc_slow = THREAD_JUMPS[hdr.epoch.dart][0]
+    assert (called[slow_tt], called[miss], called[alloc], called[alloc_slow]) == (
+        345, 100, 1, 8)
+
+
+#: A Smi test and a class-id test that both go to LT: the class id is loaded into x9
+#: between the two, and LT reads x6 or, in the guard, the x9 the load wrote (#425).
+_CARRY_425 = ("tbz w0, #0, LT\nldur x9, [x0, #-1]\nubfx x9, x9, #0xc, #0x14\n"
+              "cmp x9, #0x44\nb.ne LT\nstur x5, [x3, #0xf]\nret\nLT:\n"
+              "stur {r}, [x3, #0x17]\nret\n")
+
+
+def test_a_test_that_loads_what_it_compares_joins_the_test_before_it():
+    """`if (x0 is heap && cid == 0x44)`: the class id is loaded between the Smi test and
+    its compare, and those rows kept the second test out of the fold, so tier 3 printed
+    it nested in the first, the shared way after both. Run where the first test
+    holds, as the machine runs them, they are the condition's to hold, and nothing past
+    the shared way out reads x9, so the two print as one `&&` (#425)."""
+    got = _lift_485(_CARRY_425.format(r="x6"))
+    assert got == ["if (x0 & 1 != 0 && ((x0.tags >> 12) & 0xfffff) == 0x44) {",
+                   "x3.field_0x10 = x5;", "return x0;", "} else {",
+                   "x3.field_0x18 = x6;", "return x0;", "}"], got
+
+
+def test_guard_a_test_whose_rows_write_what_the_shared_way_out_reads_is_not_joined():
+    """A guard for #425: the shared way out stores x9, which the class id load writes
+    only where the Smi test holds. Joined, both ways would read the loaded value, so the
+    tests stay nested and x9 is named on each way."""
+    got = _lift_485(_CARRY_425.format(r="x9"))
+    assert got[:3] == ["var t0 = x9;", "if (x0 & 1 != 0) {",
+                       "if (((x0.tags >> 12) & 0xfffff) == 0x44) {"], got
+    assert "x3.field_0x18 = t0;" in got, got
+
+
+def test_guard_a_test_whose_rows_write_an_argument_register_is_not_joined():
+    """A guard for #425: the class id goes into x1, and the shared way out calls a
+    function the liveness here says reads nothing, while what a call prints reads its
+    argument registers. Joined, the call would be spelled from the loaded x1 on the
+    way the load never ran, so a row that writes an argument register is not carried."""
+    got = _lift_485("tbz w0, #0, LT\nldur x1, [x0, #-1]\nubfx x1, x1, #0xc, #0x14\n"
+                    "cmp x1, #0x44\nb.ne LT\nstur x5, [x3, #0xf]\nret\nLT:\n"
+                    "bl #0x2000\nret\n")
+    assert got[:2] == ["if (x0 & 1 != 0) {",
+                       "if (((x0.tags >> 12) & 0xfffff) == 0x44) {"], got
+
+
+def test_the_class_checks_at_isolate_0x88_print_as_one_condition():
+    """isolate+0x88 on the clean fixture returns x0 where it is a heap object of one of
+    a set of classes and goes to the slow type test otherwise. The class id load sits
+    between the Smi test and the first compare, and tier 3 printed
+    `goto L_0xb4;` to the slow path from inside the nested tests (#425)."""
+    _needs_capstone()
+    body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x88")
+            for ln in f["body"]]
+    assert not [ln for ln in body if ln.startswith(("goto L_", "L_0x"))], body
+    assert body[0].startswith("if (x0 & 1 != 0 && ("), body
+    assert body[-2:] == ["goto SlowTypeTest;", "}"], body
+
+
+def test_guard_a_joined_test_whose_rows_print_a_line_is_lifted_unjoined():
+    """A guard for #425: the test at 0x8c34 of isolate+0x8858 on the clean fixture
+    reloads two stack slots before it compares them, and the walk names one, `var t28 =
+    (FP - 56).field_0x0;`. A condition has no place for that line: carried, it was
+    dropped and t28 read undeclared, so the function is lifted again with that test
+    nested, and the line prints where it ran."""
+    _needs_capstone()
+    body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x8858")
+            for ln in f["body"]]
+    assert "var t28 = (FP - 56).field_0x0;" in body, body
+
+
+
+def test_guard_a_thousand_tests_a_fold_joins_keep_the_rows_before_them_structured():
+    """A thousand nested tests with an `add` to a register nothing reads between each
+    two are one condition once those rows are carried, and `Joined.blocks` recursed
+    once per test: where the section was too deep to structure, reading the blocks of
+    that condition raised again inside the handler, and the whole function printed flat
+    with its monomorphic entry check (#425). The section keeps its note and the check
+    before it is structured."""
+    from jadart.cfg import TOO_DEEP
+    from jadart.expr import MONOMORPHIC_ENTRY
+    end = 0x1018 + 8 * 1000
+    rows = list(_MONO_ROWS[:6])
+    for i in range(1000):
+        rows += [("cbz", f"x{i % 8}, #{end:#x}"), ("add", "x9, x9, #1")]
+    rows.append(("ret", ""))
+    body = _at_default_limit(lambda: _lift_rows(rows, 0x1000, mono=0x1008))
+    assert body[:3] == ["br x16   // x16 holds THR.field_0x258",
+                        "// " + MONOMORPHIC_ENTRY, "// " + TOO_DEEP], body[:4]
+
+def test_a_loop_left_by_a_joined_test_names_what_it_carries_at_the_label_after():
+    """A loop that ends where `x24 == 0`, or where x1, the value it carries round, is not
+    zero, and a goto out of an inner loop to the same label, which returns x1. The two
+    tests join, `t2 != 0 && t0 == 0`, and its else is the `break`. The break recorded
+    only the last test as the block it leaves, so the label was short a way in, gave x1
+    no phi, and printed `return x1;`: the value the caller passed, where the machine
+    returns the one the loop carries. Each test the else is taken from is a way in, and
+    both ways name it (#425). A load the second test carries, or none, alike."""
+    loop = ("ldur x1, [x20, #0x27]\nLH:\ncbz x24, LX\n{}cbnz x1, LX\nLI:\n"
+            "cbnz x2, LB\nbl CALL\ncbnz x0, LX\nb LI\nLB:\nb LH\nLX:\nmov x0, x1\nret\n")
+    for rows in ("sub x24, x24, #1\n", ""):
+        got = _lift_485(loop.format(rows))
+        assert got[-1] != "return x1;", got
+        name = got[-1][len("return "):-1]
+        assert f"{name} = t0;" in got, got
+        assert any(ln.startswith(f"{name} = ") and ".$2" in ln for ln in got), got
 
 
 if __name__ == "__main__":

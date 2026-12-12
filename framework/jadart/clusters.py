@@ -157,7 +157,6 @@ class Cluster:
     next_field_offset: int = 0    # INSTANCE clusters: next_field_offset_in_words (for FillInstance)
     instance_size: int = 0        # INSTANCE clusters: instance_size_in_words
     main_count: int = 0           # CODE: non-deferred count; CLASS: predefined count (for fill)
-    discarded: list | None = None  # CODE: per-code discarded flag (state_bits bit 3), for fill
     # Kept for the acceptance gates (verify.py): both are read by the alloc pass anyway and
     # are redundantly encoded elsewhere in the snapshot, which makes them free cross-checks.
     predefined_cids: list | None = None   # CLASS: the alloc-pass cid list (vs the fill pass)
@@ -338,7 +337,6 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
 
         count = st.read_unsigned()
         nfo = iss = code_main_count = 0
-        code_discarded = None
         mint_values = None
 
         if pattern == INSTANCE:
@@ -357,18 +355,19 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
                 lengths.append((enc >> 1, bool(enc & 1)))  # (length, is_two_byte)
             advance = count
         elif pattern == CODE:
-            # per code a state_bits int32; bit 3 = DiscardedBit (needed by fill).
-            disc = []
+            # Per code a state_bits int32, and nothing in it changes what the fill reads.
+            # The serializer allocates no discarded Code (CodeSerializationCluster::
+            # WriteAlloc skips them, from 2.19 on), so every Code here has the full fill.
+            # Reading DiscardedBit out of these words was wrong twice over: it is never
+            # set, and 3.14 put CanBeDeoptimizedBit ahead of it, so bit 3 became AliveBit
+            # and every Code read as discarded (#449).
             for _ in range(count):
-                sb = st.read_int()
-                disc.append(bool((sb >> 3) & 1))
+                st.read_int()
             deferred = st.read_unsigned()
             for _ in range(deferred):
-                sb = st.read_int()
-                disc.append(bool((sb >> 3) & 1))
+                st.read_int()
             advance = count + deferred
             code_main_count = count      # non-deferred codes
-            code_discarded = disc
         elif pattern == MINT:
             # Kept rather than skipped. The Smi/Mint cluster writes its VALUES here, in the
             # alloc pass (MintSerializationCluster::WriteAlloc, app_snapshot.cc:5365,
@@ -398,7 +397,7 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
             count=count, start_ref=start_ref, stop_ref=next_ref,
             alloc_start=alloc_start, alloc_end=st.pos, lengths=lengths,
             next_field_offset=nfo, instance_size=iss,
-            main_count=code_main_count, discarded=code_discarded, csl=csl,
+            main_count=code_main_count, csl=csl,
             mint_values=mint_values))
 
     assigned = next_ref - 1

@@ -294,6 +294,7 @@ def _merged_layout(tag: str, prefix: list, src: str) -> dict:
 #: from a Dart revision (Flutter 3.32.0 pins b04011c7) rather than from a release tag; the
 #: reader's agreement check is what decides whether the tag's layout fits such a binary.
 GROUPS = (
+    ("3_14", ("3.14.0-315.3.beta",)),
     ("3_13", ("3.13.0",)),
     ("3_12", ("3.12.2", "3.12.0")),
     ("3_11", ("3.11.5",)),

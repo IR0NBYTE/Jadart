@@ -2,7 +2,7 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1050](https://img.shields.io/badge/tests-1050-brightgreen.svg)](#tests)
+[![tests: 1060](https://img.shields.io/badge/tests-1060-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
@@ -240,14 +240,15 @@ classes, and an offset claimed by two different names is dropped.
 | iOS / macOS arm64 | Mach-O 64 | uncompressed | supported, every applicable Tier-A gate |
 | Android arm32 (`armeabi-v7a`) | ELF32 | uncompressed | Tiers 1 and 2 decode; Tier 3 refuses |
 
-**Nineteen registered format epochs**, Dart 2.19 through 3.13.0, across fifteen grammar
-families. Two are beta builds, because Flutter's beta channel pins a Dart release of its
-own and an app published from it carries that hash forever. An unregistered release fails
-loud with the hash and the command that would identify it.
+**Twenty registered format epochs**, Dart 2.19 through the 3.14 beta, across sixteen
+grammar families. Three are beta builds, because Flutter's beta channel pins a Dart
+release of its own and an app published from it carries that hash forever. An
+unregistered release fails loud with the hash and the command that would identify it.
 
-Dart 3.13 is the newest, and it is registered for 64-bit compressed pointers only. That
-is the target of the one 3.13 binary there was to gate it on, an Android arm64 app; a
-3.13 build for iOS or arm32 is refused by name until one has been through `verify`.
+Dart 3.13 and the 3.14 beta are the newest, and each is registered for 64-bit compressed
+pointers only. That is the target of the one binary there was to gate each on, an
+Android arm64 build; a 3.13 or 3.14 build for iOS or arm32 is refused by name until one
+has been through `verify`.
 
 Detail and reasoning: [docs/support.md](docs/support.md).
 
@@ -360,7 +361,7 @@ and every specialised stub's own code against the class's subclasses. On the cle
 fixture that names 96 accesses no other channel names, taking the byte-offset field lines
 from 52,626 to 52,556, and 305 to 496 on each of the seven app-sweep libraries.
 
-**Nineteen supported epochs today**, 2.19 through 3.13.0. This paragraph used to say
+**Twenty supported epochs today**, 2.19 through the 3.14 beta. This paragraph used to say
 "one, and three more identified and refused"; that was true when it was written and stopped
 being true without being updated, which is the failure mode a README has and a test does
 not. Nothing is currently identified-but-refused (`versions._UNVALIDATED` is empty). One
@@ -527,7 +528,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1050 tests
+cd framework && python3 -m pytest tests -q     # 1060 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -535,7 +536,7 @@ cd framework && python3 -m pytest tests -q     # 1050 tests
 Some tests need something this repository does not ship: a multi-version corpus, an
 `--obfuscate` build of another app, `unicorn` for the differential oracles. Those skip
 with the reason named, and pytest reports them as skips rather than passes. On a fresh
-clone with capstone installed, expect about 1014 of the 1050 to run and the other 36 to
+clone with capstone installed, expect about 1023 of the 1060 to run and the other 37 to
 skip for one of those reasons.
 
 The arm64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh clone runs
