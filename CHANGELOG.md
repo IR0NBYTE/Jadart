@@ -320,6 +320,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **Two tests that share a way out print as one condition when the second loads what it
+  compares (#425).** A type check loads the class id before it compares, and those rows
+  kept the two tests apart, so one of them printed a `goto`. They now run inside the
+  condition wherever nothing past the shared way out reads what they write. On the clean
+  fixture `goto` statements fall from 3,120 to 2,802, and on fluffychat from 14,524 to
+  12,515. A `break` out of a loop through such a test now names what the loop carried,
+  where it printed the bare register.
+
 - **`functions` and `xrefs` name the class and library of code a patch class owns.** A
   function whose owner is a PatchClass, the wrapper Dart puts around patched and mixed
   in code, came out with no class and no library in `functions` and in every `xrefs`
