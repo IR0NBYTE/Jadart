@@ -949,7 +949,6 @@ def _fill_sized(st, cl, spec):
 def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
     """Read one Code cluster's fill. Returns the two stub refs a 3.13 one opens with,
     or None for an older release, which writes none."""
-    disc = cl.discarded or [False] * cl.count
     pair = None
     if stub_refs:
         # 3.13: the LazyCompile and UnknownDartCode stubs by ref, once per cluster and
@@ -964,11 +963,6 @@ def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
                 payload_info[instr_index[0]] = info
             cluster_index = instr_index[0]
             instr_index[0] += 1
-            if disc[i]:
-                st.read_ref_id()        # discarded: compressed_stackmaps, then stop
-                continue
-        elif disc[i]:
-            continue                    # deferred + discarded: nothing
         owner_ref = -1
         for j in range(6):
             r = st.read_ref_id()        # owner, exc_handlers, pc_descriptors, catch_entry, inlined_id, code_source_map
