@@ -294,6 +294,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **`functions` and `xrefs` name the class and library of code a patch class owns.** A
+  function whose owner is a PatchClass, the wrapper Dart puts around patched and mixed
+  in code, came out with no class and no library in `functions` and in every `xrefs`
+  that names the referring function. The owner is now followed through the wrapper. A
+  deduplicated mixin application, which the kernel moves into the synthetic library
+  `dart:mixin_deduplication`, has its code placed in the library its script names, a
+  part file in the one library whose classes carry it. On the nine test binaries 38 to
+  5,647 functions per binary gain a library, and nothing else in the output changes.
+
 - **A stack check's thread call and a Mint allocated in line are cut only at their
   release's own slots, and a double does not live through a stub that keeps none
   (#509).** A stack check whose slow path calls through the thread was cut for any

@@ -38364,6 +38364,129 @@ def test_diff_asks_what_a_stub_rests_on_the_way_it_was_paired(monkeypatch, tmp_p
     assert d.unchanged == [0, 2] and d.changed == [] and d.undecided == []
 
 
+def test_a_function_owned_through_a_patch_class_has_its_class_and_library():
+    # Function.owner is a Class or a PatchClass, which wraps the class it stands for.
+    # function_table and range_classes read only the first, so every function behind a
+    # PatchClass had no class and no library in `functions` and `xrefs`: on kazumi 2,971
+    # with code, `get`, `post` and `_dispatchRequest` among them (#447).
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.program import build_program
+    from jadart import callgraph as cg
+    image, fr, hdr = load_instructions(CLEAN)
+    rows, _e, _n = cg.function_table(image, fr, hdr, only=lambda f: False)
+    lib = {f.pc_offset: f.library for f in rows}
+    cls = cg.range_classes(image, fr)
+    libs = {k.ref: k.library for k in build_program(fr, hdr).classes}
+    names = {ref: fr.names.get(nr, "") for ref, nr, _c, _s in fr.classes}
+    behind = 0
+    for ref, _nr, ow, _kt in fr.functions:
+        cr = image.code_ranges.get(ref)
+        if cr is None or ow not in fr.patch_class:
+            continue
+        wrapped = fr.patch_class[ow]
+        if libs.get(wrapped) and libs[wrapped] != cg.MIXIN_DEDUP:
+            behind += 1
+            assert lib[cr.pc_offset] == libs[wrapped], hex(cr.pc_offset)
+            assert cls.get(cr.pc_offset) == names[wrapped], hex(cr.pc_offset)
+    assert behind > 0
+
+    # The hop itself: a PatchClass owner is read as the class it wraps, any other owner
+    # as itself, and a walk with no patch classes recorded changes nothing.
+    from types import SimpleNamespace as NS
+    walk = NS(patch_class={7: 3})
+    assert [cg.owner_class(walk, o) for o in (7, 3, 9)] == [3, 3, 9]
+    assert cg.owner_class(NS(), 7) == 7
+
+
+def test_a_mixin_application_function_has_the_library_its_script_names():
+    # The kernel moves deduplicated mixin applications into dart:mixin_deduplication,
+    # so their functions were printed under a dart: library, which behavior counts as
+    # Dart's own: fluffychat's deleteOldFiles, from package:matrix, dropped out with its
+    # call to _File._delete. Function::script() reads the PatchClass's script, or the
+    # owner class's, and that names the file the code was written in (#447).
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.program import build_program
+    from jadart import callgraph as cg
+    image, fr, hdr = load_instructions(CLEAN)
+    rows, _e, _n = cg.function_table(image, fr, hdr, only=lambda f: False)
+    by = {f.pc_offset: f for f in rows}
+    # Checked against the Flutter sources: each mixin is declared in that file.
+    for pc, name, lib in ((0x28c0c, "childAfter", "rendering/object.dart"),
+                          (0x386f8, "defaultHitTestChildren", "rendering/box.dart"),
+                          (0x27df4, "computeDryLayout", "rendering/proxy_box.dart"),
+                          (0x35ea4, "hitTestChildren", "widgets/overlay.dart")):
+        assert (by[pc].name, by[pc].library) == (name, "package:flutter/src/" + lib), \
+            (hex(pc), by[pc])
+    libs = {k.ref: k.library for k in build_program(fr, hdr).classes}
+    urls = set(fr.library_urls.values())
+    kinds = set()
+    for ref, _nr, ow, _kt in fr.functions:
+        cr = image.code_ranges.get(ref)
+        if cr is None or libs.get(cg.owner_class(fr, ow)) != cg.MIXIN_DEDUP:
+            continue
+        kinds.add(ow in fr.patch_class)
+        url = fr.script_urls[cg.function_script(fr, ow)]
+        assert url in urls and by[cr.pc_offset].library == url, hex(cr.pc_offset)
+    assert kinds == {True, False}
+    assert not any(f.library == cg.MIXIN_DEDUP for f in rows)
+
+    # A part file's url names no library; the one library whose classes carry that
+    # script does. A script two libraries' classes carry, or only the dedup library's,
+    # proves nothing and is left out.
+    from types import SimpleNamespace as NS
+    walk = NS(library_urls={1: "package:a/a.dart", 2: "package:b/b.dart",
+                            3: cg.MIXIN_DEDUP},
+              class_library={10: 1, 11: 1, 12: 2, 13: 1, 14: 3},
+              class_script={10: 100, 11: 101, 12: 101, 13: 102, 14: 103},
+              script_urls={100: "package:a/a.dart", 101: "package:a/shared.dart",
+                           102: "package:a/part.dart", 103: "package:c/c.dart"})
+    assert cg.script_libraries(walk) == {100: "package:a/a.dart",
+                                         102: "package:a/a.dart"}
+
+
+def test_a_patch_class_script_is_its_last_ref_where_origin_class_comes_before_it():
+    # From 2.19 to 3.1 a PatchClass carries origin_class between the class it wraps and
+    # its Script (versions.py _FILL_OVERRIDES), so the Script is its last ref, not its
+    # second. Read as the second, every one of xeonjia's (2.19) came back as a Class,
+    # and no mixin code could be placed by its script on those releases (#447).
+    path = os.path.expanduser(
+        "~/.cache/jadart-appsweep/libapps/xyz.deepdaikon.xeonjia.so")
+    if not os.path.exists(path):
+        _skip("  SKIP test_a_patch_class_script_is_its_last_ref (no appsweep cache)")
+        return
+    from jadart.disasm import load_instructions
+    _image, fr, _hdr = load_instructions(path)
+    assert len(fr.patch_script) >= 700, len(fr.patch_script)
+    lost = [s for s in fr.patch_script.values() if not fr.script_urls.get(s)]
+    assert not lost, len(lost)
+
+
+def test_a_mixin_function_no_script_places_keeps_the_synthetic_library():
+    # Where neither the script's url nor the one library whose classes carry it names a
+    # library, the function stays in dart:mixin_deduplication, where the snapshot put
+    # it: printing no library would say the snapshot does not place it at all. On
+    # fluffychat one script no class carries (a part file) is left so (#447).
+    if not os.path.exists(FLUFFYCHAT):
+        _skip("  SKIP test_a_mixin_function_no_script_places (no appsweep cache)")
+        return
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart import callgraph as cg
+    image, fr, hdr = load_instructions(FLUFFYCHAT)
+    rows, _e, _n = cg.function_table(image, fr, hdr, only=lambda f: False)
+    left = {f.pc_offset for f in rows if f.library == cg.MIXIN_DEDUP}
+    assert left, "no mixin function is left in the synthetic library"
+    placed = cg.script_libraries(fr)
+    for ref, _nr, ow, _kt in fr.functions:
+        cr = image.code_ranges.get(ref)
+        if cr is not None and cr.pc_offset in left:
+            sc = cg.function_script(fr, ow)
+            assert sc not in placed and fr.script_urls.get(sc) not in \
+                set(fr.library_urls.values()), hex(cr.pc_offset)
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
