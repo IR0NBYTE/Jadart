@@ -13,6 +13,22 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`behavior APP` says what an app reaches for, for a security review (#447).** A
+  review of an unknown app opens on the same questions: does it open sockets, which
+  crypto does it carry, does it touch files, storage, the clipboard, a webview, a
+  platform channel or native code. Each was a search by hand over `classes`, `strings`,
+  `xrefs` and `ffi`. `behavior` answers them on one page: per category, the library
+  functions the binary carries and the functions that call them, each with its address
+  and call site, the app's own package (the one whose library declares `main`) apart
+  from other packages. The 21 categories are data shipped with the package
+  (`behavior.json`), each entry naming its library and the API reference that documents
+  it. A function belongs to a category only where the snapshot places it in a listed
+  library, never by a substring of its name, and a caller is listed only where a `bl` to
+  it is decoded; a load of its own pool slot is listed as a reference. What it cannot
+  place, it counts: on an obfuscated build most code has no Function object and the
+  report says so. On the seven test apps: 10 to 15 categories, 9 to 976 call sites
+  from the app's own package, 1 to 6 seconds each.
+
 - **`diff OLD NEW` says what changed between two builds of an app (#445).** Two exports
   diffed as text say everything changed, as every address, pool offset and `sub_0x`
   name moves when one function grows. `diff` pairs the functions of two builds, by a

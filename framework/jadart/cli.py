@@ -31,7 +31,7 @@ EXIT_INTERNAL = 3    # a bug in jadart, not a problem with the input
 _COMMANDS = ("info", "libraries", "classes", "disasm", "lift", "decompile",
              "selectors", "strings", "constants", "verify", "export", "xrefs",
              "signatures",
-             "functions", "ffi", "symbols", "hook", "serve", "diff")
+             "functions", "ffi", "symbols", "hook", "serve", "diff", "behavior")
 
 #: The bounds of `xrefs --graph`, kept here for the help text; graph.py holds them.
 _GRAPH_MAX_DEPTH, _GRAPH_NODES, _GRAPH_EDGES = 6, 200, 5
@@ -45,6 +45,7 @@ examples:
   jadart decompile libapp.so Foo -t 2      same class, control-flow view
   jadart selectors libapp.so               virtual-dispatch selector names
   jadart ffi libapp.so                     native libraries and the symbols read out
+  jadart behavior libapp.so                network, crypto, files... and who calls them
   jadart strings libapp.so -g flutter      the identifier and string pool
   jadart verify libapp.so                  byte-exact acceptance gates
   jadart symbols libapp.so --format r2     radare2 script naming every function (also ida, ghidra)
@@ -1523,6 +1524,133 @@ def cmd_ffi(args) -> int:
     return EXIT_OK
 
 
+def cmd_behavior(args) -> int:
+    """What the app does, for a security review: library code by category, and the
+    app functions that call it (#447). behavior.py says what counts and why."""
+    from .behavior import load, report, plain, qualified
+    from .callgraph import call_sites, function_table, range_classes, range_names
+    from .disasm import (addr_label, build_pool_map, load_instructions, pool_xrefs,
+                         sub_label, va_of)
+    try:
+        image, fr, hdr = load_instructions(args.libapp)
+    except JadartError as e:
+        return _fail(e)
+    # The table only for its names and libraries: the graph is built below, for the
+    # functions the categories name and nothing else.
+    rows, graph_error, notes = function_table(image, fr, hdr, only=lambda f: False)
+    classes = range_classes(image, fr)
+    names, libs = range_names(image, fr), {f.pc_offset: f.library for f in rows}
+
+    # The shared objects `ffi` reports, with the functions that load their names.
+    pool = build_pool_map(fr, getattr(image, "arch", None))
+    sos = {off: lab for off, lab in pool.items() if _soname_re().search(lab)}
+    refs = pool_xrefs(image, sos) if sos else {}
+    sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
+                "pool_offset": off,
+                "referenced_by": [{"name": qualified(classes.get(cr.pc_offset, ""),
+                                                     names.get(cr.pc_offset, ("",))[0]),
+                                   "library": libs.get(cr.pc_offset, ""),
+                                   "pc_offset": cr.pc_offset,
+                                   "va": va_of(image, cr.pc_offset)}
+                                  for cr in sorted(refs.get(off, ()),
+                                                   key=lambda c: c.pc_offset)]}
+                  for off in sorted(sos)]
+
+    def sites_of(pcs):
+        nonlocal graph_error
+        if graph_error is not None:
+            return {}
+        try:
+            return call_sites(image, fr, pcs)
+        except (MissingDisassembler, UnsupportedArch) as e:
+            graph_error = e
+            return {}
+
+    from .disasm import MissingDisassembler, UnsupportedArch
+    doc = report(rows, classes, sites_of, load(), lambda pc: va_of(image, pc), sonames)
+    notes = list(notes)
+    if graph_error is not None:
+        notes.append(f"no call graph, so no callers are listed: {graph_error}")
+    notes += doc.pop("notes")
+    ep = hdr.epoch
+    if getattr(args, "json", False):
+        return emit({"ok": True, "epoch": ep.name if ep else None,
+                     "dart": ep.dart if ep else None, **doc, "notes": notes})
+
+    def label(r):
+        return r["name"] or sub_label(image, r["pc_offset"])
+
+    print(comment(f"// jadart behavior  (epoch {ep.name if ep else '?'}, "
+                  f"dart {ep.dart if ep else '?'})"))
+    print(comment("// library code by category, and who calls it from outside Dart and "
+                  "Flutter"))
+    root = doc.get("app_package")
+    print(comment(f"// the app's own code: {root}, where the top-level main is declared"
+                  if root else "// no function row the snapshot places carries a "
+                  "top-level main, so no caller is called the app's"))
+    for c in doc["categories"]:
+        print()
+        print(bold(c["title"]) + dim(f"   {c['about']}"))
+        sos_here = c.get("shared_objects") or []
+        if not c["present"] and not sos_here:
+            # Not "absent": on an --obfuscate build its libraries may be here under no
+            # name, which the notes at the end count.
+            print(dim("  no function the snapshot places in its libraries"))
+            continue
+        by_entry: dict = {}
+        for r in c["present"]:
+            by_entry.setdefault(r["entry"], {}).setdefault(
+                plain(r["class"]) if not r["entry"].endswith("/") else "", []).append(r)
+        for entry, groups in by_entry.items():
+            n = sum(len(v) for v in groups.values())
+            what = ", ".join(f"{k} {len(v)}" for k, v in sorted(groups.items()) if k)
+            print(f"  {entry}  " + dim(f"{n} function{'' if n == 1 else 's'}")
+                  + (f"  {what}" if what else ""))
+            if getattr(args, "full", False):
+                for r in sorted((r for v in groups.values() for r in v),
+                                key=lambda r: r["pc_offset"]):
+                    print(f"      {addr_label(image, r['pc_offset']):<9} {label(r)}")
+        for so in sos_here:
+            print(f"  {so['library']}" + dim(f"   pool_0x{so['pool_offset']:x}"))
+            for r in so["referenced_by"]:
+                print(f"      {addr_label(image, r['pc_offset']):<9} {label(r)}"
+                      + (dim(f"  {r['library']}") if r["library"] else ""))
+        groups = {"app": "app", "package": "other packages", "unknown": "callers"}
+        for call in c["calls"]:
+            r = call["callee"]
+            print(f"  {heading(label(r))}  {addr_label(image, r['pc_offset'])}")
+            last = None
+            for k in call["callers"]:
+                if k["group"] != last:
+                    last = k["group"]
+                    print(dim(f"    {groups[last]}"))
+                at = k["site_pc_offset"]
+                at = addr_label(image, at) if at is not None else None
+                what = {"direct": f"call at {at}" if at else "call, site not read",
+                        "virtual": f"virtual call at {at}, one implementation",
+                        "reference": f"loads a reference at {at}"}[k["kind"]]
+                print(f"      {addr_label(image, k['pc_offset']):<9} {label(k)}  "
+                      + dim(f"{k['library']}  {what}"))
+        if not c["calls"]:
+            print(dim("  no call or reference from outside Dart, Flutter and its own "
+                      "libraries"))
+        if c["callers_without_library"]:
+            n, named = c["callers_without_library"], c["callers_without_library_named"]
+            print(dim(f"  {n} call{'' if n == 1 else 's'} or reference"
+                      f"{'' if n == 1 else 's'} from code the snapshot links to no "
+                      f"library, {named} of them named"))
+        if c["unnamed"]:
+            n = c["unnamed"]
+            print(dim(f"  {n} of its functions carr{'ies' if n == 1 else 'y'} no name"))
+    import textwrap
+    for n in notes:
+        print()
+        # Wrapped, so a note reads in a terminal and quotes into a document as it is.
+        for ln in textwrap.wrap(n, 86):
+            print(comment(f"// {ln}"))
+    return EXIT_OK
+
+
 def _xrefs_usage(args, message):
     if getattr(args, "json", False):
         return emit({"ok": False, "error": message}, EXIT_USAGE)
@@ -2294,6 +2422,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_sigs(p)
     p.set_defaults(func=cmd_ffi)
+
+    p = _add(sub, common, "behavior",
+             "what the app does: network, crypto, files, channels and more, by caller")
+    p.add_argument("--full", action="store_true",
+                   help="list every library function of each category with its address, "
+                        "not only a count per class")
+    p.set_defaults(func=cmd_behavior)
 
     p = _add(sub, common, "verify",
              "byte-exact acceptance gates for the parse")

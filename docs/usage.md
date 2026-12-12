@@ -444,6 +444,73 @@ reaches native code. That is evidence, not proof: a name built at runtime, or pa
 from the Java side, leaves no literal to find
 ```
 
+### behavior: what the app does, by category
+
+A security review starts with a short list of questions. Does the app talk to the
+network, and does it check certificates? Does it store secrets, read the clipboard, open
+a WebView, call into native code, ask for location or the camera? Each answer was already
+in Jadart, spread over `classes`, `strings`, `xrefs` and `ffi`. `jadart behavior` asks
+them all at once:
+
+```
+$ jadart behavior libapp.so
+// jadart behavior  (epoch objectheader-3.12, dart 3.12.2)
+// library code by category, and who calls it from outside Dart and Flutter
+// the app's own code: package:flubench_corpus/, where the top-level main is declared
+
+network   sockets, HTTP and WebSocket clients and servers
+  dart:io  8 functions  _InternetAddress 8
+  no call or reference from outside Dart, Flutter and its own libraries
+
+base64   base64 codecs, which also turn stored bytes into keys at runtime
+  dart:convert  16 functions  Base64Codec 4, Base64Decoder 1, Base64Encoder 1, ...
+  Base64Codec.decode  0x1eeb00
+    app
+      0x1ee9f0  benchDecodeFlag  package:flubench_corpus/constructs.dart  call at 0x1eea10
+```
+
+Each category says which of its libraries is linked in, then who calls into them from
+outside Dart, Flutter and the category's own packages, so `dio` calling `dart:_http` is
+not a line, but code calling `dio` is. The callers come in two groups. **app** is the
+package of the one library that declares a top-level `main`, the entry point the snapshot
+keeps for every app; **other packages** is everything else, plugins and dependencies,
+grouped by library. Where no function row the snapshot places carries a top-level
+`main`, no caller is called the app's.
+
+Each caller line gives the address of the instruction, the place for a breakpoint or a
+Frida hook, and says what it is:
+
+- `call at` is a `bl` to the function.
+- `loads a reference at` is a load of the function out of the object pool: a tear-off
+  or a closure's function, which may be called later or never. It is matched by the
+  pool slot's own object, not by its name, which many functions share.
+- `virtual call at` is a dispatch whose table rows, named and nameless, all hold this one
+  function. On the binaries tried so far none qualifies, since nameless rows share almost
+  every selector offset, so virtual calls are declined rather than guessed.
+
+`--full` lists every function a category found rather than a count per class, and `-j`
+gives the same report as JSON.
+
+The categories are data, not code: `jadart/behavior.json` names each library by its URI,
+the classes and functions that count, and the API reference that says what they do. It
+matches exact library URIs and class names, never a substring of a name, so a class
+called `NetworkImage` does not make an app a network client.
+
+What it cannot see, it says. A caller whose code the snapshot links to no library is
+counted, with how many of those carry a name, and placed nowhere. On an `--obfuscate`
+build the package URIs are renamed, and most code has no Function object left, so no
+class and no library: `dart:io` still names `File` and `Directory`, but nothing links
+their code to them. The report prints "no function the snapshot places in its
+libraries" rather than "absent", and ends with the count of what it could not name:
+
+```
+// 7865 of 8188 functions have neither a name nor a library, so no category, dart: ones
+// included, can claim them or rule them out
+
+// 13 library URIs are renamed (not dart:, package: or file:), as an --obfuscate build
+// leaves them, so no package list can match the functions declared in them
+```
+
 ### Virtual calls are resolved, not just labelled
 
 Call edges come in three kinds and only the first is a plain `bl`: direct (34,979 sites),

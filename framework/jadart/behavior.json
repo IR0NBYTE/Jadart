@@ -1,0 +1,754 @@
+{
+ "about": [
+  "The library classes and functions jadart behavior reports, by category (#447).",
+  "An entry names a library by its exact URI, or a package by its prefix ending in",
+  "a slash, and may narrow it to classes (private ones without their @key) or",
+  "functions. Its source is the API reference that documents it: a key of",
+  "`sources`, then a page under that base URL. Callers in the `framework`",
+  "libraries, or in a package an entry of the same category names, are not",
+  "reported."
+ ],
+ "sources": {
+  "dart": "https://api.dart.dev/stable/",
+  "flutter": "https://api.flutter.dev/flutter/",
+  "pub": "https://pub.dev/documentation/"
+ },
+ "framework": [
+  "dart:",
+  "dart.",
+  "package:flutter/",
+  "package:flutter_localizations/",
+  "package:flutter_web_plugins/"
+ ],
+ "categories": [
+  {
+   "id": "network",
+   "title": "network",
+   "about": "sockets, HTTP and WebSocket clients and servers",
+   "entries": [
+    {
+     "library": "dart:_http",
+     "classes": [
+      "HttpClient",
+      "_HttpClient",
+      "HttpClientRequest",
+      "_HttpClientRequest",
+      "HttpClientResponse",
+      "_HttpClientResponse",
+      "_HttpClientConnection",
+      "HttpServer",
+      "_HttpServer",
+      "WebSocket",
+      "_WebSocketImpl",
+      "WebSocketTransformer",
+      "_WebSocketTransformerImpl"
+     ],
+     "source": "dart/dart-io/HttpClient-class.html"
+    },
+    {
+     "library": "dart:io",
+     "classes": [
+      "Socket",
+      "_Socket",
+      "RawSocket",
+      "_RawSocket",
+      "_NativeSocket",
+      "ServerSocket",
+      "_ServerSocket",
+      "RawServerSocket",
+      "_RawServerSocket",
+      "RawDatagramSocket",
+      "_RawDatagramSocket",
+      "InternetAddress",
+      "_InternetAddress",
+      "NetworkInterface",
+      "_NetworkInterface"
+     ],
+     "source": "dart/dart-io/Socket-class.html"
+    },
+    {
+     "library": "package:http/",
+     "source": "pub/http/latest/"
+    },
+    {
+     "library": "package:dio/",
+     "source": "pub/dio/latest/"
+    },
+    {
+     "library": "package:web_socket_channel/",
+     "source": "pub/web_socket_channel/latest/"
+    },
+    {
+     "library": "package:socket_io_client/",
+     "source": "pub/socket_io_client/latest/"
+    },
+    {
+     "library": "package:grpc/",
+     "source": "pub/grpc/latest/"
+    },
+    {
+     "library": "package:cronet_http/",
+     "source": "pub/cronet_http/latest/"
+    },
+    {
+     "library": "package:cupertino_http/",
+     "source": "pub/cupertino_http/latest/"
+    }
+   ]
+  },
+  {
+   "id": "tls",
+   "title": "TLS and certificates",
+   "about": "security contexts, secure sockets, certificate callbacks and pinning",
+   "entries": [
+    {
+     "library": "dart:io",
+     "classes": [
+      "SecurityContext",
+      "_SecurityContext",
+      "SecureSocket",
+      "_SecureSocket",
+      "RawSecureSocket",
+      "_RawSecureSocket",
+      "SecureServerSocket",
+      "X509Certificate",
+      "_X509CertificateImpl",
+      "_SecureFilterImpl"
+     ],
+     "source": "dart/dart-io/SecurityContext-class.html"
+    },
+    {
+     "library": "dart:_http",
+     "functions": [
+      "set:badCertificateCallback"
+     ],
+     "source": "dart/dart-io/HttpClient/badCertificateCallback.html"
+    },
+    {
+     "library": "package:http_certificate_pinning/",
+     "source": "pub/http_certificate_pinning/latest/"
+    },
+    {
+     "library": "package:ssl_pinning_plugin/",
+     "source": "pub/ssl_pinning_plugin/latest/"
+    }
+   ]
+  },
+  {
+   "id": "crypto",
+   "title": "crypto",
+   "about": "hashes, ciphers, signatures and the secure random source",
+   "entries": [
+    {
+     "library": "dart:math",
+     "classes": [
+      "_SecureRandom"
+     ],
+     "functions": [
+      "Random.secure"
+     ],
+     "source": "dart/dart-math/Random/Random.secure.html"
+    },
+    {
+     "library": "package:crypto/",
+     "source": "pub/crypto/latest/"
+    },
+    {
+     "library": "package:pointycastle/",
+     "source": "pub/pointycastle/latest/"
+    },
+    {
+     "library": "package:encrypt/",
+     "source": "pub/encrypt/latest/"
+    },
+    {
+     "library": "package:cryptography/",
+     "source": "pub/cryptography/latest/"
+    },
+    {
+     "library": "package:cryptography_flutter/",
+     "source": "pub/cryptography_flutter/latest/"
+    },
+    {
+     "library": "package:asn1lib/",
+     "source": "pub/asn1lib/latest/"
+    },
+    {
+     "library": "package:fast_rsa/",
+     "source": "pub/fast_rsa/latest/"
+    }
+   ]
+  },
+  {
+   "id": "encoding",
+   "title": "base64",
+   "about": "base64 codecs, which also turn stored bytes into keys at runtime",
+   "entries": [
+    {
+     "library": "dart:convert",
+     "classes": [
+      "Base64Codec",
+      "Base64Encoder",
+      "Base64Decoder",
+      "_Base64Encoder",
+      "_Base64Decoder",
+      "_BufferCachingBase64Encoder",
+      "_Base64EncoderSink",
+      "_Base64DecoderSink"
+     ],
+     "source": "dart/dart-convert/Base64Codec-class.html"
+    }
+   ]
+  },
+  {
+   "id": "files",
+   "title": "files",
+   "about": "the file system, and the plugins that hand out its paths",
+   "entries": [
+    {
+     "library": "dart:io",
+     "classes": [
+      "File",
+      "_File",
+      "Directory",
+      "_Directory",
+      "FileSystemEntity",
+      "Link",
+      "_Link",
+      "RandomAccessFile",
+      "_RandomAccessFile",
+      "_FileStream",
+      "_FileStreamConsumer",
+      "FileStat"
+     ],
+     "source": "dart/dart-io/File-class.html"
+    },
+    {
+     "library": "package:path_provider/",
+     "source": "pub/path_provider/latest/"
+    },
+    {
+     "library": "package:path_provider_android/",
+     "source": "pub/path_provider_android/latest/"
+    },
+    {
+     "library": "package:path_provider_foundation/",
+     "source": "pub/path_provider_foundation/latest/"
+    },
+    {
+     "library": "package:path_provider_platform_interface/",
+     "source": "pub/path_provider_platform_interface/latest/"
+    },
+    {
+     "library": "package:file_picker/",
+     "source": "pub/file_picker/latest/"
+    },
+    {
+     "library": "package:open_filex/",
+     "source": "pub/open_filex/latest/"
+    }
+   ]
+  },
+  {
+   "id": "storage",
+   "title": "storage",
+   "about": "key-value stores, secure storage and databases",
+   "entries": [
+    {
+     "library": "package:shared_preferences/",
+     "source": "pub/shared_preferences/latest/"
+    },
+    {
+     "library": "package:shared_preferences_android/",
+     "source": "pub/shared_preferences_android/latest/"
+    },
+    {
+     "library": "package:shared_preferences_foundation/",
+     "source": "pub/shared_preferences_foundation/latest/"
+    },
+    {
+     "library": "package:shared_preferences_platform_interface/",
+     "source": "pub/shared_preferences_platform_interface/latest/"
+    },
+    {
+     "library": "package:flutter_secure_storage/",
+     "source": "pub/flutter_secure_storage/latest/"
+    },
+    {
+     "library": "package:flutter_secure_storage_platform_interface/",
+     "source": "pub/flutter_secure_storage_platform_interface/latest/"
+    },
+    {
+     "library": "package:sqflite/",
+     "source": "pub/sqflite/latest/"
+    },
+    {
+     "library": "package:sqflite_common/",
+     "source": "pub/sqflite_common/latest/"
+    },
+    {
+     "library": "package:sqflite_android/",
+     "source": "pub/sqflite_android/latest/"
+    },
+    {
+     "library": "package:sqflite_darwin/",
+     "source": "pub/sqflite_darwin/latest/"
+    },
+    {
+     "library": "package:hive/",
+     "source": "pub/hive/latest/"
+    },
+    {
+     "library": "package:hive_flutter/",
+     "source": "pub/hive_flutter/latest/"
+    },
+    {
+     "library": "package:isar/",
+     "source": "pub/isar/latest/"
+    },
+    {
+     "library": "package:sembast/",
+     "source": "pub/sembast/latest/"
+    },
+    {
+     "library": "package:drift/",
+     "source": "pub/drift/latest/"
+    },
+    {
+     "library": "package:objectbox/",
+     "source": "pub/objectbox/latest/"
+    },
+    {
+     "library": "package:get_storage/",
+     "source": "pub/get_storage/latest/"
+    }
+   ]
+  },
+  {
+   "id": "clipboard",
+   "title": "clipboard",
+   "about": "the system clipboard",
+   "entries": [
+    {
+     "library": "package:flutter/src/services/clipboard.dart",
+     "classes": [
+      "Clipboard",
+      "ClipboardData"
+     ],
+     "source": "flutter/services/Clipboard-class.html"
+    },
+    {
+     "library": "package:clipboard/",
+     "source": "pub/clipboard/latest/"
+    },
+    {
+     "library": "package:super_clipboard/",
+     "source": "pub/super_clipboard/latest/"
+    }
+   ]
+  },
+  {
+   "id": "webview",
+   "title": "webview",
+   "about": "embedded browsers and their JS bridges",
+   "entries": [
+    {
+     "library": "package:webview_flutter/",
+     "source": "pub/webview_flutter/latest/"
+    },
+    {
+     "library": "package:webview_flutter_android/",
+     "source": "pub/webview_flutter_android/latest/"
+    },
+    {
+     "library": "package:webview_flutter_wkwebview/",
+     "source": "pub/webview_flutter_wkwebview/latest/"
+    },
+    {
+     "library": "package:webview_flutter_platform_interface/",
+     "source": "pub/webview_flutter_platform_interface/latest/"
+    },
+    {
+     "library": "package:flutter_inappwebview/",
+     "source": "pub/flutter_inappwebview/latest/"
+    },
+    {
+     "library": "package:flutter_inappwebview_android/",
+     "source": "pub/flutter_inappwebview_android/latest/"
+    },
+    {
+     "library": "package:flutter_inappwebview_ios/",
+     "source": "pub/flutter_inappwebview_ios/latest/"
+    },
+    {
+     "library": "package:flutter_inappwebview_platform_interface/",
+     "source": "pub/flutter_inappwebview_platform_interface/latest/"
+    },
+    {
+     "library": "package:flutter_webview_plugin/",
+     "source": "pub/flutter_webview_plugin/latest/"
+    }
+   ]
+  },
+  {
+   "id": "channels",
+   "title": "platform channels",
+   "about": "messages to and from the Java, Kotlin, Swift or Objective-C side",
+   "entries": [
+    {
+     "library": "package:flutter/src/services/platform_channel.dart",
+     "classes": [
+      "MethodChannel",
+      "OptionalMethodChannel",
+      "EventChannel",
+      "BasicMessageChannel"
+     ],
+     "source": "flutter/services/MethodChannel-class.html"
+    }
+   ]
+  },
+  {
+   "id": "native",
+   "title": "native code",
+   "about": "dart:ffi, and the shared objects the object pool names",
+   "entries": [
+    {
+     "library": "dart:ffi",
+     "classes": [
+      "DynamicLibrary",
+      "Pointer",
+      "NativeFinalizer",
+      "Struct",
+      "Union",
+      "NativeCallable",
+      "_NativeCallableIsolateLocal",
+      "_NativeCallableListener"
+     ],
+     "source": "dart/dart-ffi/dart-ffi-library.html"
+    },
+    {
+     "library": "package:ffi/",
+     "source": "pub/ffi/latest/"
+    }
+   ]
+  },
+  {
+   "id": "process",
+   "title": "processes",
+   "about": "running other programs",
+   "entries": [
+    {
+     "library": "dart:io",
+     "classes": [
+      "Process",
+      "_ProcessImpl",
+      "ProcessResult"
+     ],
+     "source": "dart/dart-io/Process-class.html"
+    }
+   ]
+  },
+  {
+   "id": "location",
+   "title": "location",
+   "about": "GPS and geocoding",
+   "entries": [
+    {
+     "library": "package:geolocator/",
+     "source": "pub/geolocator/latest/"
+    },
+    {
+     "library": "package:geolocator_android/",
+     "source": "pub/geolocator_android/latest/"
+    },
+    {
+     "library": "package:geolocator_apple/",
+     "source": "pub/geolocator_apple/latest/"
+    },
+    {
+     "library": "package:geolocator_platform_interface/",
+     "source": "pub/geolocator_platform_interface/latest/"
+    },
+    {
+     "library": "package:location/",
+     "source": "pub/location/latest/"
+    },
+    {
+     "library": "package:location_platform_interface/",
+     "source": "pub/location_platform_interface/latest/"
+    },
+    {
+     "library": "package:geocoding/",
+     "source": "pub/geocoding/latest/"
+    }
+   ]
+  },
+  {
+   "id": "camera",
+   "title": "camera and media capture",
+   "about": "the camera, the photo library picker, scanners and the microphone",
+   "entries": [
+    {
+     "library": "package:camera/",
+     "source": "pub/camera/latest/"
+    },
+    {
+     "library": "package:camera_android/",
+     "source": "pub/camera_android/latest/"
+    },
+    {
+     "library": "package:camera_avfoundation/",
+     "source": "pub/camera_avfoundation/latest/"
+    },
+    {
+     "library": "package:camera_platform_interface/",
+     "source": "pub/camera_platform_interface/latest/"
+    },
+    {
+     "library": "package:image_picker/",
+     "source": "pub/image_picker/latest/"
+    },
+    {
+     "library": "package:image_picker_android/",
+     "source": "pub/image_picker_android/latest/"
+    },
+    {
+     "library": "package:image_picker_ios/",
+     "source": "pub/image_picker_ios/latest/"
+    },
+    {
+     "library": "package:image_picker_platform_interface/",
+     "source": "pub/image_picker_platform_interface/latest/"
+    },
+    {
+     "library": "package:mobile_scanner/",
+     "source": "pub/mobile_scanner/latest/"
+    },
+    {
+     "library": "package:qr_code_scanner/",
+     "source": "pub/qr_code_scanner/latest/"
+    },
+    {
+     "library": "package:record/",
+     "source": "pub/record/latest/"
+    },
+    {
+     "library": "package:flutter_sound/",
+     "source": "pub/flutter_sound/latest/"
+    },
+    {
+     "library": "package:speech_to_text/",
+     "source": "pub/speech_to_text/latest/"
+    }
+   ]
+  },
+  {
+   "id": "biometrics",
+   "title": "biometrics",
+   "about": "fingerprint and face unlock",
+   "entries": [
+    {
+     "library": "package:local_auth/",
+     "source": "pub/local_auth/latest/"
+    },
+    {
+     "library": "package:local_auth_android/",
+     "source": "pub/local_auth_android/latest/"
+    },
+    {
+     "library": "package:local_auth_darwin/",
+     "source": "pub/local_auth_darwin/latest/"
+    },
+    {
+     "library": "package:local_auth_platform_interface/",
+     "source": "pub/local_auth_platform_interface/latest/"
+    }
+   ]
+  },
+  {
+   "id": "contacts",
+   "title": "contacts and SMS",
+   "about": "the address book, SMS and telephony",
+   "entries": [
+    {
+     "library": "package:flutter_contacts/",
+     "source": "pub/flutter_contacts/latest/"
+    },
+    {
+     "library": "package:contacts_service/",
+     "source": "pub/contacts_service/latest/"
+    },
+    {
+     "library": "package:telephony/",
+     "source": "pub/telephony/latest/"
+    },
+    {
+     "library": "package:another_telephony/",
+     "source": "pub/another_telephony/latest/"
+    },
+    {
+     "library": "package:flutter_sms/",
+     "source": "pub/flutter_sms/latest/"
+    }
+   ]
+  },
+  {
+   "id": "device",
+   "title": "device and app identity",
+   "about": "device models, identifiers and the installed package",
+   "entries": [
+    {
+     "library": "package:device_info_plus/",
+     "source": "pub/device_info_plus/latest/"
+    },
+    {
+     "library": "package:device_info_plus_platform_interface/",
+     "source": "pub/device_info_plus_platform_interface/latest/"
+    },
+    {
+     "library": "package:package_info_plus/",
+     "source": "pub/package_info_plus/latest/"
+    },
+    {
+     "library": "package:package_info_plus_platform_interface/",
+     "source": "pub/package_info_plus_platform_interface/latest/"
+    },
+    {
+     "library": "package:android_id/",
+     "source": "pub/android_id/latest/"
+    }
+   ]
+  },
+  {
+   "id": "external",
+   "title": "other apps",
+   "about": "URLs, intents and the share sheet, which hand data to another app",
+   "entries": [
+    {
+     "library": "package:url_launcher/",
+     "source": "pub/url_launcher/latest/"
+    },
+    {
+     "library": "package:url_launcher_android/",
+     "source": "pub/url_launcher_android/latest/"
+    },
+    {
+     "library": "package:url_launcher_ios/",
+     "source": "pub/url_launcher_ios/latest/"
+    },
+    {
+     "library": "package:url_launcher_platform_interface/",
+     "source": "pub/url_launcher_platform_interface/latest/"
+    },
+    {
+     "library": "package:android_intent_plus/",
+     "source": "pub/android_intent_plus/latest/"
+    },
+    {
+     "library": "package:share_plus/",
+     "source": "pub/share_plus/latest/"
+    },
+    {
+     "library": "package:share_plus_platform_interface/",
+     "source": "pub/share_plus_platform_interface/latest/"
+    }
+   ]
+  },
+  {
+   "id": "permissions",
+   "title": "permissions",
+   "about": "runtime permission requests",
+   "entries": [
+    {
+     "library": "package:permission_handler/",
+     "source": "pub/permission_handler/latest/"
+    },
+    {
+     "library": "package:permission_handler_android/",
+     "source": "pub/permission_handler_android/latest/"
+    },
+    {
+     "library": "package:permission_handler_apple/",
+     "source": "pub/permission_handler_apple/latest/"
+    },
+    {
+     "library": "package:permission_handler_platform_interface/",
+     "source": "pub/permission_handler_platform_interface/latest/"
+    }
+   ]
+  },
+  {
+   "id": "notifications",
+   "title": "notifications",
+   "about": "push and local notifications",
+   "entries": [
+    {
+     "library": "package:firebase_messaging/",
+     "source": "pub/firebase_messaging/latest/"
+    },
+    {
+     "library": "package:flutter_local_notifications/",
+     "source": "pub/flutter_local_notifications/latest/"
+    },
+    {
+     "library": "package:onesignal_flutter/",
+     "source": "pub/onesignal_flutter/latest/"
+    }
+   ]
+  },
+  {
+   "id": "telemetry",
+   "title": "analytics and crash reports",
+   "about": "SDKs that send usage, attribution or crash data off the device",
+   "entries": [
+    {
+     "library": "package:firebase_analytics/",
+     "source": "pub/firebase_analytics/latest/"
+    },
+    {
+     "library": "package:firebase_crashlytics/",
+     "source": "pub/firebase_crashlytics/latest/"
+    },
+    {
+     "library": "package:sentry/",
+     "source": "pub/sentry/latest/"
+    },
+    {
+     "library": "package:sentry_flutter/",
+     "source": "pub/sentry_flutter/latest/"
+    },
+    {
+     "library": "package:appsflyer_sdk/",
+     "source": "pub/appsflyer_sdk/latest/"
+    },
+    {
+     "library": "package:adjust_sdk/",
+     "source": "pub/adjust_sdk/latest/"
+    },
+    {
+     "library": "package:mixpanel_flutter/",
+     "source": "pub/mixpanel_flutter/latest/"
+    }
+   ]
+  },
+  {
+   "id": "integrity",
+   "title": "device integrity",
+   "about": "root, jailbreak, emulator and tamper checks",
+   "entries": [
+    {
+     "library": "package:flutter_jailbreak_detection/",
+     "source": "pub/flutter_jailbreak_detection/latest/"
+    },
+    {
+     "library": "package:safe_device/",
+     "source": "pub/safe_device/latest/"
+    },
+    {
+     "library": "package:freerasp/",
+     "source": "pub/freerasp/latest/"
+    }
+   ]
+  }
+ ]
+}

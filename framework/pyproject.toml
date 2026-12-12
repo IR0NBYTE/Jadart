@@ -60,7 +60,7 @@ packages = ["jadart"]
 # 26 of 29 modules carry `from __future__ import annotations` and the public surface is
 # annotated, but without this marker PEP 561 says a consumer's type checker must ignore all
 # of it. Shipping the marker is what makes those annotations visible downstream.
-package-data = { jadart = ["py.typed"] }
+package-data = { jadart = ["py.typed", "behavior.json"] }
 
 # One source of truth. A version in both places drifts, and the first person
 # to notice is whoever files a bug against the wrong release.
