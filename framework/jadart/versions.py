@@ -30,6 +30,7 @@ from .errors import JadartError
 from dataclasses import dataclass, field
 
 from .cidtables import (ERA_2_19, ERA_3_0, ERA_3_1, ERA_3_4, ERA_3_6, ERA_3_9, ERA_3_13,
+                        ERA_3_14,
                         CidTable)
 from .objstore import LAYOUTS, RootLayout
 
@@ -357,6 +358,17 @@ _IDENTIFIED = {
     # three beside it) and _FILL_SIZED.
     "0451907c2eaa8467e848c0067bfe8ed4": ("objectheader-3.13", "3.13.0", ERA_3_13,
                                          113, 169, 7),
+    # 3.14, from the beta Flutter 3.50.0-0.4.pre pins (#449). Against 3.13.0 the AOT
+    # stream changes in one place: LocalVarDescriptor got a cid of its own at 28, so every
+    # cid from 28 up is one higher and the typed-data range moves with it. The header
+    # bitfields, the Snapshot::Kind numbering, the base objects and every ReadAlloc and
+    # ReadFill an AOT snapshot reaches read as they did at 3.13.0. Code state_bits gained
+    # CanBeDeoptimizedBit, which clusters.py no longer decodes (see CODE).
+    # LocalVarDescriptors now hold a ref to a LocalVarDescriptor per entry rather than a
+    # name, which only an entry would show, and the one a product build carries is empty
+    # (_FILL_SIZED).
+    "6b959e9909a17b8e29b0663a6d99e646": ("objectheader-3.14", "3.14.0-315.3.beta",
+                                         ERA_3_14, 114, 170, 7),
 }
 
 #: Carried by a real app in the sweep and still not placed. Bracketed rather than guessed:
@@ -436,6 +448,9 @@ _FILL_OVERRIDES["objectheader-3.13"] = {
     "LanguageErrorCid": (4, [_T, _B, _B], -1, -1),
     "UnhandledExceptionCid": (2, [], -1, -1),
 }
+#: The same four at 3.14: raw_object.h and their clusters in app_snapshot.cc did not
+#: change between 3.13.0 and 3.14.0-315.3.beta (#449).
+_FILL_OVERRIDES["objectheader-3.14"] = _FILL_OVERRIDES["objectheader-3.13"]
 
 #: Clusters whose objects open with a length that sizes a run of refs, keyed on the
 #: family: name -> (scalars after the length, fixed refs, refs per element). All three
@@ -462,10 +477,15 @@ _FILL_SIZED = {
         "LocalVarDescriptorsCid": ([], 0, None),
     },
 }
+#: 3.14 reads the three the same way. LocalVarDescriptors entries became refs to
+#: LocalVarDescriptor objects, one per entry where 3.13 had a name, which changes what a
+#: longer one would hold and not the empty one a product build carries, so it stays
+#: refused past its length (#449).
+_FILL_SIZED["objectheader-3.14"] = _FILL_SIZED["objectheader-3.13"]
 #: One snapshot per library, from 3.13 (DESIGN 3). The class alloc, the Closure length
 #: and the Code cluster's two stub refs all arrived with it and are switched separately
 #: on the Epoch, so a later release that moves one of them moves one line here.
-_MERGED = frozenset({"objectheader-3.13"})
+_MERGED = frozenset({"objectheader-3.13", "objectheader-3.14"})
 #: ProgramDeserializationRoots::AddBaseObjects at 3.13.0: null, false, true and the four
 #: sentinels.
 _MERGED_BASE_OBJECTS = 7
@@ -475,7 +495,9 @@ _MERGED_BASE_OBJECTS = 7
 #: the strength of this one would be the guess the gates exist to prevent. The key is
 #: (word size, compressed), so it lets an x64 android 3.13 build in as well, as it does
 #: for every other epoch, with no 3.13 binary of that architecture behind it.
-_GRAMMARS = {"objectheader-3.13": frozenset({(8, True)})}
+#: 3.14 for the same reason: its one build here is the arm64 android corpus app (#449).
+_GRAMMARS = {"objectheader-3.13": frozenset({(8, True)}),
+             "objectheader-3.14": frozenset({(8, True)})}
 #: Every target any epoch's grammar covers.
 _ALL_GRAMMARS = frozenset({(8, True), (8, False), (4, False)})
 #: SnapshotBehavior entered the ObjectPool entry byte in 3.3, and before that the entry's

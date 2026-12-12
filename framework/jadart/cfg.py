@@ -201,10 +201,18 @@ class Joined(str):
 
     def blocks(self) -> list:
         """The blocks whose rows the condition holds, in the order they run."""
-        out = self.left.blocks() if isinstance(self.left, Joined) else []
-        out.append(self.at)
-        if isinstance(self.right, Joined):
-            out += self.right.blocks()
+        # A walk, not a recursion: a fold of carried rows joins a run of a thousand
+        # tests into one condition this deep, and it is read where a RecursionError
+        # was already caught (#425).
+        out, todo = [], [self]
+        while todo:
+            c = todo.pop()
+            if not isinstance(c, Joined):
+                out.append(c)
+                continue
+            todo += [c.right] if isinstance(c.right, Joined) else []
+            todo.append(c.at)
+            todo += [c.left] if isinstance(c.left, Joined) else []
         return out
 
 
@@ -1086,7 +1094,18 @@ def _two_way(blk) -> bool:
     return blk is not None and len(blk.succ) == 2
 
 
-def short_circuits(blocks, entry, keep=frozenset()) -> dict:
+def _plain(blocks, by) -> bool:
+    """Whether `by` and every test a fold joined into it hold a compare that writes no
+    register and their branch, or the branch alone (`short_circuits`)."""
+    inner = by.cond.blocks() if isinstance(by.cond, Joined) else []
+    for blk in [by] + [blocks[b] for b in inner if b in blocks]:
+        if len(blk.insns) > 2 or (len(blk.insns) == 2
+                                  and blk.insns[0][1] not in _TEST_ONLY):
+            return False
+    return True
+
+
+def short_circuits(blocks, entry, keep=frozenset(), carry=None) -> dict:
     """`blocks` with each test that only finishes the one before it folded into that one,
     as `a || b` or `a && b` (Joined), the graph `structure` takes with `joins` (#425).
 
@@ -1106,6 +1125,13 @@ def short_circuits(blocks, entry, keep=frozenset()) -> dict:
     entry, an entry the caller has of its own or one an edge it cut led to (`keep`),
     each with a way in the graph does not hold, nor where an arm of either leaves the
     function, which gives it one way on. Y may go back to X: `do { ... } while (a || b)`.
+
+    `carry(Y, out)`, where the caller gives it, may also let Y hold rows before its
+    test: it says whether they are the caller's to step inside the condition, where Y's
+    branch and `out` is the way out Y shares with X. In `a || b` the rows of `b` still
+    run exactly where `a` did not hold, after it, as the machine runs them, so the only
+    thing the fold changes is that `out` is reached from X without them: the caller
+    answers yes only where nothing past `out` can see what they wrote (#425).
 
     A new dict: the folded X is a copy, and the blocks it holds are left out of it."""
     view = dict(blocks)
@@ -1129,10 +1155,10 @@ def short_circuits(blocks, entry, keep=frozenset()) -> dict:
             by = view.get(y)
             if (y in keep or y == entry or preds.get(y) != [x] or not _two_way(by)
                     or out not in by.succ
-                    or len(by.insns) > 2 or (len(by.insns) == 2
-                                             and by.insns[0][1] not in _TEST_ONLY)
                     or (y in many and len(by.insns) == 1
                         and by.insns[0][1].startswith("b."))):
+                continue
+            if not _plain(blocks, by) and (carry is None or not carry(by, out)):
                 continue
             # X goes to `out` where `a` holds, to Y otherwise; Y goes to `out` where `b`
             # holds, to `on` otherwise. succ[0] is where the branch goes when taken.
@@ -1197,6 +1223,7 @@ def structure(blocks, entry, orphans: bool = False, cut=frozenset(), entries=(),
     `joins` structures the graph short_circuits folds, where a test that only finishes
     the one before it is part of that one's condition, a Joined: the rows of the blocks
     it holds are the condition's, and no statement of their own places them (#425).
+    A function in place of True is short_circuits' `carry`.
     """
     whole = blocks
     if joins:
@@ -1206,14 +1233,18 @@ def structure(blocks, entry, orphans: bool = False, cut=frozenset(), entries=(),
         for b in blocks.values():
             for t in b.succ:
                 ins[t] = ins.get(t, 0) + 1
+        # A `joins` the caller gives as a function is short_circuits' `carry`, and a
+        # test with rows in front of it may be one to fold as well.
+        carry = None if joins is True else joins
+        most = 2 if carry is None else 1 << 30
         for b in blocks.values():
             if len(b.succ) == 2:
                 y0, y1 = b.succ
                 if any(y in blocks and ins.get(y) == 1 and len(blocks[y].succ) == 2
-                       and len(blocks[y].insns) <= 2 and o in blocks[y].succ
+                       and len(blocks[y].insns) <= most and o in blocks[y].succ
                        for y, o in ((y1, y0), (y0, y1))):
                     blocks = short_circuits(blocks, entry,
-                                            frozenset(cut) | frozenset(entries))
+                                            frozenset(cut) | frozenset(entries), carry)
                     break
     fsucc = lambda n: blocks[n].succ if n in blocks else []
     # virtual exit for post-dominators: reverse edges, connect all sinks

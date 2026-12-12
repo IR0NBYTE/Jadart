@@ -32,6 +32,7 @@ from __future__ import annotations
 import bisect
 import collections
 import contextlib
+import functools
 import heapq
 import re
 from dataclasses import dataclass, field, replace
@@ -45,7 +46,8 @@ from .cfg import (build_cfg, structure, negate_cond, label_targets, _cond_text, 
                   entry_reach, UNREACHED, cut_off, dominator_forest, dom_numbers,
                   second_reach, strong_components, past_trap, _cond_for, checks_into,
                   exit_names, jump_name_ok,
-                  _conditions_from_the_block_before, LoopNest, _CCS, Joined, _side)
+                  _conditions_from_the_block_before, LoopNest, _CCS, Joined, _side,
+                  _is_cond)
 
 # ── operand / register plumbing ─────────────────────────────────────────────
 
@@ -5453,6 +5455,9 @@ class Lifter:
     #: (vmstubs.ThreadSlots), both set by lift_function; see `_heap_ref`.
     compressed = False
     heap_slots = None
+    #: The joined tests whose rows printed a line in a walk before this one, and which
+    #: `_carries` now leaves out of the fold; see `_Uncarried` (#425).
+    refused = frozenset()
 
     def __init__(self, blocks, pool_map=None, receiver=None, arity=None, dispatch=None,
                  selectors=None, entry=None, fields=None, allocs=None, casts=None):
@@ -6363,6 +6368,8 @@ class Lifter:
             plan = self._plans[a] = self._call_plan(mn, a, name, target, site)
             if plan is not None and plan[2] == "fpu":
                 out[i] = _reg_mask(ARG_REGS[:plan[0]] + FPU_ARG_REGS[:plan[1]])
+            elif plan is not None and plan[2] == "sig":
+                out[i] = _reg_mask(plan[1])
             elif plan is not None and plan[0]:
                 out[i] = _reg_mask(ARG_REGS[:plan[0]])
         return out
@@ -6389,6 +6396,8 @@ class Lifter:
                  that object, or the list is not known (#383);
           fpu    the receiver or nothing in x1, and then the doubles in the V registers,
                  the middle of the plan counting those (`_plan_fpu`);
+          sig    the registers in the middle of the plan, x and V, in the order the
+                 callee's signature lists its parameters (`_plan_sig`);
           switch a switchable call's: what was pushed, and no register, exactly where it
                  is as many words as the receiver load says, and one more where its
                  stores pushed a type-argument vector above it, which then heads the
@@ -6403,7 +6412,8 @@ class Lifter:
         and beside a pushed list it means the registers carry some. How many is not
         said either way. A V register so written, where the callee is not read, is a
         double passed beside the x registers in no order said (#155), and so is one
-        where the callee reads no V register: the list would leave the double out. None
+        where the callee reads no V register: the list would leave the double out,
+        unless the callee's signature declares no parameter a double goes in (#408). None
         of that is asked before 3.4, where a register carries no argument at all.
 
         `fpu` is how many of FPU_ARG_REGS run up to the highest one written so, where
@@ -6482,6 +6492,20 @@ class Lifter:
         hi = k - 1 if ent is None else max(map(ARG_REGS.index, ent[0]), default=-1)
         if hi < 0 and conv == "stack":
             return 0, None, "all"
+        if fpu and conv == "reg":
+            # A V register written for a callee that reads none is an argument it does
+            # not read or no argument, and only its signature tells which: one that
+            # declares no parameter a double can be passed in is handed none. Without
+            # one the two read the same, and the call keeps `...`: an override that
+            # ignores its double, `computeMinIntrinsicWidth(double height) => 0.0`, is
+            # still handed it. The registers do not say either, x and V ones being
+            # counted apart (ComputeCallingConvention), and an AOT Function keeps no
+            # unboxed parameter bitmap (raw_object.h, UntaggedFunction) and, with no
+            # signature, no parameter count. So `deflate`, handed a 0.0 in v0 by
+            # `computeDryLayout`, keeps `deflate(...)`: it kept no signature (#408).
+            pk = getattr(ar, "params", None)
+            pk = pk(target) if pk is not None else None
+            fpu = pk is None or "d" in pk[1]
         return None if cpu > hi or fpu else (hi + 1, None, "regs")
 
     def _plan_fpu(self, target, ent, fpu, addr):
@@ -6512,7 +6536,12 @@ class Lifter:
 
         `computeDryLayout` zeroes v0 and calls `deflate`, which reads x1 and x2 and no
         V register, and that call still prints `...`: the zero may be a double nothing
-        reads or no argument at all, and nothing here tells the two apart (#408)."""
+        reads or no argument at all, and nothing here tells the two apart (#408). Where
+        the callee kept its signature, that says both (`_plan_sig`)."""
+        pk = getattr(self.arity, "params", None)
+        pk = pk(target) if pk is not None else None
+        if pk is not None:
+            return self._plan_sig(target, ent, pk)
         took = getattr(self.arity, "receiver", None)
         took = took(target) if took is not None else None
         if took is None:
@@ -6528,6 +6557,37 @@ class Lifter:
         if not self._x_pending(addr).isdisjoint(ARG_REGS[nx:]):
             return None
         return nx, nv, "fpu"
+
+    def _plan_sig(self, target, ent, pk):
+        """`_plan_fpu` for a callee that kept its signature, `pk` the kinds of its
+        parameters (program.EntryNames._param_kinds): the registers its list is in, in
+        order, or None where the signature and the code do not agree.
+
+        A parameter that cannot be a double goes in the next of ARG_REGS and one that may
+        be in the next of FPU_ARG_REGS, the receiver in x1 first. That is exact where
+        every one that may be a double is one: the callee reads a V register for each,
+        up to the highest it reads, so they are as many as that count. Where there are
+        more, one of them is boxed in an x register or is a double the callee does not
+        read, and which is not said. Past the list a register the caller wrote is no
+        argument, the signature counting them all; an x register the callee reads or
+        hands on that the list does not hold means the two disagree. `Size./(double)`
+        takes its receiver in x1 and the double in d0 (#408)."""
+        took = getattr(self.arity, "receiver", None)
+        took = took(target) if took is not None else None
+        implicit, kinds = pk
+        nv = FPU_ARG_REGS.index(ent[2][-1]) + 1
+        if took is None or implicit != took or kinds.count("d") != nv:
+            return None
+        if kinds.count("x") + implicit > len(ARG_REGS) or nv > len(FPU_ARG_REGS):
+            return None
+        xs, vs = iter(ARG_REGS[1 if took else 0:]), iter(FPU_ARG_REGS)
+        order = ARG_REGS[:1 if took else 0] + tuple(next(vs) if k == "d" else next(xs)
+                                                    for k in kinds)
+        on = getattr(self.arity, "forwards", None)
+        on = on(target) if on is not None else ()
+        if not set(order).issuperset(list(ent[0]) + [r for r in on if r[0] == "x"]):
+            return None
+        return len(order), order, "sig"
 
     def _plan_desc(self, desc, cpu, fpu, words, conv, callee, dispatch=False):
         """`_call_plan` for a call handed the arguments descriptor in pool slot `desc`
@@ -6564,7 +6624,13 @@ class Lifter:
             return None
         tlen, count, size, _names = d
         top = max(max(map(ARG_REGS.index, callee), default=-1), cpu)
-        if conv == "reg" and fpu:
+        # A V register written for a call whose descriptor puts every argument on the
+        # stack is no argument: `count - size` counts the doubles in registers too, and
+        # a base object's count is its size (below). A closure call is always one, its
+        # target unknown to ComputeCallingConvention and so none of it in a register:
+        # the doubles `_computeSizes` loads into d0 and d1 before `blr x2` are its own,
+        # read back after it (#408).
+        if conv == "reg" and fpu and count is not None and count != size:
             return None
         if count is None:
             return None if conv == "reg" and top >= 0 else (0, words, "cached")
@@ -7422,7 +7488,8 @@ class Lifter:
             if mn == "ret" or mn in _CALLS:
                 if reg == _T.ret_fp and mn in _CALLS:
                     plan = self._plans.get(a)
-                    return plan is not None and plan[2] == "fpu"
+                    return plan is not None and (plan[2] == "fpu" or plan[2] == "sig"
+                                                 and "d0" in plan[1])
                 return False
             de, us = exact(mn, op)
             for r in regs:
@@ -10001,6 +10068,12 @@ class Lifter:
             if got or None in regs or not self._doubles_known(regs[n:]):
                 return None
             return regs, None, 0
+        if how == "sig":
+            regs = [st.reg.get(r) for r in d]
+            if (got or None in regs or not self._doubles_known(
+                    [v for v, r in zip(regs, d) if r[0] == "d"])):
+                return None
+            return regs, None, 0
         if how == "six":
             if not got or len(got) < self.arity(target).need:
                 return None
@@ -11885,12 +11958,18 @@ class Lifter:
         return self._loads
 
     def _note_break(self, st: State):
-        """Record the names this `break` writes back, against the block it leaves."""
+        """Record the names this `break` writes back, against the block it leaves: each
+        block whose branch takes it. The arm of a joined test is left by every test that
+        branches to it, not only the last (`State.ways`), and a label past the loop that
+        heard of one alone was short a way in, gave its register no phi, and read it
+        bare: `return x1` for the value the loop carried (#425). `ways` spelled out
+        inline: a call per break tipped the #346 call budget (#425)."""
         header, names, _c = self._carrying[-1]
-        if isinstance(st.src, int):
-            self._broke[st.src] = frozenset(n for r, n in names.items()
-                                            if st.get(r).text != n)
-            self._breakers.setdefault(header, set()).add(st.src)
+        w = st.src if st.via is None else st.via
+        broke = frozenset(n for r, n in names.items() if st.get(r).text != n)
+        for b in (w,) if isinstance(w, int) else w or ():
+            self._broke[b] = broke
+            self._breakers.setdefault(header, set()).add(b)
 
     def _left_behind(self, st: State, addr):
         """Record in `lost_reads` each register an inner loop left behind that a name
@@ -13101,14 +13180,19 @@ class Lifter:
     def _joined(self, cond, head, st: State) -> tuple:
         """`_spelled` for a condition two tests or more decide (cfg.Joined, #425): each
         side from the flags of the block it ends, the rows of each block after the first
-        stepped between them, as the machine runs them. They are a compare and its
-        branch, which print nothing."""
+        stepped between them, as the machine runs them. They print nothing: a compare and
+        its branch, and the loads and arithmetic `_carries` lets in front of the compare,
+        whose values the side after them reads. Where such a row prints a line all the
+        same, a slot reload or a load the walk names, the condition has no place for it,
+        and the function is lifted again without that fold (`_Uncarried`)."""
         def spell(c, at):
             if not isinstance(c, Joined):
                 txt, neg = self._spelled(c, at, st)
                 return txt, neg if neg is not None else negate_cond(txt)
             left, lneg = spell(c.left, at)
-            self._lift_block(c.at, st)
+            lines, _f = self._lift_block(c.at, st)
+            if lines and c.at not in self.refused:
+                raise _Uncarried(c.at)
             right, rneg = spell(c.right, c.at)
             dual = " && " if c.op == " || " else " || "
             return (c.op.join((_side(left, c.op), _side(right, c.op))),
@@ -17839,11 +17923,19 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
             f"Tier 1 (`disasm`) does decode it, and the snapshot layer is unaffected.")
     with use_target(TARGETS[name] if name else ARM64):
         try:
-            rec = {}
-            out = _lift_function(ann, pool_map, receiver, arity, indent, depth,
-                                 selectors, fields, show, cut_end, returns, allocs,
-                                 mono, casts, getattr(arch, "compressed", None), rec,
-                                 stack, thread)
+            refuse = frozenset()
+            while True:
+                rec = {}
+                try:
+                    out = _lift_function(ann, pool_map, receiver, arity, indent, depth,
+                                         selectors, fields, show, cut_end, returns,
+                                         allocs, mono, casts,
+                                         getattr(arch, "compressed", None), rec, stack,
+                                         thread, refuse)
+                    break
+                except _Uncarried as e:
+                    # Each pass refuses one more test, so the passes end (#425).
+                    refuse |= {e.at}
             lf = rec.get("lifter")
             if lf is None:
                 return Body(out)
@@ -18022,6 +18114,19 @@ def _proven_entries(blocks, mono, placed) -> tuple:
     return mono, mono + _NORMAL_PAST_MONO
 
 
+class _Uncarried(Exception):
+    """A test joined to the one before it whose rows printed a line (`Lifter._joined`):
+    `lift_function` lifts the function again with the test left out of what `_carries`
+    folds, nested as it was before #425. Which loads the walk names, a reload of a stack
+    slot or a value it keeps from a later store, only the walk knows, and the clean
+    fixture holds two such tests, `var t28 = (FP - 56).field_0x0;` at 0x8c34 and a
+    string's byte at 0xd618; dropped, the names they declare were read undeclared."""
+
+    def __init__(self, at):
+        super().__init__(f"joined test at {at:#x} printed a line")
+        self.at = at
+
+
 class TooDeep(RecursionError):
     """Rows nested too deeply for tier 3 to structure: `tier3_graph` raises it, and
     `lift_function` prints such rows flat (cfg.flat), as tier 2 does (#81). Structuring
@@ -18031,20 +18136,21 @@ class TooDeep(RecursionError):
     catches this."""
 
 
-def tier3_graph(ann, cut_end=None, mono=None):
+def tier3_graph(ann, cut_end=None, mono=None, refuse=frozenset()):
     """The Tier3Graph of the annotated rows `ann`, or None where they make no block.
     `_lift_function` lifts it and tools/cfgcheck.py checks it, so both see one graph.
     `mono` is the code's monomorphic entry, as lift_function takes it. Rows nested too
-    deeply to structure raise TooDeep, where lift_function prints them flat (#405)."""
+    deeply to structure raise TooDeep, where lift_function prints them flat (#405).
+    `refuse` is the tests `_carries` may not fold (`_Uncarried`)."""
     try:
-        return _tier3_graph(ann, cut_end, mono)
+        return _tier3_graph(ann, cut_end, mono, refuse)
     except RecursionError:
         # Nothing it built outlives it: the graph is the call's own, and the caches
         # hold parses only (see lift_function).
         raise TooDeep(f"{len(ann)} rows nested too deeply to structure") from None
 
 
-def _tier3_graph(ann, cut_end, mono):
+def _tier3_graph(ann, cut_end, mono, refuse=frozenset()):
     slow, writes = set(), {}
     stripped = strip_boilerplate(ann, slow, writes)
     # Tier 3 honours traps, the rule tier 2 took in #57: a block ends at a `brk`/`udf`
@@ -18092,7 +18198,7 @@ def _tier3_graph(ann, cut_end, mono):
                 blk.cond = _cond_for([], blk.insns[0][1], blk.insns[0][2])
         _conditions_from_the_block_before(blocks, stop=frozenset(roots))
     stmts = structure(blocks, entry, orphans=True, cut=cut, entries=roots, rest=True,
-                      joins=True)
+                      joins=functools.partial(_carries, blocks, refuse, {}))
     if stmts and stmts[-1][0] == "rest":
         stmts[-1] = ("rest", _rest_sections(blocks, stmts[-1][1], ann, cut, mono))
     trapped = past_trap(blocks, entry, placed, cut)
@@ -18104,6 +18210,81 @@ def _tier3_graph(ann, cut_end, mono):
         stmts = _throws_in_place(blocks, stmts)
     return Tier3Graph(stripped, frozenset(slow), writes, blocks, entry, raw, cut, stmts,
                       roots, second, trapped)
+
+
+#: What a test joined to the one before it may run in front of its compare, inside the
+#: condition (`_carries`): loads and arithmetic that only write a register. Not a store
+#: or a call, whose effect is a line tier 3 prints and a condition cannot hold, nor a
+#: row that reads or sets the flags, which the compare after it would not be the last
+#: to set or read, nor an atomic or exclusive load.
+_CARRIED = frozenset({
+    "ldr", "ldur", "ldrb", "ldurb", "ldrh", "ldurh", "ldrsw", "ldursw", "ldrsb", "ldursb",
+    "ldrsh", "ldursh", "mov", "movz", "movn", "movk", "add", "sub", "and", "orr", "eor",
+    "eon", "orn", "bic", "lsl", "lsr", "asr", "ubfx", "sbfx", "ubfiz", "sbfiz", "sxtw",
+    "sxth", "sxtb", "uxtw", "uxth", "uxtb", "neg", "mvn", "mul"})
+#: The compare that may end such a row list: it writes no register.
+_CARRIED_TEST = frozenset({"cmp", "cmn", "tst"})
+
+
+def _carries(blocks, refuse, memo, by, out) -> bool:
+    """short_circuits' `carry` for tier 3, given as a partial over `blocks`, `refuse` and
+    an empty `memo`: whether a test `by` it would join to the test before it may hold
+    rows in front of its own compare (#425).
+
+    `_joined` steps them between the two sides, as the machine runs them, so the only
+    change the fold makes is that Y's way out shared with the first test, `out`, is
+    also reached without them. That says nothing false where nothing past `out` reads a
+    register they write before writing it again. So each row is one `_CARRIED` holds,
+    the last may be a compare, the branch reads no flags but that compare's (a branch
+    alone after rows would read the first test's flags past them), and no register they
+    write is live into `out`. Nor a register the liveness here cannot answer for: a
+    role register, an argument or result register, which a call or a `return` prints
+    where the machine reads none (`_call_reads`, `_ret_use`), or an FPU register.
+    Where Y is itself a fold, the rows of each test it holds count as Y's. A test in
+    `refuse` printed a line when it was carried (`_Uncarried`) and is not carried.
+
+    The clean fixture's class checks are the shape: `if (x0 & 1 != 0) { if (cid !=
+    0x408) { ... goto L_0xb4; } return x0; }` at isolate+0x88, where the class id load
+    sits between the Smi test and the compare. A partial and not a closure, and the
+    liveness and the banned mask in `memo` only once a test asks: a function with no
+    such test, most of them, pays no Python call for this (#346)."""
+    inner = by.cond.blocks() if isinstance(by.cond, Joined) else []
+    m = 0
+    for blk in [by] + [blocks[b] for b in inner if b in blocks]:
+        got = _carried_rows(blk.insns)
+        if got < 0 or blk.insns[0][0] in refuse:
+            return False
+        m |= got
+    if not memo:
+        banned = (set(_T.roles) | set(_T.arg_regs)
+                  | {_T.ret_int, _T.ret_second, _T.stc_result})
+        memo["bad"] = _reg_mask(r for r in banned if r)
+    if m & memo["bad"]:
+        return False
+    if "live" not in memo:
+        memo["live"] = _liveness(blocks)[0]
+    return not (m & memo["live"].get(out, 0))
+
+
+def _carried_rows(insns) -> int:
+    """The registers the rows before a test's branch write as a mask, or -1 where
+    `_carries` may not step them inside a condition (#425)."""
+    if not insns or not _is_cond(insns[-1][1]):
+        return -1
+    body = insns[:-1]
+    if body and body[-1][1] in _CARRIED_TEST:
+        body = body[:-1]
+    elif body and insns[-1][1].startswith("b."):
+        return -1
+    m = 0
+    for _a, mn, op, _n in body:
+        if mn not in _CARRIED:
+            return -1
+        de, _us = _def_use_masks(mn, op)
+        if not de or any(r[0] in "dsvqhb" for r in _def_use(mn, op)[0]):
+            return -1
+        m |= de
+    return m
 
 
 def _rest_sections(blocks, left, ann, cut, mono) -> tuple:
@@ -18411,8 +18592,8 @@ _CARRY_WALKS = 4
 def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                    fields=None, show=None, cut_end=None, returns=None,
                    allocs=None, mono=None, casts=None, compressed=None,
-                   rec=None, stack=None, thread=None) -> list:
-    g = tier3_graph(ann, cut_end, mono)
+                   rec=None, stack=None, thread=None, refuse=frozenset()) -> list:
+    g = tier3_graph(ann, cut_end, mono, refuse)
     if g is None:
         return []
     stripped, slow, blocks, entry, raw, stmts = (g.stripped, g.slow, g.blocks, g.entry,
@@ -18645,6 +18826,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                         fields=fields, allocs=allocs, casts=cast_at)
         lifter.data_offsets, lifter._elem_box = data, elem_box
         lifter.pool_at = pool_at
+        lifter.refused = refuse
         lifter.slot_more = slot_more[0]
         lifter.show = show
         lifter.slow_paths = frozenset(slow)
