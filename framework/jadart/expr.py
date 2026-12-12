@@ -6368,6 +6368,8 @@ class Lifter:
             plan = self._plans[a] = self._call_plan(mn, a, name, target, site)
             if plan is not None and plan[2] == "fpu":
                 out[i] = _reg_mask(ARG_REGS[:plan[0]] + FPU_ARG_REGS[:plan[1]])
+            elif plan is not None and plan[2] == "sig":
+                out[i] = _reg_mask(plan[1])
             elif plan is not None and plan[0]:
                 out[i] = _reg_mask(ARG_REGS[:plan[0]])
         return out
@@ -6394,6 +6396,8 @@ class Lifter:
                  that object, or the list is not known (#383);
           fpu    the receiver or nothing in x1, and then the doubles in the V registers,
                  the middle of the plan counting those (`_plan_fpu`);
+          sig    the registers in the middle of the plan, x and V, in the order the
+                 callee's signature lists its parameters (`_plan_sig`);
           switch a switchable call's: what was pushed, and no register, exactly where it
                  is as many words as the receiver load says, and one more where its
                  stores pushed a type-argument vector above it, which then heads the
@@ -6408,7 +6412,8 @@ class Lifter:
         and beside a pushed list it means the registers carry some. How many is not
         said either way. A V register so written, where the callee is not read, is a
         double passed beside the x registers in no order said (#155), and so is one
-        where the callee reads no V register: the list would leave the double out. None
+        where the callee reads no V register: the list would leave the double out,
+        unless the callee's signature declares no parameter a double goes in (#408). None
         of that is asked before 3.4, where a register carries no argument at all.
 
         `fpu` is how many of FPU_ARG_REGS run up to the highest one written so, where
@@ -6487,6 +6492,20 @@ class Lifter:
         hi = k - 1 if ent is None else max(map(ARG_REGS.index, ent[0]), default=-1)
         if hi < 0 and conv == "stack":
             return 0, None, "all"
+        if fpu and conv == "reg":
+            # A V register written for a callee that reads none is an argument it does
+            # not read or no argument, and only its signature tells which: one that
+            # declares no parameter a double can be passed in is handed none. Without
+            # one the two read the same, and the call keeps `...`: an override that
+            # ignores its double, `computeMinIntrinsicWidth(double height) => 0.0`, is
+            # still handed it. The registers do not say either, x and V ones being
+            # counted apart (ComputeCallingConvention), and an AOT Function keeps no
+            # unboxed parameter bitmap (raw_object.h, UntaggedFunction) and, with no
+            # signature, no parameter count. So `deflate`, handed a 0.0 in v0 by
+            # `computeDryLayout`, keeps `deflate(...)`: it kept no signature (#408).
+            pk = getattr(ar, "params", None)
+            pk = pk(target) if pk is not None else None
+            fpu = pk is None or "d" in pk[1]
         return None if cpu > hi or fpu else (hi + 1, None, "regs")
 
     def _plan_fpu(self, target, ent, fpu, addr):
@@ -6517,7 +6536,12 @@ class Lifter:
 
         `computeDryLayout` zeroes v0 and calls `deflate`, which reads x1 and x2 and no
         V register, and that call still prints `...`: the zero may be a double nothing
-        reads or no argument at all, and nothing here tells the two apart (#408)."""
+        reads or no argument at all, and nothing here tells the two apart (#408). Where
+        the callee kept its signature, that says both (`_plan_sig`)."""
+        pk = getattr(self.arity, "params", None)
+        pk = pk(target) if pk is not None else None
+        if pk is not None:
+            return self._plan_sig(target, ent, pk)
         took = getattr(self.arity, "receiver", None)
         took = took(target) if took is not None else None
         if took is None:
@@ -6533,6 +6557,37 @@ class Lifter:
         if not self._x_pending(addr).isdisjoint(ARG_REGS[nx:]):
             return None
         return nx, nv, "fpu"
+
+    def _plan_sig(self, target, ent, pk):
+        """`_plan_fpu` for a callee that kept its signature, `pk` the kinds of its
+        parameters (program.EntryNames._param_kinds): the registers its list is in, in
+        order, or None where the signature and the code do not agree.
+
+        A parameter that cannot be a double goes in the next of ARG_REGS and one that may
+        be in the next of FPU_ARG_REGS, the receiver in x1 first. That is exact where
+        every one that may be a double is one: the callee reads a V register for each,
+        up to the highest it reads, so they are as many as that count. Where there are
+        more, one of them is boxed in an x register or is a double the callee does not
+        read, and which is not said. Past the list a register the caller wrote is no
+        argument, the signature counting them all; an x register the callee reads or
+        hands on that the list does not hold means the two disagree. `Size./(double)`
+        takes its receiver in x1 and the double in d0 (#408)."""
+        took = getattr(self.arity, "receiver", None)
+        took = took(target) if took is not None else None
+        implicit, kinds = pk
+        nv = FPU_ARG_REGS.index(ent[2][-1]) + 1
+        if took is None or implicit != took or kinds.count("d") != nv:
+            return None
+        if kinds.count("x") + implicit > len(ARG_REGS) or nv > len(FPU_ARG_REGS):
+            return None
+        xs, vs = iter(ARG_REGS[1 if took else 0:]), iter(FPU_ARG_REGS)
+        order = ARG_REGS[:1 if took else 0] + tuple(next(vs) if k == "d" else next(xs)
+                                                    for k in kinds)
+        on = getattr(self.arity, "forwards", None)
+        on = on(target) if on is not None else ()
+        if not set(order).issuperset(list(ent[0]) + [r for r in on if r[0] == "x"]):
+            return None
+        return len(order), order, "sig"
 
     def _plan_desc(self, desc, cpu, fpu, words, conv, callee, dispatch=False):
         """`_call_plan` for a call handed the arguments descriptor in pool slot `desc`
@@ -6569,7 +6624,13 @@ class Lifter:
             return None
         tlen, count, size, _names = d
         top = max(max(map(ARG_REGS.index, callee), default=-1), cpu)
-        if conv == "reg" and fpu:
+        # A V register written for a call whose descriptor puts every argument on the
+        # stack is no argument: `count - size` counts the doubles in registers too, and
+        # a base object's count is its size (below). A closure call is always one, its
+        # target unknown to ComputeCallingConvention and so none of it in a register:
+        # the doubles `_computeSizes` loads into d0 and d1 before `blr x2` are its own,
+        # read back after it (#408).
+        if conv == "reg" and fpu and count is not None and count != size:
             return None
         if count is None:
             return None if conv == "reg" and top >= 0 else (0, words, "cached")
@@ -7427,7 +7488,8 @@ class Lifter:
             if mn == "ret" or mn in _CALLS:
                 if reg == _T.ret_fp and mn in _CALLS:
                     plan = self._plans.get(a)
-                    return plan is not None and plan[2] == "fpu"
+                    return plan is not None and (plan[2] == "fpu" or plan[2] == "sig"
+                                                 and "d0" in plan[1])
                 return False
             de, us = exact(mn, op)
             for r in regs:
@@ -10004,6 +10066,12 @@ class Lifter:
         if how == "fpu":
             regs = [st.reg.get(r) for r in ARG_REGS[:n] + FPU_ARG_REGS[:d]]
             if got or None in regs or not self._doubles_known(regs[n:]):
+                return None
+            return regs, None, 0
+        if how == "sig":
+            regs = [st.reg.get(r) for r in d]
+            if (got or None in regs or not self._doubles_known(
+                    [v for v, r in zip(regs, d) if r[0] == "d"])):
                 return None
             return regs, None, 0
         if how == "six":

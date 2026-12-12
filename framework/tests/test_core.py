@@ -39043,6 +39043,158 @@ def test_a_loop_left_by_a_joined_test_names_what_it_carries_at_the_label_after()
         assert any(ln.startswith(f"{name} = ") and ".$2" in ln for ln in got), got
 
 
+def _signed_408(regs, fpu, receiver, params):
+    """`_double_408` for a callee that kept its signature: `params` what
+    EntryNames._param_kinds says of it, (implicit first parameter, kinds)."""
+    ar = _double_408(regs, fpu, receiver)
+    ar.params = lambda pc: params
+    return ar
+
+
+def test_a_call_handed_a_double_lists_it_in_the_order_its_callee_signature_gives():
+    """Where the callee kept its signature it says where each double sits among the x
+    arguments: each parameter that may be a double goes in the next V register and
+    every other in the next x register, the receiver in x1 first. Where as many may
+    be doubles as the callee reads V registers, each of them is one, and the list is
+    known. `MediaQueryData.fromView` hands `Size./(double)` its receiver in x1 and the
+    ratio in d0 and printed `/(...)` (#408)."""
+    one = [("mov", "x1, x5"), ("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    assert _lift_358(one, None, _signed_408(("x1",), ("d0",), False,
+                                            (False, ("x", "d")))) == [
+        "return sub_0x100(x5, 1.0);"]
+    assert _lift_358(one, None, _signed_408(("x1",), ("d0",), False,
+                                            (False, ("d", "x")))) == [
+        "return sub_0x100(1.0, x5);"]
+    inst = _signed_408(("x1", "x2"), ("d0",), True, (True, ("d", "x")))
+    assert _lift_358([("mov", "x2, x6")] + one, None, inst) == [
+        "return sub_0x100(x5, 1.0, x6);"]
+    # Each class has its own six (ComputeCallingConvention's two allocators), and
+    # nothing caps the two together: a receiver, a double and five more take x1 to x7
+    # and d0, all of them in registers.
+    seven = [("mov", f"x{r}, #{r}") for r in (1, 2, 3, 5, 6, 7)] + [
+        ("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    xs = ("x1", "x2", "x3", "x5", "x6", "x7")
+    assert _lift_358(seven, None, _signed_408(xs, ("d0",), True, (
+        True, ("d", "x", "x", "x", "x", "x")))) == [
+        "return sub_0x100(1, 1.0, 2, 3, 5, 6, 7);"]
+    # ...and a seventh x one is pushed, which the registers do not show
+    assert _lift_358(seven, None, _signed_408(xs, ("d0",), True, (
+        True, ("d", "x", "x", "x", "x", "x", "x")))) == ["return sub_0x100(...);"]
+    # a V register past the list is no argument: the signature counts them all
+    assert _lift_358([("fmov", "d1, #2.0")] + one, None, _signed_408(
+        ("x1",), ("d0",), False, (False, ("x", "d")))) == ["return sub_0x100(x5, 1.0);"]
+    # the call reads the double: a load of it is named before a store overwrites it
+    static = _signed_408((), ("d0",), False, (False, ("d",)))
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("stur", "x9, [x3, #7]"),
+                      ("bl", "#0x100")], None, static) == [
+        "var t0 = x3.field_0x8;", "x3.field_0x8 = x9;", "return sub_0x100(t0);"]
+    # a d0 handed on as a call left it is that call's result, and gets a name
+    assert _lift_358([("ldur", "d0, [x3, #7]"), ("bl", "#0x200"), ("bl", "#0x100")],
+                     None, static) == ["var t0 = sub_0x200(x3.field_0x8);",
+                                       "return sub_0x100(t0);"]
+
+
+def test_a_signature_that_does_not_match_the_callee_code_lists_nothing():
+    """The other side: a signature with more parameters that may be doubles than the
+    callee reads V registers does not say which of them is boxed, and one that
+    disagrees with the code over the receiver or the x registers read is not trusted.
+    Each keeps `...` (#408). The one with a receiver the signature does not declare
+    listed `(x5, 1.0)` before, on the code alone."""
+    no = ["return sub_0x100(...);"]
+    one = [("mov", "x1, x5"), ("fmov", "d0, #1.0"), ("bl", "#0x100")]
+    for regs, recv, params in [(("x1",), False, (False, ("d", "d"))),
+                               (("x1",), False, (False, ("x", "d", "d"))),
+                               (("x1",), False, (True, ("d",))),
+                               (("x1",), True, (False, ("x", "d"))),
+                               (("x1", "x2"), False, (False, ("x", "d"))),
+                               (("x1",), None, (False, ("x", "d")))]:
+        assert _lift_358(one, None, _signed_408(regs, ("d0",), recv, params)) == no, (
+            regs, recv, params)
+    # two that may be doubles, both written, and a callee that reads only d0
+    assert _lift_358([("fmov", "d1, #2.0")] + one, None, _signed_408(
+        ("x1",), ("d0",), False, (False, ("x", "d", "d")))) == no
+    # a receiver the code takes and the signature does not declare
+    assert _lift_358(one, None,
+                     _signed_408(("x1",), ("d0",), True, (False, ("d",)))) == no
+    # an x register the callee hands on that the list does not hold: it reads only d0
+    # and passes x1 on, which `(1.0)` would leave out
+    fwd = _signed_408((), ("d0",), False, (False, ("d",)))
+    fwd.forwards = lambda pc: ("x1", "d0")
+    assert _lift_358(one, None, fwd) == no
+
+
+def test_a_double_written_for_a_callee_whose_signature_takes_none_is_no_argument():
+    """`computeDryLayout` zeroes v0 before `deflate`, which reads no V register, and
+    the zero may be a double nothing reads: an override can ignore its double. Where
+    the callee's signature declares no parameter a double can be passed in, it is no
+    argument and the list is the x registers. One that declares such a parameter, or
+    no signature, keeps `...`, and `deflate` kept none: the clean fixture still prints
+    `deflate(...)` there (#408)."""
+    deflate = [("eor", "v0.16b, v0.16b, v0.16b"), ("mov", "x1, x5"),
+               ("mov", "x2, x3"), ("bl", "#0x100")]
+    ar = _callee_358(2, ("x1", "x2"))
+    ar.params = lambda pc: (False, ("x", "x"))
+    assert _lift_358(deflate, None, ar) == ["return sub_0x100(x5, x3);"]
+    ar.params = lambda pc: (False, ("x", "d"))
+    assert _lift_358(deflate, None, ar) == ["return sub_0x100(...);"]
+    ar.params = lambda pc: None
+    assert _lift_358(deflate, None, ar) == ["return sub_0x100(...);"]
+
+
+def test_the_resolver_reads_which_parameters_a_signature_lets_be_doubles():
+    """EntryNames._param_kinds (#408): a parameter declared as a class `double` is no
+    subtype of is "x", and one declared as a supertype of `_Double`, found by class id,
+    is "d". `Size./` takes its receiver and a double; `deflate` kept no signature; and
+    `MediaQueryData.fromView` lists the division it does."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.expr import make_arity_resolver
+    from jadart.program import _double_supertypes, entry_names
+    image, fr, hdr = load_instructions(CLEAN)
+    ar = make_arity_resolver(image)
+    entry_names(image, fr, hdr, ar)
+    assert ar.params(0xA5600) == (True, ("d",))
+    assert ar.params(0x15F004) is None
+    t = hdr.epoch.cid_table
+    could = _double_supertypes(fr, t)
+    for n in ("DoubleCid", "NumberCid", "InstanceCid", "DynamicCid", "VoidCid"):
+        assert t.get(n) in could, n
+    for n in ("OneByteStringCid", "MintCid", "BoolCid"):
+        assert t.get(n, -1) not in could, n
+    body = [ln for fn in jadart.decompile(CLEAN, "0xa4ca4") for ln in fn["body"]]
+    assert "this.field_0x8 = /(a1.field_0x14.field_0x14, a1.field_0x14.field_0xc);" in (
+        body), body
+
+
+def test_a_double_written_for_a_call_the_vm_descriptor_puts_on_the_stack_is_no_argument():
+    """A descriptor that is a base object counts every argument on the stack, so a V
+    register written for the call is none of them. A closure call is always one: its
+    target unknown to ComputeCallingConvention, nothing goes in a register, and the
+    doubles `_computeSizes` loads into d0 and d1 before `blr x2` are its own, read
+    back after it. It printed `a2.field_0x20(...)` (#408)."""
+    pool = _pool_358(*_POOL_358)
+    shape = [("stp", "x3, x0, [x15, #8]"), ("str", "x5, [x15]"),
+             ("ldur", "d0, [x9, #7]"), ("fmov", "d1, #1.0"),
+             ("ldr", "x4, [x27, #0x18]"), ("ldur", "x2, [x0, #0x1f]"), ("blr", "x2")]
+    got = _lift_358(shape, pool, _callee_358(None))
+    assert got[-1] == "return x0.field_0x20(x0, x3, x5);", got
+    # an x register written for it is still read as the descriptor's contradiction
+    got = _lift_358([("mov", "x1, #7")] + shape, pool, _callee_358(None))
+    assert got[-1].endswith("(...);"), got
+    # a descriptor that counts arguments in registers leaves no room for a double
+    got = _lift_358([("mov", "x1, #7"), ("mov", "x2, #9"), ("fmov", "d0, #1.0"),
+                     ("ldr", "x4, [x27, #0x48]"), ("bl", "#0x100")], pool,
+                    _callee_358(None, ("x1", "x2"), desc=True))
+    assert got == ["return sub_0x100(...);"], got
+
+
+def test_guard_entry_names_is_built_once_in_a_session():
+    """`entry_names` is session work (keep.kept): a helper added above it took the
+    decorator and left it rebuilt on every request of a `jadart serve` (#408)."""
+    from jadart.program import entry_names
+    assert getattr(entry_names, "__wrapped__", None) is not None
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
