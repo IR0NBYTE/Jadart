@@ -248,6 +248,11 @@ class EntryNames:
         self._static = static_function_refs(fr) if static_bit(fr) is not None else None
         if self._static is not None and getattr(arity, "owner", None) is not None:
             arity.receiver = self._takes_receiver
+            # And the kind of each parameter its signature declares, where it kept one
+            # (`_param_kinds`, #408).
+            if self._fr is not None and epoch is not None:
+                self._epoch, self._could = epoch, None
+                arity.params = self._param_kinds
 
     def _takes_receiver(self, pc):
         """True where the code covering `pc` is an instance method's, False where it is
@@ -257,6 +262,46 @@ class EntryNames:
         if o in self._static:
             return False
         return True if o in self._instance else None
+
+    def _param_kinds(self, pc):
+        """(whether the first parameter is implicit, a "d" or an "x" for each one after
+        it) for the Function that owns the code at `pc`, from the signature it kept, or
+        None where it kept none or the list is not all in registers.
+
+        "d" is a parameter that may be passed as an unboxed double in a V register, and
+        "x" one that cannot be. Which ones are unboxed is the type flow analysis's,
+        `UnboxingInfoMetadata`, and it is not in the snapshot (expr._return_registers).
+        But it unboxes a parameter only where the type it infers for it is a subtype of
+        `double` that is not nullable (_getUnboxingType in type_flow/unboxing_info.dart),
+        and what it infers is what the callers pass, which the declared type bounds. So a
+        parameter declared as a class `double` is no subtype of, `String`, `int`, `Size`,
+        is "x", and one declared as `double`, `num`, `Object`, `Comparable`, a top type,
+        a type parameter or anything else this cannot place is "d". The supertypes of
+        double are found by class id, through `_Double`'s superclass and interfaces, so
+        that an obfuscated build, which renames `Comparable`, reads the same.
+
+        Declined: a generic function, which may be handed a type argument vector, and
+        one with optional parameters, which is handed an arguments descriptor; the code
+        of a dropped Function, and a signature whose count and types disagree."""
+        fr = self._fr
+        could = self._could
+        if could is None:
+            could = self._could = _double_supertypes(fr, self._epoch.cid_table)
+        if not could:
+            return None
+        o = self._arity.owner(pc)
+        sig = fr.func_signature.get(o, -1)
+        counts = fr.ftype_counts.get(sig)
+        params = fr.arrays.get(fr.ftype_params.get(sig, -1))
+        if counts is None or counts[1] or params is None:
+            return None
+        packed = counts[0]
+        implicit, n = packed & 1, (packed >> 2) & 0x3FFF
+        if (packed >> 16) & 0x3FFF or n != len(params) or n < implicit:
+            return None
+        kinds = tuple("x" if t in fr.types and fr.types[t] & 0xFFFFFFFF not in could
+                      else "d" for t in params[implicit:])
+        return bool(implicit), kinds
 
     def _read(self, cr) -> tuple:
         """(the resolver's count, the registers to name) for the code at `cr`: (None, ())
@@ -371,6 +416,33 @@ class EntryNames:
         if isinstance(k, StackArity):
             listed.append("...")
         return ", ".join(listed)
+
+
+def _double_supertypes(fr, table) -> frozenset:
+    """The class ids a parameter declared as one of may be handed a double in: `_Double`
+    and every class above it, by superclass and by interface, and the top and bottom
+    types. Empty where the walk does not reach `num` and `Object` (kInstanceCid, the
+    Dart class; kObjectCid is the VM's own) from `_Double`, and
+    nothing then says a declared type cannot hold a double (EntryNames._param_kinds)."""
+    cls = {cid & 0xFFFFFFFF: (ref, sref) for ref, _n, cid, sref in fr.classes}
+    start, want = table.get("DoubleCid", -1), (table.get("NumberCid", -1),
+                                                table.get("InstanceCid", -1))
+    seen, work = set(), [start]
+    while work:
+        c = work.pop()
+        if c in seen or c not in cls:
+            continue
+        seen.add(c)
+        ref, sref = cls[c]
+        if sref in fr.types:
+            work.append(fr.types[sref] & 0xFFFFFFFF)
+        for t in fr.arrays.get(fr.class_interfaces.get(ref, -1)) or ():
+            if t in fr.types:
+                work.append(fr.types[t] & 0xFFFFFFFF)
+    if not all(w in seen for w in want):
+        return frozenset()
+    tops = ("DynamicCid", "VoidCid", "NeverCid", "FutureOrCid")
+    return frozenset(seen | {table.get(n, -1) for n in tops} - {-1})
 
 
 @kept

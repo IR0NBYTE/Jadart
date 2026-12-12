@@ -320,6 +320,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call that hands a double beside other arguments lists them where the snapshot
+  proves the order (#408).** The VM puts doubles in V registers and the rest in x
+  registers, counted apart, so the registers alone do not say how they interleave, and
+  such a call printed `(...)`. Where the callee kept its signature, its declared types
+  give the order; a closure call's descriptor puts every argument on the stack, so the
+  pushed words are the list. A callee with no signature still prints `(...)`: nothing in
+  an AOT snapshot then says whether a 0.0 in `v0` is an argument it ignores.
+
 - **Two tests that share a way out print as one condition when the second loads what it
   compares (#425).** A type check loads the class id before it compares, and those rows
   kept the two tests apart, so one of them printed a `goto`. They now run inside the
