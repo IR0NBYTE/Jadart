@@ -13,6 +13,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **The Dart 3.14 beta that Flutter 3.50.0-0.4.pre ships is registered (#449).** An app
+  built from Flutter's beta channel carried a hash jadart refused. Against 3.13 its
+  format moved in two places: `LocalVarDescriptor` became a class of its own at cid 28,
+  so every cid above it is one higher, and a new bit in a Code's state moved the one
+  jadart read as "discarded", so every Code read as discarded and the fill after them
+  fell apart. No release jadart supports writes a discarded Code, so that bit is no
+  longer read at all. Like 3.13, the entry is gated on one Android arm64 build and
+  claims 64-bit compressed pointers only. A stable 3.14 release is a new entry once its
+  SDK has been read.
+
 - **`behavior APP` says what an app reaches for, for a security review (#447).** A
   review of an unknown app opens on the same questions: does it open sockets, which
   crypto does it carry, does it touch files, storage, the clipboard, a webview, a

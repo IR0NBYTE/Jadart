@@ -44,6 +44,9 @@ FVM_STORE = os.path.expanduser("~/fvm/versions")
 # flutter release -> the Dart version it ships, for the distinct format hashes we care
 # about. Regenerate with --plan, which re-reads Flutter's release index.
 TARGETS = [
+    # A beta: Flutter's beta channel pins a Dart build that is a release tag of its own,
+    # and an app published from it carries that hash for ever (#449).
+    ("3.50.0-0.4.pre", "3.14.0-315.3.beta"),
     ("3.44.8", "3.12.2"),
     ("3.44.0", "3.12.0"),
     ("3.41.9", "3.11.5"),
@@ -112,7 +115,12 @@ def build(flutter_version: str, dart_version: str) -> dict:
         ".dart_tool", "build", ".gradle", "*.iml"))
     spec = os.path.join(work, "pubspec.yaml")
     txt = open(spec).read()
-    txt = re.sub(r"sdk:\s*['\"]?\^?[\d.]+['\"]?", "sdk: '>=2.19.0 <4.0.0'", txt, count=1)
+    # The floor is also the app's language version, and the corpus app uses records, a
+    # 3.0 feature. 2.19 gets it through --enable-experiment below; on any 3.x SDK a 2.19
+    # floor turns records off for the app and the kernel compile refuses it (#449).
+    floor = "2.19.0" if dart_version.startswith("2.") else "3.0.0"
+    txt = re.sub(r"sdk:\s*['\"]?\^?[\d.]+['\"]?", f"sdk: '>={floor} <4.0.0'", txt,
+                 count=1)
     # Drop dev_dependencies as well. They pin their own SDK floors, flutter_lints 6
     # demands ^3.8.0, so pub refuses to resolve on an older release even though nothing
     # in that group reaches the compiler. Linters and the test harness do not contribute a

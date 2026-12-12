@@ -21442,7 +21442,9 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
         assert (f"No {arch}/uncompressed-pointers build of Dart 3.13.0 has passed the "
                 f"acceptance gates") in str(e.value), str(e.value)
         assert "RODataDeserializationCluster" not in str(e.value)
-    assert versions.known_epochs()[-1] is epoch, "3.13.0 is the newest release registered"
+    order = versions.known_epochs()
+    assert [e.dart for e in order[order.index(epoch) + 1:]] == ["3.14.0-315.3.beta"], (
+        "3.13.0 is the newest stable release registered, and the 3.14 beta follows it")
 
     # The cid table is 3.12's with LinkedHashBase given a cid at 96 and everything from
     # there up one higher (class_id.h at 3.13.0, through tools/gen_cids.py).
@@ -21470,7 +21472,8 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
     assert roots.class_base + 161 + 171 == roots.count, "then the 171 ObjectStore fields"
     # Before 3.13 the roots hold no class table, and the layouts say so.
     assert all(l.class_base == -1 and not l.class_cids
-               for dart, l in LAYOUTS.items() if dart != "3.13.0")
+               for dart, l in LAYOUTS.items() if versions._release_order(dart)
+               < versions._release_order("3.13.0"))
 
 
 def test_dart_3_13_passes_the_gates_on_a_real_app():
@@ -38779,6 +38782,150 @@ def test_behavior_on_the_obf_fixture_says_what_it_could_not_name():
     assert "no function row the snapshot places carries a top-level main" in text, \
         text[:400]
 
+
+DART_3_14_BETA = "6b959e9909a17b8e29b0663a6d99e646"
+CORPUS_3_14 = os.path.join(CORPUS, "3.14.0-315.3.beta", "libapp.so")
+
+
+def test_dart_3_14_beta_is_registered_with_its_shifted_class_ids():
+    """Dart 3.14 made LocalVarDescriptor a class of its own at cid 28 (#449).
+
+    Every cid from 28 up is one higher than in 3.13, so reading a 3.14 snapshot with the
+    3.13 table names every class from there on wrongly, and the roots grew by nine. The
+    beta is registered on what was checked: arm64 android compressed, nothing else."""
+    from jadart import versions
+    from jadart.cidtables import ERA_3_13, ERA_3_14
+    from jadart.objstore import LAYOUTS
+    from jadart.vmstubs import THREAD_JUMPS, THREAD_SLOTS
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    assert (epoch.name, epoch.dart) == ("objectheader-3.14", "3.14.0-315.3.beta")
+    assert epoch.cid_table is ERA_3_14 and len(ERA_3_14.names) == 177
+    assert ERA_3_14.names[28] == "LocalVarDescriptorCid"
+    assert all(ERA_3_14.names[c] == ERA_3_13.names[c] for c in range(28))
+    assert all(ERA_3_14.names[c + 1] == ERA_3_13.names[c]
+               for c in range(28, 176)), "one insertion, nothing else"
+    assert epoch.td_int8_cid == ERA_3_13.cid("TypedDataInt8ArrayCid") + 1 == 114
+    assert epoch.td_byte_data_view_cid == 170 and epoch.tag.immutable_bit == 7
+    assert epoch.merged and versions.known_epochs()[-1] is epoch
+    # No ReadFill an AOT snapshot reaches changed, so every switch 3.13 needed holds.
+    e13 = versions._EPOCHS[DART_3_13]
+    assert epoch.fill_sized == e13.fill_sized and "ClosureCid" in epoch.fill_sized
+    assert epoch.fill_overrides == e13.fill_overrides and epoch.code_stub_refs
+    assert epoch.closure_sized and not epoch.class_alloc_predefined
+
+    got = versions.resolve(DART_3_14_BETA,
+                           "product no-dwarf_stack_traces_mode arm64 android "
+                           "compressed-pointers")
+    assert got.epoch is epoch and str(got.arch) == "arm64/compressed-pointers"
+    with pytest.raises(versions.UnsupportedTarget):
+        versions.resolve(DART_3_14_BETA, "product arm64 ios no-compressed-pointers")
+
+    roots = LAYOUTS["3.14.0-315.3.beta"]
+    assert epoch.roots is roots and roots.count == 1698 == LAYOUTS["3.13.0"].count + 9
+    assert len(roots.stubs) == 176 and roots.class_base == 1365
+    assert len(roots.class_cids) == 162
+    assert ERA_3_14.cid("LocalVarDescriptorCid") in roots.class_cids
+    assert roots.class_base + 162 + 171 == roots.count
+    # The Thread fields the stubs read sit below the ones 3.14 moved.
+    assert THREAD_JUMPS[epoch.dart] == THREAD_JUMPS["3.13.0"]
+    assert THREAD_SLOTS[epoch.dart] == THREAD_SLOTS["3.13.0"]
+
+
+
+def test_code_state_bits_do_not_decide_the_code_fill():
+    """A Code's state_bits word says nothing about how much of its fill is written (#449).
+
+    The serializer allocates no discarded Code from 2.19 on, so every Code in the cluster
+    has payload info and six refs. 3.14 put CanBeDeoptimizedBit in front of AliveBit and
+    DiscardedBit, so bit 3, once DiscardedBit, is AliveBit and is set on every live
+    Code. Read as DiscardedBit it cut each fill to one ref and the Function cluster
+    after it desynced on the first 3.14 build."""
+    from jadart import versions
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    arch = versions.Arch("arm64", 8, True)
+    alive, optimized = 1 << 3, 1 << 0
+    tag = _ws(epoch.cid_table.cid("CodeCid") << 12)
+    # Codes 8 and 9, none deferred; they are also the two stubs the fill opens with.
+    alloc = tag + _wu(2) + _ws(alive) + _ws(alive | optimized) + _wu(0)
+    code = lambda owner: _wref(owner) + _wref(1) * 5           # noqa: E731
+    fill = _wref(8) + _wref(9) + _wu(0) + code(2) + _wu(1) + code(3)
+    st = ReadStream(alloc + fill + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 9, 1, epoch=epoch, arch=arch)
+    assert [(c.name, c.count, c.main_count) for c in clusters] == [("CodeCid", 2, 2)]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(alloc + fill), "the fill did not end where it was written"
+    assert fr.codes == [(8, 2, 0), (9, 3, 1)], "a live Code was read as discarded"
+    assert fr.code_stub_refs == [(8, 9)] and fr.code_payload_info == {0: 0, 1: 1}
+
+
+def test_dart_3_14_beta_passes_the_gates_on_its_own_build():
+    """The corpus app built by Flutter 3.50.0-0.4.pre, Dart 3.14.0-315.3.beta (#449).
+
+    Every gate that applies passes, the 176 stub roots are the Code the fill reads, and
+    the four Thread slots the stubs jump through are the ones the code loads and calls.
+    On main the hash is unknown, and with only the cids registered the Function fill
+    desyncs because every Code reads as discarded."""
+    import collections
+    from jadart.disasm import disassemble_range, load_instructions
+    from jadart.dispatch import find_dispatch_table
+    from jadart.objstore import stub_names
+    from jadart.snapshot import parse_libapp_with_anchor
+    from jadart.stream import ReadStream
+    from jadart.verify import verify_file
+    from jadart.vmstubs import THREAD_JUMPS
+
+    if not os.path.exists(CORPUS_3_14):
+        _skip("no 3.14 corpus build: build_corpus.py --build 3.50.0-0.4.pre")
+    _needs_capstone()
+    heads, anchor = parse_libapp_with_anchor(CORPUS_3_14)
+    hdr = heads["isolate"]
+    assert list(heads) == ["isolate"] and anchor["symbol"] == "_kDartSnapshotText"
+    assert (hdr.version_hash, hdr.epoch.dart, hdr.kind_name, hdr.num_base_objects) == (
+        DART_3_14_BETA, "3.14.0-315.3.beta", "kFullAOT", 7)
+
+    rep = verify_file(CORPUS_3_14)
+    ran = [g for g in rep.tier_a if not g.skipped]
+    assert rep.supported and not [g.gate for g in ran if not g.passed]
+    assert len(ran) == 13, [g.gate for g in rep.tier_a if g.skipped]
+    checks = {g.gate: g.checks for g in ran}
+    assert checks["G3 class table roots vs class ids"] == 162
+    assert checks["G16 stub roots vs Code fill refs"] == 2
+    tier_b = [g for g in rep.gates if g.tier == "B"]
+    assert len(tier_b) == 3 and all(g.passed and not g.skipped for g in tier_b)
+
+    image, fr, hdr = load_instructions(CORPUS_3_14)
+    assert len(image.pcs) == hdr.instr_table_len == len(fr.codes) == 9050
+    layout = hdr.epoch.roots
+    st = ReadStream(image.data, fr.end_pos)
+    roots = [st.read_ref_id() for _ in range(layout.count)]
+    for _table in range(2):
+        for _ in range(st.read_unsigned()):
+            st.read_ref_id()
+    found = find_dispatch_table(image.data, fr.end_pos, image.data_length,
+                                fr.code_first_ref, len(image.pcs) + 1)
+    assert found is not None and st.pos == found[0], "1698 roots, then the tables"
+    codes = {ref for ref, _owner, _ci in fr.codes}
+    assert {i for i, ref in enumerate(roots) if ref in codes} == set(layout.stubs)
+    names = stub_names(image, fr, hdr.epoch)
+    assert len(names) == 176 == len(set(names.values()))
+
+    # Each slot is loaded off THR (x26) and branched to within three instructions.
+    called = collections.Counter()
+    for cr in image.all_ranges:
+        ins = list(disassemble_range(image, cr))
+        for k, (_a, mn, op) in enumerate(ins):
+            m = re.match(r"(x\d+), \[x26, #(0x[0-9a-f]+)\]$", op) if mn == "ldr" else None
+            if m and any(mn2 in ("blr", "br") and op2 == m.group(1)
+                         for _a2, mn2, op2 in ins[k + 1:k + 4]):
+                called[int(m.group(2), 16)] += 1
+    slow_tt, miss, alloc, alloc_slow = THREAD_JUMPS[hdr.epoch.dart][0]
+    assert (called[slow_tt], called[miss], called[alloc], called[alloc_slow]) == (
+        345, 100, 1, 8)
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
