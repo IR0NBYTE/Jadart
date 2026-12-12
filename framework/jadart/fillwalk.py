@@ -148,6 +148,12 @@ class FillResult:
     # offset a lifted `field_0x8` is spelled with. See fields.py for the join.
     field_meta: dict = field(default_factory=dict)        # Field ref -> (kind_bits, value ref)
     patch_class: dict = field(default_factory=dict)       # PatchClass ref -> wrapped Class ref
+    #: A PatchClass's Script ref, a class's (UntaggedClass [6]) and a Script's url. A
+    #: function a mixin application owns sits in the synthetic dart:mixin_deduplication
+    #: library, and its script is the only record of the file it was declared in (#447).
+    patch_script: dict = field(default_factory=dict)
+    script_urls: dict = field(default_factory=dict)
+    class_script: dict = field(default_factory=dict)
     #: Code instructions-table index -> payload_info, which the serializer writes as
     #: `unchecked_offset << 1 | has_monomorphic_entry` (app_snapshot.cc WriteInstructions,
     #: the same in 2.19.6 and 3.12.2). A function with a monomorphic entry does not start
@@ -310,7 +316,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     class_library: dict = {}
     libraries: list = []
     meta = {"field": {}, "patch": {}, "fdata": {}, "fsig": {}, "ftparams": {},
-            "fcount": {}, "epoch": epoch}
+            "fcount": {}, "pscript": {}, "script": {}, "cscript": {},
+            "epoch": epoch}
     code_stub_refs: list = []
     sized_lengths: dict = {}
     instr_index = [0]      # running instructions-table index across Code clusters
@@ -433,7 +440,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 st.read_bytes(ln * esz)
         elif cl.name == "ClassCid":
             _fill_class(st, cl, classes, class_sizes, class_library, class_unboxed,
-                        class_state, class_interfaces, class_fields)
+                        class_state, class_interfaces, class_fields, meta["cscript"])
         elif cl.name == "TypeCid":
             grammar = ("refs", 3, (U,))
             _fill_type(st, cl, types, epoch.type_class_id_shift)
@@ -474,6 +481,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       library_urls={r: (strings.get(u) or strings.get(n) or '')
                                    for r, n, u in libraries},
                       field_meta=meta["field"], patch_class=meta["patch"],
+                      patch_script=meta["pscript"], class_script=meta["cscript"],
+                      script_urls={r: strings.get(u, "")
+                                   for r, u in meta["script"].items()},
                       code_payload_info=code_payload_info,
                       func_data=meta["fdata"],
                       func_signature=meta["fsig"], ftype_params=meta["ftparams"],
@@ -585,11 +595,14 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
     params_at = (meta["epoch"].ftype_params_index
                  if meta is not None and cl.name == "FunctionTypeCid" else -1)
     for i in range(cl.count):
-        name_ref = owner_ref = first_ref = data_ref = sig_ref = -1
+        name_ref = owner_ref = first_ref = second_ref = data_ref = sig_ref = -1
+        last_ref = -1
         for j in range(num_refs):
-            r = st.read_ref_id()
+            r = last_ref = st.read_ref_id()
             if j == 0:
                 first_ref = r
+            if j == 1:
+                second_ref = r
             if j == 2:
                 sig_ref = r             # Function's 3rd ref is `signature`
             if j == params_at:
@@ -649,10 +662,17 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
             # this hop 2,643 of the 34,848 named instance fields across the 44 cached apps
             # have an owner that resolves to nothing.
             meta["patch"][cl.start_ref + i] = first_ref
+            # Its last is the Script it came from (raw_object.h UntaggedPatchClass:
+            # VISIT_TO(script) when precompiled): the second from 3.2, the third where
+            # origin_class sits between them (2.19 to 3.1, versions.py _FILL_OVERRIDES).
+            meta["pscript"][cl.start_ref + i] = last_ref
+        elif cl.name == "ScriptCid" and meta is not None:
+            meta["script"][cl.start_ref + i] = name_ref     # its one ref is the url
 
 
 def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unboxed=None,
-                class_state=None, class_interfaces=None, class_fields=None):
+                class_state=None, class_interfaces=None, class_fields=None,
+                class_script=None):
     top_level = 1 << 20
     for i in range(cl.count):
         refs = [st.read_ref_id() for _ in range(13)]
@@ -666,6 +686,8 @@ def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unb
             class_library[cl.start_ref + i] = refs[7]
         if class_interfaces is not None:
             class_interfaces[cl.start_ref + i] = refs[5]
+        if class_script is not None:
+            class_script[cl.start_ref + i] = refs[6]
         if class_fields is not None:
             class_fields[cl.start_ref + i] = refs[3]
         class_id = st.read_int()

@@ -795,6 +795,46 @@ def range_names(image, fr, matched: dict = None) -> dict:
     return out
 
 
+def owner_class(fr, owner):
+    """The Class a function's owner stands for. Function.owner is a Class or a
+    PatchClass, and a PatchClass wraps the class it stands for (raw_object.h, its first
+    ref), as fillwalk reads it for Field.owner. A function behind one is no less its
+    class's: on kazumi 2,971 functions with code, `get`, `post` and `_dispatchRequest`
+    among them, had no class and no library without this hop, and on tsdm 5,647, among
+    them drift's field initializers (#447)."""
+    return getattr(fr, "patch_class", {}).get(owner, owner)
+
+
+#: The library the kernel moves deduplicated mixin applications into. It is not where
+#: their code was written, so a function placed there is placed again by its script.
+MIXIN_DEDUP = "dart:mixin_deduplication"
+
+
+def script_libraries(fr) -> dict:
+    """Each Script ref mapped to the url of the one library the snapshot shows it is in:
+    the library whose url is the script's own, or else the only library whose classes
+    carry that script (a part file). A script with no such library, or with two, is left
+    out: Library.used_scripts would say, but an AOT snapshot keeps it null (#447)."""
+    urls = set(fr.library_urls.values())
+    by_class = {}
+    for cls, sc in fr.class_script.items():
+        lib = fr.library_urls.get(fr.class_library.get(cls))
+        if lib and lib != MIXIN_DEDUP:
+            by_class.setdefault(sc, set()).add(lib)
+    out = {sc: next(iter(libs)) for sc, libs in by_class.items() if len(libs) == 1}
+    out.update({sc: u for sc, u in fr.script_urls.items()
+                if u in urls and u != MIXIN_DEDUP})
+    return out
+
+
+def function_script(fr, owner):
+    """The Script a function was declared in: its PatchClass's when its owner is one,
+    else its class's, as Function::script() reads it (object.cc)."""
+    if owner in getattr(fr, "patch_class", {}):
+        return fr.patch_script.get(owner)
+    return getattr(fr, "class_script", {}).get(owner)
+
+
 @kept
 def range_classes(image, fr) -> dict:
     """pc -> the name of the class that owns the range's function, where the snapshot
@@ -803,7 +843,7 @@ def range_classes(image, fr) -> dict:
     owner = {ref: ow for ref, _nr, ow, _kt in fr.functions}
     out = {}
     for ref, cr in image.code_ranges.items():
-        nm = cls.get(owner.get(ref))
+        nm = cls.get(owner_class(fr, owner.get(ref)))
         if nm:
             out[cr.pc_offset] = nm
     return out
@@ -858,10 +898,19 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
             from .program import build_program
             prog = build_program(fr, hdr)
             lib_by_ref = {k.ref: k.library for k in prog.classes if k.library}
+            placed = None
             for ref, _nr, ow, _kt in fr.functions:
                 cr = image.code_ranges.get(ref)
-                if cr is not None and ow in lib_by_ref:
-                    lib_by_pc[cr.pc_offset] = lib_by_ref[ow]
+                lib = lib_by_ref.get(owner_class(fr, ow))
+                if cr is not None and lib == MIXIN_DEDUP:
+                    # A mixin application's code was written in the mixin's library, and
+                    # the dedup library would count it as Dart's own. Where its script
+                    # proves no library, the synthetic one is printed as it is.
+                    if placed is None:
+                        placed = script_libraries(fr)
+                    lib = placed.get(function_script(fr, ow), lib)
+                if cr is not None and lib:
+                    lib_by_pc[cr.pc_offset] = lib
         except JadartError as e:
             # Every function then prints with no library, which is indistinguishable from
             # a snapshot that records none. Say why instead. Anything that is not a
