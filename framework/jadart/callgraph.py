@@ -36,7 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
-from .branches import indirect_call, row_kinds
+from .branches import arch_name, indirect_call, row_kinds
 from .errors import JadartError
 from .keep import in_session, kept
 
@@ -79,6 +79,11 @@ class CallIndex:
     #: than a `bl`: a function torn off the pool is called later through a register, so
     #: a graph that draws it keeps it apart from a direct call (graph.py).
     pool: set = field(default_factory=set)
+    #: Every load of a pool slot holding a Function with code, keyed by that function's
+    #: own pc, as [(loading range pc, load pc)]. The pairs in `pool` are matched by name,
+    #: so the first function of a name takes every slot of that name; a report that says
+    #: which code refers to which function reads these instead (`behavior`, #447).
+    pool_refs: dict = field(default_factory=dict)
 
 
 @kept
@@ -107,6 +112,21 @@ def own_names(fr):
     first = fr.first_ref
     return replace(fr, strings={ref: s for ref, s in fr.strings.items() if ref >= first},
                    _names=None)
+
+
+def _function_slot_pcs(image, fr, arch=None) -> dict:
+    """Pool byte offset to the pc of the Function the slot holds, for every slot that
+    holds a Function with code. The slot's own object, not its name, which many
+    functions share (#447)."""
+    fns = {ref for ref, _nr, _ow, _kt in fr.functions}
+    strings = fr.strings
+    out = {}
+    for i, (kind, val) in enumerate(fr.pool):
+        if kind == "ref" and val in fns and strings.get(val) is None:
+            cr = image.code_ranges.get(val)
+            if cr is not None:
+                out[pool_byte_offset(i, arch)] = cr.pc_offset
+    return out
 
 
 def _function_slots(fr, arch=None) -> dict:
@@ -279,6 +299,8 @@ def build_index(image, fr=None, virtual: bool = True,
     own = own_names(fr) if fr is not None else None
     fn_by_pool = (_function_slots(own, getattr(image, "arch", None))
                   if fr is not None else {})
+    slot_pc = (_function_slot_pcs(image, fr, getattr(image, "arch", None))
+               if fr is not None else {})
     name_to_pc = {}
     if fr is not None:
         from .disasm import function_name_by_pc
@@ -291,11 +313,12 @@ def build_index(image, fr=None, virtual: bool = True,
 
     # The raw word reading is arm64 only; any other decoder keeps the full sweep.
     words = A64Words(image.text) if arch_name == "arm64" else None
-    fn_offsets = set(fn_by_pool)
+    fn_offsets = set(fn_by_pool) | set(slot_pc)
     # The pool entries that name a range in `only`: the one way into it besides a `bl`
     # that a range outside it can hold.
     into = fn_offsets if only is None else {
-        off for off, nm in fn_by_pool.items() if name_to_pc.get(nm) in only}
+        off for off, nm in fn_by_pool.items() if name_to_pc.get(nm) in only} | {
+        off for off, pc in slot_pc.items() if pc in only}
 
     # With `only`, a range outside it that is decoded for its dispatch sites alone is
     # put off until the offsets that can reach `only` are known (_settle_dispatch).
@@ -361,7 +384,7 @@ def build_index(image, fr=None, virtual: bool = True,
                 # Off the word: `mn == "blr"` knew only arm64's name, and every function
                 # of every arm32 build read 0 indirect sites, so 0 opaque ones too (#54).
                 idx.indirect[src] = idx.indirect.get(src, 0) + 1
-            elif mn in ("ldr", "ldur") and fn_by_pool:
+            elif mn in ("ldr", "ldur") and (fn_by_pool or slot_pc):
                 md = _mem_base_disp(op)
                 off = None
                 if md and md[0] == "x27":
@@ -370,6 +393,9 @@ def build_index(image, fr=None, virtual: bool = True,
                     off = far[md[0]] + md[1]
                 # A function torn out of the pool is a reference to it even though the
                 # call happens later through a register, so it belongs in the graph.
+                own_pc = slot_pc.get(off) if off is not None else None
+                if own_pc is not None and (keep is None or own_pc in keep):
+                    idx.pool_refs.setdefault(own_pc, []).append((src, addr))
                 t = name_to_pc.get(fn_by_pool.get(off)) if off is not None else None
                 if t is not None and t not in seen:
                     seen.add(t)
@@ -984,4 +1010,70 @@ def callers_of(image, fr, targets, extra_names: dict = None) -> dict:
                         if c in by_pc],
             "overloads": share.get(t, 0),
         }
+    return out
+
+
+def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
+    """For `behavior` (#447): each target pc to {"direct": [(caller pc, site pc)],
+    "virtual": [(caller pc, site pc)], "reference": [(caller pc, load pc)]}.
+
+    callers_of says which functions call a target; a report a reviewer acts on also
+    needs the instruction. A direct call is a `bl` word of the caller that branches to
+    the target, read over the window build_index read. Where the words are not arm64
+    no site can be read, and the caller is given with None rather than a guess.
+
+    A pool load of a slot holding the target is a reference, not a call: a tear-off or
+    a closure's function, called later or never. It is matched by the slot's own
+    Function (CallIndex.pool_refs), never by name, since the graph's pool pairs give
+    every slot of a name to the first function of that name.
+
+    A virtual site is given only when every row the dispatch table holds at its
+    selector offset, named or not, is the target, so it can land nowhere else. The
+    graph's own set keeps the implementations whose name wins a vote among the rows,
+    which a nameless row never joins (selector_targets)."""
+    want = set(targets)
+    idx = _graph(image, fr, extra_names, want)
+    by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
+    words = A64Words(image.text) if arch_name(image) == "arm64" else None
+    out = {t: {"direct": [], "virtual": [], "reference": []} for t in want}
+    for t in want:
+        for c in idx.callers.get(t, ()):
+            cr = by_pc.get(c)
+            if words is None or cr is None or c % 4:
+                if (c, t) not in idx.pool:
+                    out[t]["direct"].append((c, None))
+                continue
+            end = min(len(image.text), c + (cr.size or 512))
+            nwords = min(max(0, end - c) // 4, MAX_INSNS)
+            for i, w in words.window(c, nwords):
+                if (w & 0xFC000000) == A64_BL:
+                    imm = w & 0x03FFFFFF
+                    if imm & 0x02000000:
+                        imm -= 0x04000000
+                    if i * 4 + imm * 4 == t:
+                        out[t]["direct"].append((c, i * 4))
+        out[t]["reference"] = sorted(set(idx.pool_refs.get(t, ())))
+    ctx = None
+    only = {}
+    for t in want:
+        for c in idx.may_be_called_by.get(t, ()):
+            for addr, off in idx.sites.get(c, ()):
+                if idx.sel_targets.get(off) == {t}:
+                    only.setdefault(off, []).append((t, c, addr))
+    if only:
+        from .dispatch import ORIGIN_ELEMENT_ARM64
+        ctx = _selector_ctx(image, fr, None)
+    for off, hits in sorted(only.items()):
+        if ctx is None:
+            break
+        entries, _names, cids, _cidset, _rows = ctx
+        sel, npc = off + ORIGIN_ELEMENT_ARM64, len(image.pcs)
+        rows = {image.pcs[entries[c + sel] - 1] for c in cids
+                if 0 <= c + sel < len(entries) and entries[c + sel] is not None
+                and 0 < entries[c + sel] <= npc}
+        for t, c, addr in hits:
+            if rows == {t}:
+                out[t]["virtual"].append((c, addr))
+    for t in want:
+        out[t]["virtual"].sort()
     return out

@@ -38487,6 +38487,299 @@ def test_a_mixin_function_no_script_places_keeps_the_synthetic_library():
                 set(fr.library_urls.values()), hex(cr.pc_offset)
 
 
+def test_behavior_data_names_a_library_and_an_api_reference_for_every_entry():
+    # `jadart behavior` (#447) sorts library code into categories a security review asks
+    # about. The categories are data, not code, so each entry has to say which library
+    # it means and where that library's API is documented: a reviewer who doubts that
+    # `set:badCertificateCallback` belongs under TLS checks the source, not the
+    # classifier. The file is read from the installed package, so it must ship with it.
+    import json
+    import re
+    from jadart import behavior
+    data = behavior.load()
+    cats = data["categories"]
+    ids = [c["id"] for c in cats]
+    assert len(ids) == len(set(ids)), ids
+    assert {"network", "tls", "crypto", "files", "storage", "webview", "channels",
+            "native", "location", "camera", "biometrics", "clipboard"} <= set(ids)
+    docs = ("https://api.dart.dev/", "https://api.flutter.dev/",
+            "https://pub.dev/documentation/")
+    for c in cats:
+        assert c["title"] and c["about"] and c["entries"], c["id"]
+        for e in c["entries"]:
+            lib = e["library"]
+            assert re.match(r"(dart:[a-z_]+$|package:[a-z0-9_]+/)", lib), lib
+            assert e["source"].startswith(docs), (c["id"], e)
+            if lib.startswith("package:"):
+                # A package's reference is the package's own page on pub.dev.
+                pkg = lib[len("package:"):].split("/")[0]
+                assert pkg in e["source"] or "api.flutter.dev" in e["source"], e
+            for key in ("classes", "functions"):
+                assert isinstance(e.get(key, []), list), e
+    # Dart's and Flutter's own code is never the app, whatever it calls.
+    assert "dart:" in data["framework"] and "package:flutter/" in data["framework"]
+    # The file names each base URL once, and every source starts with one of its keys.
+    with open(behavior.DATA) as f:
+        text = f.read()
+    raw = json.loads(text)
+    assert all(len(ln) <= 90 for ln in text.splitlines())
+    assert all(e["source"].split("/", 1)[0] in raw["sources"]
+               for c in raw["categories"] for e in c["entries"])
+    toml = os.path.join(os.path.dirname(os.path.dirname(behavior.__file__)),
+                        "pyproject.toml")
+    if os.path.exists(toml):
+        line = [ln for ln in open(toml) if ln.startswith("package-data")]
+        assert line and "behavior.json" in line[0], line
+
+
+def test_behavior_report_counts_only_app_code_as_a_caller():
+    # The app rule (#447): dio calling dart:_http is dio's business, Flutter calling a
+    # channel is Flutter's, and a closure the snapshot ties to no library cannot be
+    # placed. Only the rest is reported, with its call site. A private class matches by
+    # its plain name (`_File@16069316` is `_File`), and a renamed URI is noted rather
+    # than read as a package.
+    from jadart import behavior
+    from jadart.callgraph import Func
+    data = {"framework": ["dart:", "package:flutter/"], "categories": [
+        {"id": "network", "title": "network", "about": "", "entries": [
+            {"library": "dart:_http", "classes": ["_HttpClient"], "source": "s"},
+            {"library": "package:dio/", "source": "s"}]}]}
+    rows = [Func(0x100, 4, "getUrl", "snapshot", "dart:_http"),
+            Func(0x104, 4, "fetch", "snapshot", "package:dio/src/dio.dart"),
+            Func(0x108, 4, "load", "snapshot", "package:flutter/src/image.dart"),
+            Func(0x10c, 4, "sync", "snapshot", "package:app/sync.dart"),
+            Func(0x110, 4, "", "anonymous", ""),
+            Func(0x114, 4, "open", "snapshot", "dart:_http"),
+            Func(0x118, 4, "x", "snapshot", "Dnd"),
+            Func(0x11c, 4, "main", "snapshot", "package:app/main.dart"),
+            Func(0x124, 4, "init:uid", "snapshot", ""),
+            Func(0x128, 4, "deleteOldFiles", "snapshot", "dart:mixin_deduplication")]
+    classes = {0x100: "_HttpClient@15463476", 0x114: "_HttpServer@15463476",
+               0x11c: "::"}
+
+    def sites_of(pcs):
+        assert pcs == {0x100, 0x104}, pcs
+        return {0x100: {"direct": [(0x104, 0x104), (0x108, 0x108), (0x10c, 0x10c),
+                                   (0x110, 0x110), (0x124, 0x124), (0x128, 0x128)],
+                        "virtual": [],
+                        "reference": [(0x11c, 0x120)]},
+                0x104: {"direct": [(0x10c, None)], "virtual": []}}
+
+    doc = behavior.report(rows, classes, sites_of, data, lambda pc: 0x1000 + pc)
+    assert doc["app_package"] == "package:app/"
+    cat = doc["categories"][0]
+    assert [p["pc_offset"] for p in cat["present"]] == [0x100, 0x104]
+    assert cat["present"][0]["name"] == "_HttpClient@15463476.getUrl"
+    got = [(k["callee"]["pc_offset"],
+            [(c["name"], c["kind"], c["group"], c["site_va"]) for c in k["callers"]])
+           for k in cat["calls"]]
+    assert got == [(0x100, [("main", "reference", "app", 0x1120),
+                            ("sync", "direct", "app", 0x110c)]),
+                   (0x104, [("sync", "direct", "app", None)])], got
+    # The synthetic dedup library is where no code was written: its caller is counted
+    # as unplaced, not dropped as Dart's own.
+    assert cat["callers_without_library"] == 3
+    assert cat["callers_without_library_named"] == 2
+    # With no function row carrying a top-level main, no caller is called the app's.
+    doc = behavior.report([f for f in rows if f.name != "main"], classes, sites_of,
+                          data, lambda pc: pc)
+    assert doc["app_package"] is None
+    assert {c["group"] for k in doc["categories"][0]["calls"] for c in k["callers"]} \
+        == {"unknown"}
+    assert doc["nameless"] == 1 and doc["renamed_libraries"] == 1
+    assert any("renamed" in n for n in doc["notes"]), doc["notes"]
+
+
+def test_behavior_on_the_clean_fixture_reports_the_one_api_its_app_calls():
+    # The corpus app's own code reaches one categorised API: benchDecodeFlag decodes a
+    # base64 literal. Sockets, files and channels are linked in too, but only Dart and
+    # Flutter call them, so a report that put them under the app would send a reviewer
+    # after code that is not there (#447).
+    _needs_capstone()
+    import io
+    import contextlib
+    import json
+    from jadart import cli
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main(["behavior", CLEAN, "-j"])
+    assert rc == 0
+    doc = json.loads(buf.getvalue())
+    cats = {c["id"]: c for c in doc["categories"]}
+    present = {i for i, c in cats.items() if c["present"]}
+    assert present == {"network", "tls", "encoding", "files", "channels", "native"}, \
+        present
+    called = {i: c["calls"] for i, c in cats.items() if c["calls"]}
+    assert list(called) == ["encoding"], list(called)
+    (k,) = called["encoding"]
+    assert k["callee"]["name"] == "Base64Codec.decode", k["callee"]
+    (c,) = k["callers"]
+    assert c["name"] == "benchDecodeFlag" and c["kind"] == "direct", c
+    assert c["library"] == "package:flubench_corpus/constructs.dart", c
+    assert c["group"] == "app" and doc["app_package"] == "package:flubench_corpus/", c
+    # The site is the bl itself, inside the caller, not the caller's entry.
+    assert (c["va"], c["site_va"]) == (0x1ee9f0, 0x1eea10), c
+
+    # The same answer as text, with the site where a reviewer would set a breakpoint.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main(["behavior", CLEAN])
+    text = buf.getvalue()
+    assert rc == 0 and "call at 0x1eea10" in text, text[:2000]
+
+
+def test_behavior_gives_a_virtual_call_only_when_it_can_land_on_one_target():
+    # A virtual site is a call to the target only when every row of the dispatch table
+    # at its selector offset is that target. The graph's own set keeps the name that
+    # wins a vote, and a nameless row never votes: all 27 one-target offsets of the
+    # clean fixture also hold rows of other, nameless functions, so the receiver may
+    # land on any of them and none is reported (#447).
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.dispatch import ORIGIN_ELEMENT_ARM64
+    from jadart import callgraph as cg
+    image, fr, _hdr = load_instructions(CLEAN)
+    pcs = {cr.pc_offset for cr in image.all_ranges}
+    got = cg.call_sites(image, fr, pcs)
+    idx = cg._graph(image, fr, None, pcs)
+    entries, _n, cids, _s, _r = cg._selector_ctx(image, fr, None)
+
+    def rows(off):
+        sel = off + ORIGIN_ELEMENT_ARM64
+        return {image.pcs[entries[c + sel] - 1] for c in cids
+                if 0 <= c + sel < len(entries) and entries[c + sel] is not None
+                and 0 < entries[c + sel] <= len(image.pcs)}
+
+    voted = {off for off, t in idx.sel_targets.items() if len(t) == 1}
+    assert len(voted) == 27 and all(len(rows(off)) > 1 for off in voted)
+    for t, s in got.items():
+        for c, a in s["virtual"]:
+            offs = [off for x, off in idx.sites[c] if x == a]
+            assert offs and all(rows(off) == {t} for off in offs), (hex(t), hex(c))
+    assert not any(s["virtual"] for s in got.values())
+    # Every direct edge has its bl on arm64, and the bl is inside the caller.
+    ranges = {cr.pc_offset: cr for cr in image.all_ranges}
+    for t, s in got.items():
+        for c, a in s["direct"]:
+            assert a is not None and c <= a < c + ranges[c].size, (hex(t), hex(c), a)
+
+    # A crafted table, where the accepting path has something to accept. Both of C's
+    # sites have T as the graph's only target; at offset 8 every class's row is T, at
+    # offset 16 one class's row is a nameless U. Only the site at offset 8 is T's.
+    from types import SimpleNamespace as NS
+    from unittest import mock
+    C, T, U = 0x100, 0x200, 0x300
+    fake = NS(all_ranges=[NS(pc_offset=p, size=16) for p in (C, T, U)],
+              text=bytes(0x400), pcs=[C, T, U])
+    idx = NS(callers={}, pool=set(), pool_refs={}, may_be_called_by={T: [C]},
+             sites={C: [(0x104, 8), (0x108, 16)]}, sel_targets={8: {T}, 16: {T}})
+    table = [None] * (ORIGIN_ELEMENT_ARM64 + 32)
+    for cid, (at8, at16) in enumerate(((2, 2), (2, 3))):
+        table[ORIGIN_ELEMENT_ARM64 + 8 + cid] = at8
+        table[ORIGIN_ELEMENT_ARM64 + 16 + cid] = at16
+    with mock.patch.object(cg, "_graph", lambda *a: idx), \
+            mock.patch.object(cg, "_selector_ctx",
+                              lambda *a: (table, {}, [0, 1], {0, 1}, None)), \
+            mock.patch.object(cg, "arch_name", lambda image: "arm64"):
+        crafted = cg.call_sites(fake, None, {T})
+    assert crafted[T]["virtual"] == [(C, 0x104)], crafted
+
+
+def test_behavior_reads_a_pool_load_by_the_slot_object_and_never_as_a_call():
+    # The graph gives a pool slot to the first function of the slot's name, so a getter
+    # that tears off its own `equals` was listed as calling drift's Expression.equals
+    # (tsdm), and a load is a reference anyway, not a call. call_sites keeps the two
+    # apart: a direct caller has a `bl` to the target, and a reference is a load of a
+    # slot whose own Function is the target (#447). On the clean fixture 115 of the
+    # graph's 312 name-matched pool pairs are not the slot's object.
+    _needs_capstone()
+    import struct
+    from jadart.disasm import load_instructions
+    from jadart import callgraph as cg
+    image, fr, _hdr = load_instructions(CLEAN)
+    pcs = {cr.pc_offset for cr in image.all_ranges}
+    got = cg.call_sites(image, fr, pcs)
+    for t, s in got.items():
+        for c, a in s["direct"]:
+            w = struct.unpack_from("<I", image.text, a)[0]
+            assert w >> 26 == 0x25, (hex(t), hex(c), hex(a))
+            imm = w & 0x03FFFFFF
+            imm -= (imm & 0x02000000) << 1
+            assert a + imm * 4 == t, (hex(t), hex(c), hex(a))
+    idx = cg._graph(image, fr, None, pcs)
+    slot_pc = cg._function_slot_pcs(image, fr, getattr(image, "arch", None))
+    byobj = {(c, t) for t, loads in idx.pool_refs.items() for c, _a in loads}
+    wrong = {(c, t) for c, t in idx.pool if (c, t) not in byobj}
+    assert len(wrong) >= 100, len(wrong)
+    for t, s in got.items():
+        for c, a in s["reference"]:
+            assert (c, t) not in wrong and (c, t) in byobj, (hex(t), hex(c))
+    assert sum(len(s["reference"]) for s in got.values()) > 700
+    # One site decoded by hand, not by pool_refs: 0x9ff20 in 0x9febc is
+    # `ldr x1, [x27, #0x2658]`, PP (x27) untagged, entries 8 bytes from 0x10, so it reads
+    # pool entry 0x4c9, a ref to the Function whose code starts at 0xa0024.
+    w = struct.unpack_from("<I", image.text, 0x9ff20)[0]
+    assert (w & 0xFFC00000, (w >> 5) & 31, w & 31) == (0xF9400000, 27, 1), hex(w)
+    assert ((w >> 10) & 0xFFF) * 8 == 0x2658
+    fn = {cr.pc_offset: ref for ref, cr in image.code_ranges.items()}[0xa0024]
+    assert fr.pool[(0x2658 - 0x10) // 8] == ("ref", fn)
+    assert (0x9febc, 0x9ff20) in got[0xa0024]["reference"]
+    assert set(slot_pc.values()) >= {t for t, s in got.items() if s["reference"]}
+
+    # Asked about one function, the graph decodes only the ranges that can reach it,
+    # chosen by the slots that hold it, not by the slots that share its name.
+    shadowed = sorted({t for c, t in byobj if (c, t) not in idx.pool})[:4]
+    assert shadowed
+    for t in shadowed:
+        one = cg.call_sites(image, fr, {t})[t]
+        assert one["reference"] == got[t]["reference"], hex(t)
+
+    # With no arm64 words to read a `bl` from, a caller is given without a site, and a
+    # pair the graph has from a pool load is not given as a call: there is no word to
+    # say whether a `bl` follows it.
+    from unittest import mock
+    with mock.patch.object(cg, "arch_name", lambda image: "arm"):
+        blind = cg.call_sites(image, fr, pcs)
+    calls = {(c, t) for t, s in got.items() for c, _a in s["direct"]}
+    seen = {(c, t) for t, s in blind.items() for c, a in s["direct"]}
+    assert all(a is None for s in blind.values() for _c, a in s["direct"])
+    assert calls - idx.pool <= seen <= calls
+    assert not seen & idx.pool, len(seen & idx.pool)
+
+
+def test_behavior_on_the_obf_fixture_says_what_it_could_not_name():
+    # On an --obfuscate build package URIs are renamed and most functions lose name and
+    # library, so no category can claim them. The report must say that, and must not
+    # print "absent" for a category whose code may be here under no name (#447).
+    _needs_capstone()
+    import io
+    import contextlib
+    import json
+    from jadart import cli
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main(["behavior", OBF, "-j"])
+    assert rc == 0
+    doc = json.loads(buf.getvalue())
+    assert doc["nameless"] > doc["functions"] // 2, (doc["nameless"], doc["functions"])
+    assert doc["renamed_libraries"] > 0
+    assert any("neither a name nor a library" in n and "dart: ones included" in n
+               for n in doc["notes"]), doc["notes"]
+    assert doc["app_package"] is None
+    assert any("renamed" in n for n in doc["notes"]), doc["notes"]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        cli.main(["behavior", OBF])
+    text = buf.getvalue()
+    assert "in this binary" not in text and "absent" not in text, text[:1500]
+    assert text.count("no function the snapshot places in its libraries") == \
+        sum(1 for c in doc["categories"] if not c["present"]), text[:1500]
+    assert "neither a name nor a library" in text, text[-1500:]
+    # `main` is a name in the snapshot; what is missing is a function row for it.
+    assert "no function row the snapshot places carries a top-level main" in text, \
+        text[:400]
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
