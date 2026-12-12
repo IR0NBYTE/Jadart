@@ -11212,11 +11212,12 @@ _MONO_ROWS = [("ldr", "x16, [x26, #0x258]"), ("br", "x16"), ("ldur", "x16, [x0, 
 
 def _nested_ifs(base, n):
     """`n` conditionals nested in each other from `base`, each `cbz` to the same `ret`:
-    a section of 2n + 1 rows that `structure` nests n deep."""
+    a section of 2n + 1 rows that `structure` nests n deep. Each test is followed by a
+    store, which no fold may step inside a condition, so the tests stay apart (#425)."""
     end = base + 8 * n
     rows = []
     for i in range(n):
-        rows += [("cbz", f"x{i % 8}, #{end:#x}"), ("add", "x9, x9, #1")]
+        rows += [("cbz", f"x{i % 8}, #{end:#x}"), ("str", "x9, [x10]")]
     return rows + [("ret", "")]
 
 
@@ -11257,7 +11258,7 @@ def test_a_section_too_deep_to_structure_prints_its_rows():
     body = _at_default_limit(lambda: _lift_rows(_MONO_ROWS[:6] + _nested_ifs(0x1018, 50),
                                                 0x1000, mono=0x1008))
     assert "// " + MONOMORPHIC_ENTRY in body and "// " + TOO_DEEP not in body, body
-    assert len(body) == 108 and body[-1] == "return x0;", body[-3:]
+    assert len(body) == 157 and body[-1] == "return x0;", body[-3:]
 
 
 def test_tier3_graph_too_deep_raises_its_own_error_and_lift_prints_flat():
@@ -34094,7 +34095,8 @@ def test_the_fixture_jumps_through_thread_slots_its_release_names():
     """Every `ldr xN, [x26, #off]; br xN` on the clean fixture, 426 of them, is through
     a slot the table names for its release, and the type-testing stub of the issue
     prints its tail call through each surface that lifts: the API, `lift` and
-    `decompile`, and `export` and `ffi` below (#365)."""
+    `decompile`, and `export` and `ffi` below (#365). Since #425 it is the else of the
+    one condition the stub's tests join into."""
     _needs_capstone()
     import contextlib, io, struct
     import jadart
@@ -34112,11 +34114,11 @@ def test_the_fixture_jumps_through_thread_slots_its_release_names():
             seen[off] = seen.get(off, 0) + 1
     assert sum(seen.values()) == 426 and set(seen) <= set(thread), seen
     want = "goto SlowTypeTest;"
-    assert jadart.decompile(CLEAN, "0x136b3c")[0]["body"][-1] == want
+    assert jadart.decompile(CLEAN, "0x136b3c")[0]["body"][-2:] == [want, "}"]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         assert cli.main(["lift", "--color", "never", CLEAN, "0x136b3c"]) == 0
-    assert out.getvalue().splitlines()[-2].strip() == want, out.getvalue()
+    assert out.getvalue().splitlines()[-3].strip() == want, out.getvalue()
     text = decompile_class(CLEAN, "Offset")
     assert "goto SwitchableCallMiss;" in text and "THR.field_0x258" not in text
 
@@ -34160,7 +34162,8 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     """`ffi --full` prints the whole lifted body of each function that reads a library
     name, lifted with the binary's Thread slots. No fixture names a library, so the
     test hands `ffi` one pool entry as a library and the type-testing stub of #365 as
-    the code that reads it: its body ends in `goto SlowTypeTest;` (#365)."""
+    the code that reads it: its body ends in `goto SlowTypeTest;` (#365), the else of
+    the one condition its three tests join into since #425."""
     _needs_capstone()
     import contextlib, importlib, io, json
     from jadart import cli
@@ -34178,7 +34181,8 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     refs = [r for e in json.loads(out.getvalue())["libraries"]
             for r in e["referenced_by"]]
     assert len(refs) == 1 and refs[0]["pc_offset"] == 0xbc, refs
-    assert refs[0]["lines"][-1].strip() == "goto SlowTypeTest;", refs
+    tail = [ln.strip() for ln in refs[0]["lines"][-2:]]
+    assert tail == ["goto SlowTypeTest;", "}"], refs
 #: A call through the dispatch table at offset 0x40, its result tested by bit 4, the
 #: bit that tells false (NULL + 0x30) from true (NULL + 0x20), and a store on one way.
 _EQ_361 = """
@@ -35657,24 +35661,27 @@ def test_two_tests_that_share_a_way_out_print_as_one_condition():
     goto, since each has two ways in. Tier 3 printed the second test's way to T as
     `goto L_0x1020;` with T after the outer `if`. The second test is a compare and its
     branch and nothing else, so it finishes the first: one condition with two ways out,
-    `x5 == 1 || x5 == 2`, and T is what the outer `if` falls through to (#425)."""
+    `x5 == 1 || x5 == 2`. The load of x9 before them is carried into the condition too,
+    since only S reads it and S prints the field it read, so the Smi test joins them
+    and T is the else of one `if` (#425)."""
     got = [ln.strip() for ln in _lift_485(_TAIL_425)]
-    assert got == ["if (x0 & 1 != 0) {", "if (x5 == 1 || x5 == 2) {",
-                   "x3.field_0x10 = x3.field_0x8;", "return x0;", "}", "}",
-                   "x3.field_0x18 = x6;", "return x0;"], got
+    assert got == ["if (x0 & 1 != 0 && (x5 == 1 || x5 == 2)) {",
+                   "x3.field_0x10 = x3.field_0x8;", "return x0;", "} else {",
+                   "x3.field_0x18 = x6;", "return x0;", "}"], got
 
 
 def test_the_class_id_check_of_issue_425_prints_without_a_goto():
     """The function at isolate+0x189f4 on the clean fixture returns x0 when it is a heap
     object of class 0x87c or 0x87f and jumps through the thread otherwise. Both the Smi
     test and the second class test go to that jump, and the second printed as
-    `goto L_0x18a14;` to a label over it (#425)."""
+    `goto L_0x18a14;` to a label over it (#425). The class id load between the Smi test
+    and the compares is carried into the condition, so all three tests are one."""
     _needs_capstone()
     body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x189f4")
             for ln in f["body"]]
     cid = "((x0.tags >> 12) & 0xfffff)"
-    assert body == ["if (x0 & 1 != 0) {", f"if ({cid} == 0x87c || {cid} == 0x87f) {{",
-                    "return x0;", "}", "}", "goto SlowTypeTest;"], body
+    assert body == [f"if (x0 & 1 != 0 && ({cid} == 0x87c || {cid} == 0x87f)) {{",
+                    "return x0;", "} else {", "goto SlowTypeTest;", "}"], body
 
 
 def test_a_chain_of_tests_whose_failures_go_to_one_block_joins_with_and():
@@ -35830,7 +35837,7 @@ def test_cfgcheck_reads_a_joined_condition_off_the_tests_it_holds():
                 find(s[2])
                 find(s[3])
     find(g.stmts)
-    assert len(joined) == 1 and joined[0][1].blocks() == [0x1010], g.stmts
+    assert len(joined) == 1 and joined[0][1].blocks() == [0x1004, 0x1010], g.stmts
     bad, placed = cfgcheck.check_function(g.blocks, g.stmts)
     assert bad == [] and sorted(placed) == sorted(g.blocks), (bad, placed)
     _, cond, then, els = joined[0]
@@ -35839,9 +35846,14 @@ def test_cfgcheck_reads_a_joined_condition_off_the_tests_it_holds():
         return [new if s is joined[0] else
                 ("if", s[1], swap(s[2], new), swap(s[3], new)) if s[0] == "if" else s
                 for s in ss]
+    # The Smi test holds the class tests' pair, its load carried in front (#425).
+    pair = cond.right
+
+    def outer(c):
+        return Joined(cond.op, cond.left, cond.at, c)
     for new in (("if", cond, els, then),
-                ("if", Joined(" || ", cond.left, 0x1018, cond.right), then, els),
-                ("if", Joined(" && ", cond.left, cond.at, cond.right), then, els)):
+                ("if", outer(Joined(" || ", pair.left, 0x1018, pair.right)), then, els),
+                ("if", outer(Joined(" && ", pair.left, pair.at, pair.right)), then, els)):
         assert cfgcheck.check_function(g.blocks, swap(g.stmts, new))[0], new
 
 
@@ -38926,6 +38938,110 @@ def test_dart_3_14_beta_passes_the_gates_on_its_own_build():
     slow_tt, miss, alloc, alloc_slow = THREAD_JUMPS[hdr.epoch.dart][0]
     assert (called[slow_tt], called[miss], called[alloc], called[alloc_slow]) == (
         345, 100, 1, 8)
+
+
+#: A Smi test and a class-id test that both go to LT: the class id is loaded into x9
+#: between the two, and LT reads x6 or, in the guard, the x9 the load wrote (#425).
+_CARRY_425 = ("tbz w0, #0, LT\nldur x9, [x0, #-1]\nubfx x9, x9, #0xc, #0x14\n"
+              "cmp x9, #0x44\nb.ne LT\nstur x5, [x3, #0xf]\nret\nLT:\n"
+              "stur {r}, [x3, #0x17]\nret\n")
+
+
+def test_a_test_that_loads_what_it_compares_joins_the_test_before_it():
+    """`if (x0 is heap && cid == 0x44)`: the class id is loaded between the Smi test and
+    its compare, and those rows kept the second test out of the fold, so tier 3 printed
+    it nested in the first, the shared way after both. Run where the first test
+    holds, as the machine runs them, they are the condition's to hold, and nothing past
+    the shared way out reads x9, so the two print as one `&&` (#425)."""
+    got = _lift_485(_CARRY_425.format(r="x6"))
+    assert got == ["if (x0 & 1 != 0 && ((x0.tags >> 12) & 0xfffff) == 0x44) {",
+                   "x3.field_0x10 = x5;", "return x0;", "} else {",
+                   "x3.field_0x18 = x6;", "return x0;", "}"], got
+
+
+def test_guard_a_test_whose_rows_write_what_the_shared_way_out_reads_is_not_joined():
+    """A guard for #425: the shared way out stores x9, which the class id load writes
+    only where the Smi test holds. Joined, both ways would read the loaded value, so the
+    tests stay nested and x9 is named on each way."""
+    got = _lift_485(_CARRY_425.format(r="x9"))
+    assert got[:3] == ["var t0 = x9;", "if (x0 & 1 != 0) {",
+                       "if (((x0.tags >> 12) & 0xfffff) == 0x44) {"], got
+    assert "x3.field_0x18 = t0;" in got, got
+
+
+def test_guard_a_test_whose_rows_write_an_argument_register_is_not_joined():
+    """A guard for #425: the class id goes into x1, and the shared way out calls a
+    function the liveness here says reads nothing, while what a call prints reads its
+    argument registers. Joined, the call would be spelled from the loaded x1 on the
+    way the load never ran, so a row that writes an argument register is not carried."""
+    got = _lift_485("tbz w0, #0, LT\nldur x1, [x0, #-1]\nubfx x1, x1, #0xc, #0x14\n"
+                    "cmp x1, #0x44\nb.ne LT\nstur x5, [x3, #0xf]\nret\nLT:\n"
+                    "bl #0x2000\nret\n")
+    assert got[:2] == ["if (x0 & 1 != 0) {",
+                       "if (((x0.tags >> 12) & 0xfffff) == 0x44) {"], got
+
+
+def test_the_class_checks_at_isolate_0x88_print_as_one_condition():
+    """isolate+0x88 on the clean fixture returns x0 where it is a heap object of one of
+    a set of classes and goes to the slow type test otherwise. The class id load sits
+    between the Smi test and the first compare, and tier 3 printed
+    `goto L_0xb4;` to the slow path from inside the nested tests (#425)."""
+    _needs_capstone()
+    body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x88")
+            for ln in f["body"]]
+    assert not [ln for ln in body if ln.startswith(("goto L_", "L_0x"))], body
+    assert body[0].startswith("if (x0 & 1 != 0 && ("), body
+    assert body[-2:] == ["goto SlowTypeTest;", "}"], body
+
+
+def test_guard_a_joined_test_whose_rows_print_a_line_is_lifted_unjoined():
+    """A guard for #425: the test at 0x8c34 of isolate+0x8858 on the clean fixture
+    reloads two stack slots before it compares them, and the walk names one, `var t28 =
+    (FP - 56).field_0x0;`. A condition has no place for that line: carried, it was
+    dropped and t28 read undeclared, so the function is lifted again with that test
+    nested, and the line prints where it ran."""
+    _needs_capstone()
+    body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x8858")
+            for ln in f["body"]]
+    assert "var t28 = (FP - 56).field_0x0;" in body, body
+
+
+
+def test_guard_a_thousand_tests_a_fold_joins_keep_the_rows_before_them_structured():
+    """A thousand nested tests with an `add` to a register nothing reads between each
+    two are one condition once those rows are carried, and `Joined.blocks` recursed
+    once per test: where the section was too deep to structure, reading the blocks of
+    that condition raised again inside the handler, and the whole function printed flat
+    with its monomorphic entry check (#425). The section keeps its note and the check
+    before it is structured."""
+    from jadart.cfg import TOO_DEEP
+    from jadart.expr import MONOMORPHIC_ENTRY
+    end = 0x1018 + 8 * 1000
+    rows = list(_MONO_ROWS[:6])
+    for i in range(1000):
+        rows += [("cbz", f"x{i % 8}, #{end:#x}"), ("add", "x9, x9, #1")]
+    rows.append(("ret", ""))
+    body = _at_default_limit(lambda: _lift_rows(rows, 0x1000, mono=0x1008))
+    assert body[:3] == ["br x16   // x16 holds THR.field_0x258",
+                        "// " + MONOMORPHIC_ENTRY, "// " + TOO_DEEP], body[:4]
+
+def test_a_loop_left_by_a_joined_test_names_what_it_carries_at_the_label_after():
+    """A loop that ends where `x24 == 0`, or where x1, the value it carries round, is not
+    zero, and a goto out of an inner loop to the same label, which returns x1. The two
+    tests join, `t2 != 0 && t0 == 0`, and its else is the `break`. The break recorded
+    only the last test as the block it leaves, so the label was short a way in, gave x1
+    no phi, and printed `return x1;`: the value the caller passed, where the machine
+    returns the one the loop carries. Each test the else is taken from is a way in, and
+    both ways name it (#425). A load the second test carries, or none, alike."""
+    loop = ("ldur x1, [x20, #0x27]\nLH:\ncbz x24, LX\n{}cbnz x1, LX\nLI:\n"
+            "cbnz x2, LB\nbl CALL\ncbnz x0, LX\nb LI\nLB:\nb LH\nLX:\nmov x0, x1\nret\n")
+    for rows in ("sub x24, x24, #1\n", ""):
+        got = _lift_485(loop.format(rows))
+        assert got[-1] != "return x1;", got
+        name = got[-1][len("return "):-1]
+        assert f"{name} = t0;" in got, got
+        assert any(ln.startswith(f"{name} = ") and ".$2" in ln for ln in got), got
+
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so

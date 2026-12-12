@@ -115,16 +115,25 @@ def _joined_ways(blocks, head, cond):
     a side that is not its block's condition or the negation, a test asked on a way its
     block's branch does not go, a block that does more than compare, or a way out that
     is not one block. `a || b` asks b where a is false, and holds where either does,
-    and `a && b` asks b where a is true."""
+    and `a && b` asks b where a is true. A block may load and compute in front of its
+    compare as well, rows tier 3 carries inside the condition (expr._carries, #425)."""
     from jadart.cfg import Joined, negate_cond
+    from jadart.expr import _CARRIED, _CARRIED_TEST
+
+    def compares(insns):
+        """Whether `insns` are a branch, with carried rows and a compare before it."""
+        body = insns[:-1]
+        if body and body[-1][1] in _CARRIED_TEST | {"teq"}:
+            body = body[:-1]
+        elif body and insns[-1][1].startswith("b."):
+            return False        # a `b.cond` alone after rows reads flags they set
+        return all(r[1] in _CARRIED for r in body)
 
     def ways(c, at):
         if isinstance(c, Joined):
             left = ways(c.left, at)
             nxt = blocks.get(c.at)
-            if left is None or nxt is None or len(nxt.insns) > 2 or (
-                    len(nxt.insns) == 2
-                    and nxt.insns[0][1] not in ("cmp", "cmn", "tst", "teq")):
+            if left is None or nxt is None or not compares(nxt.insns):
                 return None
             right = ways(c.right, c.at)
             if right is None:
