@@ -39888,6 +39888,192 @@ def test_a_goto_out_of_a_loop_reads_what_the_loop_left_in_the_register():
     assert {ln for ln in body if "throw" in ln} == {"throw t1 << 6;"}, body
 
 
+def test_a_way_in_that_puts_a_register_back_keeps_what_the_other_set():
+    """`x = c ? 6 : x`, with x1 read back from its slot on the other way in. That way was
+    taken to have lost x1, as a pop after a call has, so nothing named the two, and the 6
+    was printed nowhere: `return x1;` for both. So too a copy, and x1 put back on both
+    ways of a test inside."""
+    push = "stp x29, x30, [x15, #-16]!\nmov x29, x15\nsub x15, x15, #32\n"
+    pop = "mov x15, x29\nldp x29, x30, [x15], #16\nret\n"
+    use = "LB:\nstur x1, [x20, #0xf]\nmov x0, x1\n"
+    one = ["var t0 = x1;", "if (x2 != 0) {", "t0 = 6;", "}", "x20.field_0x10 = t0;",
+           "return t0;"]
+    slot = "ldur x1, [x29, #-8]\n"
+    assert _lift_485(push + "stur x1, [x29, #-8]\ncbz x2, LA\nmov x1, #6\nb LB\nLA:\n"
+                     + slot + use + pop) == one
+    assert _lift_485("mov x9, x1\ncbz x2, LA\nmov x1, #6\nb LB\nLA:\nmov x1, x9\n"
+                     + use + "ret\n") == one
+    got = _lift_485(push + "stur x1, [x29, #-8]\ncbz x2, LA\ncbz x3, LC\nmov x1, #6\n"
+                    "b LB\nLC:\n" + slot + "b LB\nLA:\n" + slot + use + pop)
+    assert "t0 = 6;" in got and got[-1] == "return t1;", got
+
+
+def test_a_goto_that_puts_a_register_back_keeps_what_the_other_way_set():
+    """The same where a goto is one of the ways in: the block under the label stores 6
+    from one branch and the argument read back from its slot from the other. The way that
+    read it back was taken to have lost the register, so the label had no name for it and
+    the block stored `x1` for both."""
+    got = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #16
+        stur x1, [x29, #-8]
+        cbz x2, LA
+        mov x1, #6
+        cbz x3, LT
+        stur x1, [x20, #7]
+        b LJ
+        LA:
+        ldur x1, [x29, #-8]
+        cbz x4, LT
+        stur x1, [x20, #15]
+        b LJ
+        LT:
+        stur x1, [x20, #23]
+        bl #0x9000
+        LJ:
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+    """)
+    at = next(i for i, ln in enumerate(got) if ln.startswith("L_0x"))
+    assert got[at - 1:at + 2] == ["t0 = 6;", got[at], "x20.field_0x18 = t0;"], got
+    assert got[got.index(f"goto {got[at][:-1]};") - 1] == "t0 = x1;", got
+
+
+def test_a_register_one_arm_puts_back_and_the_other_leaves_alone_is_not_lost():
+    """x1 is read back from its slot on one arm of an `if` and not touched on the other:
+    the argument either way. The two were taken to disagree, so the label after it, which
+    a way that sets 6 also leads to, had no name for x1 and stored `x1` for both."""
+    got = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #16
+        stur x1, [x29, #-8]
+        cbz x5, L0
+        stur x2, [x20, #31]
+        ldur x1, [x29, #-8]
+        L0:
+        cbz x2, LA
+        mov x1, #6
+        cbz x3, LT
+        stur x1, [x20, #7]
+        b LJ
+        LA:
+        cbz x4, LT
+        stur x1, [x20, #15]
+        b LJ
+        LT:
+        stur x1, [x20, #23]
+        bl #0x9000
+        LJ:
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+    """)
+    at = next(i for i, ln in enumerate(got) if ln.startswith("L_0x"))
+    assert got[at - 1:at + 2] == ["t0 = 6;", got[at], "x20.field_0x18 = t0;"], got
+    assert got[got.index(f"goto {got[at][:-1]};") - 1] == "t0 = x1;", got
+
+
+def test_d0_is_not_the_argument_where_one_arm_loads_q0():
+    """One arm reads d0 back from its slot and the other loads q0, the same register under
+    another name: d0 is the argument on the first alone. Untouched there instead, it is
+    the argument on both, and the label after gets its name."""
+    def lift(row):
+        return _lift_485(f"""
+            stp x29, x30, [x15, #-16]!
+            mov x29, x15
+            sub x15, x15, #32
+            stur d0, [x29, #-16]
+            cbz x5, L0
+            ldur d0, [x29, #-16]
+            b L1
+            L0:
+            {row}
+            L1:
+            cbz x2, LA
+            fmov d0, #1.0
+            cbz x3, LT
+            stur d0, [x20, #7]
+            b LJ
+            LA:
+            cbz x4, LT
+            stur d0, [x20, #15]
+            b LJ
+            LT:
+            stur d0, [x20, #23]
+            bl #0x9000
+            LJ:
+            mov x15, x29
+            ldp x29, x30, [x15], #16
+            ret
+        """)
+    got = lift("ldur q0, [x20, #39]")
+    assert not any(ln.endswith("= d0;") and "field" not in ln for ln in got), got
+    got = lift("stur x2, [x20, #31]")
+    assert "t0 = d0;" in got and "t0 = 1.0;" in got, got
+
+
+def test_guard_a_register_a_loop_lost_stays_lost_where_one_way_reloads_it():
+    """The loop loads x1, and past it one branch reads the argument back from its slot.
+    What the loop left is lost past it, spelled `x1` like the argument, and the join of
+    the two is the lost one: taken for the argument, `t1 = x1;` stood for both and the
+    field the loop loads was printed nowhere."""
+    got = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #16
+        stur x1, [x29, #-8]
+        tbz w2, #0, LA
+        mov x1, #6
+        b LB
+        LA:
+        and x4, x3, #3
+        LL:
+        ldur x1, [x20, #7]
+        cbz x4, LX
+        sub x4, x4, #1
+        b LL
+        LX:
+        tbz w3, #4, LB
+        ldur x1, [x29, #-8]
+        LB:
+        mov x0, x1
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+    """)
+    at = got.index("t0 = x20.field_0x8;")
+    assert got[at:] == ["t0 = x20.field_0x8;", "break;", "}", "t1 -= 1;", "}",
+                        "var t2 = t0;", "if ((x3 >> 4) & 1 != 0) {", "t2 = x1;", "}",
+                        "t3 = t2;", "}", "return t3;"], got
+
+
+def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
+    """A slow path saves d0 around its call and pops it: `d0` is all there is to print
+    for it, the value loaded before the test, and it is no value the function was entered
+    with. Naming the join would add three lines and say no more than `d0` does."""
+    got = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        ldur d0, [x0, #0xb]
+        cbz x2, LA
+        str q0, [x15, #-0x10]!
+        str x3, [x15, #-8]!
+        bl #0x9000
+        ldr x3, [x15], #8
+        ldr q0, [x15], #0x10
+        LA:
+        stur d0, [x3, #7]
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+    """)
+    assert got[-2:] == ["t5.field_0x8 = d0;", "return d0;"], got
+    assert not any(ln.endswith(" = d0;") for ln in got[:-2]), got
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

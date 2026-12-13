@@ -338,6 +338,11 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A value one branch sets is kept where the other reloads the register (#425).**
+  `x = c ? 6 : x` with x read back from its stack slot printed `return x1;` for both and
+  the 6 nowhere: the way that put x1 back was taken to have lost it. Both now have a name,
+  after an `if` and under a label a `goto` leads to.
+
 - **The code a goto out of a loop reaches reads what the loop left (#425).** A register
   the loop sets and reads nowhere printed as the value the function came in with, where
   an `if` in the loop started a name from it: `t1 = x2;`. And a block printed after a loop
