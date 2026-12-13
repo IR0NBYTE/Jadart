@@ -42,7 +42,7 @@ from .keep import in_session, kept
 
 from .disasm import (CodeRange, MissingDisassembler, UnsupportedArch, disassemble_range,
                      va_of, pool_byte_offset, _mem_base_disp, _add_imm_from_pp,
-                     require_decoder,
+                     require_decoder, x64_pool_offset,
                      MAX_INSNS, A64Words, A64_BL, A64_BLR, A64_DISPATCH, _PP, _word_load,
                      _word_add_pp, _word_loadstore, _word_loads_x)
 from .objstore import stub_names
@@ -313,6 +313,8 @@ def build_index(image, fr=None, virtual: bool = True,
 
     # The raw word reading is arm64 only; any other decoder keeps the full sweep.
     words = A64Words(image.text) if arch_name == "arm64" else None
+    # x86_64 reads a pool slot through r15 in any instruction (disasm.x64_pool_offset).
+    x64 = arch_name == "x64"
     fn_offsets = set(fn_by_pool) | set(slot_pc)
     # The pool entries that name a range in `only`: the one way into it besides a `bl`
     # that a range outside it can hold.
@@ -380,13 +382,13 @@ def build_index(image, fr=None, virtual: bool = True,
                     idx.unresolved += 1
                 else:
                     _direct_edge(idx, src, t, starts, seen, keep)
-            elif indirect_call(image, addr):
+            elif indirect_call(image, addr, mn):
                 # Off the word: `mn == "blr"` knew only arm64's name, and every function
                 # of every arm32 build read 0 indirect sites, so 0 opaque ones too (#54).
                 idx.indirect[src] = idx.indirect.get(src, 0) + 1
-            elif mn in ("ldr", "ldur") and (fn_by_pool or slot_pc):
-                md = _mem_base_disp(op)
-                off = None
+            elif (fn_by_pool or slot_pc) and (x64 or mn in ("ldr", "ldur")):
+                md = None if x64 else _mem_base_disp(op)
+                off = x64_pool_offset(mn, op) if x64 else None
                 if md and md[0] == "x27":
                     off = md[1]
                 elif md and md[0] in far:
@@ -1020,7 +1022,8 @@ def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
     callers_of says which functions call a target; a report a reviewer acts on also
     needs the instruction. A direct call is a `bl` word of the caller that branches to
     the target, read over the window build_index read. Where the words are not arm64
-    no site can be read, and the caller is given with None rather than a guess.
+    the caller's rows are decoded and read as build_index reads them (row_kinds), and a
+    caller whose call is not found there is given with None rather than a guess (#448).
 
     A pool load of a slot holding the target is a reference, not a call: a tear-off or
     a closure's function, called later or never. It is matched by the slot's own
@@ -1036,12 +1039,24 @@ def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
     words = A64Words(image.text) if arch_name(image) == "arm64" else None
     out = {t: {"direct": [], "virtual": [], "reference": []} for t in want}
+    decoded = {}        # caller -> [(site, target)] of its direct calls, off its rows
+
+    def calls_of(cr):
+        if cr.pc_offset not in decoded:
+            dis = disassemble_range(image, cr)
+            decoded[cr.pc_offset] = [(row[0], at) for row, (kind, at)
+                                     in zip(dis, row_kinds(image, dis))
+                                     if kind in ("call", "ccall") and at is not None]
+        return decoded[cr.pc_offset]
+
     for t in want:
         for c in idx.callers.get(t, ()):
             cr = by_pc.get(c)
             if words is None or cr is None or c % 4:
-                if (c, t) not in idx.pool:
-                    out[t]["direct"].append((c, None))
+                sites = ([pc for pc, at in calls_of(cr) if at == t]
+                         if words is None and cr is not None else [])
+                if sites or (c, t) not in idx.pool:
+                    out[t]["direct"] += [(c, pc) for pc in sites or [None]]
                 continue
             end = min(len(image.text), c + (cr.size or 512))
             nwords = min(max(0, end - c) // 4, MAX_INSNS)

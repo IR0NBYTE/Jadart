@@ -353,6 +353,22 @@ TARGETS = {t.name: t for t in (ARM64, ARM32)}
 #: is added here when its checks pass, not when its roles are written down.
 LIFTABLE_ARCHS = frozenset({"arm64"})
 
+
+def require_liftable(arch):
+    """The name of `arch`, or UnsupportedArch naming it when tier 3 has no register roles
+    for it (LIFTABLE_ARCHS). A command whose answer is the lifter's reads asks this
+    before anything else, so it refuses by name rather than print what it never lifted
+    (#448)."""
+    name = getattr(arch, "name", arch)
+    if name is not None and name not in LIFTABLE_ARCHS:
+        from .disasm import UnsupportedArch
+        raise UnsupportedArch(
+            f"Tier 3 expression lifting models the register roles of "
+            f"{' and '.join(sorted(LIFTABLE_ARCHS))}, and this snapshot is {name}. "
+            f"Tier 1 (`disasm`) does decode it, and the snapshot layer is unaffected.")
+    return name
+
+
 #: The target the module-level helpers read. `canon` is called from 49 places and from
 #: functions that have no lifter to hand, so the binding is scoped to one lift by
 #: `lift_function` rather than threaded through every signature, the same shape the
@@ -17916,11 +17932,7 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
     """
     name = getattr(arch, "name", arch)
     if name is not None and name not in LIFTABLE_ARCHS:
-        from .disasm import UnsupportedArch
-        raise UnsupportedArch(
-            f"Tier 3 expression lifting models the register roles of "
-            f"{' and '.join(sorted(LIFTABLE_ARCHS))}, and this snapshot is {name}. "
-            f"Tier 1 (`disasm`) does decode it, and the snapshot layer is unaffected.")
+        require_liftable(arch)
     with use_target(TARGETS[name] if name else ARM64):
         try:
             refuse = frozenset()

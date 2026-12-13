@@ -299,6 +299,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     _check_outdir(outdir)
     image, fr, hdr = load_instructions(path)
+    from .disasm import require_tier
+    require_tier(image, tier)                   # x86_64 reads tier 1 (#448)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 

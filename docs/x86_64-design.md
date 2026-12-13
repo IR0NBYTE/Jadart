@@ -1,9 +1,8 @@
 # Reading x86_64 code: a design proposal
 
-Status: a proposal for #448, with nothing built. An x86_64 `libapp.so` parses today
-and stops at structure: `disasm`, `lift` and everything on them refuse it
-(`framework/jadart/disasm.py:431`). This page says what reading its code would take, in
-three stages, and whether to do it.
+Status: stage 1 is built (#448): `disasm`, `functions`, `xrefs` and `decompile -t 1`
+read x86_64, and Tiers 2 and 3 refuse it by name. Stages 2 and 3 are not built. This page
+says what reading its code takes, in three stages, and whether to do it.
 
 SDK paths are at commit `f3f72dd63911938effc75feacc86f52022216c67` of dart-lang/sdk, the
 commit [whats-coming.md](whats-coming.md) pins. A bare file name stands for a file in one

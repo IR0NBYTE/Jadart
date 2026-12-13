@@ -26,8 +26,8 @@ from array import array
 from dataclasses import dataclass
 
 try:
-    from capstone import (Cs, CS_ARCH_ARM, CS_ARCH_ARM64, CS_MODE_ARM,
-                          CS_MODE_LITTLE_ENDIAN)
+    from capstone import (Cs, CS_ARCH_ARM, CS_ARCH_ARM64, CS_ARCH_X86, CS_MODE_64,
+                          CS_MODE_ARM, CS_MODE_LITTLE_ENDIAN)
     _HAVE_CAPSTONE = True
     _CAPSTONE_IMPORT_ERROR = None
 except Exception as exc:                       # noqa: BLE001 - reported, not swallowed
@@ -39,6 +39,7 @@ except Exception as exc:                       # noqa: BLE001 - reported, not sw
 
 from .macho import open_container
 from .branches import code_target, printed_number
+from .branches import UNDECODABLE_BYTE as _UNDECODABLE_BYTE
 from .objstore import stub_names
 from .vmstubs import thread_slots, vm_stub_names
 from .fill import quoted
@@ -69,7 +70,15 @@ _DECODERS = {
               b"\x00\x00\x80\xd2"),                            # mov x0, #0
     "arm":   (lambda: CS_ARCH_ARM, lambda: CS_MODE_ARM | CS_MODE_LITTLE_ENDIAN,
               b"\x00\x00\xa0\xe3"),                            # mov r0, #0
+    # x86_64 in Intel syntax, capstone's default and the SDK's own disassembler's.
+    # Variable width: see _VARIABLE (#448).
+    "x64":   (lambda: CS_ARCH_X86, lambda: CS_MODE_64,
+              b"\x31\xc0"),                                    # xor eax, eax
 }
+
+#: The instruction sets whose instructions are not one word each. A row's end is not its
+#: address plus 4 there, and an undecodable byte loses the sweep its place (#448).
+_VARIABLE = frozenset({"x64"})
 
 
 def _decoder(arch_name: str = "arm64"):
@@ -404,6 +413,9 @@ def truncated_by(cr: CodeRange, dis, max_insns: int = MAX_INSNS) -> int:
     """
     if len(dis) < max_insns:
         return 0
+    if getattr(dis, "end", None) is not None:
+        # Variable width (#448): what is left is only countable by decoding it.
+        return dis.left()
     return max(0, (cr.size or 0) // 4 - len(dis))
 
 
@@ -439,15 +451,35 @@ def require_decoder(image: InstrImage) -> str:
         # target-independent and works here; the machine-code layer is not.
         raise UnsupportedArch(
             f"instruction decoding is implemented for "
-            f"{' and '.join(sorted(_DECODERS))}, and this snapshot is "
+            f"{', '.join(sorted(_DECODERS))}, and this snapshot is "
             f"{arch_name}. Its structure still reads: classes, libraries, strings and "
             f"selectors come from the snapshot rather than from the code.")
     return arch_name
 
 
-#: Both instruction sets here are fixed width, so a word capstone rejects can be stepped
-#: over and decoding picked up at the next one. Anything variable width would need a real
-#: resynchronisation strategy instead, and would have to be added to `_DECODERS` first.
+#: The highest tier an instruction set is read at, where that is below 3. x86_64 is read
+#: at tier 1: rows, names and calls. Blocks and conditions (tier 2) need a reader of its
+#: flags, and pseudo code (tier 3) a lifter, and neither is built (#448).
+TOP_TIER = {"x64": 1}
+
+
+def require_tier(image, tier: int) -> None:
+    """Refuse a tier this image's instruction set is not read at (TOP_TIER), by name.
+    Called before the tier's tables are built, so a refusal costs nothing and nothing
+    arm64-shaped is read off another machine's code first."""
+    arch = getattr(image, "arch", None)
+    name = arch.name if arch is not None else "arm64"
+    top = TOP_TIER.get(name)
+    if top is not None and tier > top:
+        what = {2: "tier 2 (blocks and conditions)", 3: "tier 3 (pseudo code)"}
+        raise UnsupportedArch(
+            f"{what.get(tier, f'tier {tier}')} is not built for {name}; {name} is read "
+            f"at tier {top}: `disasm`, `functions`, `xrefs` and `decompile -t 1` decode "
+            f"it, and the snapshot layer is unaffected.")
+
+
+#: arm and arm64 are fixed width, so a word capstone rejects can be stepped over and
+#: decoding picked up at the next one. x86_64 is not; see _decode_variable.
 _WORD = 4
 
 #: What an undecodable word is rendered as, the spelling objdump uses. It is a mnemonic no
@@ -470,6 +502,8 @@ def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INS
     size = cr.size or 512
     code = image.text[cr.pc_offset:cr.pc_offset + size]
     md = _decoder(arch_name)
+    if arch_name in _VARIABLE:
+        return _decode_variable(md, code, cr.pc_offset, max_insns)
 
     def decode(buf, addr, limit):
         """(instructions, bytes consumed) from one capstone pass."""
@@ -499,6 +533,50 @@ def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INS
         out.extend(more)
         used += consumed
     return out
+
+
+#: What the bytes after an undecodable one on x86_64 print as, one row each (#448).
+#: Defined beside the branch readers, which must not read a branch off one.
+UNDECODABLE_BYTE = _UNDECODABLE_BYTE
+
+
+class Rows(list):
+    """The rows of one variable-width range, and `end`, the pc_offset just past the last
+    byte they cover. A fixed-width row ends 4 bytes on; one of these ends where the next
+    begins, and the last one where `end` says (#448)."""
+
+    def __init__(self, rows, end: int, rest=None):
+        super().__init__(rows)
+        self.end = end
+        self._rest = rest
+
+    def left(self) -> int:
+        """How many instructions past `end` the cap left out, counted by decoding them."""
+        return self._rest() if self._rest is not None else 0
+
+
+def _decode_variable(md, code: bytes, base: int, max_insns: int) -> Rows:
+    """Decode an x86_64 range from its first byte (#448).
+
+    A linear sweep is sound here because the snapshot gives each range's start and the
+    SDK writes no data among its instructions (docs/x86_64-design.md, "The decoder").
+    But x86 decodes a wrong start into code that looks right, so a byte capstone rejects
+    is not stepped over as an arm word is: the sweep has lost its place, and every byte
+    from there to the end is printed as `.byte`, which no reader takes for code."""
+    out, used = [], 0
+    for a, sz, mn, op in md.disasm_lite(code, base):
+        if len(out) >= max_insns:
+            break
+        out.append((a, mn, op))
+        used += sz
+    if len(out) >= max_insns:
+        def rest(md=md, code=code, used=used, base=base):
+            return sum(1 for _ in md.disasm_lite(code[used:], base + used))
+        return Rows(out, base + used, rest)
+    while used < len(code) and len(out) < max_insns:
+        out.append((base + used, UNDECODABLE_BYTE, f"0x{code[used]:02x}"))
+        used += 1
+    return Rows(out, base + used)
 
 
 def disassemble_function(image: InstrImage, func_ref: int, max_insns: int = MAX_INSNS):
@@ -652,8 +730,10 @@ def rebase_operand(image: InstrImage, pc_offset: int, op: str) -> str:
     t = code_target(image, pc_offset, op)
     if t is None:
         return op
-    # the text before capstone's number, which is decimal below 10 (`w0, #0, #4`)
-    return f"{printed_number(op)[0]}0x{image.anchor_va + t:x}"
+    # the text before capstone's number, which is decimal below 10 (`w0, #0, #4`). An
+    # x86_64 branch prints its target bare, with nothing before it (#448).
+    pn = printed_number(op)
+    return f"{pn[0] if pn is not None else ''}0x{image.anchor_va + t:x}"
 
 
 def sub_label(image: InstrImage, pc_offset: int) -> str:
@@ -772,6 +852,7 @@ class Names(dict):
     off it is cut only at those (#509)."""
 
     wrappers = (0, 0)
+    wrapper_entry = 0x20
     codes: dict = {}
     thread_slots = None
 
@@ -783,6 +864,11 @@ _WRAPPERS = "_iso_stub_WriteBarrierWrappersStub"
 #: rows in each of the nine binaries, and every one of their 51,176 calls into the stub
 #: lands on an entry's start. A call to any other address in it is no barrier (#509).
 _WRAPPER_ENTRY = 0x20
+#: The same entry on x86_64: push the object register, move the register in, call the
+#: barrier through the thread, pop, return, 13 bytes. The stub is 11 of them and an
+#: `int3`, and the flubench x64 build's 1843 calls past the first entry all land on
+#: one's start (#448).
+_WRAPPER_ENTRY_BY_ARCH = {"x64": 13}
 
 
 def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
@@ -832,6 +918,8 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
     for cr in getattr(image, "all_ranges", None) or ():
         if pc_to_name.get(cr.pc_offset) == _WRAPPERS:
             names.wrappers = (cr.pc_offset, cr.pc_offset + cr.size)
+    arch = getattr(getattr(image, "arch", None), "name", None)
+    names.wrapper_entry = _WRAPPER_ENTRY_BY_ARCH.get(arch, _WRAPPER_ENTRY)
     names.thread_slots = thread_slots(image)
     return names
 
@@ -891,9 +979,17 @@ POOL32_ELEMENT_SIZE = 4
 POOL32_TAG = 1
 
 
+#: x86_64 keeps arm64's layout and arm32's tag: PP (r15) is tagged, and a pool load is
+#: `mov r, [r15 + 0x10 + idx*8 - 1]` (assembler_x64.cc LoadWordFromPoolIndex, with
+#: FieldAddress). benchCheckSecret pins it as it pinned arm32's (#448).
+POOL64_TAG = 1
+
+
 def _pool_shape(arch):
     if arch is not None and getattr(arch, "word_size", 8) == 4:
         return POOL32_ELEMENTS_START, POOL32_ELEMENT_SIZE, POOL32_TAG
+    if arch is not None and getattr(arch, "name", None) == "x64":
+        return POOL_ELEMENTS_START, POOL_ELEMENT_SIZE, POOL64_TAG
     return POOL_ELEMENTS_START, POOL_ELEMENT_SIZE, 0
 
 
@@ -917,6 +1013,7 @@ def build_pool_map(fr, arch=None) -> dict:
     names pool entries (#91)."""
     fname = {ref: fr.names.get(nr, "") for ref, nr, ow, kt in fr.functions}
     m, done, quotes = PoolMap(), {}, {}
+    m.x64 = getattr(arch, "name", None) == "x64"
     m.descs = descs = {}
     m.strs = strs = set()
     from .held import Holdings
@@ -971,6 +1068,9 @@ class PoolMap(dict):
     descs: dict = {}
     strs: set = frozenset()
     held = None
+    #: Whether the code that reads this pool is x86_64, whose pool operand is
+    #: `[r15 + disp]` in any instruction rather than arm64's `ldr` off x27 (#448).
+    x64 = False
 
 
 #: What `PoolMap.descs` holds for a slot naming a base object that is in no snapshot:
@@ -1292,13 +1392,38 @@ def label_blocks(dis, kinds) -> dict:
     if not dis:
         return {}
     lo = dis[0][0]
-    hi = dis[-1][0] + 4
+    hi = _rows_end(dis)
     targets = set()
     for row in kinds:
         t = _block_target(row, lo, hi)
         if t is not None:
             targets.add(t)
     return {addr: f"L{i}" for i, addr in enumerate(sorted(targets))}
+
+
+def _rows_end(dis) -> int:
+    """The pc_offset past the last of `dis`: Rows.end on x86_64, else 4 past its start."""
+    end = getattr(dis, "end", None)
+    return end if end is not None else dis[-1][0] + 4
+
+
+#: The pool operand of an x86_64 instruction: r15 as the base, no index (#448).
+_X64_POOL = re.compile(r"\[r15(?: ([+-]) (0x[0-9a-f]+|\d+))?\]")
+
+
+def x64_pool_offset(mn: str, op: str):
+    """The pool offset an x86_64 row reads through r15, or None. Any instruction can:
+    `mov`, and `cmp` and `push` with the same operand (assembler_x64.cc:1609-1612).
+    `lea` takes the address and reads nothing, so it names no entry (#448)."""
+    if mn == "lea" or "r15" not in op:
+        return None
+    m = _X64_POOL.search(op)
+    if m is None:
+        return None
+    if m.group(2) is None:
+        return 0
+    v = int(m.group(2), 16) if m.group(2).startswith("0x") else int(m.group(2))
+    return -v if m.group(1) == "-" else v
 
 
 def _add_imm_from_pp(op: str):
@@ -1390,6 +1515,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
     ann = Annotated()
     strs = getattr(pool_map, "strs", None) or ()
     lo, hi = getattr(pc_to_name, "wrappers", (0, 0))
+    step = getattr(pc_to_name, "wrapper_entry", _WRAPPER_ENTRY)
     codes, held = getattr(pc_to_name, "codes", None), getattr(pool_map, "held", None)
     ann.thread_slots = getattr(pc_to_name, "thread_slots", None)
     far_base = {}   # reg -> pp-relative byte offset established by `add reg, x27, #hi`
@@ -1400,11 +1526,13 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
             nm = pc_to_name.get(target)
             if nm:
                 note = f"  ; -> {nm}"
-            elif lo < target < hi and (target - lo) % _WRAPPER_ENTRY == 0:
+            elif lo < target < hi and (target - lo) % step == 0:
                 ann.barrier.add(addr)
         # A branch is never a load, so this and the callee name above cannot both apply.
-        if pool_map and mn in ("ldr", "ldur"):
-            off = pool_load_offset(op, far_base)
+        x64 = getattr(pool_map, "x64", False)
+        if pool_map and (mn in ("ldr", "ldur") if not x64 else kind is None):
+            off = (pool_load_offset(op, far_base) if not x64
+                   else x64_pool_offset(mn, op))
             if off is not None and off in pool_map:
                 note = f"  ; = {pool_map[off]}"
                 if off in strs:
@@ -1417,7 +1545,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
         # maintain far-load base registers: `add xD, x27, #hi` establishes xD; any
         # later instruction that overwrites a tracked reg invalidates it (the far load
         # above is resolved before this, so a `ldr xD, [xD, #lo]` still works).
-        fb = _add_imm_from_pp(op) if mn == "add" else None
+        fb = _add_imm_from_pp(op) if mn == "add" and not x64 else None
         if fb is not None:
             far_base[fb[0]] = fb[1]
         elif far_base:
@@ -1439,7 +1567,7 @@ def render_body(dis, pc_to_name: dict, pool_map: dict | None = None, indent: str
     if not dis:
         return []
     labels = label_blocks(dis, kinds)
-    lo, hi = dis[0][0], dis[-1][0] + 4
+    lo, hi = dis[0][0], _rows_end(dis)
     lines = []
     ann = annotate(dis, pc_to_name, pool_map, kinds=kinds)
     for i, (addr, mn, op, note) in enumerate(ann):
@@ -1448,7 +1576,8 @@ def render_body(dis, pc_to_name: dict, pool_map: dict | None = None, indent: str
         # rewrite an intra-function branch operand to its label
         t = _block_target(kinds[i], lo, hi)
         if t is not None and t in labels:
-            shown = op.rsplit("#", 1)[0] + labels[t]
+            # x86_64 prints the target bare, with no `#` before it (#448)
+            shown = op.rsplit("#", 1)[0] + labels[t] if "#" in op else labels[t]
         else:
             shown = show(addr, op) if show is not None else op
         lines.append(f"{indent}{mn:<7} {shown}{note}")
@@ -1608,9 +1737,9 @@ def pool_xrefs(image: InstrImage, offsets) -> dict:
     out = {off: [] for off in want}
     arch = getattr(image, "arch", None)
     arch_name = arch.name if arch is not None else "arm64"
-    if arch_name != "arm64":
+    if arch_name not in ("arm64", "x64"):
         raise UnsupportedArch(
-            f"finding pool loads is implemented for arm64, and this snapshot is "
+            f"finding pool loads is implemented for arm64 and x64, and this snapshot is "
             f"{arch_name}. Its strings still read: `jadart strings` comes from the "
             f"snapshot rather than from the code.")
     ranges = image.all_ranges
@@ -1618,7 +1747,10 @@ def pool_xrefs(image: InstrImage, offsets) -> dict:
         return out
     # One command scans for the offsets it was asked about. A session is asked again, so
     # it scans once for every offset and each later question is a lookup (#352).
-    hits = _all_pool_loads(image) if in_session() else _pool_loads(image, want)
+    if arch_name == "x64":
+        hits = _pool_loads_x64(image, want)
+    else:
+        hits = _all_pool_loads(image) if in_session() else _pool_loads(image, want)
     for off in out:
         idx = hits.get(off)
         if idx:
@@ -1638,6 +1770,18 @@ def _all_pool_loads(image: InstrImage) -> dict:
     """`_pool_loads` for every offset there is, as `{pool offset: (range index, ...)}`."""
     return {off: tuple(sorted(idx))
             for off, idx in _pool_loads(image, _Every()).items()}
+
+
+def _pool_loads_x64(image: InstrImage, want) -> dict:
+    """`_pool_loads` on x86_64, off the decoded rows: a pool operand is one instruction
+    at any length, so there is no word to find it by (#448)."""
+    hits = {}
+    for i, cr in enumerate(image.all_ranges):
+        for _a, mn, op in disassemble_range(image, cr):
+            off = x64_pool_offset(mn, op)
+            if off is not None and off in want:
+                hits.setdefault(off, set()).add(i)
+    return hits
 
 
 def _pool_loads(image: InstrImage, want) -> dict:

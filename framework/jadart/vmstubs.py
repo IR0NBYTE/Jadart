@@ -58,6 +58,11 @@ NULL_REF = 1
 #: AsynchronousGapMarker); eight instructions is past every one of that kind and
 #: under the stubs this is for, which are 40 to 404 bytes on every build read.
 MIN_SIZE = 32
+#: The same floor on x86_64, whose instructions are shorter. Its stubs that share bytes
+#: are four `int3`; every other one of the 173 is 8 bytes or more and unique (3.12.0),
+#: and the six async entry and return stubs, which the floor above leaves out, are 28.
+#: Their pool reads are the same slots in both snapshots, so they match exactly (#448).
+MIN_SIZE_X64 = 24
 #: How many of the stubs the isolate roots name have to be found in the vm snapshot at
 #: their list positions. A real build has 69 to 76; fewer than this is not a build.
 MIN_ANCHORS = 32
@@ -134,17 +139,19 @@ def vm_stub_names(image, rooted: dict) -> dict:
     if names is None or len(names) != len(code):
         return {}
     text = image.text
-    arm64 = getattr(getattr(image, "arch", None), "name", None) == "arm64"
+    arch = getattr(getattr(image, "arch", None), "name", None)
+    blinder = _pool_blind if arch == "arm64" else None
+    floor = MIN_SIZE_X64 if arch == "x64" else MIN_SIZE
 
     def same(a: bytes, b: bytes) -> bool:
-        return a == b or (arm64 and len(a) == len(b) <= MAX_SIZE
-                          and _pool_blind(a) == _pool_blind(b))
+        return a == b or (blinder is not None and len(a) == len(b) <= MAX_SIZE
+                          and blinder(a) == blinder(b))
 
     size, free = {}, []
     for cr in image.all_ranges:
         if cr.pc_offset in rooted:
             size[cr.pc_offset] = cr.size
-        elif cr.owner_ref == NULL_REF and MIN_SIZE <= cr.size <= MAX_SIZE:
+        elif cr.owner_ref == NULL_REF and floor <= cr.size <= MAX_SIZE:
             free.append(cr)
     at = {name: i for i, name in enumerate(names)}
     anchored = set()
@@ -163,18 +170,18 @@ def vm_stub_names(image, rooted: dict) -> dict:
         return {}
     exact, blind = {}, {}
     for name, c in zip(names, code):
-        if name in anchored or not MIN_SIZE <= len(c) <= MAX_SIZE:
+        if name in anchored or not floor <= len(c) <= MAX_SIZE:
             continue
         exact.setdefault(c, []).append(name)
-        if arm64:
-            blind.setdefault(_pool_blind(c), []).append(name)
+        if blinder is not None:
+            blind.setdefault(blinder(c), []).append(name)
     lengths = {len(c) for c in exact}
     found = {}
     for cr in free:
         if cr.size not in lengths:
             continue
         own = bytes(text[cr.pc_offset:cr.pc_offset + cr.size])
-        hit = exact.get(own) or (blind.get(_pool_blind(own)) if arm64 else None)
+        hit = exact.get(own) or (blind.get(blinder(own)) if blinder else None)
         if hit and len(hit) == 1:
             found.setdefault(hit[0], []).append(cr.pc_offset)
     return {pcs[0]: f"_iso_stub_{name}Stub" for name, pcs in found.items()

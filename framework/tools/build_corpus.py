@@ -21,6 +21,7 @@ reach, so this records what failed and why instead of quietly dropping it.
     python3 tools/build_corpus.py --plan                 # what would be built, and why
     python3 tools/build_corpus.py --build 3.41.9         # one version
     python3 tools/build_corpus.py --verify               # gates over everything collected
+    python3 tools/build_corpus.py --build 3.44.0 --target x64 --out PATH  # another ABI
 """
 from __future__ import annotations
 
@@ -92,8 +93,22 @@ def plan():
           "snapshot source files are byte-identical.")
 
 
-def build(flutter_version: str, dart_version: str) -> dict:
-    """Build the corpus app with one pinned SDK; return a result record."""
+#: The engine folder of each target gen_snapshot can build for. One app built for two
+#: machines with one SDK lets each build check the other's call graph and strings (#448).
+ENGINES = {"arm64": "android-arm64-release", "arm": "android-arm-release",
+           "x64": "android-x64-release"}
+
+
+def build(flutter_version: str, dart_version: str, target: str = "arm64",
+          out: str | None = None, obfuscate: bool = False,
+          offline: bool = False, strip: bool = False) -> dict:
+    """Build the corpus app with one pinned SDK; return a result record.
+
+    `target` picks the engine folder (ENGINES), `out` the file to write in place of
+    the corpus slot, and `obfuscate` adds the flags `flutter build --obfuscate
+    --split-debug-info` hands gen_snapshot. `offline` resolves packages from the pub
+    cache only. `strip` drops the symbol table and DWARF, as a release build that
+    ships does."""
     sdk = sdk_path(flutter_version)
     if not os.path.isdir(sdk):
         return {"flutter": flutter_version, "dart": dart_version, "ok": False,
@@ -108,7 +123,8 @@ def build(flutter_version: str, dart_version: str) -> dict:
     # mutated to satisfy a build, and an older SDK can't resolve the app's own `sdk:`
     # constraint (it's pinned at the version it was authored against). Relaxing that bound
     # in the copy is the only source change, and it doesn't touch the app's own code.
-    work = os.path.join(CORPUS, ".build", dart_version)
+    work = os.path.join(CORPUS, ".build", f"{dart_version}-{target}"
+                        + ("-obf" if obfuscate else ""))
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.dirname(work), exist_ok=True)
     shutil.copytree(APP, work, ignore=shutil.ignore_patterns(
@@ -117,8 +133,13 @@ def build(flutter_version: str, dart_version: str) -> dict:
     txt = open(spec).read()
     # The floor is also the app's language version, and the corpus app uses records, a
     # 3.0 feature. 2.19 gets it through --enable-experiment below; on any 3.x SDK a 2.19
-    # floor turns records off for the app and the kernel compile refuses it (#449).
-    floor = "2.19.0" if dart_version.startswith("2.") else "3.0.0"
+    # floor turns records off for the app and the kernel compile refuses it (#449). So a
+    # 3.x SDK compiles the app at its own minor, as an app written for it would be, and a
+    # prerelease, which pub orders below its release, at that minor's first one (#448).
+    major, minor = dart_version.split(".")[:2]
+    floor = "2.19.0" if major == "2" else f"{major}.{minor}.0"
+    if major != "2" and "-" in dart_version:
+        floor += "-0"
     txt = re.sub(r"sdk:\s*['\"]?\^?[\d.]+['\"]?", f"sdk: '>={floor} <4.0.0'", txt,
                  count=1)
     # Drop dev_dependencies as well. They pin their own SDK floors, flutter_lints 6
@@ -143,7 +164,7 @@ def build(flutter_version: str, dart_version: str) -> dict:
                     "stage": stage, "error": "\n".join(tail[-10:])}
         return None
 
-    err = run([flutter, "pub", "get"], "pub")
+    err = run([flutter, "pub", "get"] + (["--offline"] if offline else []), "pub")
     if err:
         return err
 
@@ -179,7 +200,7 @@ def build(flutter_version: str, dart_version: str) -> dict:
     patched = os.path.join(engine, "common", "flutter_patched_sdk_product") + os.sep
     def find_gen():
         for h in (host, "darwin-x64", "darwin-arm64"):
-            c = os.path.join(engine, "android-arm64-release", h, "gen_snapshot")
+            c = os.path.join(engine, ENGINES[target], h, "gen_snapshot")
             if os.path.exists(c):
                 return c
         return None
@@ -217,11 +238,21 @@ def build(flutter_version: str, dart_version: str) -> dict:
         return {"flutter": flutter_version, "dart": dart_version, "ok": False,
                 "stage": "kernel", "error": "no app.dill produced"}
 
-    dest = os.path.join(CORPUS, dart_version)
-    os.makedirs(dest, exist_ok=True)
-    out = os.path.join(dest, "libapp.so")
+    if out is None:
+        dest = os.path.join(CORPUS, dart_version)
+        out = os.path.join(dest, "libapp.so")
+    out = os.path.abspath(out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    extra = []
+    if obfuscate:
+        # What flutter_tools passes for --obfuscate --split-debug-info=DIR: the DWARF
+        # goes beside the library and the library itself is stripped.
+        extra = ["--obfuscate", "--dwarf-stack-traces", "--resolve-dwarf-paths",
+                 "--strip", f"--save-debugging-info={out}.symbols"]
+    elif strip:
+        extra = ["--strip"]
     err = run([gen, "--deterministic", "--snapshot_kind=app-aot-elf",
-               f"--elf={out}", dill], "gen_snapshot")
+               f"--elf={out}"] + extra + [dill], "gen_snapshot")
     if err:
         return err
     return {"flutter": flutter_version, "dart": dart_version, "ok": True, "path": out}
@@ -274,6 +305,16 @@ def main(argv=None) -> int:
     ap.add_argument("--build", metavar="FLUTTER_VERSION")
     ap.add_argument("--build-all", action="store_true")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--target", choices=sorted(ENGINES), default="arm64",
+                    help="the ABI gen_snapshot builds for (default arm64)")
+    ap.add_argument("--out", metavar="PATH",
+                    help="write the library here instead of flubench/corpus/DART/")
+    ap.add_argument("--obfuscate", action="store_true",
+                    help="build as --obfuscate --split-debug-info does")
+    ap.add_argument("--offline", action="store_true",
+                    help="resolve packages from the pub cache only")
+    ap.add_argument("--strip", action="store_true",
+                    help="drop the symbol table and DWARF, as a shipped build does")
     args = ap.parse_args(argv)
 
     if args.plan:
@@ -297,7 +338,8 @@ def main(argv=None) -> int:
     results = []
     for fv, dv in todo:
         print(f"== building flutter {fv} (dart {dv}) ...", flush=True)
-        r = build(fv, dv)
+        r = build(fv, dv, args.target, args.out, args.obfuscate, args.offline,
+                  args.strip)
         results.append(r)
         print("   ok" if r["ok"] else f"   FAILED at {r['stage']}: {r['error'][:200]}")
     os.makedirs(CORPUS, exist_ok=True)
