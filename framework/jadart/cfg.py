@@ -10,7 +10,7 @@ sub/stur) is Tier 3 and lives in expr.py. Irreducible regions fall back to `goto
 
 CFG terminators: b, b.<cond>, cbz/cbnz/tbz/tbnz, ret, br, bx, and on arm32 every other
 instruction that writes PC without being a call, read off its word (branches.exits).
-Calls (bl/blr) fall through.
+On x86_64: jmp, the conditional jumps (j<cc>) and ret. Calls (bl/blr/call) fall through.
 Structuring uses forward dominators (loop back edges) + post-dominators (if merge
 points), both via the Cooper-Harvey-Kennedy iterative algorithm.
 """
@@ -34,8 +34,20 @@ _CCS = frozenset({"eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc",
                   "hi", "ls", "ge", "lt", "gt", "le"})
 
 
+#: x86_64's conditional jumps, as capstone spells them, by the arm condition code that
+#: names the same test after a compare: `jb` is unsigned below, arm's `lo`. Which test it
+#: is after anything else depends on what set the flags, and `_x64_cond` reads that. `jp`
+#: and `jnp` read the parity flag, which arm has no code for: after `comisd` it says one
+#: side is NaN, and they get names of their own (#448).
+_X64_CC = {"je": "eq", "jne": "ne", "jl": "lt", "jge": "ge", "jle": "le", "jg": "gt",
+           "jb": "lo", "jae": "hs", "jbe": "ls", "ja": "hi", "js": "mi", "jns": "pl",
+           "jo": "vs", "jno": "vc", "jp": "p", "jnp": "np"}
+
+
 def cond_of(mn: str) -> str:
     """The condition code a conditional branch carries, or "" if it is not one."""
+    if mn in _X64_CC:
+        return _X64_CC[mn]
     if mn.startswith("b.") and mn[2:] in _CCS:
         return mn[2:]
     if len(mn) == 3 and mn[0] == "b" and mn[1:] in _CCS:
@@ -51,19 +63,30 @@ def _is_cond(mn: str) -> bool:
 #: arm64, `bkpt`, `udf` and `trap` on arm32 (capstone's name for the UDF word 0xe7ffdefe).
 #: Dart emits `brk #0` (`bkpt #0` on arm32) after a call that does not return, so the
 #: code after one is reached, when at all, by a branch from somewhere else. None of them
-#: takes a condition, so the mnemonic is the whole test.
-TRAPS = frozenset({"brk", "hlt", "udf", "bkpt", "trap"})
+#: takes a condition, so the mnemonic is the whole test. x86_64's are `int3`, which Dart
+#: emits where arm64 emits `brk #0`, `ud2` and `hlt` (#448).
+TRAPS = frozenset({"brk", "hlt", "udf", "bkpt", "trap", "int3", "ud2"})
 
 
 def _is_term(mn: str) -> bool:
     # `bx` is arm32's return (`bx lr`) and also its indirect branch, which is the same
-    # pair of roles arm64 splits between `ret` and `br`.
-    return mn in ("b", "ret", "br", "bx") or _is_cond(mn)
+    # pair of roles arm64 splits between `ret` and `br`. x86_64's `jmp` is both `b` and
+    # `br`, told apart by its operand (`_jumps`).
+    return mn in ("b", "ret", "br", "bx", "jmp") or _is_cond(mn)
+
+
+def _jumps(mn: str, op: str) -> bool:
+    """Whether the row is an unconditional jump to an address it names: arm's `b`, or
+    x86_64's `jmp` with a number for its operand (#448)."""
+    return mn == "b" or (mn == "jmp" and _target(op) is not None)
 
 
 def _target(op: str):
     if "#" not in op:
-        return None
+        # x86_64 prints a branch target bare, `je 0x1f40`, or `je 8` for one below 10, and
+        # nothing else is a bare number in a branch's operand: `jmp rax` has none (#448).
+        t = op.strip()
+        return int(t, 16) if re.fullmatch(r"0x[0-9a-f]+|\d", t) else None
     t = op.rsplit("#", 1)[1].strip().rstrip("]!")
     try:
         return int(t, 16) if t.startswith("0x") else int(t)
@@ -111,6 +134,9 @@ class Block:
     #: strip_boilerplate). The step past a trap does not land on it: no catch entry
     #: starts there, and placed, it printed as a label holding a goto back (#423).
     idle: bool = False
+    #: Where the row after the last one starts, on x86_64, whose rows are of any length;
+    #: -1 where that is the last one's address plus 4 (#448).
+    next_at: int = -1
 
 
 #: How an unsigned comparison is spelled: the signed operator with this in front of it,
@@ -140,7 +166,7 @@ def _balanced(text: str) -> bool:
 
 
 #: A floating-point register as cfg names a compare's operand.
-_FP_REG = re.compile(r"\b[dsh](?:3[01]|[12]\d|\d)\b")
+_FP_REG = re.compile(r"\b(?:[dsh](?:3[01]|[12]\d|\d)|xmm(?:1[0-5]|\d))\b")
 
 
 def negate_cond(cond: str) -> str:
@@ -279,6 +305,8 @@ def _cond_for(ctx, mn, op, tier2=False) -> str:
     `vcmp.f64; vmrs APSR_nzcv, fpscr` compares two doubles like `fcmp`, `cmp a, b;
     cmpeq c, d; beq` is `a == b && c == d` (and `bne` its negation), and `asrs rD, rS,
     #n` leaves the bit it shifted out in C and the shifted value in N and Z."""
+    if mn in _X64_CC:
+        return _x64_cond(ctx, mn)
     cc = cond_of(mn)
     last = ctx[-1] if ctx else None
     if last is None:
@@ -486,6 +514,165 @@ def _carry_above(cc, a, b):
     return f"{a} {_REL[cc]} {-k if k else -1}"
 
 
+#: What may run between an x86_64 compare and its jump without writing a flag: the moves,
+#: `lea`, `push`, `pop`, the SSE moves and `nop`. Almost every other instruction writes
+#: some flag, `inc` and `dec` all but the carry, a shift by `cl` none when `cl` is 0. So
+#: anything not listed stands between the jump and the compare before it, and the
+#: condition is `?` (#448).
+_X64_KEEPS_FLAGS = frozenset({
+    "mov", "movabs", "movzx", "movsx", "movsxd", "lea", "push", "pop", "nop",
+    "movsd", "movss", "movq", "movd", "movaps", "movapd", "movups", "movupd",
+    "movdqa", "movdqu"})
+
+#: Each x86_64 integer register name by the 64-bit register it is part of, so that a write
+#: to `ecx` is seen to change what `rcx` held (#448).
+_X64_FAMILY = {}
+for _f in "abcd":
+    _X64_FAMILY.update(dict.fromkeys(
+        ("r" + _f + "x", "e" + _f + "x", _f + "x", _f + "l", _f + "h"), "r" + _f + "x"))
+for _f in ("si", "di", "sp", "bp"):
+    _X64_FAMILY.update(dict.fromkeys(("r" + _f, "e" + _f, _f, _f + "l"), "r" + _f))
+for _f in map(str, range(8, 16)):
+    _X64_FAMILY.update(dict.fromkeys(("r" + _f, "r" + _f + "d", "r" + _f + "w",
+                                      "r" + _f + "b"), "r" + _f))
+#: ...and how many bits of it each name is, but for `ah` to `dh`, which hold bits 8 to 15.
+_X64_BITS = {r: 64 if r[0] == "r" and r[-1] not in "dwb" else
+             32 if r[0] == "e" or r[-1] == "d" else
+             8 if r[-1] in "lb" else 16 for r in _X64_FAMILY if r[-1] != "h"}
+_X64_WORD = re.compile(r"\b[a-z][a-z0-9]*\b")
+_X64_SIZE = re.compile(r"^(?:byte|word|dword|qword|xmmword|ymmword|tbyte) ptr ")
+_X64_PTR_BITS = {"byte": 8, "word": 16, "dword": 32}
+#: The conditions that read the two sides of a compare as signed.
+_CC_SIGNED_ORDER = frozenset({"lt", "ge", "le", "gt", "mi", "pl"})
+_X64_FP_CMP = frozenset({"comisd", "ucomisd", "comiss", "ucomiss"})
+#: After `test`, `and`, `or` and `xor` the overflow and carry flags are clear, so the
+#: signed orders and `jbe`/`ja` read the result alone, against zero.
+_X64_LOGICAL_REL = {"eq": "==", "ne": "!=", "mi": "<", "pl": ">=", "lt": "<",
+                    "ge": ">=", "le": "<=", "gt": ">", "ls": "==", "hi": "!="}
+
+
+def _x64_regs(text: str) -> set:
+    """The registers `text` names, each as its 64-bit register; xmm registers as named."""
+    return {_X64_FAMILY.get(t, t) for t in _X64_WORD.findall(text)
+            if t in _X64_FAMILY or t.startswith("xmm")}
+
+
+def _x64_cond(ctx, mn) -> str:
+    """The condition of x86_64 jump `mn`, given the rows before it on its one path (#448).
+
+    The flags come from the last row before the jump that writes them, so the rows that
+    do not (_X64_KEEPS_FLAGS) are stepped over, and so are jumps this path fell through:
+    a block that is a jump alone reads the compare before the one ahead of it, as on
+    arm32 (`_conditions_from_the_block_before`). Past the fall through of a `jp` neither
+    side of a `comisd` is NaN, which is how the compiler tests a double before `je`. A
+    row stepped over that writes a register the compare names, or memory where it reads
+    memory, changed what the condition would name: `?`."""
+    cc = _X64_CC[mn]
+    ordered, regs, mem = False, set(), False
+    for k in range(len(ctx) - 1, -1, -1):
+        _a, m, o, _n = ctx[k]
+        if m in _X64_CC:
+            ordered = ordered or m == "jp"
+            continue
+        if m not in _X64_KEEPS_FLAGS:
+            if (mem and "[" in o) or (regs & _x64_regs(o)):
+                return "?"
+            if m in ("sar", "shr"):
+                return _x64_shifted_out(ctx[k - 1] if k else None, o, cc, regs)
+            return _x64_flags_from(m, o, cc, ordered)
+        dst = o.split(",", 1)[0].strip()
+        if m in ("push", "pop"):
+            regs.add("rsp")
+            mem = mem or m == "push" or "[" in dst
+            if m == "pop" and "[" not in dst:
+                regs |= _x64_regs(dst)
+        elif "[" in dst:
+            mem = True
+        else:
+            regs |= _x64_regs(dst)
+    return "?"
+
+
+def _x64_shifted_out(before, o, cc, regs) -> str:
+    """The carry after `sar r, n` or `shr r, n`: bit n-1 of what r held, which is how
+    Dart tests a Smi's tag, `movsxd rbx, edx; sar rbx, 1; jae` for arm64's `tbz w2, #0`.
+    The shift wrote over r, so the bit is named only where the row before copied r from
+    a register that holds it still at the jump: not one of `regs`, written since, and not
+    a bit past the width copied, which a `movsx` fills with the sign and a `movzx` with 0.
+    `?` otherwise, and after a shift by `cl` or by 0, which may write no flag (#448)."""
+    parts = [p.strip() for p in o.split(",")]
+    n = _int(parts[1]) if len(parts) == 2 else None
+    if n is None or cc not in ("lo", "hs") or before is None:
+        return "?"
+    _a, m, bo, _n = before
+    to, _sep, src = (p.strip() for p in bo.partition(","))
+    if (m not in ("mov", "movsxd", "movsx", "movzx")
+            or not all(r in _X64_BITS for r in (to, src, parts[0]))
+            or _X64_FAMILY[to] != _X64_FAMILY[parts[0]]
+            or _X64_FAMILY[src] in regs | {_X64_FAMILY[to]}
+            or not 1 <= n <= min(_X64_BITS[src], _X64_BITS[parts[0]] - 1)):
+        return "?"
+    lhs = f"{src} & 1" if n == 1 else f"({src} >> {n - 1}) & 1"
+    return f"{lhs} {'!=' if cc == 'lo' else '=='} 0"
+
+
+def _x64_flags_from(m, o, cc, ordered) -> str:
+    """Condition `cc` after x86_64 row `m o` set the flags, `?` where it is not spelled.
+
+    `cmp a, b` subtracts b from a, as arm's `cmp` does, and reads the same way. `sub`,
+    `add`, `and`, `or` and `xor` write their result over `a`, so the condition can name
+    only that result: `a == 0` after `sub` is exact, `a < b` would name the difference.
+    After `add` the carry, `jb`, is a carry out, the sum below what was added (as
+    `_carry_out` spells it for arm's `adds`), where after a compare it is a borrow.
+    `comisd` sets the flags as an unsigned compare would, and a NaN on either side sets
+    all three it writes, so `jb`, `jbe` and `je` also hold on NaN and print as the
+    negation of an ordering, or as the ordering past a `jp` (`_FP_REL` for arm64)."""
+    parts = [p.strip() for p in o.split(", ")]
+    if len(parts) != 2:
+        return "?"
+    if any(p in _X64_FAMILY or p.startswith("xmm") for p in parts):
+        # a register gives the width, which the memory operand repeats (`qword ptr`)
+        parts = [_X64_SIZE.sub("", p) for p in parts]
+    a, b = parts
+    if m == "cmp":
+        if cc not in _REL:
+            return "?"              # overflow and parity: no operator spells them
+        if cc in _CC_SIGNED_ORDER and (k := _int(b)) is not None:
+            # capstone prints the literal as the operand's width holds it, so -200 is
+            # `0xffffff38` beside `ecx`, and a signed order would read it as above all.
+            w = (_X64_BITS.get(a, 8) if a in _X64_FAMILY
+                 else _X64_PTR_BITS.get(a.split(" ", 1)[0], 64))
+            if k >> (w - 1) == 1:
+                b = str(k - (1 << w))
+        lhs, rhs = _difference_sign(cc, a, b)
+        return f"{lhs} {_REL[cc]} {rhs}"
+    if m in _X64_FP_CMP:
+        nan = f"isNaN({a})" if a == b else f"isNaN({a}) || isNaN({b})"
+        if cc in ("p", "np"):
+            return nan if cc == "p" else f"!({nan})"
+        if cc in ("hs", "hi"):
+            return f"{a} {'>=' if cc == 'hs' else '>'} {b}"
+        if cc in ("lo", "ls"):
+            rel = "<" if cc == "lo" else "<="
+            return f"{a} {rel} {b}" if ordered else f"!({a} {_NEG[rel]} {b})"
+        if cc in ("eq", "ne"):
+            if ordered:
+                return f"{a} {_REL[cc]} {b}"
+            eq = f"{a} == {b} || {nan}"
+            return eq if cc == "eq" else f"!({eq})"
+        return "?"
+    if m in ("test", "and", "or", "xor"):
+        v = a if m != "test" or a == b else f"({a} & {b})"
+        rel = _X64_LOGICAL_REL.get(cc)
+        return f"{v} {rel} 0" if rel else "?"
+    if m in ("sub", "add"):
+        if cc in ("eq", "ne", "mi", "pl"):
+            return f"{a} {_REL[cc]} 0"
+        if m == "add" and cc in ("lo", "hs") and not _x64_regs(a) & _x64_regs(b):
+            return f"{a} {_unsigned('<' if cc == 'lo' else '>=')} {b}"
+    return "?"
+
+
 #: `cmp x0, x1, lsl #3` compares x0 against x1<<3, and dropping the third operand made
 #: the rendered predicate name the wrong value: 134 sites on the clean fixture. Rendering
 #: it keeps the comparison true to the instruction; a modifier with no spelling here
@@ -546,14 +733,17 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
         return {}, 0
     exits = exits or {}
     addrs = [d[0] for d in dis]
-    lo, hi = addrs[0], addrs[-1] + 4
+    # x86_64 rows are of any length, and the rows say where the last one ends (#448)
+    end_of_rows = getattr(dis, "end", None)
+    lo, hi = addrs[0], addrs[-1] + 4 if end_of_rows is None else end_of_rows
+    step = None if end_of_rows is None else dict(zip(addrs, addrs[1:] + [hi]))
     cut = cut_end if cut_end is not None and cut_end > hi else None
     leaders = {lo}
     for i, (a, mn, op, _n) in enumerate(dis):
         if _is_term(mn) or mn in traps or a in exits or a in ends:
             if i + 1 < len(dis):
                 leaders.add(dis[i + 1][0])
-            if _is_cond(mn) or mn == "b":
+            if mn == "b" or mn == "jmp" or _is_cond(mn):    # `jmp rax` has no target
                 t = _target(op)
                 if t is not None and lo <= t < hi:
                     leaders.add(t)
@@ -565,7 +755,7 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
         # of the function for every leader made this insns x blocks, about two million
         # iterations on a 4000-instruction function, for a slice bisect finds directly.
         insns = dis[bisect.bisect_left(addrs, la):bisect.bisect_left(addrs, end)]
-        blk = Block(addr=la, insns=insns)
+        blk = Block(addr=la, insns=insns, next_at=-1 if step is None else end)
         if insns:
             a, mn, op, _n = insns[-1]
             blk.term = mn
@@ -592,8 +782,8 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
                 # one it has nothing to fall into (#234).
                 blk.succ = []
                 blk.ends_path = True
-            elif mn == "b":
-                t = _target(op)
+            elif mn == "b" or mn == "jmp":
+                t = _target(op)         # None for x86_64's `jmp rax` (#448)
                 if t is not None and lo <= t < hi:
                     blk.succ = [t]
                 else:
@@ -627,14 +817,16 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
             # nothing for it to fall into, inside the function or past the cut (#234).
             if cut is not None and end == hi and not blk.ends_path and (
                     _is_cond(mn) or blk.cexit or not (
-                        mn in ("b", "ret", "br", "bx") or mn in TRAPS or blk.exit)):
+                        mn in ("b", "ret", "br", "bx", "jmp") or mn in TRAPS
+                        or blk.exit)):
                 blk.cut_next = hi
         blocks[la] = blk
-    _conditions_from_the_block_before(blocks, tier2=tier2)
+    _conditions_from_the_block_before(blocks, tier2=tier2, step=step)
     return blocks, lo
 
 
-def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False) -> None:
+def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False,
+                                      step=None) -> None:
     """A branch alone in its block reads the flags its one predecessor left.
 
     `cmp r0, r1; blt X; bgt Y` is two branches on one compare, and the second starts a
@@ -643,15 +835,23 @@ def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False) -> 
     into it and that ends in a conditional branch or exit, which set no flags, the
     flags are that block's, so its instructions are the context; a chain of such blocks
     is followed up, a few steps at most. Not up past a block of `stop`, an entry the
-    callers come in at as well, with flags no edge of the graph brings (#278)."""
+    callers come in at as well, with flags no edge of the graph brings (#278).
+
+    `step` is each row's next address, given for x86_64, whose rows are of any length.
+    There the rows before the jump in its own block may be ones that write no flag, and
+    the jumps the path fell through are kept in the context: `_x64_cond` steps over them
+    and reads past a `jp` that neither side of a `comisd` is NaN (#448)."""
     preds = {}
     for a, b in blocks.items():
         for s in b.succ:
             preds.setdefault(s, []).append(a)
     for a, blk in blocks.items():
-        if not blk.cond or "?" not in blk.cond or len(blk.insns) != 1 or blk.cexit:
+        if not blk.cond or "?" not in blk.cond or blk.cexit:
             continue
-        at, ctx = a, []
+        head = blk.insns[:-1]
+        if head and (step is None or any(r[1] not in _X64_KEEPS_FLAGS for r in head)):
+            continue
+        at, ctx = a, list(head)
         for _ in range(8):
             if at in stop:
                 break
@@ -659,15 +859,21 @@ def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False) -> 
             if len(p) != 1:
                 break
             pb = blocks[p[0]]
-            if not pb.insns or pb.insns[-1][0] + 4 != at:
+            if not pb.insns or (pb.insns[-1][0] + 4 if step is None
+                                else step.get(pb.insns[-1][0])) != at:
                 break                                   # not the block falling into it
             if not (_is_cond(pb.term) or pb.cexit):
                 break                       # its last instruction may set flags
-            ctx = pb.insns[:-1]
-            if ctx:
-                break
+            if step is not None:
+                ctx = pb.insns + ctx
+                if len(pb.insns) > 1:
+                    break
+            else:
+                ctx = pb.insns[:-1]
+                if ctx:
+                    break
             at = p[0]
-        if ctx:
+        if ctx != list(head):
             _a, mn, op, _n = blk.insns[-1]
             cond = _cond_for(ctx, mn, op, tier2)
             if "?" not in cond:
@@ -817,7 +1023,7 @@ def entry_reach(blocks, entry) -> set:
         blk = blocks[n]
         stack.extend(blk.succ)
         if blk.ends_path and blk.insns:
-            nxt = blk.insns[-1][0] + 4
+            nxt = blk.insns[-1][0] + 4 if blk.next_at == -1 else blk.next_at
             if not (nxt in blocks and blocks[nxt].idle):
                 stack.append(nxt)
     return reachable
@@ -1712,12 +1918,12 @@ def _asm_lines(blk, indent, show):
     lines = []
     for k, (a, mn, op, note) in enumerate(blk.insns):
         last = (k == len(blk.insns) - 1)
-        if last and (mn == "b" or _is_cond(mn) or blk.cexit):
+        if last and (_jumps(mn, op) or _is_cond(mn) or blk.cexit):
             continue                                   # branch is structural
         if mn == "ret" or (mn == "bx" and op.strip() == "lr") or (
                 last and blk.exit == "return"):
             lines.append(f"{indent}return;{note}")
-        elif mn == "bl" and note:
+        elif mn in ("bl", "call") and note:
             lines.append(f"{indent}call{note.replace('  ; -> ', ' ')}();")
         else:
             lines.append(f"{indent}{mn} {show(a, op) if show is not None else op}{note}")
@@ -1747,8 +1953,10 @@ def flat(rows, indent="  ", depth=1, *, show, cut_end=None) -> list:
     not read as the whole function."""
     pad = indent * depth
     out = [f"{pad}// {TOO_DEEP}"] + flat_rows(rows, pad, show)
-    if cut_end is not None and rows and cut_end > rows[-1][0] + 4:
-        out.append(f"{pad}{cut_goto(max(r[0] for r in rows) + 4, show)}")
+    # x86_64 rows say where the last one ends, their lengths being any (#448)
+    end = getattr(rows, "end", None)
+    if cut_end is not None and rows and cut_end > (end or rows[-1][0] + 4):
+        out.append(f"{pad}{cut_goto(end or max(r[0] for r in rows) + 4, show)}")
     return out
 
 
