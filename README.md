@@ -2,7 +2,7 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1066](https://img.shields.io/badge/tests-1066-brightgreen.svg)](#tests)
+[![tests: 1079](https://img.shields.io/badge/tests-1079-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
@@ -236,7 +236,7 @@ classes, and an offset claimed by two different names is dropped.
 | target | container | pointers | status |
 |---|---|---|---|
 | Android arm64 | ELF64 | compressed | supported, every applicable Tier-A gate |
-| x86_64 (emulator, desktop) | ELF64 | compressed | supported; structure only |
+| x86_64 (emulator, desktop) | ELF64 | compressed | Tier 1 decodes; Tiers 2 and 3 refuse |
 | iOS / macOS arm64 | Mach-O 64 | uncompressed | supported, every applicable Tier-A gate |
 | Android arm32 (`armeabi-v7a`) | ELF32 | uncompressed | Tiers 1 and 2 decode; Tier 3 refuses |
 
@@ -497,7 +497,7 @@ What to know before relying on it:
 | [docs/usage.md](docs/usage.md) | command walkthroughs |
 | [docs/support.md](docs/support.md) | platform and version support in detail |
 | [docs/whats-coming.md](docs/whats-coming.md) | three Dart SDK changes that alter what a binary holds, and how to tell each from its bytes |
-| [docs/x86_64-design.md](docs/x86_64-design.md) | a proposal for reading x86_64 code: registers, patterns, the decoder, three stages and their cost |
+| [docs/x86_64-design.md](docs/x86_64-design.md) | reading x86_64 code: registers, patterns, the decoder, three stages and their cost, and which are built |
 | [DESIGN.md](DESIGN.md) | the annotated Dart AOT snapshot format, cited to dart-lang/sdk |
 | [EVAL.md](EVAL.md) | evaluation against existing tools, and the failure taxonomy |
 | [skills/](skills/flutter-reverse-engineering/SKILL.md) | a portable Flutter reverse-engineering skill for coding agents |
@@ -528,7 +528,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1066 tests
+cd framework && python3 -m pytest tests -q     # 1079 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```

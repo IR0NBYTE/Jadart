@@ -603,6 +603,8 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
     from .fields import lift_tables
     from .vmstubs import thread_jumps
     image, fr, hdr = load_instructions(path)
+    from .disasm import require_tier
+    require_tier(image, 1 if not structured else tier)   # x86_64 reads tier 1 (#448)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 

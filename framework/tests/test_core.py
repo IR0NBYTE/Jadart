@@ -4405,14 +4405,16 @@ def test_each_tier_refuses_the_targets_it_cannot_model():
     except UnsupportedArch as e:
         assert "arm64" in str(e) and "Tier 1" in str(e)
 
-    # An architecture with no decoder at all is still refused at the decoder.
-    img = InstrImage(text=b"\x90" * 64, pcs=[0], first_code=0, code_ranges={},
-                     all_ranges=[], arch=versions.Arch("x64", 8, True))
+    # An architecture with no decoder at all is still refused at the decoder. x64 has
+    # one now (#448), so riscv64 stands for the targets that do not.
+    img = InstrImage(text=b"\x13\x00\x00\x00" * 16, pcs=[0], first_code=0,
+                     code_ranges={}, all_ranges=[],
+                     arch=versions.Arch("riscv64", 8, True))
     try:
         disassemble_range(img, CodeRange(pc_offset=0, size=16, owner_ref=-1))
-        assert False, "x64 has no decoder and must be refused"
+        assert False, "riscv64 has no decoder and must be refused"
     except UnsupportedArch as e:
-        assert "x64" in str(e)
+        assert "riscv64" in str(e)
 
     # arm64 still decodes, and an image with no arch recorded stays permissive so nothing
     # that predates the field starts failing
@@ -8802,7 +8804,7 @@ def test_call_graph_refuses_rather_than_returning_an_empty_one():
     # rather than returning a graph with no edges, is what must not regress. Checked on
     # an architecture that genuinely has no decoder rather than on one that grew one.
     from jadart.disasm import _DECODERS
-    assert "arm" in _DECODERS and "x64" not in _DECODERS
+    assert "arm" in _DECODERS and "riscv64" not in _DECODERS
     saved = _DECODERS.pop("arm")
     try:
         image2, fr2, hdr2 = load_instructions(arm32)
@@ -38749,12 +38751,20 @@ def test_behavior_reads_a_pool_load_by_the_slot_object_and_never_as_a_call():
         one = cg.call_sites(image, fr, {t})[t]
         assert one["reference"] == got[t]["reference"], hex(t)
 
-    # With no arm64 words to read a `bl` from, a caller is given without a site, and a
-    # pair the graph has from a pool load is not given as a call: there is no word to
-    # say whether a `bl` follows it.
+    # A target whose words are not arm64's has its sites read off the decoded rows, and
+    # they are the ones the words give (#448).
     from unittest import mock
     with mock.patch.object(cg, "arch_name", lambda image: "arm"):
-        blind = cg.call_sites(image, fr, pcs)
+        rows = cg.call_sites(image, fr, pcs)
+        assert {t: sorted(s["direct"]) for t, s in rows.items()} == {
+            t: sorted(s["direct"]) for t, s in got.items()}
+
+        # Where no row gives the call, a caller is given without a site, and a pair the
+        # graph has from a pool load is not given as a call: nothing read says one
+        # follows it.
+        with mock.patch.object(cg, "_graph", lambda *a: idx), mock.patch.object(
+                cg, "row_kinds", lambda image, dis: [(None, None)] * len(dis)):
+            blind = cg.call_sites(image, fr, pcs)
     calls = {(c, t) for t, s in got.items() for c, _a in s["direct"]}
     seen = {(c, t) for t, s in blind.items() for c, a in s["direct"]}
     assert all(a is None for s in blind.values() for _c, a in s["direct"])
@@ -39195,6 +39205,351 @@ def test_guard_entry_names_is_built_once_in_a_session():
     assert getattr(entry_names, "__wrapped__", None) is not None
 
 
+# x86_64 at tier 1 (#448). The fixture is flubench/app built for android-x64-release by
+# tools/build_corpus.py with Flutter 3.44.0 (Dart 3.12.0); the obfuscated twin is the
+# same build with --obfuscate.
+CLEAN_X64 = os.path.join(ROOT, "flubench/artifacts/clean-x64/lib/x86_64/libapp.so")
+OBF_X64 = os.path.join(ROOT, "flubench/artifacts/obf-x64/lib/x86_64/libapp.so")
+
+
+def _x64_image(text: bytes):
+    from jadart.disasm import InstrImage
+    from jadart import versions
+    return InstrImage(text=text, pcs=[0], first_code=0, code_ranges={}, all_ranges=[],
+                      arch=versions.Arch("x64", 8, True))
+
+
+def _x64_fixture(path=None):
+    """The x64 fixture loaded, or a skip by the caller's name when it is not there."""
+    from jadart.disasm import load_instructions
+    path = path or CLEAN_X64
+    if not os.path.exists(path):
+        _skip(f"  SKIP {sys._getframe(1).f_code.co_name} (no x64 fixture)")
+    return load_instructions(path)
+
+
+def test_x64_decodes_rows_of_any_width_and_stops_at_a_lost_place():
+    """x86_64 decodes, one row per instruction of whatever length, and the rows end on
+    the range's last byte. A byte capstone rejects is not stepped over as an arm word
+    is: x86 decodes from a wrong start into code that looks right, so the sweep has lost
+    its place and every byte from there is printed as `.byte`, which no reader takes
+    for an instruction (#448)."""
+    _needs_capstone()
+    from jadart.disasm import CodeRange, disassemble_range, truncated_by
+    # push rbp; mov rbp, rsp; mov rax, [r15 + 0x10f]; ret; int3 x3
+    code = (b"\x55" b"\x48\x89\xe5" b"\x49\x8b\x87\x0f\x01\x00\x00" b"\xc3"
+            b"\xcc\xcc\xcc")
+    img = _x64_image(code)
+    rows = disassemble_range(img, CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+    assert [(a, mn) for a, mn, _ in rows] == [
+        (0, "push"), (1, "mov"), (4, "mov"), (11, "ret"), (12, "int3"), (13, "int3"),
+        (14, "int3")], rows
+    assert rows[2][2] == "rax, qword ptr [r15 + 0x10f]", rows[2]
+    assert rows.end == len(code)
+
+    # 0x06 is `push es`, which 64-bit mode does not have.
+    code = b"\x55\x06\x90\x48\x89\xe5"
+    rows = disassemble_range(_x64_image(code),
+                             CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+    assert [(a, mn, op) for a, mn, op in rows] == [
+        (0, "push", "rbp"), (1, ".byte", "0x06"), (2, ".byte", "0x90"),
+        (3, ".byte", "0x48"), (4, ".byte", "0x89"), (5, ".byte", "0xe5")], rows
+    assert rows.end == len(code)
+
+    # A cut says how much it left out, counted in instructions, not words.
+    code = b"\x90" * 10
+    cr = CodeRange(pc_offset=0, size=10, owner_ref=-1)
+    rows = disassemble_range(_x64_image(code), cr, max_insns=4)
+    assert len(rows) == 4 and rows.end == 4 and truncated_by(cr, rows, 4) == 6
+
+
+def test_x64_pool_is_r15_tagged_and_read_by_any_instruction():
+    """PP is r15 and holds the pool TAGGED, so entry i is `[r15 + 0x10 + i*8 - 1]`,
+    where arm64's untagged x27 reads it at `#0x10 + i*8` (constants_x64.h, AOTopsy's
+    X64PoolIndex). Any instruction can read it, `mov`, `cmp` and `push` alike; `lea`
+    takes the address and reads nothing, and an indexed operand is no pool slot
+    (#448)."""
+    from jadart.disasm import pool_byte_offset, x64_pool_offset, POOL64_TAG
+    from jadart import versions
+    x64 = versions.Arch("x64", 8, True)
+    arm64 = versions.Arch("arm64", 8, True)
+    assert POOL64_TAG == 1
+    assert pool_byte_offset(0x20, x64) == 0x10f
+    assert pool_byte_offset(0x20, arm64) == 0x110
+    assert x64_pool_offset("mov", "rax, qword ptr [r15 + 0x10f]") == 0x10f
+    assert x64_pool_offset("cmp", "rax, qword ptr [r15 + 7]") == 7
+    assert x64_pool_offset("push", "qword ptr [r15 + 0x47]") == 0x47
+    assert x64_pool_offset("lea", "rax, [r15 + 0x10f]") is None
+    assert x64_pool_offset("mov", "rax, qword ptr [r15 + rcx*8 + 7]") is None
+    assert x64_pool_offset("mov", "rax, qword ptr [r14 + 0x10f]") is None
+
+
+def test_x64_bench_check_secret_names_the_literal_it_compares():
+    """`benchCheckSecret` compares its argument with 'FLUBENCH{str_literal_compare}',
+    and the listing has to say so on the load: one slot off and the note names the
+    neighbouring object, so this pins the pool shape on real code, as it did for
+    arm32. Both builds, because obfuscation renames the function and not the
+    string (#448)."""
+    _needs_capstone()
+    from jadart.disasm import (named_ranges, disassemble_range, annotate,
+                               build_pool_map, function_name_by_pc)
+    from jadart.branches import row_kinds
+    for path, name in ((CLEAN_X64, "benchCheckSecret"), (OBF_X64, None)):
+        image, fr, _hdr = _x64_fixture(path)
+        pool = build_pool_map(fr, image.arch)
+        names = function_name_by_pc(image, fr)
+        if name is None:
+            ranges = [(names.get(cr.pc_offset), cr) for cr in image.all_ranges]
+        else:
+            ranges = named_ranges(image, fr, name)
+            assert len(ranges) == 1, ranges
+        hits = []
+        for _nm, cr in ranges:
+            dis = disassemble_range(image, cr)
+            for addr, mn, op, note in annotate(dis, names, pool,
+                                               kinds=row_kinds(image, dis)):
+                if note.endswith('= "FLUBENCH{str_literal_compare}"'):
+                    hits.append((cr.pc_offset, mn, op))
+        assert len(hits) == 1, (path, hits)
+        _pc, mn, op = hits[0]
+        assert mn == "mov" and "[r15 + 0x" in op, hits
+
+
+def test_x64_calls_are_named_after_the_function_or_stub_they_land_on():
+    """A direct call is `E8` and a rel32 from the end of the instruction; the target is
+    taken from the bytes and kept only where capstone prints the same number, then
+    named after the range it starts. The listing names functions and stubs alike, and
+    the call graph sees the same edges, so `xrefs` and `functions` agree with it
+    (#448)."""
+    _needs_capstone()
+    from jadart.branches import row_kinds
+    from jadart.disasm import (named_ranges, disassemble_range, annotate,
+                               function_name_by_pc)
+    from jadart.callgraph import build_index
+    # call +0x10 (to 0x15); jmp +0 (to 0xa); jne back to 0; ret
+    code = b"\xe8\x10\x00\x00\x00" b"\xe9\x00\x00\x00\x00" b"\x75\xf4" b"\xc3"
+    code += b"\xcc" * (0x16 - len(code))
+    img = _x64_image(code)
+    rows = [(0, "call", "0x15"), (5, "jmp", "0xa"), (10, "jne", "0"), (12, "ret", "")]
+    assert row_kinds(img, rows) == [("call", 0x15), ("jump", 0xa), ("cjump", 0),
+                                    (None, None)]
+    # capstone printing another number is not confirmed
+    assert row_kinds(img, [(0, "call", "0x16")]) == [("call", None)]
+
+    image, fr, _hdr = _x64_fixture()
+    names = function_name_by_pc(image, fr)
+    notes = set()                               # FluBenchApp.build builds a ThemeData
+    for _nm, cr in named_ranges(image, fr, "build"):
+        dis = disassemble_range(image, cr)
+        notes.update(note for _a, mn, _op, note in annotate(dis, names, None,
+                                                            kinds=row_kinds(image, dis))
+                     if mn == "call")
+    assert "  ; -> ThemeData." in notes, sorted(notes)[:20]
+    (_nm, run), = named_ranges(image, fr, "benchRunAll")
+    (_nm, sec), = named_ranges(image, fr, "benchCheckSecret")
+    idx = build_index(image, fr)
+    assert run.pc_offset in idx.callers.get(sec.pc_offset, []), "xrefs lost the edge"
+    assert not idx.undecodable
+    stubs = 0
+    for cr in image.all_ranges:
+        dis = disassemble_range(image, cr)
+        stubs += sum(1 for _a, mn, _op, note in annotate(dis, names, None,
+                                                         kinds=row_kinds(image, dis))
+                     if mn == "call" and "-> _iso_stub_" in note)
+    assert stubs > 1000, stubs
+
+
+def test_x64_async_stubs_are_named_from_the_vm_snapshot_copy():
+    """The async entry and return stubs have no root to name them, so they are named
+    after the vm snapshot's copy of the same code, and only above a floor that keeps
+    out the one-instruction stubs that share their bytes. On x86_64 they are 28 bytes,
+    under arm64's floor of 32, so InitAsync went unnamed and 29 calls to it read as
+    calls to nothing (#448)."""
+    _needs_capstone()
+    from jadart.objstore import stub_names
+    from jadart.vmstubs import vm_stub_names
+    for path in (CLEAN_X64, OBF_X64):
+        image, fr, _hdr = _x64_fixture(path)
+        got = set(vm_stub_names(image, stub_names(image, fr, image.epoch)).values())
+        assert {"_iso_stub_InitAsyncStub", "_iso_stub_ReturnAsyncStub",
+                "_iso_stub_InitSyncStarStub", "_iso_stub_AwaitStub"} <= got, got
+        assert len(got) == 9, got
+
+
+def test_x64_tiers_two_and_three_refuse_by_name(tmp_path):
+    """Tier 1 is what is built for x86_64. Blocks need its condition flags read and
+    pseudo code its register roles, so `decompile -t 2`, `-t 3`, `lift`, `disasm
+    --graph` and `export -t 2` refuse it by name, before any arm64 table is built from
+    its code, rather than print arm64's reading of it (#448)."""
+    _needs_capstone()
+    import io
+    import contextlib
+    from jadart import cli
+    from jadart.disasm import require_tier, UnsupportedArch
+    img = _x64_image(b"\xc3")
+    require_tier(img, 1)
+    for tier in (2, 3):
+        try:
+            require_tier(img, tier)
+            assert False, f"tier {tier} must refuse x64"
+        except UnsupportedArch as e:
+            assert f"tier {tier}" in str(e) and "x64" in str(e) and "tier 1" in str(e)
+    _x64_fixture()
+    for argv in (["decompile", "-t", "2", CLEAN_X64, "FluBenchApp"],
+                 ["decompile", "-t", "3", CLEAN_X64, "FluBenchApp"],
+                 ["lift", CLEAN_X64, "benchCheckSecret"],
+                 ["disasm", "--graph", CLEAN_X64, "benchCheckSecret"],
+                 ["export", CLEAN_X64, "-o", str(tmp_path / "out"), "-t", "2", "-q"]):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        assert rc != 0 and "not built for x64" in err.getvalue(), (argv, rc, err)
+        assert "push" not in out.getvalue(), argv
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["decompile", "-t", "1", CLEAN_X64, "FluBenchApp"]) == 0
+    assert "Tier 1 annotated x64" in out.getvalue()
+
+
+def test_x64_branches_read_rel32_conditionals_rex_and_indirect_calls():
+    """The x86_64 branch forms the Dart assembler writes, each read off its bytes: `0F 8x`
+    conditional jumps with a rel32, which a long `if` uses and which would otherwise print
+    as a raw offset into the image; a REX byte in front, which moves the opcode one byte
+    on; and `FF /2`, a call through a register or memory, which is the indirect call the
+    call graph counts. `FF /4` is a jump through one and no call (#448)."""
+    from jadart.branches import x64_branch, indirect_call, CJUMP, CALL, JUMP, row_kinds
+    # je +0x10 (rel32), from 0: 6 bytes, so the target is 0x16
+    code = b"\x0f\x84\x10\x00\x00\x00" + b"\xcc" * 0x20
+    assert x64_branch(code, 0) == (CJUMP, 0x16)
+    img = _x64_image(code)
+    assert row_kinds(img, [(0, "je", "0x16")]) == [("cjump", 0x16)]
+    assert x64_branch(b"\x48\xe8\x00\x00\x00\x00", 0) == (CALL, 6)
+    assert x64_branch(b"\x41\xe9\x02\x00\x00\x00", 0) == (JUMP, 8)
+    for code, want in ((b"\xff\xd0", True),             # call rax
+                       (b"\x41\xff\xd3", True),         # call r11
+                       (b"\x41\xff\x56\x08", True),     # call qword ptr [r14 + 8]
+                       (b"\xff\xe0", False),            # jmp rax
+                       (b"\x41\xff\xe3", False),        # jmp r11
+                       (b"\xe8\x00\x00\x00\x00", False)):
+        assert indirect_call(_x64_image(code + b"\xcc" * 8), 0) is want, code
+
+
+def test_x64_byte_rows_carry_no_branch():
+    """After a byte capstone rejects, the rest of the range prints as `.byte` rows, one
+    per byte. A byte there that happens to be `E8` or `FF D0` starts nothing, so it is
+    no call: read as one, it showed in `xrefs` as an unresolved or indirect call that no
+    instruction makes (#448)."""
+    _needs_capstone()
+    from jadart.branches import row_kinds, indirect_call
+    from jadart.disasm import CodeRange, disassemble_range, UNDECODABLE_BYTE
+    code = b"\x06" + b"\xe8\x00\x00\x00\x00" + b"\xff\xd0" + b"\x0f\x84\x00\x00\x00\x00"
+    img = _x64_image(code)
+    rows = disassemble_range(img, CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+    assert {mn for _a, mn, _op in rows} == {UNDECODABLE_BYTE}, rows
+    assert row_kinds(img, rows) == [(None, None)] * len(rows)
+    assert not any(indirect_call(img, a, mn) for a, mn, _op in rows)
+    # the same bytes decoded are calls, so the rows and not the bytes decide
+    assert row_kinds(img, [(1, "call", "6")]) == [("call", 6)]
+    assert indirect_call(img, 6, "call")
+
+
+def test_x64_branch_targets_print_as_addresses():
+    """capstone prints an x86_64 branch target bare, `call 0x15`, with no `#` to find it
+    by. It is an offset into the instructions image, and printed beside virtual addresses
+    it reads as one, so it is rewritten to the address it is (#448)."""
+    from jadart.disasm import rebase_operand
+    code = b"\xe8\x10\x00\x00\x00" + b"\xcc" * 0x20
+    img = _x64_image(code)
+    img.anchor_va = 0x1000
+    assert rebase_operand(img, 0, "0x15") == "0x1015"
+    assert rebase_operand(img, 0, "0x16") == "0x16"      # not the target: left alone
+
+
+def test_x64_pool_reads_reach_xrefs_and_the_call_graph():
+    """`xrefs` on a string finds the functions that load it, and the call graph takes a
+    function torn out of the pool as a reference to it. On x86_64 the load is any
+    instruction reading `[r15 + ...]`, so both have to read it: without that, 315 edges
+    of the flubench x64 build were missing and every string had no reader (#448)."""
+    _needs_capstone()
+    from jadart.disasm import pool_xrefs, named_ranges, function_name_by_pc
+    from jadart.callgraph import build_index
+    image, fr, _hdr = _x64_fixture()
+    (_nm, sec), = named_ranges(image, fr, "benchCheckSecret")
+    hits = pool_xrefs(image, [0xb0cf])
+    assert [cr.pc_offset for cr in hits[0xb0cf]] == [sec.pc_offset], hits
+    names = function_name_by_pc(image, fr)
+    pc = {}
+    for p, nm in names.items():
+        pc.setdefault(nm, []).append(p)
+    (src,), (dst,) = pc["_sendDone@5048458"], pc["sendDone"]
+    assert dst in build_index(image, fr).callees.get(src, ()), "the pool edge is gone"
+
+
+def test_x64_write_barrier_calls_are_marked_on_each_entry():
+    """A store's write barrier is a call into an entry of the wrappers stub, one entry
+    per object register, and only the first has a name. Each is 13 bytes on x86_64,
+    against 0x20 on arm64, so read with arm64's size only the calls to entry 0 were
+    known for what they are. All 1843 calls past it are marked, as arm64's are (#448)."""
+    _needs_capstone()
+    from jadart.branches import row_kinds
+    from jadart.disasm import disassemble_range, annotate, function_name_by_pc
+    image, fr, _hdr = _x64_fixture()
+    names = function_name_by_pc(image, fr)
+    lo, hi = names.wrappers
+    assert hi - lo == 144 and names.wrapper_entry == 13, (lo, hi)
+    marked = 0
+    for cr in image.all_ranges:
+        dis = disassemble_range(image, cr)
+        marked += len(annotate(dis, names, None, kinds=row_kinds(image, dis)).barrier)
+    assert marked == 1843, marked
+
+
+def test_ffi_refuses_a_target_the_lifter_does_not_model():
+    """`ffi` says what each native library is asked for, and that is read off the lifted
+    code. On a target with no lifter it caught the refusal and printed every library as
+    asking for nothing, which no code was read to say. It refuses by name instead, as
+    `decompile` does, on x86_64 and arm32 alike (#448)."""
+    import io
+    import contextlib
+    from jadart import cli
+    arm32 = os.path.expanduser(
+        "~/My_MVPs/flutter_re_research/flubench/corpus/arm32-3.3.4/libapp.so")
+    paths = [p for p in (CLEAN_X64, arm32) if os.path.exists(p)]
+    if not paths:
+        _skip("  SKIP test_ffi_refuses_a_target_the_lifter_does_not_model (no fixture)")
+    for path, arch in ((p, "x64" if p == CLEAN_X64 else "arm") for p in paths):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["ffi", path])
+        assert rc != 0 and (f"this snapshot is {arch}" in err.getvalue()
+                            or f"not built for {arch}" in err.getvalue()), (path, err)
+        assert "no literal" not in out.getvalue(), out.getvalue()
+
+
+def test_behavior_gives_the_address_of_a_call_on_x86_64():
+    # call_sites read arm64 words only, so behavior printed "call, site not read" for
+    # every direct call of an x86_64 or arm32 build whose rows jadart decodes. A site
+    # is the call row itself: it branches to the target, inside the caller (#448).
+    _needs_capstone()
+    image, fr, _hdr = _x64_fixture()
+    from jadart.branches import CALL, x64_branch
+    from jadart.callgraph import build_index, call_sites
+    idx = build_index(image, fr, virtual=False)
+    by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
+    targets = sorted(idx.callers, key=lambda t: (-len(idx.callers[t]), t))[40:80]
+    sites = call_sites(image, fr, targets)
+    n = 0
+    for t in targets:
+        direct = sites[t]["direct"]
+        assert {c for c, _at in direct} >= {c for c in idx.callers[t]
+                                            if (c, t) not in idx.pool}, hex(t)
+        for c, at in direct:
+            assert at is not None and c <= at < c + by_pc[c].size, (hex(c), at)
+            assert x64_branch(image.text, at) == (CALL, t), (hex(at), hex(t))
+            n += 1
+    assert n >= 400, n
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
@@ -39217,4 +39572,3 @@ if __name__ == "__main__":
 
 
 # ── field layout: the offset -> name map the snapshot still carries ───────────────
-

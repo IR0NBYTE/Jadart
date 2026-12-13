@@ -75,6 +75,48 @@ _CODE = {a: bytes(c if c in CODE_ADDRESS[a] else 0 for c in t) for a, t in CLASS
 KINDS = {JUMP: "jump", CJUMP: "cjump", CALL: "call", CCALL: "ccall"}
 
 
+#: x86_64 has no word to read a class off, so its branches are read from the first opcode
+#: byte, as the SDK emits them (assembler_x64.cc): `E8` call and `E9` jump with a rel32,
+#: `EB` jump and `70` to `7F` conditional jumps with a rel8, `0F 80` to `0F 8F`
+#: conditional jumps with a rel32. A REX byte may sit in front and changes none of them.
+#: Any other prefix does (`66` makes the displacement 16 bits on some machines), and
+#: the Dart assembler writes none in front of a branch, so such a row is no branch
+#: here (#448).
+_X64_REL8 = {0xEB: JUMP, **{b: CJUMP for b in range(0x70, 0x80)}}
+_X64_REL32 = {0xE8: CALL, 0xE9: JUMP}
+
+
+#: The mnemonic of a row disasm prints for a byte of x86_64 it could not place, one per
+#: byte after a lost sweep (disasm.UNDECODABLE_BYTE). Its byte opens no instruction, so
+#: no branch is read off it (#448).
+UNDECODABLE_BYTE = ".byte"
+
+
+def x64_branch(text, pc: int):
+    """(class, target pc_offset) of the x86_64 instruction at `pc`, or (NONE, None)."""
+    try:
+        i = pc + (0x40 <= text[pc] <= 0x4F)
+        op = text[i]
+        if op in _X64_REL32:
+            return _X64_REL32[op], i + 5 + struct.unpack_from("<i", text, i + 1)[0]
+        if op in _X64_REL8:
+            return _X64_REL8[op], i + 2 + _sx(text[i + 1], 8)
+        if op == 0x0F and 0x80 <= text[i + 1] <= 0x8F:
+            return CJUMP, i + 6 + struct.unpack_from("<i", text, i + 2)[0]
+    except (IndexError, struct.error):
+        pass
+    return NONE, None
+
+
+def _x64_agrees(op: str, t: int, size: int) -> bool:
+    """`_agrees` for x86_64, where capstone prints a branch target bare: `call 0x1f40`."""
+    m = _NUMBER.fullmatch(op.strip())
+    if m is None:
+        return False
+    v = int(m.group(1), 16) if m.group(1) is not None else int(m.group(2))
+    return v == t and 0 <= t < size
+
+
 def arch_name(image) -> str:
     """The instruction set this image's rows were decoded as.
 
@@ -84,11 +126,20 @@ def arch_name(image) -> str:
     return a.name if a is not None else "arm64"
 
 
-def indirect_call(image, pc: int) -> bool:
+def indirect_call(image, pc: int, mn: str = "") -> bool:
     """Whether the word at `pc` calls through a register: `blr xN` on arm64, `blx rN` on
     arm32 under any condition. Read off the word, as row_kinds reads a direct call, so
     arm32 is not left out by a mnemonic test that knew only arm64's name (#54). Agrees
-    with capstone on every such word of both fixtures and the 13 arm32 corpus builds."""
+    with capstone on every such word of both fixtures and the 13 arm32 corpus builds.
+
+    A `.byte` row (`mn`) is no instruction: its byte is the start of nothing (#448)."""
+    if mn == UNDECODABLE_BYTE:
+        return False
+    if arch_name(image) == "x64":
+        # FF /2, call through a register or memory, after an optional REX byte (#448).
+        t = image.text
+        i = pc + (0 <= pc < len(t) and 0x40 <= t[pc] <= 0x4F)
+        return i + 1 < len(t) and t[i] == 0xFF and (t[i + 1] >> 3) & 7 == 2
     try:
         w = _U32(image.text, pc)[0]
     except struct.error:
@@ -145,6 +196,10 @@ def code_target(image, pc_offset: int, op: str):
     target its immediate field gives is the last number capstone printed, and it lies
     inside the image."""
     arch = arch_name(image)
+    if arch == "x64" and pc_offset >= 0:
+        cls, t = x64_branch(image.text, pc_offset)
+        ok = cls != NONE and _x64_agrees(op, t, len(image.text))
+        return t if ok else None
     tab = _CODE.get(arch)
     if tab is None or pc_offset < 0:
         return None
@@ -167,6 +222,16 @@ def row_kinds(image, rows) -> list:
     a branch whose target cannot be confirmed keeps its kind and gets None. arm64's `b.al`
     and `b.nv` branch always, so they are jumps; `bc.cond` is read like `b.cond`."""
     arch = arch_name(image)
+    if arch == "x64":
+        out = []
+        for pc, mn, op in rows:
+            # A `.byte` row follows a lost sweep, and its byte opens no branch (#448).
+            ok = pc >= 0 and mn != UNDECODABLE_BYTE
+            cls, t = x64_branch(image.text, pc) if ok else (NONE, None)
+            kind = KINDS.get(cls)
+            out.append((kind, t if kind and _x64_agrees(op, t, len(image.text))
+                        else None))
+        return out
     tab = CLASS.get(arch)
     if tab is None:
         return [(None, None)] * len(rows)

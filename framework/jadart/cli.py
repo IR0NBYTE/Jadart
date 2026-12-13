@@ -343,8 +343,10 @@ def cmd_lift(args) -> int:
     from .dispatch import recover_selectors
     from .fields import lift_tables
     from .vmstubs import thread_jumps
+    from .disasm import require_tier
     try:
         image, fr, hdr = load_instructions(args.libapp)
+        require_tier(image, 3)                  # x86_64 reads tier 1 (#448)
     except JadartError as e:
         return _fail(e)
     ranges = named_ranges(image, fr, args.symbol)
@@ -485,7 +487,12 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
                          monomorphic_entry)
     from .expr import TooDeep
     from .graph import block_graph, block_graph_dot, dot_quote
+    from .disasm import require_tier
     as_json, as_dot = getattr(args, "json", False), getattr(args, "dot", False)
+    try:
+        require_tier(image, 2)                  # blocks are tier 2; x86_64 reads 1 (#448)
+    except JadartError as e:
+        return _fail(e)
     out = []
     for nm, cr in ranges:
         dis = disassemble_range(image, cr)
@@ -1422,15 +1429,21 @@ def cmd_ffi(args) -> int:
     from .disasm import (load_instructions, build_pool_map, pool_xrefs, disassemble_range,
                          annotate, monomorphic_entry)
     from .branches import row_kinds
-    from .disasm import rebaser, sub_label
+    from .disasm import rebaser, require_tier, sub_label
     from .signatures import names_with_signatures
-    from .expr import lift_function, make_arity_resolver, make_return_resolver
+    from .expr import (lift_function, make_arity_resolver, make_return_resolver,
+                       require_liftable)
     from .dispatch import recover_selectors
     from .fields import lift_tables
     from .vmstubs import thread_jumps
     from .program import entry_names
     try:
         image, fr, hdr = load_instructions(args.libapp)
+        # What a library is asked for is read off the lifted code. With no lifter for
+        # the target, every library would print as asking for nothing, a claim no
+        # code was read for, so ffi refuses by name as decompile does (#448).
+        require_tier(image, 3)
+        require_liftable(getattr(image, "arch", None))
     except JadartError as e:
         return _fail(e)
     pool = build_pool_map(fr, getattr(image, "arch", None))
@@ -1470,10 +1483,9 @@ def cmd_ffi(args) -> int:
                                      mono=monomorphic_entry(image, cr),
                                      stack=entry.stack(cr), thread=thread)
             except JadartError:
-                # Tier 3 declines on a target it has no register model for (UnsupportedArch
-                # is a JadartError). The pool and xref halves still hold, so the library is
-                # reported without its symbols rather than the whole command failing. Any
-                # OTHER exception is a defect and goes to main's internal-error path.
+                # The target was checked above. A function the lifter declines is
+                # reported without its symbols rather than the whole command failing.
+                # Any OTHER exception is a defect and goes to main's internal-error path.
                 body = []
             keep = [ln.strip() for ln in body if lit.search(ln)]
             bodies[pc] = {"name": pc_to_name.get(pc), "size": cr.size,

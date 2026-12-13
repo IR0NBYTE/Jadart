@@ -13,6 +13,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`disasm`, `functions`, `xrefs` and `decompile -t 1` read x86_64 code (#448).** An
+  emulator image or a Linux desktop build parsed, and every command that reads
+  instructions refused it. Its rows now decode with their pool entries, THR slots and
+  stub names as on arm64, and calls are named after the function or stub they land on,
+  write barriers with the entry they take. Rows there are of any length, so a byte that
+  does not decode ends the range as `.byte` rows and not a guess at where the next row
+  starts. `behavior` gives each call's address. `ffi` and pseudo code refuse x86_64 by
+  name. The bench app is in the fixtures built for x86_64, clean and obfuscated.
+
 - **The Dart 3.14 beta that Flutter 3.50.0-0.4.pre ships is registered (#449).** An app
   built from Flutter's beta channel carried a hash jadart refused. Against 3.13 its
   format moved in two places: `LocalVarDescriptor` became a class of its own at cid 28,

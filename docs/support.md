@@ -15,7 +15,7 @@ one app all carry the same version hash, and one of them needs a different gramm
 | target | container | pointers | status |
 |--------|-----------|----------|--------|
 | Android arm64 | ELF64 | compressed | supported, every applicable Tier-A gate (9 to 11 of the 12, by target) |
-| x86_64 (emulator, desktop) | ELF64 | compressed | supported, every applicable Tier-A gate (9 to 11 of the 12, by target). Structure only: see below |
+| x86_64 (emulator, desktop) | ELF64 | compressed | supported, every applicable Tier-A gate (9 to 11 of the 12, by target). Tier 1 decodes; Tiers 2 and 3 refuse: see below |
 | iOS / macOS arm64 | Mach-O 64 | uncompressed | supported, every applicable Tier-A gate (9 to 11 of the 12, by target) |
 | Android arm32 (`armeabi-v7a`) | ELF32 | uncompressed | supported, every applicable Tier-A gate (9 to 11 of the 12, by target). Tiers 1 and 2 decode; Tier 3 refuses: see below |
 | riscv32, riscv64, ia32 | n/a | n/a | recognised in the features string, refused by name |
@@ -29,6 +29,13 @@ with `NotReadYet`, which says what the file is and points at that page.
 
 x64 shares a grammar key with arm64, which is why the snapshot layer parsed x86_64 with no
 changes. That makes architecture-independence a demonstration rather than a claim.
+
+**x64 decodes at Tier 1.** `disasm`, `functions`, `xrefs` and `decompile -t 1` work on
+x86_64, with pool loads, stubs and calls named: 100% of instructions decode on the
+flubench x64 build (Flutter 3.44.0), against 99.83% on arm64, and every range decodes to
+its last byte. `decompile -t 2/-t 3`, `lift`, `ffi`, `disasm --graph` and
+`export -t 2/-t 3` refuse it by name: blocks need its condition flags and pseudo code its register roles,
+which are stage 2 and 3 of [x86_64-design.md](x86_64-design.md).
 
 **arm32 decodes, and stops where it stops being right.** `disasm`, `functions`, `xrefs` and
 `decompile -t 1/-t 2` all work on `armeabi-v7a`: 99.34% of instructions decode across the
