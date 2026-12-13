@@ -490,7 +490,7 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
     from .disasm import require_tier
     as_json, as_dot = getattr(args, "json", False), getattr(args, "dot", False)
     try:
-        require_tier(image, 2)                  # blocks are tier 2; x86_64 reads 1 (#448)
+        require_tier(image, 2)                  # blocks are tier 2 (#448)
     except JadartError as e:
         return _fail(e)
     out = []

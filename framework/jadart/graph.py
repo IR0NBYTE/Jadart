@@ -236,34 +236,48 @@ def block_graph(image, cr, dis, ann, mono=None):
     unconditional one, `fall` where a block runs into the next. A call does not end a
     block in this CFG, so there is no call-return edge; a branch out of the function, a
     return and a trap end a block with no edge. Raises expr.TooDeep as tier3_graph
-    does."""
-    from .cfg import _is_cond, _target
+    does.
+
+    x86_64 has no lifter, so its graph is tier 2's own (cfg.build_cfg) over every row,
+    and a block ends where the row after its last one starts, rows being of any
+    length there (#448)."""
+    from .cfg import _is_cond, _target, _jumps, build_cfg
     from .disasm import cut_end
     from .expr import tier3_graph
-    g = tier3_graph(ann, cut_end(cr, dis), mono)
-    if g is None:
-        return None
+    end_of_rows = getattr(ann, "end", None)
+    if end_of_rows is None:
+        g = tier3_graph(ann, cut_end(cr, dis), mono)
+        if g is None:
+            return None
+        g_blocks, entry, nxt = g.blocks, g.entry, None
+    else:
+        if not ann:
+            return None
+        g_blocks, entry = build_cfg(ann, tier2=True)
+        addrs = [r[0] for r in ann]
+        nxt = dict(zip(addrs, addrs[1:] + [end_of_rows]))
     blocks, edges = [], []
-    for addr in sorted(g.blocks):
-        blk = g.blocks[addr]
+    for addr in sorted(g_blocks):
+        blk = g_blocks[addr]
         if not blk.insns:
             continue
         last = blk.insns[-1]
-        blocks.append({"start": addr, "end": last[0] + 4, "instructions": len(blk.insns)})
+        blocks.append({"start": addr, "end": last[0] + 4 if nxt is None else nxt[last[0]],
+                       "instructions": len(blk.insns)})
         mn = blk.term
         if blk.cexit:
             kinds = ["fall"]
         elif _is_cond(mn):
             inside = _target(last[2]) is not None and blk.exit_target == -1
             kinds = ["taken", "fall"] if inside else ["fall"]
-        elif mn == "b":
+        elif _jumps(mn, last[2]):
             kinds = ["jump"]
         else:
             kinds = ["fall"]
         for i, to in enumerate(blk.succ):
             edges.append({"from": addr, "to": to,
                           "kind": kinds[i] if i < len(kinds) else "fall"})
-    return {"entry": g.entry, "blocks": blocks, "edges": edges}
+    return {"entry": entry, "blocks": blocks, "edges": edges}
 
 
 _BLOCK_STYLE = {"taken": ", color=darkgreen", "fall": ", color=red",

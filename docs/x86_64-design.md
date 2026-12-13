@@ -1,8 +1,9 @@
 # Reading x86_64 code: a design proposal
 
-Status: stage 1 is built (#448): `disasm`, `functions`, `xrefs` and `decompile -t 1`
-read x86_64, and Tiers 2 and 3 refuse it by name. Stages 2 and 3 are not built. This page
-says what reading its code takes, in three stages, and whether to do it.
+Status: stages 1 and 2 are built (#448): `disasm`, `functions`, `xrefs`, `disasm
+--graph` and `decompile -t 1` and `-t 2` read x86_64, and Tier 3 refuses it by name.
+Stage 3 is not built. This page says what reading its code takes, in three stages, and
+whether to do it.
 
 SDK paths are at commit `f3f72dd63911938effc75feacc86f52022216c67` of dart-lang/sdk, the
 commit [whats-coming.md](whats-coming.md) pins. A bare file name stands for a file in one
@@ -108,8 +109,8 @@ Variable length breaks four things:
   left as `size // 4` (`disasm.py:393`); on x64 it can only say how many bytes.
 - **Recovery.** A word capstone rejects is printed as `.word` and stepped over
   (`disasm.py:446-496`). On x64 a rejected byte means the sweep has lost its place:
-  print the rest of the range as `.byte`, and tiers 2 and 3 refuse that function.
-  AOTopsy steps one byte and carries on.
+  print the rest of the range as `.byte`, at tier 2 as at tier 1, with `?` for a
+  condition whose flags come from past one. AOTopsy steps one byte and carries on.
 - **The word readers.** `branches.py` classes a branch by the top byte of its word
   (`branches.py:59`). x64 needs a table on the first opcode byte: `E8`, `E9`, `EB`,
   `70` to `7F`, `0F 80` to `0F 8F`, `FF /2`, `FF /4`, `C3`
@@ -170,27 +171,29 @@ against the arm64 fixture. Tiers 2 and 3 still refuse by name.
 **Stage 2, tier 2: about 450 lines and 400 of tests.** Blocks, loops and conditions.
 A `jcc` maps onto the condition names cfg.py already reads, by what set the flags:
 
-| jump | after `cmp a, b` or `sub` | after `test a, a` | after `comisd a, b` | cfg.py name |
+| jump | after `cmp a, b` | after `test a, a` | after `comisd a, b` | cfg.py name |
 |---|---|---|---|---|
 | `je`, `jne` | `a == b`, `a != b` | `a == 0`, `a != 0` | `a == b`, `a != b` | `eq`, `ne` |
 | `jl`, `jge` | signed `<`, `>=` | `a < 0`, `a >= 0` | `?` | `lt`, `ge` |
 | `jle`, `jg` | signed `<=`, `>` | `a <= 0`, `a > 0` | `?` | `le`, `gt` |
-| `jb`, `jae` | unsigned `<`, `>=` | never, always | `a < b`, `a >= b` | `lo`, `hs` |
+| `jb`, `jae` | unsigned `<`, `>=` | `?` (never, always) | `a < b`, `a >= b` | `lo`, `hs` |
 | `jbe`, `ja` | unsigned `<=`, `>` | `a == 0`, `a != 0` | `a <= b`, `a > b` | `ls`, `hi` |
 | `js`, `jns` | sign of `a - b` | `a < 0`, `a >= 0` | `?` | `mi`, `pl` |
-| `jo`, `jno` | the subtraction overflowed, or not | never, always | `?` | `vs`, `vc` |
+| `jo`, `jno` | `?` | `?` (never, always) | `?` | `vs`, `vc` |
 | `jp`, `jnp` | `?` | `?` | one side is NaN, or neither | new |
 
 The model differs from arm64 in four ways. Almost every arithmetic instruction writes
 the flags, so the reader keeps a list of the ones that do not (`mov`, `lea`, `push`,
 `pop`, the SSE moves) and prints `?` when anything unlisted sits between the setter and
-the jump. After `add`, `jb` is a carry out and not a borrow, which `_carry_out` already
-spells (`cfg.py:407`). After `comisd`, `jb`, `jbe` and `je` also hold on NaN, so the
-compiler tests `jp` first (`il_x64.cc:995-1000`); `_FP_REL` records that for arm64
-(`cfg.py:202`). And an operand can be memory: a null test is `cmp rax, [r14 + off]`.
-`inc`, `dec` and a shift by `cl` leave some flags alone and print `?`. Gates: `cfgcheck`
-with 0 edge violations and 0 dropped blocks, its exit check on x64 bytes, and the share
-of `?` conditions stated beside arm64's. It does not lift expressions.
+the jump. `sub` writes its result over `a`, so after it only `je`, `jne`, `js` and `jns`
+have a spelling, the result against 0. After `add`, `jb` is a carry out and not a
+borrow, which `_carry_out` already spells (`cfg.py:407`). After `comisd`, `jb`, `jbe`
+and `je` also hold on NaN, so the compiler tests `jp` first (`il_x64.cc:995-1000`);
+`_FP_REL` records that for arm64 (`cfg.py:202`). And an operand can be memory: a null
+test is `cmp rax, [r14 + off]`. `inc`, `dec` and a shift by `cl` leave some flags alone
+and print `?`. Gates: `cfgcheck` with 0 edge violations and 0 dropped blocks, its exit
+check on x64 bytes, and the share of `?` conditions stated beside arm64's. It does not
+lift expressions.
 
 **Stage 3, tier 3: 1,500 to 3,000 lines, not proposed.** A `Target` for x64 is forty
 lines (`expr.py:205`). The rest is not a table: `_step` and `strip_boilerplate` match

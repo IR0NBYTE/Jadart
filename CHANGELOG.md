@@ -13,6 +13,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`decompile -t 2` and `disasm --graph` read x86_64 blocks and conditions (#448).** A
+  conditional jump prints what it tests, taken from the last row before it that writes
+  flags: `cmp rdi, rsi; jl` is `rdi < rsi`, a `comisd` says its NaN case unless a `jp`
+  ruled it out, and the Smi tag test `sar rbx, 1; jae` names the bit of the register
+  copied before it. Where a row between changed what the compare read, or no operator
+  spells the flag, it prints `?`: 77 of 43,671 conditions on the clean fixture. 87,118
+  conditions of the two fixtures were run on a CPU emulator and none was wrong. Pseudo
+  code stays refused by name, as docs/x86_64-design.md recommends.
+
 - **`disasm`, `functions`, `xrefs` and `decompile -t 1` read x86_64 code (#448).** An
   emulator image or a Linux desktop build parsed, and every command that reads
   instructions refused it. Its rows now decode with their pool entries, THR slots and

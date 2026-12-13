@@ -5722,7 +5722,6 @@ def test_a_heap_store_does_not_invalidate_a_frame_slot():
     assert "x29-16" in st.slot, "a slot naming no machine register is still good"
 
 
-
 def test_a_phi_result_is_bound_to_a_fresh_name_not_to_the_register():
     """The two staleness defects at a join are the same defect, and naming retires both.
 
@@ -5854,7 +5853,6 @@ def test_a_group_of_assignments_all_read_the_values_from_before_it():
                   ("ret", "")])
     assert "t0 += 1;" in plain and "t1 += 3;" in plain, plain
     assert "var t2" not in plain, f"a group with no hazard grew a temporary\n{plain}"
-
 
 
 def test_a_field_pinned_across_a_call_is_pinned_by_its_recovered_name_too():
@@ -9101,7 +9099,6 @@ def test_readstream_decoders_are_byte_exact_and_fail_loud():
     assert cases > 500000 and trunc > 1000, f"{cases} cases, {trunc} truncations"
 
 
-
 def test_instance_fields_survive_aot_with_their_offsets():
     # The project documented the opposite, "all 401 surviving Field objects are statics"
     # and acted on it by never looking. On the 3.12.2 corpus binary 245 of the 420
@@ -9469,7 +9466,6 @@ def test_a_cast_on_each_path_names_the_value_the_join_holds():
                            ("ldur", "x4, [x0, #-1]"), ("ubfx", "x4, x4, #0xc, #0x14"),
                            ("cmp", "x4, #7")]), _cast_layout())
     assert ".next" not in one, one
-
 
 
 def test_a_cast_name_is_not_printed_in_a_block_a_section_prints_again():
@@ -15170,7 +15166,6 @@ def test_the_ffi_sequence_on_the_clean_fixture_reads_the_thread_as_written():
     assert "var t3 = THR.field_0x7d0(...);" in out.getvalue(), out.getvalue()
 
 
-
 def test_a_code_object_called_through_lr_is_read_at_its_tagged_offset():
     """LR is the role of a return address, not of every value in x30 (#280).
 
@@ -20547,7 +20542,6 @@ def test_the_accessor_names_agree_with_every_field_object_that_speaks():
             assert acc.added == 0, f"{acc.added} names off an obfuscated build"
 
 
-
 # The two symbol layouts a library names its snapshot with (#253).
 
 #: A hash no release reproduces, for a header that has to be refused for its epoch.
@@ -21228,7 +21222,6 @@ def test_a_data_symbol_that_ends_before_its_instructions_table_is_refused(
                        f"{start}..{start + 32}, past the symbol's end.")
 
 
-
 def test_a_code_symbol_that_ends_before_its_image_is_refused(tmp_path, clean_loaded):
     """The instructions image says how long it is in its first word (ImageSize), and the
     symbol that holds it is sized by the container. The clean fixture with
@@ -21561,7 +21554,6 @@ def test_dart_3_13_passes_the_gates_on_a_real_app():
     throw = next(pc for pc, nm in names.items() if nm == "_iso_stub_ThrowStub")
     image.symbol_names = {throw: "stub Throw"}
     assert function_name_by_pc(image, fr)[throw] == "_iso_stub_ThrowStub"
-
 
 
 # -- #240: the class `this` is, for a method whose owner is a PatchClass --
@@ -26124,7 +26116,6 @@ def test_every_dispatch_offset_on_the_clean_build_is_the_one_in_the_word():
     assert not any(".sel_m0x1(" in ln for ln in body), body
 
 
-
 #: The rows that end a dispatch call once the row is in x30.
 _TABLE_CALL = [("ldr", "x30, [x21, x30, lsl #3]"), ("blr", "x30"), ("ret", "")]
 
@@ -27054,7 +27045,6 @@ def test_a_32_bit_comparison_reads_the_low_half_of_its_operands():
     assert told == len(forms) * 12 - 2 * 8 - 2, told
 
 
-
 def test_arithmetic_on_a_smi_tagged_register_reads_the_word_it_holds():
     """`sbfiz x1, x3, #1, #31` leaves x1 holding x3's low 31 bits shifted up one, and
     tier 3 names the register by the value it tags (#290). An instruction that computes
@@ -27668,7 +27658,6 @@ def test_an_element_off_a_computed_base_is_the_access_at_a_computed_address():
         assert made[0] == 0, made[0]
     finally:
         expr._addr_facts = facts
-
 
 
 def test_an_element_whose_index_is_built_from_an_object_is_at_a_computed_address():
@@ -28719,7 +28708,6 @@ def test_a_call_in_a_later_loop_still_takes_the_register_an_earlier_loop_wrote()
         assert lost and f"var {lost.group(2)};" in got[:at], got
         store = next(ln for ln in got if ".field_0x18 = " in ln)
         assert not store.endswith(("= t0;", "= 7;", "= x12;")), got
-
 
 
 def test_a_register_a_loop_sets_after_a_stub_that_keeps_it_is_live_at_its_head():
@@ -31002,7 +30990,6 @@ def test_a_stack_argument_reads_as_its_parameter():
     assert entry.stack(by_pc[0x1050]) == {} and entry.stack(by_pc[0x25a0]) == {}
 
 
-
 def test_a_stack_argument_is_named_only_where_its_slot_still_holds_it():
     """A stack argument was named where its slot no longer held what the caller pushed
     (#420). The runtime writes a parameter's slot back when it unwinds to a catch entry,
@@ -31997,7 +31984,6 @@ def test_a_mint_allocated_in_line_is_cut_only_with_the_rows_it_has():
     assert strip_boilerplate(gap)[2][1] == "b.eq"
 
 
-
 def _mint_at_509(top="0x60", header=(0xd19c, 0x3)):
     """The Mint allocated in line of `_INLINE_509`, with `top` the Thread slot it
     bumps and `header` the halves of the header word it stores."""
@@ -32115,7 +32101,6 @@ def test_the_thread_offsets_go_from_the_image_to_the_strip():
         image.epoch = e
         slots = thread_slots(image)
         assert (slots.mint is None) == (e.tag.packing != "objectheader"), e.dart
-
 
 
 def _offsets_509(so, comp, n):
@@ -33236,7 +33221,6 @@ def test_performlayout_reads_both_values_distributespace_hands_back():
     body = jadart.decompile(CLEAN, "0x1ee9dc")[0]["body"]
     text = body if isinstance(body, str) else "\n".join(body)
     assert re.search(r"return \(.+, .+\);", text), text
-
 
 
 _LOOP_507 = """
@@ -34539,7 +34523,6 @@ def test_a_call_hands_back_a_bool_only_through_a_finite_chain_of_calls():
     assert not res.bools(long[0])
 
 
-
 #: Pool slots whose offsets hold the text `x27`, and one a far load reaches.
 _POOL_PP = {0x270: '""', 0x278: '"seven"', 0x27f8: '"far"', 0x60: '"sixty"',
             0x8270: '"farhi"'}
@@ -35612,7 +35595,6 @@ def test_a_copy_of_the_new_pointer_moved_away_and_back_is_the_new_object():
     assert not [ln for ln in body if ".tags" in ln or "dmb" in ln], body
 
 
-
 def test_a_store_at_an_index_off_the_reserve_is_not_its_header():
     """Only a store at offset 0 of the reserve, with no index, is its header word
     (#360): one through the top before the tag is added, at a register's index, is
@@ -35896,7 +35878,6 @@ def test_guard_tests_whose_arms_all_meet_print_nothing_of_their_own():
     assert got == ["x3.field_0x10 = x6;", "return x0;"], got
 
 
-
 def test_a_value_the_joined_tests_carry_to_a_label_is_named_on_both_ways():
     """Two tests in a loop that both leave for the store, joined as one condition, and
     the loop's own exit that adds 100 on its way there. The goto the joined `if` prints
@@ -35991,7 +35972,6 @@ def test_a_join_names_no_double_only_a_zeroing_past_it_reads():
     body = "\n".join(lift_function([(i * 4, *r) for i, r in enumerate(rows)]))
     assert "x1.field_0x8" not in body and "var t0;" not in body, body
     assert "t3 = 1.0;" in body and "t3 = 0.0;" in body, body
-
 
 
 def test_a_dead_section_into_a_label_past_a_return_keeps_its_names():
@@ -38854,7 +38834,6 @@ def test_dart_3_14_beta_is_registered_with_its_shifted_class_ids():
     assert THREAD_SLOTS[epoch.dart] == THREAD_SLOTS["3.13.0"]
 
 
-
 def test_code_state_bits_do_not_decide_the_code_fill():
     """A Code's state_bits word says nothing about how much of its fill is written (#449).
 
@@ -39014,7 +38993,6 @@ def test_guard_a_joined_test_whose_rows_print_a_line_is_lifted_unjoined():
     body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x8858")
             for ln in f["body"]]
     assert "var t28 = (FP - 56).field_0x0;" in body, body
-
 
 
 def test_guard_a_thousand_tests_a_fold_joins_keep_the_rows_before_them_structured():
@@ -39376,39 +39354,356 @@ def test_x64_async_stubs_are_named_from_the_vm_snapshot_copy():
         assert len(got) == 9, got
 
 
-def test_x64_tiers_two_and_three_refuse_by_name(tmp_path):
-    """Tier 1 is what is built for x86_64. Blocks need its condition flags read and
-    pseudo code its register roles, so `decompile -t 2`, `-t 3`, `lift`, `disasm
-    --graph` and `export -t 2` refuse it by name, before any arm64 table is built from
-    its code, rather than print arm64's reading of it (#448)."""
+def _x64_conds(*rows):
+    """The condition tier 2 reads at each conditional jump of `rows`, in address order.
+    A row is the hex of one instruction, or a one-byte jcc opcode alone (`"7c"`), which
+    is given a rel8 to the `ret` the rows end with (#448)."""
+    from jadart.cfg import build_cfg, _is_cond
+    from jadart.disasm import CodeRange, disassemble_range, Annotated
+    size = sum(len(bytes.fromhex(r)) + (len(r) == 2 and 0x70 <= int(r, 16) <= 0x7f)
+               for r in rows)
+    code = b""
+    for r in rows:
+        b = bytes.fromhex(r)
+        if len(b) == 1 and 0x70 <= b[0] <= 0x7f:
+            b += bytes([size - len(code) - 2])
+        code += b
+    code += b"\xc3"
+    img = _x64_image(code)
+    dis = disassemble_range(img, CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+    ann = Annotated((a, m, o, "") for a, m, o in dis)
+    ann.end = dis.end
+    blocks, _ = build_cfg(ann, tier2=True)
+    return [b.cond for _a, b in sorted(blocks.items())
+            if b.insns and _is_cond(b.insns[-1][1])]
+
+
+def test_x64_tier2_reads_the_flags_from_the_row_that_set_them():
+    """An x86_64 jump tests the flags the last row that writes them left, and the moves,
+    `lea`, `push` and `pop` between write none, so the compare before them is the one.
+    But a row stepped over that writes what the compare named changed the value the
+    condition would name, and it is `?`. A jump alone in its block, which the one before
+    falls into, reads that block's compare, as on arm32 (#448)."""
+    _needs_capstone()
+    # cmp rdi, rsi; mov rax, rdx; lea rcx, [rax + 8]; push rbx; jl
+    assert _x64_conds("4839f7", "4889d0", "488d4808", "53", "7c") == ["rdi < rsi"]
+    # cmp rdi, rsi; mov rdi, rdx; jl: the compare's rdi is gone
+    assert _x64_conds("4839f7", "4889d7", "7c") == ["?"]
+    # cmp rdi, rsi; jl; jg
+    assert _x64_conds("4839f7", "7c", "7f") == ["rdi < rsi", "rdi > rsi"]
+    # cmp rdi, rsi; jl; mov rax, rdx; jg: past the jump, over a move
+    assert _x64_conds("4839f7", "7c", "4889d0", "7f") == ["rdi < rsi", "rdi > rsi"]
+    # ...but not over one that writes rdi, in the block of the second jump
+    assert _x64_conds("4839f7", "7c", "4889d7", "7f") == ["rdi < rsi", "?"]
+
+
+def test_x64_tier2_names_each_jump_family_by_what_set_the_flags():
+    """Each x86_64 jump reads as the arm64 condition code of its test (`jb` is `lo`,
+    unsigned below), and what it means depends on what set the flags: after `cmp`, an
+    order of the two sides; after `test`, `sub` and the logical ops, the result against
+    0; after `add`, `jb` is a carry out, the sum below what was added (#448)."""
+    _needs_capstone()
+    cmp = "4839f7"                                  # cmp rdi, rsi
+    for op, want in (("7c", "rdi < rsi"), ("7d", "rdi >= rsi"), ("7e", "rdi <= rsi"),
+                     ("7f", "rdi > rsi"), ("72", "rdi u< rsi"), ("73", "rdi u>= rsi"),
+                     ("76", "rdi u<= rsi"), ("77", "rdi u> rsi"), ("74", "rdi == rsi"),
+                     ("75", "rdi != rsi")):
+        assert _x64_conds(cmp, op) == [want], op
+    assert _x64_conds("4885ff", "74") == ["rdi == 0"]           # test rdi, rdi; je
+    assert _x64_conds("4885ff", "78") == ["rdi < 0"]            # test rdi, rdi; js
+    assert _x64_conds("4885ff", "7f") == ["rdi > 0"]            # test rdi, rdi; jg
+    assert _x64_conds("4885f7", "75") == ["(rdi & rsi) != 0"]   # test rdi, rsi; jne
+    assert _x64_conds("4883e908", "75") == ["rcx != 0"]         # sub rcx, 8; jne
+    assert _x64_conds("4883e908", "79") == ["rcx >= 0"]         # sub rcx, 8; jns
+    assert _x64_conds("4801f9", "72") == ["rcx u< rdi"]         # add rcx, rdi; jb
+    assert _x64_conds("4801f9", "73") == ["rcx u>= rdi"]        # add rcx, rdi; jae
+
+
+def test_x64_tier2_prints_a_question_mark_for_flags_it_cannot_spell():
+    """What no operator spells is `?`, not a guess: `inc` and `dec` leave the carry as
+    it was, a shift by `cl` writes no flag when `cl` is 0, and an overflow or the carry
+    of a `sub` names the value the row wrote over. A `test` never carries (#448)."""
+    _needs_capstone()
+    assert _x64_conds("48ffc9", "75") == ["?"]                  # dec rcx; jne
+    assert _x64_conds("48ffc1", "74") == ["?"]                  # inc rcx; je
+    assert _x64_conds("48d3e1", "74") == ["?"]                  # shl rcx, cl; je
+    assert _x64_conds("4839f7", "70") == ["?"]                  # cmp rdi, rsi; jo
+    assert _x64_conds("4883e908", "7c") == ["?"]                # sub rcx, 8; jl
+    assert _x64_conds("4885ff", "72") == ["?"]                  # test rdi, rdi; jb
+
+
+def test_x64_tier2_names_the_bit_a_shift_moves_into_the_carry():
+    """Dart tests a Smi's tag on x86_64 as `movsxd rbx, edx; sar rbx, 1; jae`, where
+    arm64 has `tbz w2, #0`: the carry holds the bit shifted out, and the copy before the
+    shift still names it. Without the copy the shifted register is all there is, and it
+    no longer holds that bit (#448)."""
+    _needs_capstone()
+    assert _x64_conds("4863da", "48d1fb", "73") == ["edx & 1 == 0"]
+    assert _x64_conds("4863da", "48d1fb", "72") == ["edx & 1 != 0"]
+    assert _x64_conds("48d1fb", "73") == ["?"]                  # sar rbx, 1; jae
+    # A wider shift names a higher bit, and `shr` shifts the same one out.
+    assert _x64_conds("4889d3", "48c1fb03", "72") == ["(rdx >> 2) & 1 != 0"]
+    assert _x64_conds("4889d3", "48d1eb", "73") == ["rdx & 1 == 0"]
+    assert _x64_conds("480fbeda", "48c1fb08", "72") == ["(dl >> 7) & 1 != 0"]
+
+
+def test_x64_tier2_names_no_bit_the_copied_register_does_not_hold():
+    """The register the copy before a shift came from names the bit in the carry only
+    while it holds it. Written again before the jump, `mov rbx, rdx; sar rbx, 1; mov
+    rdx, rax; jae` printed `rdx & 1 == 0` of the new rdx, and a bit past the width that
+    `movsx` copied printed as one of `dl`, 0 where the CPU shifts out the sign (#448)."""
+    _needs_capstone()
+    for rows, why in (
+            (("4889d3", "48d1fb", "4889c2", "73"), "rdx written since"),
+            (("480fbeda", "48c1fb09", "72"), "bit 8 of a copied dl is its sign"),
+            (("89d3", "48c1fb21", "72"), "bit 32 of a copied edx is 0"),
+            (("4889d3", "d1fb", "74"), "sar ebx, 1 sets ZF by the result"),
+            (("4863db", "48d1fb", "73"), "movsxd rbx, ebx: the shift wrote over it"),
+            (("4889d1", "48d1fb", "73"), "mov rcx, rdx: not the register shifted"),
+            (("88d7", "48d1fb", "73"), "mov bh, dl: bit 0 of rbx is another"),
+            (("4889d3", "48d3fb", "73"), "sar rbx, cl")):
+        assert _x64_conds(*rows) == ["?"], why
+
+
+def test_x64_tier2_steps_over_no_row_that_changes_what_the_compare_read():
+    """Each kind of row that writes no flag and can still change an operand of the
+    compare before it: a store, `push` and `pop` by the memory and the rsp they write,
+    and a write to any part of a register or to an xmm register (#448)."""
+    _needs_capstone()
+    for rows, why in (
+            (("4839ec", "53", "72"), "cmp rsp, rbp; push rbx"),
+            (("493b7e48", "53", "74"), "cmp rdi, [r14 + 0x48]; push rbx"),
+            (("493b7e48", "8f03", "74"), "cmp rdi, [r14 + 0x48]; pop [rbx]"),
+            (("4839f7", "5f", "7c"), "cmp rdi, rsi; pop rdi"),
+            (("4839f7", "89d7", "7c"), "cmp rdi, rsi; mov edi, edx"),
+            (("660f2fc1", "660f28c2", "77"), "comisd xmm0, xmm1; movapd xmm0, xmm2")):
+        assert _x64_conds(*rows) == ["?"], why
+
+
+def test_x64_tier2_reads_each_flag_by_the_row_that_left_it():
+    """The forms one table each would miss: the sign of a difference is not an order, a
+    logical op clears the carry, `add` carries where the sum is below what was added and
+    cannot say so of a register added to itself, a `sub` wrote over what it borrowed
+    from, and memory compared with a literal keeps its width. A literal is printed as
+    the operand's width holds it, and a signed order reads it as signed (#448)."""
+    _needs_capstone()
+    for rows, want in (
+            (("4839f7", "78"), "(rdi - rsi) < 0"),                # cmp rdi, rsi; js
+            (("4885ff", "76"), "rdi == 0"),                       # test rdi, rdi; jbe
+            (("4885ff", "77"), "rdi != 0"),                       # test rdi, rdi; ja
+            (("4821f9", "75"), "rcx != 0"),                       # and rcx, rdi; jne
+            (("4809f9", "74"), "rcx == 0"),                       # or rcx, rdi; je
+            (("4831f9", "74"), "rcx == 0"),                       # xor rcx, rdi; je
+            (("4801c9", "72"), "?"),                              # add rcx, rcx; jb
+            (("4883e908", "72"), "?"),                            # sub rcx, 8; jb
+            (("833b05", "74"), "dword ptr [rbx] == 5"),           # cmp dword [rbx], 5
+            (("81f938ffffff", "7c"), "ecx < -200"),               # cmp ecx, -200; jl
+            (("813b38ffffff", "7f"), "dword ptr [rbx] > -200"),   # cmp dword [rbx], -200
+            (("80f980", "7d"), "cl >= -128"),                     # cmp cl, -128; jge
+            (("81f938ffffff", "72"), "ecx u< 0xffffff38")):       # ...and jb, unsigned
+        assert _x64_conds(*rows) == [want], rows
+
+
+def test_x64_tier2_reads_flags_only_down_the_one_path_to_a_jump():
+    """A jump alone in its block reads the compare its path came from through every jump
+    it fell past, and none where two paths meet, where each left flags of its own, or
+    where it is the taken side of the jump before: past a taken `jp` a side is NaN, and
+    `jb` read there as if neither were (#448)."""
+    _needs_capstone()
+    assert _x64_conds("4839f7", "7c", "7f", "74") == ["rdi < rsi", "rdi > rsi",
+                                                      "rdi == rsi"]
+    # cmp rdi, rsi; je L; cmp rsi, rdi; L: jl
+    assert _x64_conds("4839f7", "7403", "4839fe", "7c") == ["rdi == rsi", "?"]
+    # cmp rdi, rsi; jl; L: je; cmp rsi, rdi; jmp L
+    assert _x64_conds("4839f7", "7c", "74", "4839fe", "ebf9") == ["rdi < rsi", "?"]
+    nan = "isNaN(xmm0) || isNaN(xmm1)"
+    # comisd xmm0, xmm1; jp L; ret; L: jb
+    assert _x64_conds("660f2fc1", "7a01", "c3", "72") == [nan, "?"]
+    # comisd xmm0, xmm1; jnp; jb: past `jnp` one is NaN, and the plain order is false
+    assert _x64_conds("660f2fc1", "7b", "72") == [f"!({nan})", "!(xmm0 >= xmm1)"]
+
+
+def test_x64_tier2_reads_rows_of_any_length_to_the_end_of_the_function():
+    """Where a block's last row ends is where the next one starts, and the function ends
+    where its last row does: a jump two bytes past a one-byte `ret` leaves it, the code
+    after an `int3` is placed, a cut function says where it goes on, and `jmp rax` goes
+    nowhere the graph can name. Four bytes a row, as on arm64, missed each (#448)."""
+    _needs_capstone()
+    from jadart.cfg import build_cfg, entry_reach, flat, render_function
+    from jadart.disasm import CodeRange, disassemble_range, Annotated
+
+    def rows_of(code, note=""):
+        code = bytes.fromhex(code)
+        dis = disassemble_range(_x64_image(code),
+                                CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+        ann = Annotated((a, m, o, note if m == "call" else "") for a, m, o in dis)
+        ann.end = dis.end
+        return ann
+    # test rdi, rdi; je 7; ret: 7 is past the end at 6
+    blocks, _ = build_cfg(rows_of("4885ff7402c3"), tier2=True)
+    assert blocks[0].exit_target == 7 and blocks[0].succ == [5], blocks
+    # test rdi, rdi; je 7; jmp rax; ret
+    rows = rows_of("4885ff7402ffe0c3")
+    blocks, _ = build_cfg(rows, tier2=True)
+    assert blocks[5].succ == [], blocks
+    assert "    jmp rax" in render_function(rows, show=None)
+    # call 5; int3; ret, the call one that does not return
+    blocks, entry = build_cfg(rows_of("e800000000c3"), ends=frozenset({0}))
+    assert entry_reach(blocks, entry) == {0, 5}, blocks
+    # test rdi, rdi; je 7; jmp 0, cut there: the `jmp` does not run on past the cut
+    rows = rows_of("4885ff7402ebf9")
+    blocks, _ = build_cfg(rows, cut_end=100, tier2=True)
+    assert blocks[5].cut_next == -1 and blocks[5].succ == [0], blocks
+    assert not [ln for ln in render_function(rows, cut_end=100, show=None) if "jmp" in ln]
+    rows = rows_of("4885ff90")                      # test rdi, rdi; nop
+    assert flat(rows, show=None, cut_end=100)[-1].startswith("  goto 0x4;")
+    assert flat(rows, show=None, cut_end=4)[-1] == "  0x3  nop"
+    rows = rows_of("e800000000c3", "  ; -> foo")
+    assert render_function(rows, show=None) == ["  call foo();", "  return;"]
+
+
+
+
+def test_x64_tier2_reads_comisd_with_its_nan_case():
+    """`comisd` sets the flags as an unsigned compare would, and a NaN on either side
+    sets all of ZF, PF and CF, so `je`, `jb` and `jbe` also hold on NaN and `jp` is the
+    NaN test. The compiler tests `jp` first; past its fall through neither side is NaN
+    and the order reads plain. Without it the condition says the NaN case. An ordering
+    of xmm registers negates as `!( )`, as one of d registers does on arm64 (#448)."""
+    _needs_capstone()
+    from jadart.cfg import negate_cond
+    c = "660f2fc1"                                  # comisd xmm0, xmm1
+    assert _x64_conds(c, "7a", "72") == ["isNaN(xmm0) || isNaN(xmm1)", "xmm0 < xmm1"]
+    assert _x64_conds(c, "7a", "74") == ["isNaN(xmm0) || isNaN(xmm1)", "xmm0 == xmm1"]
+    assert _x64_conds(c, "72") == ["!(xmm0 >= xmm1)"]
+    assert _x64_conds(c, "77") == ["xmm0 > xmm1"]
+    assert _x64_conds(c, "74") == ["xmm0 == xmm1 || isNaN(xmm0) || isNaN(xmm1)"]
+    assert _x64_conds(c, "75") == ["!(xmm0 == xmm1 || isNaN(xmm0) || isNaN(xmm1))"]
+    assert _x64_conds("660f2fc0", "7b") == ["!(isNaN(xmm0))"]   # comisd xmm0, xmm0; jnp
+    assert _x64_conds(c, "7c") == ["?"]             # no signed order after comisd
+    assert negate_cond("xmm0 < xmm1") == "!(xmm0 < xmm1)"
+
+
+def test_x64_tier2_reads_a_compare_against_memory():
+    """Dart compares against memory on x86_64, `cmp rsp, qword ptr [r14 + 0x48]` for the
+    stack check, and the condition names the memory as the operand, its width given by
+    the register. A store stepped over between that compare and its jump may have
+    written that memory, and then the condition is `?` (#448)."""
+    _needs_capstone()
+    assert _x64_conds("493b6648", "76") == ["rsp u<= [r14 + 0x48]"]
+    # mov qword ptr [rbx], rax between the two
+    assert _x64_conds("493b6648", "488903", "76") == ["?"]
+    # cmp rdi, rsi; mov qword ptr [rbx], rax; jl: no memory in the compare
+    assert _x64_conds("4839f7", "488903", "7c") == ["rdi < rsi"]
+
+
+def test_x64_tier2_conditions_read_as_their_arm64_twins():
+    """The flubench functions compiled for x86_64 and for arm64 test the same things,
+    and tier 2 has to read each as its arm64 twin reads, register names aside (#448)."""
+    _needs_capstone()
+    from jadart.cfg import build_cfg, _is_cond
+    from jadart.disasm import (disassemble_range, named_ranges, Annotated,
+                               load_instructions)
+    want = {"benchCheckSecret": ["rsp u<= [r14 + 0x48]"],
+            "benchComputeChecksum": ["rsp u<= [r14 + 0x48]", "rsi >= rbx", "edx != 0xbc"],
+            "benchDecodeFlag": ["rsp u<= [r14 + 0x48]", "rsp u<= [r14 + 0x48]",
+                                "rdx >= rbx", "r8 != rdi"],
+            "benchFirstOrDefault": ["rsp u<= [r14 + 0x48]", "ecx != 0"],
+            "benchWithdraw": ["rsi <= rcx"]}
+    twin = {"benchCheckSecret": ["x15 u<= x16"],
+            "benchComputeChecksum": ["x15 u<= x16", "x4 >= x3", "w1 != 0xbc"],
+            "benchDecodeFlag": ["x15 u<= x16", "x15 u<= x16", "x4 >= x3", "x6 != x1"],
+            "benchFirstOrDefault": ["x15 u<= x16", "w2 != 0"],
+            "benchWithdraw": ["x2 <= x3"]}
+    for path, expect in ((_x64_fixture() and CLEAN_X64, want), (CLEAN, twin)):
+        image, fr, _ = load_instructions(path)
+        for nm, conds in expect.items():
+            (_n, cr), = named_ranges(image, fr, nm)[:1]
+            dis = disassemble_range(image, cr)
+            ann = Annotated((a, m, o, "") for a, m, o in dis)
+            ann.end = getattr(dis, "end", None)
+            blocks, _ = build_cfg(ann, tier2=True)
+            got = [b.cond for _a, b in sorted(blocks.items())
+                   if b.insns and _is_cond(b.insns[-1][1])]
+            assert got == conds, (path, nm, got)
+    # the same operators, in the same places
+    for nm in want:
+        strip = lambda cs: [c.split(" ")[1] for c in cs]
+        assert strip(want[nm]) == strip(twin[nm]), nm
+
+
+def test_x64_tier2_blocks_end_where_their_last_row_does(tmp_path):
+    """`disasm --graph` on x86_64 draws tier 2's own graph, there being no lifter, and a
+    block ends where the row after its last one starts: rows are of any length there.
+    `jmp` to an address is an edge, `ret` and `int3` end their block with none, and
+    `decompile -t 2` prints the stack check as the `if` it is (#448)."""
+    _needs_capstone()
+    import io
+    import contextlib
+    import json
+    from jadart import cli
+    _x64_fixture()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["-j", "disasm", "--graph", CLEAN_X64, "benchCheckSecret"]) == 0
+    doc = json.loads(out.getvalue())
+    fn = doc[0] if isinstance(doc, list) else doc["functions"][0]
+    spans = [(b["start"] - fn["va"], b["end"] - fn["va"]) for b in fn["blocks"]]
+    assert spans == [(0, 0x12), (0x12, 0x34), (0x34, 0x3d), (0x3d, 0x3e), (0x3e, 0x3f),
+                     (0x3f, 0x40)], spans
+    kinds = sorted(e["kind"] for e in fn["edges"])
+    assert kinds == ["fall", "jump", "taken"], kinds
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["decompile", "-t", "2", CLEAN_X64, "FluBenchApp"]) == 0
+    text = out.getvalue()
+    assert "Tier 2 control-flow" in text
+    assert "if (rsp u<= [r14 + 0x48]) {" in text and "jbe" not in text, text[:600]
+
+
+def test_x64_tier_three_refuses_by_name(tmp_path):
+    """Tier 2 is what is built for x86_64. Pseudo code needs its register roles and a
+    lifter, so `decompile -t 3`, `lift` and `export -t 3` refuse it by name, before any
+    arm64 table is built from its code, rather than print arm64's reading of it, and
+    tiers 1 and 2 read it (#448)."""
     _needs_capstone()
     import io
     import contextlib
     from jadart import cli
     from jadart.disasm import require_tier, UnsupportedArch
-    img = _x64_image(b"\xc3")
+    img = _x64_image(b"\\xc3")
     require_tier(img, 1)
-    for tier in (2, 3):
-        try:
-            require_tier(img, tier)
-            assert False, f"tier {tier} must refuse x64"
-        except UnsupportedArch as e:
-            assert f"tier {tier}" in str(e) and "x64" in str(e) and "tier 1" in str(e)
+    require_tier(img, 2)
+    try:
+        require_tier(img, 3)
+        assert False, "tier 3 must refuse x64"
+    except UnsupportedArch as e:
+        assert "tier 3" in str(e) and "x64" in str(e) and "tier 2" in str(e), str(e)
     _x64_fixture()
-    for argv in (["decompile", "-t", "2", CLEAN_X64, "FluBenchApp"],
-                 ["decompile", "-t", "3", CLEAN_X64, "FluBenchApp"],
+    for argv in (["decompile", "-t", "3", CLEAN_X64, "FluBenchApp"],
                  ["lift", CLEAN_X64, "benchCheckSecret"],
-                 ["disasm", "--graph", CLEAN_X64, "benchCheckSecret"],
-                 ["export", CLEAN_X64, "-o", str(tmp_path / "out"), "-t", "2", "-q"]):
+                 ["export", CLEAN_X64, "-o", str(tmp_path / "out"), "-t", "3", "-q"]):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(argv)
         assert rc != 0 and "not built for x64" in err.getvalue(), (argv, rc, err)
         assert "push" not in out.getvalue(), argv
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        assert cli.main(["decompile", "-t", "1", CLEAN_X64, "FluBenchApp"]) == 0
-    assert "Tier 1 annotated x64" in out.getvalue()
+    for tier, head in (("1", "Tier 1 annotated x64"), ("2", "Tier 2 control-flow")):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert cli.main(["decompile", "-t", tier, CLEAN_X64, "FluBenchApp"]) == 0
+        assert head in out.getvalue()
+
+
+def test_cfgcheck_reads_x64_exits_from_the_bytes():
+    """cfgcheck's exit check reads x86_64 through capstone with each instruction's own
+    length and a trap from its bytes: 0 violations on the synthetic x86_64 ranges, and
+    every one flagged when build_cfg is told of no traps (#448)."""
+    _needs_capstone()
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    from cfgcheck import _X64_RANGES, synthetic_x64
+    good, broken = synthetic_x64()
+    assert good == 0 and broken >= len(_X64_RANGES), (good, broken)
 
 
 def test_x64_branches_read_rel32_conditionals_rex_and_indirect_calls():
@@ -39550,6 +39845,9 @@ def test_behavior_gives_the_address_of_a_call_on_x86_64():
     assert n >= 400, n
 
 
+# ── field layout: the offset -> name map the snapshot still carries ───────────────
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
@@ -39569,6 +39867,3 @@ if __name__ == "__main__":
             print(f"  PASS {name}")
             passed += 1
     print(f"{passed} passed, {skipped} skipped")
-
-
-# ── field layout: the offset -> name map the snapshot still carries ───────────────

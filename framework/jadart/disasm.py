@@ -458,9 +458,9 @@ def require_decoder(image: InstrImage) -> str:
 
 
 #: The highest tier an instruction set is read at, where that is below 3. x86_64 is read
-#: at tier 1: rows, names and calls. Blocks and conditions (tier 2) need a reader of its
-#: flags, and pseudo code (tier 3) a lifter, and neither is built (#448).
-TOP_TIER = {"x64": 1}
+#: at tier 2: rows, names and calls, and blocks and conditions from a reader of its flags
+#: (cfg._x64_cond). Pseudo code (tier 3) needs a lifter, which is not built (#448).
+TOP_TIER = {"x64": 2}
 
 
 def require_tier(image, tier: int) -> None:
@@ -474,8 +474,8 @@ def require_tier(image, tier: int) -> None:
         what = {2: "tier 2 (blocks and conditions)", 3: "tier 3 (pseudo code)"}
         raise UnsupportedArch(
             f"{what.get(tier, f'tier {tier}')} is not built for {name}; {name} is read "
-            f"at tier {top}: `disasm`, `functions`, `xrefs` and `decompile -t 1` decode "
-            f"it, and the snapshot layer is unaffected.")
+            f"at tier {top}: `disasm`, `functions`, `xrefs` and `decompile -t {top}` "
+            f"read it, and the snapshot layer is unaffected.")
 
 
 #: arm and arm64 are fixed width, so a word capstone rejects can be stepped over and
@@ -1486,7 +1486,11 @@ class Annotated(list):
     `code_at` is row address -> the name of the Code the pool slot it loads holds
     (`Names.codes`), which no note says either: a pool slot holding a Code gets no
     label, and a call through it was taken for a stub's whatever the slot held (#509).
-    `thread_slots` is the names' (`Names.thread_slots`), for the strip to read."""
+    `thread_slots` is the names' (`Names.thread_slots`), for the strip to read.
+    `end` is the rows' own (Rows.end) on x86_64, where a row's length is not 4, so that
+    tier 2 knows where the last one ends (#448); None elsewhere."""
+
+    end = None
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -1518,6 +1522,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
     step = getattr(pc_to_name, "wrapper_entry", _WRAPPER_ENTRY)
     codes, held = getattr(pc_to_name, "codes", None), getattr(pool_map, "held", None)
     ann.thread_slots = getattr(pc_to_name, "thread_slots", None)
+    ann.end = getattr(dis, "end", None)
     far_base = {}   # reg -> pp-relative byte offset established by `add reg, x27, #hi`
     for i, (addr, mn, op) in enumerate(dis):
         note = ""

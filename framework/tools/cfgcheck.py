@@ -10,7 +10,7 @@ and compares that set against the block's real successors and ways out, and, for
 which arm is the branch taken (#110).
 
     python3 tools/cfgcheck.py [BINARY]        # 0 violations is the contract
-    python3 tools/cfgcheck.py --synthetic     # the exit check on fixed arm32 words
+    python3 tools/cfgcheck.py --synthetic     # the exit check on fixed arm32 and x86_64
 
 Reported separately:
 
@@ -40,6 +40,10 @@ a quarter of its functions, and every function read 0 violations (#45). The exit
 judges the CFG itself, by capstone's own reading of each word (which registers it writes,
 whether it is a call), not by the rules build_cfg uses. Traps are read off the word's
 encoding, since build_cfg reads them off capstone's mnemonic (#57).
+
+On x86_64 there is no lifter, so the tier 3 checks are skipped and the tier 2 ones read
+the rows as tier 2 renders them, with no strip_boilerplate, which is arm's. The exit
+check reads each instruction's length from capstone, rows being of any length (#448).
 """
 from __future__ import annotations
 
@@ -287,6 +291,8 @@ def _pc_writes(image, cr):
     that writes PC without being a call, read by capstone in detail mode."""
     import capstone
     from jadart.disasm import MAX_INSNS
+    if image.arch.name == "x64":
+        return _x64_pc_writes(image, cr)[0]
     if image.arch.name == "arm":
         from capstone import arm
         md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
@@ -316,6 +322,35 @@ def _pc_writes(image, cr):
     return out
 
 
+def _x64_pc_writes(image, cr):
+    """`_pc_writes` for x86_64, and {address: the address after it} for each instruction
+    decoded, and the set of those that trap. A jump is conditional when it is not `jmp`:
+    every x86_64 jump that reads a flag or a register to decide is `j` and a condition,
+    `jrcxz` too. A trap is read from its bytes, `int3` (CC), `ud2` (0F 0B) and `hlt`
+    (F4), not from capstone's mnemonic, which build_cfg reads (#448)."""
+    import capstone
+    from jadart.disasm import MAX_INSNS
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    md.detail = True
+    end = min(len(image.text), cr.pc_offset + (cr.size or 512))
+    out, nxt, traps = {}, {}, set()
+    for k, i in enumerate(md.disasm(image.text[cr.pc_offset:end], cr.pc_offset)):
+        if k >= MAX_INSNS:
+            break
+        nxt[i.address] = i.address + i.size
+        if bytes(i.bytes) in (b"\xcc", b"\x0f\x0b", b"\xf4"):
+            traps.add(i.address)
+        if i.group(capstone.CS_GRP_CALL):
+            continue
+        if not (i.group(capstone.CS_GRP_JUMP) or i.group(capstone.CS_GRP_RET)):
+            continue
+        direct = None
+        if i.group(capstone.CS_GRP_BRANCH_RELATIVE) and i.operands:
+            direct = i.operands[-1].imm
+        out[i.address] = (i.mnemonic.startswith("j") and i.mnemonic != "jmp", direct)
+    return out, nxt, traps
+
+
 #: (mask, value) of the words that trap and never continue at the next one, by the
 #: architecture reference rather than by capstone: BRK, HLT and UDF on arm64, BKPT and the
 #: permanently undefined UDF on arm32 (both of which are unconditional, cond 0b1110).
@@ -330,6 +365,8 @@ def _traps(image, cr):
     """The addresses in the range whose word traps, read from the encoding."""
     import struct
     from jadart.disasm import MAX_INSNS
+    if image.arch.name == "x64":
+        return _x64_pc_writes(image, cr)[2]
     pats = _TRAP_WORDS.get(image.arch.name, ())
     end = min(len(image.text), cr.pc_offset + (cr.size or 512),
               cr.pc_offset + MAX_INSNS * 4)
@@ -351,16 +388,19 @@ def exit_violations(image, cr, blocks):
     for blk in blocks.values():
         for k, ins in enumerate(blk.insns):
             where[ins[0]] = (blk, k == len(blk.insns) - 1)
+    if image.arch.name == "x64":
+        leaves, step, traps = _x64_pc_writes(image, cr)
+    else:
+        leaves, step, traps = _pc_writes(image, cr), None, _traps(image, cr)
     lo = min(where) if where else 0
-    hi = max(where) + 4 if where else 0
+    hi = (max(where) + 4 if step is None else step.get(max(where))) if where else 0
     bad = []
-    leaves = _pc_writes(image, cr)
-    leaves.update({a: (False, None) for a in _traps(image, cr)})
+    leaves.update({a: (False, None) for a in traps})
     for addr, (cond, direct) in leaves.items():
         if addr not in where:
             continue
         blk, last = where[addr]
-        nxt = addr + 4
+        nxt = addr + 4 if step is None else step[addr]
         if not last:
             bad.append((addr, "mid-block"))
         elif not cond and nxt in blk.succ and direct != nxt:
@@ -374,14 +414,16 @@ def exit_violations(image, cr, blocks):
     return bad
 
 
-def _tier2_cfg(image, dis, pc_to_name, pool_map, with_exits=True, cut_end=None):
-    """The CFG tier 2 renders, as decompile and export build it."""
+def _tier2_cfg(image, dis, pc_to_name, pool_map, with_exits=True, cut_end=None,
+               traps=None):
+    """The CFG tier 2 renders, as decompile and export build it. `traps` replaces
+    build_cfg's, for the synthetic check to break it with."""
     from jadart.branches import exits, row_kinds
-    from jadart.cfg import build_cfg
+    from jadart.cfg import build_cfg, TRAPS
     from jadart.disasm import annotate
     ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
     return build_cfg(ann, exits=exits(image, dis) if with_exits else None,
-                     cut_end=cut_end)[0]
+                     cut_end=cut_end, traps=TRAPS if traps is None else traps)[0]
 
 
 def _with_code(blk) -> bool:
@@ -446,8 +488,9 @@ def run(path):
         if ex and exit_first is None:
             exit_first = ex[0]
         ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+        x64 = image.arch.name == "x64"
         try:
-            g = tier3_graph(ann, end, monomorphic_entry(image, cr))
+            g = None if x64 else tier3_graph(ann, end, monomorphic_entry(image, cr))
         except RecursionError:
             g = None
             t3["deep"] += 1     # lift_function prints such a range flat
@@ -465,8 +508,8 @@ def run(path):
             t3["any_fns"] += bool(lost or off)
             if (lost or bad3) and t3["first"] is None:
                 t3["first"] = (cr.pc_offset, bad3[:3], sorted(lost)[:3])
-        blocks, entry = build_cfg(strip_boilerplate(ann), exits=exits(image, dis),
-                                  cut_end=end)
+        blocks, entry = build_cfg(ann if x64 else strip_boilerplate(ann),
+                                  exits=exits(image, dis), cut_end=end)
         if not blocks:
             continue
         # with the sections tier 2 adds for what no edge reaches (#67)
@@ -510,6 +553,40 @@ _A32_RANGES = (
 )
 
 
+#: x86_64 ranges for --synthetic, each with code past a way out that a CFG could run on
+#: into: a trap read from its bytes, and an indirect jump.
+_X64_RANGES = (
+    # test edi, edi; je +7; mov eax, 1; ret; int3; mov eax, 2; ret
+    bytes.fromhex("85ff7407b801000000c3cc" "b802000000c3"),
+    # mov eax, 1; ud2; mov eax, 2; ret
+    bytes.fromhex("b8010000000f0b" "b802000000c3"),
+    # cmp rdi, rsi; jae +3; jmp rax; hlt; mov eax, 2; ret
+    bytes.fromhex("4839f77303ffe0f4" "b802000000c3"),
+)
+
+
+def synthetic_x64():
+    """(violations, violations with build_cfg told of no traps) over _X64_RANGES. As for
+    `synthetic`: the first must be 0 and the second must not."""
+    from jadart.disasm import InstrImage, CodeRange, disassemble_range
+    from jadart import versions
+    image = InstrImage(text=b"".join(_X64_RANGES), pcs=[0], first_code=0,
+                       code_ranges={}, all_ranges=[], symbol_names={})
+    image.arch = versions.Arch("x64", 8, True)
+    image.anchor_va = None
+    at = 0
+    for r in _X64_RANGES:
+        image.all_ranges.append(CodeRange(pc_offset=at, size=len(r), owner_ref=-1))
+        at += len(r)
+    found = [0, 0]
+    for cr in image.all_ranges:
+        dis = disassemble_range(image, cr)
+        for i, traps in enumerate((None, frozenset())):
+            found[i] += len(exit_violations(image, cr, _tier2_cfg(
+                image, dis, {}, {}, cut_end=None, traps=traps)))
+    return found
+
+
 def synthetic():
     """(violations with the exits, violations without them) over _A32_RANGES. The first
     must be 0, and the second must not, or the check could not tell a wrong CFG apart."""
@@ -537,13 +614,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("lib", nargs="?", default=DEFAULT_LIB)
     ap.add_argument("--synthetic", action="store_true",
-                    help="run the exit check on fixed arm32 words instead of a binary")
+                    help="run the exit check on fixed arm32 and x86_64 code instead of "
+                         "a binary")
     a = ap.parse_args(argv)
     if a.synthetic:
         good, broken = synthetic()
         print(f"{len(_A32_RANGES)} synthetic arm32 ranges: {good} exit violations; "
               f"{broken} without the exits, which the check has to see")
-        return 0 if good == 0 and broken > 0 else 1
+        good64, broken64 = synthetic_x64()
+        print(f"{len(_X64_RANGES)} synthetic x86_64 ranges: {good64} exit violations; "
+              f"{broken64} without the traps, which the check has to see")
+        return 0 if good == good64 == 0 and broken > 0 and broken64 > 0 else 1
     n, badfn, edges, dropped, twice, worst, exit_bad, exit_first, deep, t3 = run(a.lib)
     if deep:
         print(f"{deep} functions nest too deeply to structure and print flat")
