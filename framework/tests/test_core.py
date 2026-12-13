@@ -17223,15 +17223,16 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     m = re.search(r"x2\.field_0x60 = (t\d+);", "\n".join(body))
     assert m and f"var {m.group(1)};" in body, body
     assert "x2.field_0x68 = x8;" in body, body
-    # A join in the loop that names it starts from the register, not that value. The
+    # A join in the loop that names it starts from what the trip before left there, so
+    # the loop carries it: `t1 = x7;` was the x7 the function came in with (#425). The
     # declaration is at the TOP here, not inside the loop: the goto target reads it after
     # the loop closes, and a declaration inside the loop does not dominate that read
     # (#198). The assignment stays where the value is, so this is the same program.
     body = lift([("add", "x7, x5, x1"), ("mov", "x9, #2"), ("cbz", "x3, #0x10"),
                  ("add", "x7, x6, x1"), ("cmp", "x9, #1"), ("b.eq", "#0x24"),
                  ("sub", "x9, x9, #1"), ("tbz", "x9, #63, #0x8")] + out[1:] + out)
-    assert body[0] == "var t1;" and "t1 = x7;" in body, body
-    assert "x2.field_0x60 = t1;" in body, body
+    assert body[0] == "var t2;" and "t2 = t0;" in body and "t0 = t2;" in body, body
+    assert "var t0 = x5 + x1;" in body and "x2.field_0x60 = t2;" in body, body
     # A goto out of two loops reads what the outer one wrote, and the outer loop
     # carries it, with a printed line writing it or with none (#468): on its first trip
     # x7, and below x8, is still x5 + x1.
@@ -39846,6 +39847,45 @@ def test_behavior_gives_the_address_of_a_call_on_x86_64():
 
 
 # ── field layout: the offset -> name map the snapshot still carries ───────────────
+
+
+def test_a_goto_out_of_a_loop_reads_what_the_loop_left_in_the_register():
+    # x2 is set from x3 at the top of each trip of the outer loop and may be set again in
+    # the inner one. The way out of both reads it, and nothing in either loop does, so
+    # neither carried it: the inner loop's `if` started its name from the bare register,
+    # `t1 = x2;`, the x2 the function came in with (#425).
+    got = _lift_485("""
+        LA:
+        mov x2, x3
+        LB:
+        cbnz x23, LC
+        add x2, x0, x3
+        cbz x24, LA
+        LC:
+        cbz x19, LR
+        b LB
+        LR:
+        stur x2, [x20, #7]
+    """ + "\n".join(f"stur x3, [x20, #{15 + 8 * k}]" for k in range(8)) + """
+        mov x0, x2
+        ret
+    """)
+    text = "\n".join(got)
+    assert "x2;" not in text.replace("x20", ""), got
+    # Nothing breaks out of the outer loop, so the lines after it are the goto's target
+    # and read what the goto left, the name the `if` set. Read as fallen into, they had
+    # the name of the outer loop, which no line sets.
+    name = re.search(r"x20\.field_0x8 = (t\d+);", text).group(1)
+    carried = re.search(r"var (t\d+) = x3;", text).group(1)
+    assert f"return {name};" in got and f"{name} = x0 + x3;" in got, got
+    assert f"{name} = {carried};" in got, got
+    # So too a way out that throws, printed in the loop with no goto.
+    body = _lift_noted([
+        ("mov", "x2, x3"), ("cbnz", "x23, #0x1010"), ("add", "x2, x0, x3"),
+        ("cbz", "x24, #0x1000"), ("cbz", "x19, #0x1018"), ("b", "#0x1004"),
+        ("lsl", "x0, x2, #6"), ("bl", "#0x9000", _THROW_424)])
+    assert "var t0 = x3;" in body and "t1 = t0;" in body, body
+    assert {ln for ln in body if "throw" in ln} == {"throw t1 << 6;"}, body
 
 
 if __name__ == "__main__":
