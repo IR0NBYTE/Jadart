@@ -338,6 +338,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **The code a goto out of a loop reaches reads what the loop left (#425).** A register
+  the loop sets and reads nowhere printed as the value the function came in with, where
+  an `if` in the loop started a name from it: `t1 = x2;`. And a block printed after a loop
+  that nothing breaks out of was read as fallen into, so the target of a goto out of an
+  inner loop read the outer loop's name, which no line sets.
+
 - **A call that hands a double beside other arguments lists them where the snapshot
   proves the order (#408).** The VM puts doubles in V registers and the rest in x
   registers, counted apart, so the registers alone do not say how they interleave, and

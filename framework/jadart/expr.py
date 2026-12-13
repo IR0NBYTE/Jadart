@@ -5939,6 +5939,8 @@ class Lifter:
         #: the walk prints no register, in a condition (`_lost_in`), as the base of a
         #: store and in a call's arguments. `_lift_function` has their loops carry them.
         self.lost_reads: set = set()
+        #: name of an `if`'s join -> the register whose bare name it starts from.
+        self._from_bare: dict = {}
         #: The loops a slot comes into holding a read of memory where a trip stores to
         #: memory: what a reload of it prints there is not what a later trip loads, so
         #: no name is set from one on `lost_reads` alone. See `_render_loop`.
@@ -12008,7 +12010,7 @@ class Lifter:
         live = _mask_regs(self._livein.get(addr, 0))
         for header, _names, _copied in self._carrying:
             for r in live & self._unset.get(header, {}).keys():
-                if st.get(r).text == r:
+                if self._is_bare(r, st):
                     self.lost_reads.add(r)
         lost = st.opaque | st.stale
         if not lost:
@@ -12064,7 +12066,15 @@ class Lifter:
         # walk does not run into, and no loop this goto leaves had forgotten it.
         if got.opaque:
             hit |= _mask_regs(self._livein.get(addr, 0)) & got.opaque
-        self.lost_reads.update(r for r in hit if got.get(r).text == r)
+        self.lost_reads.update(r for r in hit if self._is_bare(r, got))
+
+    def _is_bare(self, r, st: State) -> bool:
+        """Whether `r` reads in `st` as its bare name, or as a name an `if` gave it that
+        starts from that: `var t1 = x2;` in a loop that forgot x2 at its header and
+        `return t1;` out of it read the x2 the function came in with, not the one the
+        loop set, and no line there spelled x2 for the loop to carry it (#425)."""
+        text = st.get(r).text
+        return text == r or self._from_bare.get(text) == r
 
     def _goto_out(self, addr):
         """(header, registers) for each loop a goto to `addr` leaves: the registers the
@@ -13088,8 +13098,16 @@ class Lifter:
 
         The body a proven entry roots (`_dom_tree`) counts as reached here, as the
         entry's does: a section falling into it is a way in its walk did not take (#278).
+
+        Nor does a loop nothing breaks out of (no `st.src`) hand its state to a block
+        with one way in, the goto it is the target of. Read as fallen into, it had the
+        name of that loop where a goto out of an inner one had written the inner
+        loop's, and no line sets the outer one (#425). A join there keeps it: what the
+        ways in agree on is met on it (`_join_kill`).
         """
         preds = self._preds.get(addr, ())
+        if st.src == frozenset():
+            return len(preds) == 1
         if len(preds) < 2 or not isinstance(st.src, int):
             return False
         if self._idom is None:
@@ -13636,6 +13654,8 @@ class Lifter:
                     held[r] = nm = V(name, P_ATOM)
                     self._fit[id(nm)] = (nm, max(x[0] for x in got),
                                          max(x[1] for x in got))
+            if not all(sets) and (pre.text == r or self._from_bare.get(pre.text) == r):
+                self._from_bare[name] = r
             if name in self.hoist:
                 # Declared at the top instead, because a reader outside this `if`'s scope
                 # needs it. The INITIALISER stays here: it is the value from before this
