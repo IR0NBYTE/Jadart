@@ -34039,7 +34039,7 @@ def test_a_jump_through_what_is_no_longer_the_slot_word_stays_the_raw_line():
              "x16 holds x0.field_0x8.field_0x280"),
             ("ldr w16, [x26, #0x280]\nbr x16\n", "x16 holds THR.field_0x280"),
             ("ldr x16, [x26, #0x280]\nsbfiz x16, x16, #1, #0x1f\nbr x16\n",
-             "x16 holds THR.field_0x280"),
+             "x16 holds THR.field_0x280.toSigned(31) << 1"),
             ("ldr x9, [x26, #0x280]\nldr x16, [x9, #7]\nbr x16\n",
              "x16 holds THR.field_0x280.field_0x8")):
         assert lift(src) == [f"br x16   // {want}"], (src, lift(src))
@@ -40160,6 +40160,135 @@ def test_guard_a_value_one_inner_arm_computes_again_is_not_the_one_from_before()
             ret
         """)
         assert "t1 = 9;" in got and "var t1 = x4 ^ x7;" not in got, (away, got)
+
+
+def test_a_register_one_arm_tags_is_not_lost():
+    """x0 is shifted into a Smi or boxed in one arm and left alone in the other. The tag
+    is a record beside the value, whose text is still `x0`, so the arm was taken for one
+    that lost the register: it printed `return x0;` and the shift nowhere."""
+    box = """
+        cmp x1, x0, asr #1
+        b.eq LJ
+        bl MINT
+        stur x1, [x0, #7]"""
+    for rows, want in (("sbfiz x0, x0, #1, #0x1f", "t0 = x0.toSigned(31) << 1;"),
+                       ("mov x1, x0\nsbfiz x0, x1, #1, #0x1f" + box, "t0 = x0 << 1;")):
+        got = _lift_485(f"""
+            tbz x7, #1, LJ
+            {rows}
+            LJ:
+            ret
+            """)
+        assert got == ["var t0 = x0;", "if ((x7 >> 1) & 1 != 0) {", want, "}",
+                       "return t0;"], got
+
+
+def test_a_register_tagged_on_one_way_in_is_not_lost_at_a_label():
+    """As above, where a goto makes the join and not an `if`: the edge that holds the
+    tagged register was taken for one with no value for the name. Two labels that lead to
+    each other, and one past a move of the register to itself, lost it one step on."""
+    tag = "x0.toSigned(31) << 1;"
+    two = _lift_485("""
+        cbz x6, LB
+        sbfiz x0, x0, #1, #0x1f
+        tbz x6, #0, LJ
+        LB:
+        tbnz x8, #1, LJ
+        LJ:
+        ret
+        """)
+    moved = _lift_485("""
+        mov x0, x0
+        cbz x6, LB
+        sbfiz x0, x0, #1, #0x1f
+        tbnz x6, #1, LJ
+        LB:
+        stur x1, [x20, #7]
+        stur x1, [x20, #15]
+        stur x2, [x20, #23]
+        stur x2, [x20, #31]
+        LJ:
+        ret
+        """)
+    for got in (two, moved):
+        assert {"t0 = " + tag, "t1 = " + tag, "t0 = x0;", "t1 = t0;"} <= set(got), got
+        assert got[-1] == "return t1;", got
+    rings = _lift_485("""
+        tbnz x6, #1, LB
+        sbfiz x2, x2, #1, #0x1f
+        LA:
+        tbz x8, #1, LB
+        b LJ
+        LB:
+        tbz x8, #0, LA
+        LJ:
+        add x0, x2, #1
+        ret
+        """)
+    assert "t0 = x2.toSigned(31) << 1;" in rings and "t1 = x2;" in rings, rings
+    assert rings[-1] == "return t2 + 1;", rings
+
+
+def test_a_register_tagged_after_a_loop_that_set_it_is_carried_out():
+    """x2 is loaded in the loop and turned into a Smi after it. The tagged value reads the
+    x2 the loop left, and was taken for a fresh one, so the loop never wrote it out: the
+    `return` read the x2 the function came in with."""
+    got = _lift_485("""
+        LH:
+        ldur x2, [x20, #23]
+        cbz x6, LH
+        sbfiz x2, x2, #1, #0x1f
+        cbz x6, LJ
+        LJ:
+        add x0, x2, #1
+        ret
+        """)
+    assert "t0 = x20.field_0x18;" in got, got
+    assert got[-1] == "return (t0.toSigned(31) << 1) + 1;", got
+
+
+def test_a_register_tagged_in_a_loop_leaves_it_tagged():
+    """A raw `umulh` writes x2 in the loop and the next row makes it a Smi. At the way out
+    it read as x2, which the raw line shows, and nothing said the shift: `x2 + 1`. Below,
+    x3 is tagged on each trip and a way out puts x2, its value from before, back: that x2
+    was lost at the loop's head, and the `return` read it as the function came in."""
+    got = _lift_485("""
+        LH:
+        umulh x2, x0, x6
+        sbfiz x2, x2, #1, #0x1f
+        add x10, x10, #1
+        tbz x10, #1, LH
+        add x0, x2, #1
+        ret
+        """)
+    assert "t1 = x2.toSigned(31) << 1;" in got and got[-1] == "return t1 + 1;", got
+    got = _lift_485("""
+        LH:
+        mov x2, x3
+        sbfiz x3, x2, #1, #0x1f
+        cbz x6, LJ
+        mov x1, #8
+        tbnz x7, #2, LJ
+        cmp x10, #2
+        b.lt LH
+        mov x3, x2
+        sbfiz x2, x3, #1, #0x1f
+        LJ:
+        ldur x2, [x20, #23]
+        add x0, x3, #1
+        ret
+        """)
+    assert "t0 = t1;" in got and "t2 = t0;" in got, got
+    assert not any(ln.endswith("= x2;") for ln in got), got
+
+
+def test_a_raw_line_says_the_word_a_tagged_register_holds():
+    """The note on a raw instruction gives the value of each register it reads. For one
+    that holds a Smi it gave the integer, or nothing where that is the register's own."""
+    for first, said in (([], "x1"), (["mov x1, x3"], "x3")):
+        got = _lift_485("\n".join(first + [
+            "sbfiz x1, x1, #1, #0x1f", "umulh x0, x1, x6", "ret"]))
+        assert got[0].endswith(f"// x1 holds {said}.toSigned(31) << 1"), got
 
 
 def test_a_join_before_a_continue_names_what_the_arms_set():
