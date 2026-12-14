@@ -338,6 +338,11 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A register one path turns into a Smi keeps its value (#425).** The tag is kept beside
+  the value's text, which still read as the register, so the path was taken for one that
+  had lost it. After an `if` or at a label that gave `return x0;` with the shift printed
+  nowhere, and a loop did not write out the value a later shift read.
+
 - **What two branches set is named before a `continue` or a `break` (#425).** The code
   after an `if` says which registers need a name there, and a `continue` was taken to lead
   nowhere: the loop wrote `t0 = x0;` and a `+ 4` on one way round was printed nowhere. An

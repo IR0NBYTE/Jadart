@@ -2111,9 +2111,9 @@ class State:
         self.lost.discard(reg)
         if reg in self.opaque:
             self.opaque.discard(reg)
-            if v.text != reg:
+            if v.text != reg or v.smi:          # a tagged `x2` reads x2 as `x2 + 1` does
                 self.stale.add(reg)
-        elif self.stale and v.text == reg:
+        elif self.stale and v.text == reg and not v.smi:
             self.stale.discard(reg)
         if reg in (_T.ret_int, _T.ret_fp):
             self.result = reg
@@ -7478,8 +7478,9 @@ class Lifter:
             if m:
                 self.raw_names.add(m.group(2))
                 self._decl_leaned.add(int(m.group(2)[1:]))
-        held = [f"{r} holds {v.text}" for r, v in sorted(st.reg.items())
-                if r in use_regs and v.text != r]
+        held = [f"{r} holds {_word(v).text if v.smi else v.text}"
+                for r, v in sorted(st.reg.items())
+                if r in use_regs and (v.text != r or v.smi)]
         for r in sorted(defs):
             st.set(r, V(r, P_ATOM))
             self._printed_regs.add(r)
@@ -12636,7 +12637,7 @@ class Lifter:
         if not self.join_phi:
             tag, held, bare = self._join_tag, set(), {}
             for r, v in st.reg.items():
-                if v.text != r:
+                if v.text != r or v.smi:
                     held.add(r)
                 else:
                     got = tag.get(id(v)) if tag else None
@@ -12672,14 +12673,15 @@ class Lifter:
                                        if r in kill and st.get(r).text == r)
         for r in self.join_doubt.get(addr, ()):
             if (r not in self.join_firm and r not in self._printed_regs
-                    and st.get(r).text == r and st.reg.get(r) is not _came_in(r)
+                    and st.get(r).text == r and not st.get(r).smi
+                    and st.reg.get(r) is not _came_in(r)
                     and self._written_by(srcs, r)):
                 self._join_would.add((addr, r))
         owner = self._join_owner
         for r in sorted(self.join_phi.get(addr) or ()):
             if r not in self._printed_regs:
                 held = st.get(r).text
-                if held == r:
+                if held == r and not st.get(r).smi:
                     if (r not in self.join_firm and st.reg.get(r) is not _came_in(r)
                             and self._written_by(srcs, r)):
                         self._join_lost.add((addr, r))
@@ -13592,6 +13594,8 @@ class Lifter:
             # And not where the arm put back the value the function was entered with
             # (`_came_in`): `cbz x2, 1f; mov x1, #6; b 2f; 1: ldur x1, [x29, #-8]; 2:`,
             # the slot holding x1, printed `return x1;` and the 6 nowhere.
+            # Nor where the arm tagged the value the register held. The tag is kept
+            # beside the text (`V.smi`): `sbfiz x0, x0, #1, #31` still reads `x0`.
             # And not where a printed line has written the register, a raw
             # instruction's destination, which the bare name then reads:
             # `umulh x3, x5, x6; cbz x1, 1f; mov x3, #7; 1: mov x0, x3` printed the
@@ -13602,7 +13606,8 @@ class Lifter:
             if (va.prec >= P_POST and vb.prec >= P_POST
                     and not _OF_MINTED_RE.fullmatch(va.text)
                     and not _OF_MINTED_RE.fullmatch(vb.text)
-                    and any(v.text == r and (pre.text != r or r in writes(k))
+                    and any(v.text == r and not v.smi
+                            and (pre.text != r or r in writes(k))
                             and v is not _came_in(r) for k, v in enumerate((va, vb)))):
                 if r not in self._printed_regs and r not in self.phi_shown:
                     self.phi_skipped.add(r)
@@ -14784,7 +14789,8 @@ class Lifter:
                     continue
                 for r in (written - carried) & _mask_regs(self._livein.get(s, 0)):
                     v = left.get(r)
-                    if v.text != r or any(v is m for m in marks.get(r, ())):
+                    if v.text != r or v.smi or any(
+                            v is m for m in marks.get(r, ())):
                         self.exit_hazards.setdefault(header, set()).add(r)
                         # A break that leaves MORE THAN ONE loop leaves this register in
                         # the same state at each of them, so each has to carry it. Named
