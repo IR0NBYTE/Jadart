@@ -13452,7 +13452,9 @@ class Lifter:
             if k == "if":
                 return self._entry_block(s[2], cont) if s[2] else cont
             if k in ("break", "continue"):
-                return None
+                # Of the loop being walked: one inside `stmts` was answered for above.
+                head = self._carrying[-1][0] if self._carrying else None
+                return head if k == "continue" else self._loop_exit.get(head)
         return cont
 
     def _lost_spelled(self, out: list, pad: str, at: int, lost: frozenset) -> None:
