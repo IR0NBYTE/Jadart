@@ -40162,6 +40162,54 @@ def test_guard_a_value_one_inner_arm_computes_again_is_not_the_one_from_before()
         assert "t1 = 9;" in got and "var t1 = x4 ^ x7;" not in got, (away, got)
 
 
+def test_a_join_before_a_continue_names_what_the_arms_set():
+    """A loop that adds 4 to x0 on some ways round, with a `continue` after the `if` whose
+    arms meet there. The `continue` was taken to lead nowhere, so nothing read x0 at the
+    join, it had no name, and the 4 was printed nowhere: `t0 = x0;` at the `continue`."""
+    got = _lift_485("""
+        LH:
+        cbz x3, LX
+        cbnz x4, LA
+        cbnz x5, LT
+        cbz x6, LH
+        cbnz x7, LB
+        LA:
+        add x0, x0, #4
+        LB:
+        b LH
+        LX:
+        ret
+        LT:
+        mov x0, #1
+        ret
+    """)
+    assert "t0 = x0;" not in got, got
+    assert any(ln.endswith("= t0 + 4;") for ln in got), got
+
+
+def test_a_loop_before_a_break_writes_no_name_nothing_reads():
+    """The inner loop's way out goes on to a `break` of the outer one, past which nothing
+    reads the inner loop's x3. The `break` was taken to lead nowhere known, so the inner
+    one wrote every name it carries on its way out."""
+    got = _lift_485("""
+        LH:
+        stur x19, [x20, #7]
+        LI:
+        cbnz x3, LO
+        cbz x23, LX
+        bl #0x9000
+        cbz x0, LX
+        b LI
+        LO:
+        sub x23, x23, #1
+        b LH
+        LX:
+        stur x0, [x20, #15]
+        ret
+    """)
+    assert "if (sub_0x9000(...) == 0) break;" in got, got
+
+
 def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
     """A slow path saves d0 around its call and pops it: `d0` is all there is to print
     for it, the value loaded before the test, and it is no value the function was entered

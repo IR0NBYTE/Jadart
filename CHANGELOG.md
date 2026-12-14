@@ -338,6 +338,11 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **What two branches set is named before a `continue` or a `break` (#425).** The code
+  after an `if` says which registers need a name there, and a `continue` was taken to lead
+  nowhere: the loop wrote `t0 = x0;` and a `+ 4` on one way round was printed nowhere. An
+  inner loop before a `break` also no longer sets names nothing reads.
+
 - **A value moved away and back in one branch keeps its value (#425).** Kept in another
   register or a stack slot while a branch used its own, it was taken for one computed
   again from a register the branch had overwritten, and the name after the `if` was set
