@@ -33,6 +33,11 @@ it takes `~2` (or the next free number) before `.dart`, the same on every platfo
 come in pairs like `Ahd` and `ahd`. Assets take the same rule, and `assets.txt` lists the
 ones it moved.
 
+The classes are decompiled in several processes, one per CPU up to eight and to a quarter
+of the memory of the machine or the container. `--jobs N` sets the number: each process
+holds about two thirds of what one alone does, 370 MB on a large app. The files are the
+same bytes whatever it is. Windows has no `fork`, so there it is always one.
+
 There is no `resources/` or `native/`. Unpacking `res/`, `META-INF/` and three copies of a
 10 MB Flutter engine would add nothing to bytes you already have, and `unzip` and apktool do
 that better. On the app above it was the difference between 41 MB of output and 3.2 MB.
