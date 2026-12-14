@@ -190,6 +190,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **`export` decompiles in several processes.** One per CPU up to eight, and no more than
+  a quarter of the memory of the machine or the container allows for; `--jobs N` sets it.
+  On a 14 core machine the clean fixture went from 22.8 to 4.0 s and an app of 88,618
+  functions from 150 to 24 s. Each process holds 75 MB of the one and 370 MB of the
+  other, so 0.6 and 2.8 GB at the peak where one process took 0.1 and 0.5. The tree is
+  the same bytes for any number, and an error comes at the point it came before. One
+  process is still used on Windows, which has no `fork`, and by the `export` function
+  unless it is told `jobs`.
+
 - **A 32 bit compare of a small value reads it without a conversion (#417, #418).** A
   name had no bounds of its own, so a value a mask, a zero extending load or a loop's
   w writes held in 32 bits printed a conversion once it was named:

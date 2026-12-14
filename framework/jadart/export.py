@@ -45,6 +45,7 @@ from .fillwalk import own_strings
 import contextlib
 import os
 import re
+import sys
 import unicodedata
 
 #: Every text file jadart writes is UTF-8 with LF endings, on every platform.
@@ -275,10 +276,46 @@ def _makedirs(outdir: str, path: str) -> None:
                          f"{exc.strerror or exc}: {exc.filename or path}") from exc
 
 
+#: Bytes of code a worker has to have for itself to be worth starting: about a third of
+#: a second of lifting.
+_JOB_CODE = 64 << 10
+
+
+def _rendered(render_piece, ks: list, size, jobs):
+    """Yield for each class of `ks`, in order, its text where a worker process rendered
+    it, and None where it is the caller's to render: every one where a single process is
+    asked for, or is all there can be.
+
+    The classes go out in runs of about the same amount of code, as many as there can be
+    (workers.MAX_PIECES), so that no worker is left with a long one at the end."""
+    from .workers import MAX_PIECES, automatic, can_fork, spread
+    if jobs is None:
+        jobs = automatic()
+    if jobs > 1 and can_fork():
+        sizes = [size(k) for k in ks]
+        total = sum(sizes)
+        jobs = min(jobs, total // _JOB_CODE)
+        pieces, at = [[]], 0
+        for k, n in zip(ks, sizes):
+            if len(pieces) < MAX_PIECES and at * MAX_PIECES >= total * len(pieces):
+                pieces.append([])
+            pieces[-1].append(k)
+            at += n
+        if jobs > 1:
+            yield from spread(render_piece, pieces, jobs)
+            return
+    for _k in ks:
+        yield None
+
+
 def export(path, outdir: str, tier: int = 3, app_only: bool = False,
            max_methods: int = 200, progress=None, label: str = None,
-           container: str = None, sigs: str = None) -> dict:
+           container: str = None, sigs: str = None, jobs: int = 1) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
+
+    `jobs` is how many processes render the classes, None for as many as suit the machine
+    (workers.automatic). The tree is the same whatever it is: this process does all the
+    writing, in order, and renders itself what a worker could not.
 
     `container` is the apk/ipa the snapshot came out of, when there was one. The Dart is
     one file out of a hundred in a shipped app, and the assets beside it, pinned
@@ -296,6 +333,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     from .fields import (recover_accessors, recover_allocations, recover_casts,
                          recover_fields)
     from .program import build_program
+    from .serve import headroom
 
     _check_outdir(outdir)
     image, fr, hdr = load_instructions(path)
@@ -419,30 +457,58 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         by_path.setdefault(library_path(uncut(url)), []).append((url, ks))
     written = unique_paths(by_path)
 
+    todo = [(want, [(url, [k for k in sorted(ks, key=lambda x: x.name)
+                           if k.name and not k.name.startswith("<")])
+                    for url, ks in entries])
+            for want, entries in sorted(by_path.items())]
+
+    def size(k) -> int:
+        """How much code `render_class(k)` reads, for sharing the work out."""
+        crs = (image.code_ranges.get(ref)
+               for _nm, ref, _kt in sorted(methods.get(k.ref, []))[:max_methods])
+        return sum(cr.size or 0 for cr in crs if cr is not None)
+
+    room = headroom() if jobs != 1 else 0
+
+    def render_piece(ks) -> list:
+        # In a worker. Tier 3 prints a body flat when its recursion runs out, so the
+        # limit moves by the calls between here and where `render_class` is called
+        # below, and a body has the depth it would have had there (cli._answer).
+        sys.setrecursionlimit(sys.getrecursionlimit() + room - headroom())
+        out = []
+        for k in ks:
+            out.append("\n".join(render_class(k)))
+        return out
+
+    ready = _rendered(render_piece, [k for _w, es in todo for _u, ks in es for k in ks],
+                      size, jobs)
     stats = {"libraries": 0, "classes": 0, "methods": 0, "files": [],
              "renamed": {r: w for r, w in written.items() if r != w}}
-    for i, (want, entries) in enumerate(sorted(by_path.items())):
-        rel = written[want]
-        dest = os.path.join(src, rel)
-        _makedirs(outdir, os.path.dirname(dest) or src)
-        body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}"]
-        for url, ks in entries:
-            body.append(f"// lib: {url}")
-        body.append("")
-        for url, ks in entries:
-            for k in sorted(ks, key=lambda x: x.name):
-                if not k.name or k.name.startswith("<"):
-                    continue
-                body.extend(render_class(k))
-                body.append("")
-                stats["classes"] += 1
-                stats["methods"] += len(methods.get(k.ref, []))
-            stats["libraries"] += 1
-        with _writing(outdir, dest) as fh:
-            fh.write("\n".join(body))
-        stats["files"].append(rel)
-        if progress:
-            progress(i + 1, len(by_path), rel)
+    with contextlib.closing(ready):
+        for i, (want, entries) in enumerate(todo):
+            rel = written[want]
+            dest = os.path.join(src, rel)
+            _makedirs(outdir, os.path.dirname(dest) or src)
+            body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}"]
+            for url, ks in entries:
+                body.append(f"// lib: {url}")
+            body.append("")
+            for url, ks in entries:
+                for k in ks:
+                    text = next(ready)
+                    if text is None:
+                        body.extend(render_class(k))
+                    else:
+                        body.append(text)
+                    body.append("")
+                    stats["classes"] += 1
+                    stats["methods"] += len(methods.get(k.ref, []))
+                stats["libraries"] += 1
+            with _writing(outdir, dest) as fh:
+                fh.write("\n".join(body))
+            stats["files"].append(rel)
+            if progress:
+                progress(i + 1, len(todo), rel)
 
     from .fill import printable
     with _writing(outdir, os.path.join(outdir, "strings.txt")) as fh:

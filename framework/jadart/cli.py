@@ -257,7 +257,7 @@ def cmd_export(args) -> int:
                        progress=None if quiet else progress,
                        label=getattr(args, "container", None) or str(args.libapp),
                        container=getattr(args, "container", None),
-                       sigs=getattr(args, "sigs", None))
+                       sigs=getattr(args, "sigs", None), jobs=args.jobs)
     except JadartError as e:
         if not quiet:
             print()
@@ -2139,6 +2139,17 @@ def _seconds(text) -> float:
     return value
 
 
+def _jobs(text) -> int:
+    """How many processes `export` may decompile with."""
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"is {text!r}, not a number of processes from 1")
+    return value
+
+
 def _minutes(text) -> float:
     """How long a server may sit idle: minutes, 0 for no limit, at most a year."""
     import math
@@ -2220,6 +2231,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-a", "--app", action="store_true",
                    help="only the app's own libraries, skipping dart: and package:flutter")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
+    p.add_argument("--jobs", type=_jobs, metavar="N",
+                   help="processes to decompile with (default one per CPU, up to 8 and "
+                        "to a quarter of the memory); the output is the same")
     _add_sigs(p)
     p.set_defaults(func=cmd_export)
 

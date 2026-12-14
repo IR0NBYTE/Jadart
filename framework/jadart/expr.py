@@ -1920,6 +1920,8 @@ class State:
         """Writing either half ends the pairing. Both directions: overwriting the low
         register leaves the high one describing a value that is gone, and overwriting the
         high one means the low register is no longer half of anything."""
+        if not self.pair:
+            return
         self.pair.pop(reg, None)
         for hi, lo in [(h, l) for h, l in self.pair.items() if l == reg]:
             del self.pair[hi]
@@ -1965,6 +1967,8 @@ class State:
     def _stale_lost(self, reg: str):
         """Drop the slots holding `reg` as a lost value, now `reg` is reassigned and its
         bare name names something else (#140)."""
+        if not self.lost_slot:
+            return
         for k in [k for k, r in self.lost_slot.items() if r == reg]:
             self.slot.pop(k, None)
             del self.lost_slot[k]
@@ -3711,6 +3715,9 @@ _NO_DEF_RE = re.compile(r"(stl(l)?u?r[bh]?|st(add|clr|eor|set|smax|smin|umax|umi
 #: 62 names, so every mask fits in one CPython digit-pair.
 _REG_BIT: dict = {}
 _BIT_REG: list = []
+#: A register as a caller spells it -> its bit, so that a spelling is folded once. One
+#: target's answers, like `_CANON_CACHE`'s: `use_target` empties it.
+_SPELLED_BIT: dict = {}
 
 
 def _reg_mask(regs) -> int:
@@ -3731,18 +3738,25 @@ def _reg_mask(regs) -> int:
     """
     m = 0
     for r in regs:
-        # What `_regs` does, in the same order: `canon` first, which already folds w into
-        # x and s into d, then the view spellings `canon` keeps apart on purpose.
-        r = canon(r)
-        n = _fp_n(r)
-        if n is not None:
-            r = "d" + n
-        b = _REG_BIT.get(r)
-        if b is None:
-            b = _REG_BIT[r] = 1 << len(_BIT_REG)
-            _BIT_REG.append(r)
-        m |= b
+        m |= _SPELLED_BIT.get(r) or _reg_bit(r)
     return m
+
+
+def _reg_bit(reg: str) -> int:
+    """The bit of one register, for `_reg_mask`."""
+    # What `_regs` does, in the same order: `canon` first, which already folds w into
+    # x and s into d, then the view spellings `canon` keeps apart on purpose.
+    r = canon(reg)
+    n = _fp_n(r)
+    if n is not None:
+        r = "d" + n
+    b = _REG_BIT.get(r)
+    if b is None:
+        b = _REG_BIT[r] = 1 << len(_BIT_REG)
+        _BIT_REG.append(r)
+    if len(reg) <= 12:                  # as `_fp_n`: a longer token is no register
+        _SPELLED_BIT[reg] = b
+    return b
 
 
 def _mask_regs(m: int) -> frozenset:
@@ -6223,9 +6237,10 @@ class Lifter:
             # x1 is the call's second value, `_result`'s to name as well (#502).
             rets.add(_T.ret_second)
         out = []
-        for r in sorted(_CALL_CLOBBERS - rets):
-            if not (self._live_after & _reg_mask((r,))):
-                continue
+        again = [r for r in _CALL_CLOBBERS
+                 if self._live_after & (_SPELLED_BIT.get(r) or _reg_bit(r))
+                 and r not in rets] if self._live_after else ()
+        for r in sorted(again):
             name, decl = self._mint(st)
             if decl:
                 out.append(decl)
@@ -8628,8 +8643,8 @@ class Lifter:
                                            for v in self._flags[2].values()):
             self._flags = None
         out = []
-        for key, v in sorted(st.reg.items()):
-            if key == name or name not in v.text or not pat.search(v.text):
+        for key, v in sorted([kv for kv in st.reg.items() if name in kv[1].text]):
+            if key == name or not pat.search(v.text):
                 continue
             if _REG_RE.fullmatch(v.text) or not live & _reg_mask((key,)):
                 continue                      # a bare-register copy, or a dead register
@@ -18153,6 +18168,7 @@ def use_target(tgt: Target):
     _MEM_CACHE.clear()
     _DEFUSE_CACHE.clear()
     _AF_ROW_CACHE.clear()
+    _SPELLED_BIT.clear()
     try:
         yield
     finally:
@@ -18166,6 +18182,7 @@ def use_target(tgt: Target):
         _DEFUSE_CACHE.update(defuse)
         _AF_ROW_CACHE.clear()
         _AF_ROW_CACHE.update(af_rows)
+        _SPELLED_BIT.clear()
 
 
 class Tier3Graph(NamedTuple):

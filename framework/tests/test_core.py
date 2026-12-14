@@ -2510,6 +2510,198 @@ def test_export_writes_a_browsable_tree():
         assert "field names" in summary and "AOT" in summary
 
 
+# Both run in a process of their own: pytest's workers have a thread running, and with
+# one there is no forking.
+_SPREAD_JOBS = r"""import os, sys, time
+from jadart.workers import spread
+me = os.getpid()
+pieces = [[n, n + 100] for n in range(40)]
+
+def work(piece):
+    n = piece[0]
+    if os.getpid() == me:
+        raise AssertionError("ran in the parent")
+    if n == 7:
+        raise ValueError(n)
+    if n == 11:
+        os._exit(3)
+    time.sleep(0.02 if n % 3 == 0 else 0)
+    return ["\udc80" * 70000 + str(v) for v in piece]
+
+want = [None if n in (7, 11) else "\udc80" * 70000 + str(v)
+        for n, p in enumerate(pieces) for v in p]
+for jobs in (1, 2, 5):
+    got = list(spread(work, pieces, jobs))
+    if jobs == 1:                   # the one worker is gone at piece 11
+        assert got == want[:22] + [None] * 58
+    else:
+        assert got == want
+
+def gone():
+    try:
+        os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        return True
+
+# Left early, at an error of the caller's say, it leaves no process behind.
+half = spread(work, pieces, 3)
+assert next(half) == want[0]
+half.close()
+assert gone()
+# None to be had: everything is the caller's.
+def none():
+    raise OSError(35, "no more processes")
+fork, os.fork = os.fork, none
+assert list(spread(work, pieces, 3)) == [None] * 80
+print("ok")
+"""
+
+
+_EXPORT_JOBS = r"""import os, sys
+from jadart import expr
+from jadart.errors import InputError
+from jadart.export import export
+so, out = sys.argv[1:]
+forks, fork = [], os.fork
+
+def counted():
+    forks.append(fork())
+    return forks[-1]
+
+def tree(name, jobs):
+    del forks[:]
+    top = os.path.join(out, name)
+    err = None
+    try:
+        export(so, top, max_methods=1, jobs=jobs)
+    except InputError as e:
+        err = str(e)
+    got = {}
+    for d, _dirs, files in os.walk(top):
+        for f in files:
+            with open(os.path.join(d, f), "rb") as fh:
+                got[os.path.relpath(os.path.join(d, f), top)] = fh.read()
+    assert len(forks) == (jobs if jobs > 1 else 0), (jobs, forks)
+    return got, err
+
+os.fork = counted
+lift, bodies = expr.lift_function, []
+
+def noting(ann, *a, **kw):
+    bodies.append(ann[0][0])
+    return lift(ann, *a, **kw)
+
+expr.lift_function = noting
+one = tree("a", 1)
+assert one[1] is None
+for jobs in (2, 4):
+    got = tree(f"b{jobs}", jobs)
+    assert got == one, [k for k in one[0] if got[0].get(k) != one[0][k]][:5]
+
+# The stack a body has in a worker is the one it has without, down to the last call:
+# with this little of it some bodies print flat.
+expr.lift_function = lift
+limit = sys.getrecursionlimit()
+sys.setrecursionlimit(80)
+low = tree("c", 1)
+assert low[1] is None and low[0] != one[0]
+assert tree("d", 3) == low
+sys.setrecursionlimit(limit)
+
+# An error out of a body is the one there is without workers, with the same files
+# written before it and none after.
+bad = bodies[len(bodies) // 2]
+
+def failing(ann, *a, **kw):
+    if ann[0][0] == bad:
+        raise InputError("this one does not lift")
+    return lift(ann, *a, **kw)
+
+expr.lift_function = failing
+seen = tree("e", 1)
+assert seen[1] == "this one does not lift"
+assert 0 < len(seen[0]) < len(one[0]) - 9
+assert tree("f", 3) == seen
+print("ok")
+"""
+
+
+def _run_forking(code, *args):
+    if not hasattr(os, "fork"):
+        _skip("  SKIP no fork on this platform")
+    import subprocess
+    top = os.path.join(os.path.dirname(__file__), "..")
+    out = subprocess.run([sys.executable, "-W", "error", "-c", code, *args],
+                         env=dict(os.environ, PYTHONPATH=top), capture_output=True,
+                         text=True)
+    assert out.returncode == 0 and out.stdout == "ok\n", out.stderr[-2000:]
+
+
+def test_workers_answer_in_order_and_leave_the_rest_to_the_caller():
+    # A worker that fails at a piece, or dies in it, costs that piece alone, and no
+    # process outlives the job.
+    _run_forking(_SPREAD_JOBS)
+
+
+def test_export_writes_the_same_tree_whatever_the_number_of_processes(tmp_path):
+    if not _capstone_available():
+        _skip("  SKIP test_export_writes_the_same_tree_... (no capstone)")
+    _run_forking(_EXPORT_JOBS, CLEAN, str(tmp_path))
+
+
+def test_the_number_of_workers_follows_the_cpus_and_the_memory(monkeypatch, tmp_path):
+    if not hasattr(os, "fork"):
+        _skip("  SKIP no fork on this platform")
+    import resource
+    from jadart import workers
+    held = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    held *= 1 if sys.platform == "darwin" else 1024
+    pages = {"SC_PAGE_SIZE": 4096}
+    monkeypatch.setattr(workers.os, "sysconf", pages.__getitem__)
+    monkeypatch.setattr(workers, "_LIMITS", ())
+    for cpus, room, jobs in ((4, 99, 4), (64, 99, 8), (8, 3.5, 3), (8, 0.5, 1)):
+        monkeypatch.setattr(workers, "cpus", lambda cpus=cpus: cpus)
+        pages["SC_PHYS_PAGES"] = int(held * 4 * room) // 4096
+        assert workers.automatic() == jobs, (cpus, room)
+    # In a container the machine's memory is not what there is to take.
+    pages["SC_PHYS_PAGES"] = int(held * 4 * 99) // 4096
+    limit = tmp_path / "memory.max"
+    monkeypatch.setattr(workers, "_LIMITS", (str(tmp_path / "absent"), str(limit)))
+    for said, jobs in ((str(int(held * 4 * 3.5)), 3), ("max\n", 8), ("", 8)):
+        limit.write_text(said)
+        assert workers.automatic() == jobs, said
+
+
+def test_nothing_forks_while_a_thread_runs():
+    _run_forking("""if 1:
+        import _thread, threading
+        from jadart.workers import can_fork
+        assert can_fork()
+        for start in (_thread.start_new_thread,
+                      lambda f, a: threading.Thread(target=f, args=a).start()):
+            up, go = threading.Event(), threading.Event()
+            start(lambda: (up.set(), go.wait()), ())
+            up.wait()
+            assert not can_fork()
+            go.set()
+            while _thread._count():
+                pass
+        print("ok")
+        """)
+
+
+def test_export_takes_a_number_of_processes_from_one(capsys):
+    from jadart import cli
+    for bad in ("0", "-2", "x"):
+        try:
+            cli.main(["export", CLEAN, "--jobs", bad])
+        except SystemExit as e:
+            assert e.code == 2
+        else:
+            raise AssertionError(bad)
+        assert "not a number of processes" in capsys.readouterr().err
+
+
 def test_export_accepts_an_apk():
     # jadx and blutter both take the container. Making a user find lib/arm64-v8a/libapp.so
     # first is a poor greeting, and it is the step most likely to be got wrong.
@@ -24778,8 +24970,9 @@ def test_a_store_finds_the_spellings_it_covers_as_its_pattern_did():
 #: each call asks whether it hands back a second value in x1, and the rows left in
 #: its block that name x1 say. #417 adds 160: a 32-bit compare asks what bounds its
 #: operands' names keep, and a loop-carried register is checked once per loop. #418
-#: adds 56: a shift left by one asks whether it tags a value proved small.
-_CALLS_346 = 58312
+#: adds 56: a shift left by one asks whether it tags a value proved small. 58,312 until
+#: a register's spelling came to be folded to its bit once.
+_CALLS_346 = 53632
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
