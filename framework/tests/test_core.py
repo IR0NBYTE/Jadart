@@ -17649,9 +17649,12 @@ def test_a_loop_reload_costs_its_length():
     # second. One value per register, and a store looks up only the keys it can touch,
     # so each costs a constant per instruction (#154). Timed, not counted: a count of
     # the instructions stepped would not have seen the first, whose cost was per
-    # instruction. Timed as a ratio, each shape at a size and at half of it, the best of
-    # three runs: linear gives 2 and quadratic 4, and a loaded machine slows both alike,
-    # where a limit in seconds had less than three times headroom on CI (#162).
+    # instruction. Timed as a ratio, each shape at a size and at half of it: linear
+    # gives 2 and quadratic 4, where a limit in seconds had less than three times headroom
+    # on CI (#162). It is CPU time, as a shared runner can stop for one size and not the
+    # other: by the clock on the wall the best of three gave 3.2 there once. A busy core
+    # slows CPU time too, so a ratio over the limit is measured again, up to eight rounds
+    # in all, and quadratic code is over it in every one.
     import time
     from jadart.expr import lift_function
     regs = [0, 1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13]
@@ -17668,15 +17671,18 @@ def test_a_loop_reload_costs_its_length():
         rows += [("stur", "x0, [x2, #95]"), ("ret", "")]
         return [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
     def took(ann):
-        start = time.perf_counter()
+        start = time.process_time()
         body = lift_function(ann)
         assert body[-2].strip() == "x2.field_0x60 = t0;", body[-2:]
-        return time.perf_counter() - start
+        return time.process_time() - start
     for slots, body in ((2000, [("mov", f"x14, #{j % 7}") for j in range(8000)]),
                         (5000, [("stur", "x14, [x29, #-8]")] * 20000)):
         half, whole = shape(slots // 2, body[:len(body) // 2]), shape(slots, body)
-        times = [(took(half), took(whole)) for _ in range(3)]
-        small, large = min(t[0] for t in times), min(t[1] for t in times)
+        small = large = float("inf")
+        for done in range(1, 9):
+            small, large = min(small, took(half)), min(large, took(whole))
+            if done >= 3 and large < 3 * small:
+                break
         assert large < 3 * small, (slots, small, large)
 
 
