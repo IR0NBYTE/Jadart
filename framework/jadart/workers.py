@@ -84,7 +84,11 @@ def spread(work, pieces: list, jobs: int):
     order: what `work(piece)` gave, a list as long as the piece, worked out in one of
     `jobs` forked processes. An item is None where no worker gave its answer, and is the
     caller's to work out. Close it to stop the workers early."""
-    asks, ask = os.pipe()
+    try:
+        asks, ask = os.pipe()
+    except OSError:                             # out of descriptors
+        yield from [None] * sum(map(len, pieces))
+        return
     os.write(ask, bytes(range(len(pieces))))
     os.close(ask)                               # so a worker that finds it empty is done
     pids, inbox = {}, {}                        # by the descriptor its answers come on
@@ -106,7 +110,10 @@ def spread(work, pieces: list, jobs: int):
     gc.freeze()
     try:
         for _ in range(jobs):
-            r, w = os.pipe()
+            try:
+                r, w = os.pipe()
+            except OSError:                     # no descriptors for one more
+                break
             try:
                 pid = os.fork()
             except OSError:                     # no room for one more

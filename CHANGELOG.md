@@ -347,6 +347,10 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **`export` no longer stops where the process is out of descriptors.** Each worker takes
+  a pipe, and with a low `ulimit -n` and a high `--jobs` the first one that could not be
+  had ended in an internal error with nothing written. It goes on with the workers it has.
+
 - **A short tail two branches share prints in each of them, not as a goto (#425).** Two
   branches into one block have no nesting of `if`s that prints the block once, so tier 3
   printed it under a label in the first and wrote a `goto` in the other. `x is Foo` is
