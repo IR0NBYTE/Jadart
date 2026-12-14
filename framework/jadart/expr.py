@@ -3026,8 +3026,22 @@ def _merge(dst: State, a: State, b: State):
     back to the receiver alias in _leaf, so an instance method whose then-arm overwrote x1
     printed `this` for it after the join, on a path where x1 is provably not this. The
     disagreement is a fact about the register and the map has to hold it."""
-    agreed = {r: j for r in a.reg if r in b.reg
-              and (j := _joined(a.reg[r], b.reg[r])) is not None}
+    alike = []
+    # Both maps here and not in a function of its own: a join is on every path ordinary
+    # code takes (#346).
+    for was, x, y in ((dst.reg, a.reg, b.reg), (dst.slot, a.slot, b.slot)):
+        both = {}
+        for k, v in x.items():
+            if k in y and (j := _joined(v, y[k])) is not None:
+                # Alike and not the one object: the second path computed it again, perhaps
+                # from a register it lost. The join is not the value from before, or an
+                # `if` around this one takes it for moved away and back (`_phi`'s `lost`).
+                # Where the second holds the value the function came in with, the first
+                # lost it.
+                again = j is v and v is was.get(k) and y[k] is not _CAME_IN.get(j.text)
+                both[k] = y[k] if again else j
+        alike.append(both)
+    agreed, slots = alike
     # sorted, because this INSERTS into the map that `_pin` later walks in insertion order
     # to hand out temporary names. A set of strings iterates in an order that depends on
     # Python's per-process hash seed, so leaving it unsorted made two runs over the same
@@ -3045,9 +3059,8 @@ def _merge(dst: State, a: State, b: State):
             agreed[r] = V(r, P_ATOM)
             dropped.add(r)
     dst.reg = agreed
-    dst.slot = sl = _Slots({k: j for k in a.slot if k in b.slot
-                            and (j := _joined(a.slot[k], b.slot[k])) is not None})
-    if sl:      # `_slots_of` inline: a join is on every path ordinary code takes (#346)
+    dst.slot = sl = _Slots(slots)
+    if sl:      # `_slots_of` inline, for the same reason
         sl.unnamed = dict.fromkeys(k for k, v in sl.items()
                                    if not _MINTED_RE.fullmatch(getattr(v, "text", "")))
     # ...and the same rule for the records, with the freshness ANDed: a record only one
@@ -13543,7 +13556,7 @@ class Lifter:
 
         def lost(k, v, r, pre):
             if (v.text != pre.text or r not in writes(k) or v.smi != pre.smi
-                    or v is _came_in(r)):
+                    or v is pre or v is _came_in(r)):
                 return False
             return v.text == r or any(canon(m) in writes(k)
                                       for m in _REG_RE.findall(v.text))
