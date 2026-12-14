@@ -17,6 +17,8 @@ structure, and both drop supporting dumps beside it. So:
         myapp/main.dart           package:myapp/main.dart
         flutter/src/widgets/...   package:flutter/src/widgets/...
         dart/core.dart            dart:core
+        _ranges/0x1eebac.dart     code no library is known for, by address
+        _ranges/stubs.dart        the VM stubs the snapshot names
       assets/                     the Flutter asset bundle, unwrapped and decoded
       assets.txt                  what each asset is, and which are worth opening
       container.txt               what else is in the container, and what reads it
@@ -47,6 +49,7 @@ import os
 import re
 import sys
 import unicodedata
+from typing import NamedTuple
 
 #: Every text file jadart writes is UTF-8 with LF endings, on every platform.
 #: Without the explicit encoding Python uses the locale one, and a Windows console
@@ -281,12 +284,68 @@ def _makedirs(outdir: str, path: str) -> None:
 _JOB_CODE = 64 << 10
 
 
-def _rendered(render_piece, ks: list, size, jobs):
-    """Yield for each class of `ks`, in order, its text where a worker process rendered
-    it, and None where it is the caller's to render: every one where a single process is
-    asked for, or is all there can be.
+#: How many code ranges a file of sources/_ranges/ holds.
+_FILE_RANGES = 300
 
-    The classes go out in runs of about the same amount of code, as many as there can be
+
+class _Code(NamedTuple):
+    """A function printed outside its class, or a code range no function is known for."""
+    name: str
+    ref: int            # the owner of its Code, -1 where there is none
+    cr: object          # its CodeRange, None for a function without code
+    note: str           # what the snapshot says it belongs to
+
+
+def _function_notes(fr):
+    """(owner ref, function ref) -> the comment over a function printed outside its
+    class: the class, and for a closure the functions it is written in, outermost last.
+
+    A ClosureData names the function its closure was made in (raw_object.h,
+    parent_function), and an obfuscated build keeps null there for most."""
+    from .callgraph import owner_class
+    from .program import _KIND_INDEX
+    S = fr.names
+    classes = {ref: S.get(nr, "") for ref, nr, _cid, _s in fr.classes}
+    funcs = {ref: (S.get(nr, ""), kt & 0x1F) for ref, nr, _ow, kt in fr.functions}
+    tear_off = _KIND_INDEX["ImplicitClosureFunction"]
+
+    def note(owner, ref) -> str:
+        out = []
+        cls = classes.get(owner_class(fr, owner))
+        if cls and cls != "::":                 # the class of a library's top level
+            out.append(f"class {cls}")
+        seen = {ref}
+        while True:
+            kind = funcs.get(ref, ("", -1))[1]
+            ref = fr.closure_parent.get(fr.func_data.get(ref))
+            if ref not in funcs or ref in seen or not funcs[ref][0]:
+                return ", ".join(out)
+            seen.add(ref)
+            out.append(("tear-off of " if kind == tear_off else "in ") + funcs[ref][0])
+    return note
+
+
+def _stub_notes(fr):
+    """Owner ref -> what a Code that no Function owns is: the VM gives an allocation stub
+    its Class for owner and a type testing stub its type."""
+    S = fr.names
+    classes = {ref: S.get(nr, "") for ref, nr, _cid, _s in fr.classes}
+    kinds = ("TypeCid", "FunctionTypeCid", "RecordTypeCid", "TypeParameterCid")
+    types = [(a, b) for a, b, _cid, name in fr.spans if name in kinds]
+
+    def note(ref) -> str:
+        if ref in classes:
+            return "allocation stub" + (f" of {classes[ref]}" if classes[ref] else "")
+        return ("type testing stub" if any(a <= ref < b for a, b in types) else "")
+    return note
+
+
+def _rendered(render_piece, ks: list, size, jobs):
+    """Yield for each item of `ks`, in order, what a worker process rendered of it, and
+    None where it is the caller's to render: every one where a single process is asked
+    for, or is all there can be. An item is a class, or a _Code.
+
+    The items go out in runs of about the same amount of code, as many as there can be
     (workers.MAX_PIECES), so that no worker is left with a long one at the end."""
     from .workers import MAX_PIECES, automatic, can_fork, spread
     if jobs is None:
@@ -309,11 +368,16 @@ def _rendered(render_piece, ks: list, size, jobs):
 
 
 def export(path, outdir: str, tier: int = 3, app_only: bool = False,
-           max_methods: int = 200, progress=None, label: str = None,
+           max_methods: int = None, progress=None, label: str = None,
            container: str = None, sigs: str = None, jobs: int = 1) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
 
-    `jobs` is how many processes render the classes, None for as many as suit the machine
+    Every code range of the binary is printed once. A function its class does not list,
+    because the snapshot gives it a PatchClass for owner, comes after the classes of its
+    library, and what no library is known for goes to sources/_ranges/ by address.
+    `max_methods` cuts each class there, which the class and summary.txt then say.
+
+    `jobs` is how many processes render them, None for as many as suit the machine
     (workers.automatic). The tree is the same whatever it is: this process does all the
     writing, in order, and renders itself what a worker could not.
 
@@ -323,9 +387,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     wants, so they are unpacked too. See container.py for the layout."""
     from .branches import exits, row_kinds
     from .vmstubs import thread_jumps
-    from .disasm import (load_instructions, disassemble_function, build_pool_map,
+    from .disasm import (load_instructions, disassemble_range, build_pool_map,
                          render_body, annotate, truncated_by, addr_label, rebaser,
-                         cut_end, monomorphic_entry)
+                         cut_end, monomorphic_entry, MAX_INSNS, sub_label,
+                         va_of)
     from .signatures import names_with_signatures
     from .cfg import render_function
     from .expr import lift_function, make_arity_resolver, make_return_resolver
@@ -363,7 +428,73 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         if nm:
             methods.setdefault(ow, []).append((nm, ref, kt))
 
-    def render_class(k) -> list:
+    def render(k) -> tuple:
+        """(text, bodies in it, bytes of code they print) for a class or a _Code."""
+        if isinstance(k, _Code):
+            out, rows = [f"// {k.note}"] if k.note else [], [k]
+            # Nothing else prints this code, so it is not cut at MAX_INSNS.
+            pad, depth, most = "", 1, (k.cr.size or 512) + 1 if k.cr else 0
+        else:
+            out, rows = class_head(k), class_rows(k)
+            pad, depth, most = "  ", 2, MAX_INSNS
+        bodies = printed = 0
+        for disp, ref, cr, _note in rows:
+            dis = disassemble_range(image, cr, most) if cr is not None else None
+            if not dis:
+                out.append(f"{pad}{disp}();  // no code (inlined, abstract, or no range)")
+                continue
+            cut = truncated_by(cr, dis, most)
+            end = getattr(dis, "end", None)     # the rows of x86_64 are of any length
+            bodies += 1
+            printed += min(cr.size, 4 * len(dis) if end is None else end - cr.pc_offset)
+            note = f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions" if cut else ""
+            body = None
+            if tier >= 3:
+                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+                body = lift_function(ann, pool_map,
+                                     receiver=entry.names(cr),
+                                     arity=arity, indent="  ", depth=depth,
+                                     selectors=selectors,
+                                     arch=getattr(image, "arch", None),
+                                     fields=layout.for_function(ref),
+                                     allocs=allocs, casts=casts,
+                                     show=rebaser(image), cut_end=cut_end(cr, dis, most),
+                                     returns=returns,
+                                     mono=monomorphic_entry(image, cr),
+                                     stack=entry.stack(cr), thread=thread)
+            # As program.decompile_class: the tier 3 body's own names, else empty.
+            params = entry.params(cr, body) if entry is not None else ""
+            out.append(f"{pad}{disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
+                       f"{cr.size} bytes{note}")
+            if body is not None:
+                out.extend(body)
+            elif tier == 2:
+                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+                out.extend(render_function(ann, exits=exits(image, dis),
+                                           cut_end=cut_end(cr, dis, most), indent="  ",
+                                           depth=depth, show=rebaser(image)))
+            else:
+                out.extend(render_body(dis, pc_to_name, pool_map, indent=pad + "    ",
+                                       kinds=row_kinds(image, dis),
+                                       show=rebaser(image)))
+            out.append(pad + "}")
+        if not isinstance(k, _Code):
+            left = len(methods.get(k.ref, [])) - len(rows)
+            if left:
+                out.append(f"  // {left} more methods left out: max_methods is "
+                           f"{max_methods}")
+            out.append("}")
+        return "\n".join(out), bodies, printed
+
+    def class_rows(k) -> list:
+        out = []
+        for nm, ref, _kt in sorted(methods.get(k.ref, []))[:max_methods]:
+            disp = (nm.split(":", 1)[1] if nm.startswith(("get:", "set:"))
+                    else nm.rstrip("."))
+            out.append(_Code(disp, ref, image.code_ranges.get(ref), ""))
+        return out
+
+    def class_head(k) -> list:
         head = f"class {k.name}"
         if k.super_name and k.super_name != "Object":
             head += f" extends {k.super_name}"
@@ -382,46 +513,6 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             out.append(f"  {m.name};{where}")
         if fields:
             out.append("")
-        for nm, ref, kt in sorted(methods.get(k.ref, []))[:max_methods]:
-            disp = nm.split(":", 1)[1] if nm.startswith(("get:", "set:")) else nm.rstrip(".")
-            dis = disassemble_function(image, ref)
-            if not dis:
-                out.append(f"  {disp}();  // no code (inlined, abstract, or no range)")
-                continue
-            cr = image.code_ranges[ref]
-            cut = truncated_by(cr, dis)
-            note = f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions" if cut else ""
-            body = None
-            if tier >= 3:
-                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
-                body = lift_function(ann, pool_map,
-                                     receiver=entry.names(cr),
-                                     arity=arity, indent="  ", depth=2,
-                                     selectors=selectors,
-                                     arch=getattr(image, "arch", None),
-                                     fields=layout.for_function(ref),
-                                     allocs=allocs, casts=casts,
-                                     show=rebaser(image), cut_end=cut_end(cr, dis),
-                                     returns=returns,
-                                     mono=monomorphic_entry(image, cr),
-                                     stack=entry.stack(cr), thread=thread)
-            # As program.decompile_class: the tier 3 body's own names, else empty.
-            params = entry.params(cr, body) if entry is not None else ""
-            out.append(f"  {disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
-                       f"{cr.size} bytes{note}")
-            if body is not None:
-                out.extend(body)
-            elif tier == 2:
-                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
-                out.extend(render_function(ann, exits=exits(image, dis),
-                                           cut_end=cut_end(cr, dis), indent="  ",
-                                           depth=2, show=rebaser(image)))
-            else:
-                out.extend(render_body(dis, pc_to_name, pool_map, indent="      ",
-                                       kinds=row_kinds(image, dis),
-                                       show=rebaser(image)))
-            out.append("  }")
-        out.append("}")
         return out
 
     libs = prog.libraries()
@@ -442,6 +533,69 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     if app_only:
         libs = {u: ks for u, ks in libs.items() if not is_framework(u)}
 
+    # What the classes above do not list. Function.owner can be a PatchClass, and a
+    # function behind one goes after the classes of its library, which is its class's or,
+    # for what the kernel moved, its script's (callgraph). It is not put in the class: the
+    # snapshot keeps it out, and what is printed there is the class's own list.
+    from .callgraph import (MIXIN_DEDUP, function_script, owner_class, range_names,
+                            script_libraries)
+    everywhere, by_script = prog.libraries(), script_libraries(fr)
+    library_of = {k.ref: url for url, ks in everywhere.items() for k in ks}
+    listed = {k.ref for k in named}
+    # Classes that get printed. `-a` leaves out dart:mixin_deduplication, whose classes
+    # can hold functions of the app's own scripts: no class there lists those.
+    shown = {k.ref for ks in libs.values() for k in ks} & listed
+    note = _function_notes(fr)
+    beside: dict = {}                           # library url -> its _Codes
+    homeless = []                               # functions no library is known for
+    home = {}                                   # owner of a Code -> its library
+    placed = set()                              # the ranges a library's file has or cut
+    for ref, nr, ow, _kt in fr.functions:
+        url = library_of.get(owner_class(fr, ow))
+        if url == MIXIN_DEDUP:
+            by = by_script.get(function_script(fr, ow))
+            url = by if by in everywhere else url
+        cr = image.code_ranges.get(ref)
+        if url:
+            home[ref] = url
+        elif ow in listed and unattributed:
+            url = unattributed
+        nm = S.get(nr, "")
+        if url not in libs:
+            if not url and not app_only:
+                homeless.append(_Code(nm, ref, cr, note(ow, ref)))
+            continue
+        if cr is not None:
+            placed.add(cr.pc_offset)
+        if ow not in shown or not nm:
+            nm = nm or (sub_label(image, cr.pc_offset) if cr else "")
+            if nm:
+                beside.setdefault(url, []).append(_Code(nm, ref, cr, note(ow, ref)))
+    for codes in beside.values():
+        codes.sort(key=lambda c: (c.note.split(", ")[0], c.name, c.ref))
+
+    # The rest has an address and perhaps a name, the one `lift` gives it. Under `-a` what
+    # belongs to a library of the app is kept, its allocation stubs, and no other.
+    names = range_names(image, fr)
+    lost = {c.ref: c.note for c in homeless}
+    stub_note = _stub_notes(fr)
+    stubs, rest = [], []
+    unknown = [0, 0]                            # ranges and bytes `-a` leaves out
+    for cr in image.all_ranges:
+        if cr.pc_offset in placed:
+            continue
+        url = home.get(cr.owner_ref) or library_of.get(cr.owner_ref)
+        if app_only and url not in libs:
+            if not url:
+                unknown[0] += 1
+                unknown[1] += cr.size
+            continue
+        nm, origin = names.get(cr.pc_offset, ("", ""))
+        (stubs if origin == "roots" else rest).append(_Code(
+            nm or sub_label(image, cr.pc_offset), cr.owner_ref, cr,
+            lost.get(cr.owner_ref) or stub_note(cr.owner_ref)))
+    nowhere = sum(c.cr is None for c in homeless)
+
     src = os.path.join(outdir, "sources")
     _makedirs(outdir, src)
 
@@ -457,53 +611,74 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         by_path.setdefault(library_path(uncut(url)), []).append((url, ks))
     written = unique_paths(by_path)
 
-    todo = [(want, [(url, [k for k in sorted(ks, key=lambda x: x.name)
-                           if k.name and not k.name.startswith("<")])
-                    for url, ks in entries])
-            for want, entries in sorted(by_path.items())]
+    # (file, its libraries, how it begins, what it prints)
+    todo = []
+    for want, entries in sorted(by_path.items()):
+        ks = [k for _url, ks in entries for k in sorted(ks, key=lambda x: x.name)
+              if k.name and not k.name.startswith("<")]
+        todo.append((written[want], len(entries),
+                     [f"// lib: {url}" for url, _ks in entries],
+                     ks + [c for url, _ks in entries for c in beside.get(url, ())]))
+    # A library's file keeps its name, so the directory gives way where one wants it.
+    ranges, n = "_ranges", 2
+    taken = needed_dirs(written.values()) | {_fold(r) for r in written.values()}
+    while _fold(ranges) in taken:
+        ranges, n = f"_ranges~{n}", n + 1
+    if stubs:
+        todo.append((os.path.join(ranges, "stubs.dart"), 0,
+                     ["// VM stubs the snapshot names, by address"], stubs))
+    wide = len(f"{va_of(image, rest[-1].cr.pc_offset) or rest[-1].cr.pc_offset:x}"
+               ) if rest else 0
+    for i in range(0, len(rest), _FILE_RANGES):
+        run = rest[i:i + _FILE_RANGES]
+        first, last = (c.cr.pc_offset for c in (run[0], run[-1]))
+        at = first if image.anchor_va is None else va_of(image, first)
+        todo.append((os.path.join(ranges, f"0x{at:0{wide}x}.dart"), 0,
+                     [f"// code ranges {addr_label(image, first)} to "
+                      f"{addr_label(image, last)}, by address"], run))
 
     def size(k) -> int:
-        """How much code `render_class(k)` reads, for sharing the work out."""
-        crs = (image.code_ranges.get(ref)
-               for _nm, ref, _kt in sorted(methods.get(k.ref, []))[:max_methods])
-        return sum(cr.size or 0 for cr in crs if cr is not None)
+        """How much code `render(k)` reads, for sharing the work out."""
+        rows = [k] if isinstance(k, _Code) else class_rows(k)
+        return sum(c.cr.size or 0 for c in rows if c.cr is not None)
 
     room = headroom() if jobs != 1 else 0
 
     def render_piece(ks) -> list:
         # In a worker. Tier 3 prints a body flat when its recursion runs out, so the
-        # limit moves by the calls between here and where `render_class` is called
+        # limit moves by the calls between here and where `render` is called
         # below, and a body has the depth it would have had there (cli._answer).
         sys.setrecursionlimit(sys.getrecursionlimit() + room - headroom())
         out = []
         for k in ks:
-            out.append("\n".join(render_class(k)))
+            out.append(render(k))
         return out
 
-    ready = _rendered(render_piece, [k for _w, es in todo for _u, ks in es for k in ks],
-                      size, jobs)
-    stats = {"libraries": 0, "classes": 0, "methods": 0, "files": [],
+    ready = _rendered(render_piece, [k for _f, _n, _h, ks in todo for k in ks], size,
+                      jobs)
+    stats = {"libraries": 0, "classes": 0, "methods": 0, "no_code": 0, "cut_methods": 0,
+             "ranges": 0, "bodies": 0, "bytes_printed": 0,
+             "bytes_total": sum(cr.size for cr in image.all_ranges), "files": [],
              "renamed": {r: w for r, w in written.items() if r != w}}
     with contextlib.closing(ready):
-        for i, (want, entries) in enumerate(todo):
-            rel = written[want]
+        for i, (rel, entries, heads, ks) in enumerate(todo):
             dest = os.path.join(src, rel)
             _makedirs(outdir, os.path.dirname(dest) or src)
-            body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}"]
-            for url, ks in entries:
-                body.append(f"// lib: {url}")
-            body.append("")
-            for url, ks in entries:
-                for k in ks:
-                    text = next(ready)
-                    if text is None:
-                        body.extend(render_class(k))
-                    else:
-                        body.append(text)
-                    body.append("")
+            body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}",
+                    *heads, ""]
+            for k in ks:
+                text, bodies, printed = next(ready) or render(k)
+                body += (text, "")
+                stats["bodies"] += bodies
+                stats["bytes_printed"] += printed
+                rows = 1
+                if not isinstance(k, _Code):
+                    rows = len(class_rows(k))
                     stats["classes"] += 1
-                    stats["methods"] += len(methods.get(k.ref, []))
-                stats["libraries"] += 1
+                    stats["cut_methods"] += len(methods.get(k.ref, [])) - rows
+                stats["methods" if entries else "ranges"] += rows
+                stats["no_code"] += rows - bodies
+            stats["libraries"] += entries
             with _writing(outdir, dest) as fh:
                 fh.write("\n".join(body))
             stats["files"].append(rel)
@@ -537,6 +712,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 fh.write(f"{name}\tselector_offset={imm + ORIGIN_ELEMENT_ARM64}\t"
                          f"call_site_imm={imm}\n")
 
+    stats["ranges_left_out"], stats["bytes_left_out"] = unknown
+    # Rounded down, so that 100.0 is all of it.
+    stats["percent"] = (1000 * stats["bytes_printed"]
+                        // (stats["bytes_total"] or 1)) / 10
     stats["classes_named"] = len(named)
     stats["classes_anonymous"] = anonymous
     stats["classes_total"] = len(prog.classes)
@@ -585,7 +764,23 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             for want, rel in sorted(stats["renamed"].items()):
                 want, rel = want.replace(os.sep, "/"), rel.replace(os.sep, "/")
                 fh.write(f"              {visible(want)} -> {visible(rel)}\n")
-        fh.write(f"methods     {stats['methods']}\n")
+        fh.write(f"methods     {stats['methods']} in the files of their libraries\n")
+        if stats["cut_methods"]:
+            fh.write(f"            {stats['cut_methods']} more left out: max_methods is "
+                     f"{max_methods} a class\n")
+        if nowhere:
+            fh.write(f"            {nowhere} more have no code and no known library, and "
+                     f"are not listed\n")
+        if stats["ranges"]:
+            fh.write(f"ranges      {stats['ranges']} more pieces of code, in "
+                     f"sources/{ranges}/\n")
+        if unknown[0]:
+            fh.write(f"            {unknown[0]} more left out, {unknown[1]} bytes: no "
+                     f"library is known for them (-a)\n")
+        fh.write(f"bodies      {stats['bodies']} printed; the other {stats['no_code']} "
+                 f"are marked `no code`\n")
+        fh.write(f"code        {stats['bytes_printed']} of {stats['bytes_total']} bytes "
+                 f"in the instruction table printed ({stats['percent']}%)\n")
         fh.write(f"strings     {stats['strings']}\n")
         fh.write(f"selectors   {stats['selectors']}\n")
         if signote:

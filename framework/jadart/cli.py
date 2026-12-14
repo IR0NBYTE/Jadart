@@ -250,7 +250,7 @@ def cmd_export(args) -> int:
     def progress(done, total, url):
         if done == total or done - seen[0] >= 25:
             seen[0] = done
-            print(f"\r  {done}/{total} libraries", end="", flush=True)
+            print(f"\r  {done}/{total} files", end="", flush=True)
 
     try:
         stats = export(args.libapp, args.out, tier=args.tier, app_only=args.app,
@@ -269,8 +269,11 @@ def cmd_export(args) -> int:
     print(comment(f"// wrote {stats['libraries']} libraries, {stats['classes']} classes, "
                   f"{stats['methods']} methods to {args.out}/"))
     print(f"  {args.out}/sources/     decompiled tree, one file per library")
+    pad = " " * (len(str(args.out)) + 16)           # under the description above
+    if stats["ranges"]:
+        print(f"{pad}{stats['ranges']} more pieces of code no library lists, by address")
+    print(f"{pad}{stats['percent']}% of the bytes of code printed")
     if stats["renamed"]:
-        pad = " " * (len(str(args.out)) + 16)       # under the descriptions above
         print(f"{pad}{len(stats['renamed'])} renamed so that each has a file of its own; "
               f"summary.txt lists them")
     c = stats.get("container")
