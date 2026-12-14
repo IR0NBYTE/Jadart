@@ -2512,7 +2512,7 @@ def test_export_writes_a_browsable_tree():
 
 # Both run in a process of their own: pytest's workers have a thread running, and with
 # one there is no forking.
-_SPREAD_JOBS = r"""import os, sys, time
+_SPREAD_JOBS = r"""import gc, os, sys, time
 from jadart.workers import spread
 me = os.getpid()
 pieces = [[n, n + 100] for n in range(40)]
@@ -2553,6 +2553,22 @@ def none():
     raise OSError(35, "no more processes")
 fork, os.fork = os.fork, none
 assert list(spread(work, pieces, 3)) == [None] * 80
+os.fork = fork
+# Out of descriptors, it makes do with the workers it has, down to none.
+pipe, left = os.pipe, [0]
+
+def few():
+    left[0] -= 1
+    if left[0] < 0:
+        raise OSError(24, "too many open files")
+    return pipe()
+
+os.pipe = few
+for pipes, all_there in ((3, want), (1, [None] * 80), (0, [None] * 80)):
+    left[0] = pipes
+    assert list(spread(work, pieces, 5)) == all_there, pipes
+    assert gone()
+assert gc.get_freeze_count() == 0
 print("ok")
 """
 
@@ -2633,7 +2649,7 @@ def _run_forking(code, *args):
     top = os.path.join(os.path.dirname(__file__), "..")
     out = subprocess.run([sys.executable, "-W", "error", "-c", code, *args],
                          env=dict(os.environ, PYTHONPATH=top), capture_output=True,
-                         text=True)
+                         text=True, timeout=600)
     assert out.returncode == 0 and out.stdout == "ok\n", out.stderr[-2000:]
 
 
