@@ -45,7 +45,7 @@ from .cfg import (build_cfg, structure, negate_cond, label_targets, _cond_text, 
                   _UNSIGNED, cond_of, cut_goto, flat, flat_rows, TOO_DEEP, TRAPS, _target,
                   entry_reach, UNREACHED, cut_off, dominator_forest, dom_numbers,
                   second_reach, strong_components, past_trap, _cond_for, checks_into,
-                  exit_names, jump_name_ok,
+                  _closure, exit_names, jump_name_ok,
                   _conditions_from_the_block_before, LoopNest, _CCS, Joined, _side,
                   _is_cond)
 
@@ -5627,7 +5627,7 @@ class Lifter:
         #: with the section left out, and gains the label the goto names.
         self.joinable = None
         self.orphans: frozenset = frozenset()
-        #: The blocks no edge reaches, nor one the strip cut (`cut_off`).
+        #: The blocks no edge the strip left reaches (`_ways_in`).
         self.dead: frozenset = frozenset()
         #: The blocks before those sections that a goto out of one of them jumps to, and
         #: whether the walk is in them yet. The code past such a label was worked out for
@@ -10519,7 +10519,7 @@ class Lifter:
         # A trap renders nothing, like a nop: the machine never runs past brk, hlt, udf,
         # bkpt or trap, so none leaves text. Only brk and hlt were named here, so udf and
         # bkpt (an all-zero word read as code decodes to udf) leaked through as verbatim.
-        if mn in TRAPS or mn == "nop" or (not ops and mn not in ("ret",)):
+        if mn in TRAPS or mn == "nop" or (not ops and mn not in ("ret", "br")):
             return []
         if mn == "dmb" and addr == self._quiet_dmb:
             return []                               # publishes a new object (#360)
@@ -12174,11 +12174,12 @@ class Lifter:
         """The ways into goto-join `addr` each of which has to write its names: all but
         one from a section no edge reaches. That section is printed apart, as its own
         copy of what follows or with a goto that writes the names as any other does, and
-        asking for it kept a label past a joined test from naming at all (#425). Not a
-        slow path an edge the strip cut leads to: the machine takes that way in. Not a
-        latch the walk took back to the head of a loop at `addr` as the loop's own back
-        edge: it comes round below the label and the loop's names, and writes no name
-        of the label's (#504)."""
+        asking for it kept a label past a joined test from naming at all (#425). Nor one
+        from a slow path the strip cut off: it is never printed, and comes back to where
+        its check goes on (`_mint_box`, `_check_writes`), so what the check's own edge
+        writes is the value of both. Nor a latch the walk took back to the head of a loop
+        at `addr` as the loop's own back edge: it comes round below the label and the
+        loop's names, and writes no name of the label's (#504)."""
         return (set(self._preds.get(addr, ())) - self.dead
                 - self._back_edges.get(addr, frozenset()))
 
@@ -14176,6 +14177,10 @@ class Lifter:
                 st.src, st.via = frozenset(self._breakers.get(s[1], ())), None
                 alive = True
             elif kind in ("break", "continue"):
+                # Where every way on has left above, nothing comes here. The block that
+                # stood between has copies for each way into it (#425).
+                if not alive:
+                    continue
                 if kind == "break" and self._carrying:
                     self._note_break(st)
                 elif kind == "continue" and self._carrying:
@@ -14239,8 +14244,10 @@ class Lifter:
                 # first, as a break's are, or they say nothing of what the registers
                 # hold where control leaves (#86). The innermost loop's only, as for a
                 # goto: writing back the loops around it too reads names the inner one
-                # has just reassigned.
-                out.extend(self._carry_out(st, pad, True))
+                # has just reassigned. Not before an async function's return, which is
+                # printed as one: nothing reads the names past that (#425).
+                if not (kind == "exit" and s[1] in self._async_returns):
+                    out.extend(self._carry_out(st, pad, True))
                 if kind == "exit":
                     # A branch out of this function. It is not a local label, and it does
                     # not fall through: leaving it unsaid ended the body with no
@@ -14272,6 +14279,8 @@ class Lifter:
                 else:
                     out.append(pad + cut_goto(s[1], self.show))  # inside this function
                 falls = alive = False
+            elif kind == "gone":
+                falls = alive = False       # past a loop nothing leaves (`_move_tail`)
         if note is not None:
             self._drop_note(out, note[0])
         if lost_at is not None:
@@ -18172,6 +18181,7 @@ class Tier3Graph(NamedTuple):
     roots: tuple = ()       # the proven entries no edge reaches (_proven_entries)
     second: frozenset = frozenset()     # what they reach and the entry does not
     trapped: frozenset = frozenset()    # the sections placed past a trap (cfg.past_trap)
+    origin: dict = {}       # each row of a copied block: the row it copies (_copy_tails)
 
 
 #: How far past the monomorphic entry the normal entry is, on arm64:
@@ -18278,19 +18288,34 @@ def _tier3_graph(ann, cut_end, mono, refuse=frozenset()):
             if len(blk.insns) == 1 and blk.cond and not blk.cexit:
                 blk.cond = _cond_for([], blk.insns[0][1], blk.insns[0][2])
         _conditions_from_the_block_before(blocks, stop=frozenset(roots))
-    stmts = structure(blocks, entry, orphans=True, cut=cut, entries=roots, rest=True,
-                      joins=functools.partial(_carries, blocks, refuse, {}))
+    place = functools.partial(structure, entry=entry, orphans=True, cut=cut,
+                              entries=roots, rest=True)
+    stmts = place(blocks, joins=functools.partial(_carries, blocks, refuse, {}))
+    trapped = past_trap(blocks, entry, placed, cut)
+    # Most functions print no goto, and there is nothing to copy or move in one.
+    scan, origin = _goto_sites(stmts), {}
+    if scan[0]:
+        def lay(more):
+            return place(more, joins=functools.partial(_carries, more, refuse, {}))
+        stay = cut.union(roots, (entry,))
+        copied = _copy_tails(blocks, scan, lay, stay,
+                             _closure(blocks, [entry, *roots], set(blocks)))
+        if copied is not None:
+            blocks, stmts, origin = copied
+            for facts in raw, writes:
+                facts.update((new, facts[old]) for new, old in origin.items()
+                             if old in facts)
+            # A copy belongs where the block that leads to it does.
+            second = second_reach(blocks, placed, roots)
+            trapped = past_trap(blocks, entry, placed, cut)
     if stmts and stmts[-1][0] == "rest":
         stmts[-1] = ("rest", _rest_sections(blocks, stmts[-1][1], ann, cut, mono))
-    trapped = past_trap(blocks, entry, placed, cut)
-    stmts = _ends_again(blocks, stmts, placed, second, trapped)
-    # Asked here and not in the pass: most functions hold no block that ends its path
-    # at a call, and one that holds none has no goto to look for.
-    if any(b.ends_path and not b.succ and b.insns and b.insns[-1][1] not in TRAPS
-           for b in blocks.values()):
-        stmts = _throws_in_place(blocks, stmts)
+    if scan[0]:
+        stmts = _ends_again(blocks, stmts, placed, second, trapped)
+        if any(not b.succ for b in blocks.values()):
+            stmts = _throws_in_place(blocks, stmts, stay)
     return Tier3Graph(stripped, frozenset(slow), writes, blocks, entry, raw, cut, stmts,
-                      roots, second, trapped)
+                      roots, second, trapped, origin)
 
 
 #: What a test joined to the one before it may run in front of its compare, inside the
@@ -18460,9 +18485,14 @@ def _ends_again(blocks, stmts, placed, second=frozenset(), trapped=frozenset()) 
 _THROW_COPY = 8
 
 
-def _throws_in_place(blocks, stmts) -> list:
+def _throws_in_place(blocks, stmts, stay=frozenset()) -> list:
     """`stmts` with each goto to a block that only throws made `("again", block)`: the
     block printed where the branch to it is, and lifted from the state there.
+
+    And the same for a goto that is the one way into a short block that returns or jumps
+    out, where the block is no way the machine enters by itself (`stay`): a branch out of
+    a loop, which `structure` can place nothing but a goto for (#425). Copies of those
+    are made before, in the graph (`_copy_tails`), so here one only moves.
 
     The compiler lays a function's error paths out after its last return, so a check
     inside a loop branches out of the loop to a block that throws, and no statement of
@@ -18495,37 +18525,28 @@ def _throws_in_place(blocks, stmts) -> list:
     lifted from the state of a section no edge reaches, which knows nothing: kazumi's
     0x26ad08 printed its `throw DioException.connectionTimeout(...)` a second time on
     bare registers, `x1.field_0x10` for `t0.field_0x18.field_0x10`. Its target keeps
-    its label and its section, and the other gotos to it are copies as above.
-
-    In place, without recursion: the body is as deep as `structure` could nest it, and
-    a pass that nested as deep again would run out of stack on rows it had managed."""
-    sites, todo = {}, [stmts]
-    while todo:
-        ss = todo.pop()
-        for i, s in enumerate(ss):
-            k = s[0]
-            if k == "goto":
-                sites.setdefault(s[1], []).append((ss, i))
-            elif k == "if":
-                todo.append(s[2])
-                todo.append(s[3])
-            elif k == "loop":
-                todo.append(s[2])
+    its label and its section, and the other gotos to it are copies as above."""
+    scan = _goto_sites(stmts)
+    sites = scan[0]
     throws = {}
     for t in sites:
-        blk = blocks.get(t)
-        if (blk is not None and blk.ends_path and not blk.succ and blk.insns
-                and blk.insns[-1][1] not in TRAPS):
-            throws[t] = blk
+        if _leaf(blocks.get(t)):
+            throws[t] = blocks[t]
     if not throws:
         return stmts
     # The sections that are such a block and nothing else: a label and the block.
     own = {s[1]: i for i, s in enumerate(stmts[:-1])
            if s[0] == "label" and s[1] in throws and stmts[i + 1] == ("asm", s[1])
            and not (i and stmts[i - 1][0] == "note")}
-    gone = set()
+    gone, ways = set(), None
     for t, blk in throws.items():
-        moved = [(ss, i) for ss, i in sites[t]
+        if not blk.ends_path:
+            if ways is None:
+                ways = _ways_into(blocks)
+            if _moves(blocks, t, scan, stay, ways):
+                _move_tail(t, blk, sites[t][0], scan[2][t])
+            continue
+        moved = [(ss, i) for ss, i, _sec in sites[t]
                  if not (ss is stmts and _jumps_back(blocks, ss, i))]
         # A goto that stays names the label, so the section the block has stays too.
         alone = t in own and len(moved) == len(sites[t])
@@ -18536,7 +18557,41 @@ def _throws_in_place(blocks, stmts) -> list:
             ss[i] = ("again", t)
         if alone:
             gone.update((own[t], own[t] + 1))
-    return [s for i, s in enumerate(stmts) if i not in gone] if gone else stmts
+    out = [s for i, s in enumerate(stmts) if i not in gone] if gone else stmts
+    if ways is None:
+        return out
+    # The moved ones are spliced in last, from the end of each list, so no index moved.
+    todo = [out]
+    while todo:
+        ss = todo.pop()
+        for i in range(len(ss) - 1, -1, -1):
+            s = ss[i]
+            if s[0] == "again" and len(s) == 3:
+                ss[i:i + 1] = [("again", s[1])] + s[2]
+            elif s[0] == "gone" and not (i and ss[i - 1][0] == "loop"):
+                del ss[i]
+            elif s[0] == "if":
+                todo += s[2], s[3]
+            elif s[0] == "loop":
+                todo.append(s[2])
+    return out
+
+
+def _move_tail(t, blk, site, spot) -> None:
+    """Move block `t`, which returns or jumps out, from `spot` to `site`, the one goto to
+    it (`_moves`).
+
+    `("gone",)` stands in its old place after a loop, and prints nothing: the walk meets
+    the ways into the next join there on the state past the loop, and the block was what
+    said the loop does not lead there."""
+    (ss, i, _sec), (home, at) = site, spot
+    # A jump out is printed after the block, at its new place as at the old.
+    leave = ([("cut" if blk.past_cut else "exit", blk.exit_target)]
+             if blk.exit_target >= 0 else [])
+    head = at - (at > 0 and home[at - 1] == ("label", t))
+    end = at + 1 + (bool(leave) and home[at + 1:at + 2] == leave)
+    home[head:end] = [("gone",)] * (end - head)
+    ss[i] = ("again", t, leave)
 
 
 def _jumps_back(blocks, stmts, i) -> bool:
@@ -18561,6 +18616,251 @@ def _jumps_back(blocks, stmts, i) -> bool:
             break
         j -= 1
     return labels > 0 and (i + 1 == len(stmts) or stmts[i + 1][0] in ("label", "note"))
+
+
+#: The same bound for a block that returns or jumps out (#425): a `return` and the moves
+#: into x0 before it, short as the throws are, less the rows strip_boilerplate blanked,
+#: the five that box the result among them. flutterdec inlines a block of 3 instructions
+#: that returns, aotopsy one of 5 lines with 3 ways in at most; more than that copied at
+#: each way in is more for a reader than the goto it saves.
+_TAIL_COPY = 8
+#: And for a block that goes on to one other, `t7 = false;` and the join after it.
+_VALUE_COPY = 3
+#: How many rows of any kind a block `_copy_tails` copies may have, `nop`s and all: those
+#: print nothing, and 480 copies of one padded with 5,000 of them took 15 s to lift.
+_COPY_ROWS = 4 * _TAIL_COPY
+
+#: How many times `_copy_tails` lays its copies out, each time with those left out that
+#: the last showed to save nothing. Few at any length.
+_TAIL_TRIES = 3
+#: Where the copies `_copy_tails` makes are kept in the graph: past any address a row
+#: has, so none is taken for a block of the code.
+_COPY_AT = 1 << 48
+#: The statements that no statement after them runs on from.
+_NO_FALL = frozenset({"goto", "break", "continue", "exit", "cut", "again", "gone"})
+
+
+def _goto_sites(stmts) -> tuple:
+    """(sites, up, spot, heads) of `stmts`: each goto by its target, as (list, index,
+    label of its section); what `_came_from` reads; where each block is; and the header
+    of each loop. In place, without recursion: the body is as deep as `structure` could
+    nest it."""
+    sites, up, spot, heads = {}, {}, {}, set()
+    todo, sec = [(stmts, None, None)], None
+    while todo:
+        ss, at, loop = todo.pop()
+        for i, s in enumerate(ss):
+            k = s[0]
+            if ss is stmts:
+                if k == "label":
+                    sec = s[1]
+                at = sec                    # the section the statement is in
+            if k == "asm":
+                spot[s[1]] = ss, i
+            elif k == "goto":
+                sites.setdefault(s[1], []).append((ss, i, at))
+            elif k == "if":
+                for arm, truth in ((s[2], True), (s[3], False)):
+                    if arm:
+                        up[id(arm)] = ss, i, truth
+                        todo.append((arm, at, loop))
+            elif k == "loop":
+                heads.add(s[1])
+                todo.append((s[2], at, s[2]))
+            elif k == "break":
+                up.setdefault(("break", id(loop)), []).append((ss, i))
+    return sites, up, spot, heads
+
+
+def _copy_tails(blocks, scan, lay, stay, reach):
+    """(blocks, stmts, origin) with a copy of its own for each goto to a short block that
+    every way in may as well run for itself, or None where there is none to make.
+
+    Two branches into one tail have no nesting of `if`s that prints the tail once, so
+    one of them was a goto (#425). A block that returns, or jumps out of the function,
+    reads the same at each way in, as a throw does (`_leaf`, `_TAIL_COPY`). So does one
+    that only sets a value for the join after it (`_VALUE_COPY`): `t7 = false;` is the
+    tail of every `x is Foo` check, reached from the null test, the Smi test and the
+    class id test. Not one with a call in it, which a reader would count twice.
+
+    The copies are made in the graph and the graph is laid out again (`lay`), so each is
+    a block with its own ways in, and the block copied keeps the others: each join holds
+    the ways a reader sees. Copied in the statements alone, the block stayed a join of
+    ways that had gone and read `x3.field_0x58 = x4;`, the bare register. jadx splits an
+    exit block in the graph for the same reason, before it makes regions of it
+    (splitExitBlocks).
+
+    Only an edge that printed as a goto gets a copy, and only where the statements prove
+    which blocks take it (`_came_from`). A copy that did not save its goto is put back
+    (`_idle_copies`), and what is laid out is kept only with fewer gotos than before.
+    `scan` is `_goto_sites(stmts)`.
+
+    Not a block that code no edge reaches, a section `reach` does not hold, goes to as
+    well. The lines past a label are not worked out for that way in, so with the body's
+    ways in but one copied, the label would read what that one left, 5 for the section's
+    9. Nor may the copy go there: the machine comes into a slow path laid out after a
+    throw from the body, by an edge strip_boilerplate cut, and the walk lifts it from bare
+    registers. The one that boxes a Mint on the clean fixture goes on to the body's
+    `return t0.field_0x8[t2] << 32 >> 32;` and a copy there read `return x0;`.
+
+    Each row of a copy has an address of its own, and `origin` gives the row it copies:
+    the lifter keeps what it proves of a row by its address, the class a cast gave it or
+    the slot it reads, and one way in proves what another does not.
+
+    `stay` is the blocks the machine enters by a way the graph does not hold, which a
+    goto may take a copy of but not the block. `reach` is the blocks the entries lead
+    to."""
+    sites, up, _spot, heads = scan
+    short = [t for t in sites if t not in heads and _short(blocks.get(t))]
+    if not short:
+        return None
+    ways = _ways_into(blocks)
+    fewest = _gotos_left(blocks, scan, stay, ways)
+    more, made, origin = dict(blocks), {}, {}
+    for t in short:
+        if any(sec is not None and sec not in reach for _ss, _i, sec in sites[t]):
+            continue
+        left = ways[t]
+        for ss, i, _sec in sites[t]:
+            came = _came_from(ss, i, up)
+            if not came:
+                continue
+            left = left - came
+            if not left:
+                break                   # the last way in has the block itself
+            at = _COPY_AT + (len(made) << 12)
+            rows = [(at + row[0] - t, *row[1:]) for row in blocks[t].insns]
+            origin.update(zip((row[0] for row in rows),
+                              (row[0] for row in blocks[t].insns)))
+            more[at] = replace(blocks[t], addr=at, insns=rows, succ=list(blocks[t].succ))
+            for b in came:
+                more[b] = replace(more[b], succ=[at if x == t else x
+                                                 for x in more[b].succ])
+            made[at] = t
+    for _try in range(_TAIL_TRIES):
+        if not made:
+            return None
+        try:
+            got = lay(more)
+        except RecursionError:
+            return None                 # nested too deeply with them in, not without
+        if got[-1][0] == "rest":
+            return None                 # more sections than are printed as statements
+        scan, ways = _goto_sites(got), _ways_into(more)
+        idle = _idle_copies(more, scan, stay, ways, made)
+        if not idle:
+            fewer = _gotos_left(more, scan, stay, ways) < fewest
+            return (more, got, origin) if fewer else None
+        for b, blk in more.items():
+            if not idle.isdisjoint(blk.succ):
+                more[b] = replace(blk, succ=[made[x] if x in idle else x
+                                             for x in blk.succ])
+        for c in idle:
+            del more[c], made[c]
+    return None
+
+
+def _short(blk) -> bool:
+    """Whether `_copy_tails` may copy `blk`: it returns or jumps out within `_TAIL_COPY`
+    rows, or goes on to one block within `_VALUE_COPY` and calls nothing."""
+    if blk is None or blk.ends_path or blk.cond or len(blk.insns) > _COPY_ROWS:
+        return False
+    if _leaf(blk):
+        return sum(row[1] != "nop" for row in blk.insns) <= _TAIL_COPY
+    rows = [row[1] for row in blk.insns if row[1] not in ("nop", "b")]
+    return (len(blk.succ) == 1 and len(rows) <= _VALUE_COPY
+            and not any(mn in _CALLS for mn in rows))
+
+
+def _idle_copies(blocks, scan, stay, ways, made) -> set:
+    """The copies of `made` to put back, by the statements `scan` was read from. One a
+    goto leads to has moved it, and its address is no label. One that goes on to a goto
+    has swapped one for another."""
+    out = {t for t in scan[0]
+           if t in made and not _moves(blocks, t, scan, stay, ways)}
+    for where in scan[0].values():
+        out.update(ss[i - 1][1] for ss, i, _sec in where
+                   if i and ss[i - 1][0] == "asm" and ss[i - 1][1] in made)
+    return out
+
+
+def _moves(blocks, t, scan, stay, ways) -> bool:
+    """Whether the one goto to block `t`, which returns or jumps out, is every way into
+    it, so that `_throws_in_place` can print it there and nowhere else. A longer one than
+    `_copy_tails` copies stays under its label, where a reader finds it after the loop."""
+    ss, i, _sec = scan[0][t][0]         # with a second goto this one is not every way
+    if t in stay or t not in scan[2] or not (
+            _leaf(blocks[t]) and _short(blocks[t])):
+        return False
+    home, at = scan[2][t]
+    if at > 1 and home[at - 1] == ("label", t) and home[at - 2][0] == "note":
+        return False
+    return _came_from(ss, i, scan[1]) == ways[t]
+
+
+def _ways_into(blocks) -> dict:
+    """{block: the blocks that lead to it}."""
+    ways = collections.defaultdict(set)
+    for b, blk in blocks.items():
+        for t in blk.succ:
+            ways[t].add(b)
+    return ways
+
+
+def _gotos_left(blocks, scan, stay, ways) -> int:
+    """How many gotos the statements `scan` was read from will print, less those a block
+    moves to (`_moves`)."""
+    return sum(len(where) for t, where in scan[0].items()
+               if not _moves(blocks, t, scan, stay, ways))
+
+
+def _came_from(ss, i, up):
+    """The blocks whose edge leads to statement `i` of `ss`, none where nothing does, or
+    None where the statements do not say: at a label, or with no test before an arm. `up`
+    has each arm's `if`, the list it is in, its index, and whether the arm is the one
+    taken, and the places of each loop's breaks, which are all that lead past it. Asked
+    past a loop it said None at first, and the one goto left to a label printed above it
+    read none of the names the loop carries: `return x5;` for the field it loaded."""
+    out, todo = set(), [(ss, i)]
+    while todo:
+        ss, i = todo.pop()
+        if i == 0:
+            if id(ss) not in up:
+                return None
+            ss, i, truth = up[id(ss)]
+            if not i or ss[i - 1][0] != "asm":
+                return None
+            out |= _arm_ways(ss[i][1], ss[i - 1][1], truth)
+            continue
+        s = ss[i - 1]
+        if s[0] == "asm":
+            out.add(s[1])
+        elif s[0] == "loop":
+            todo.extend(up.get(("break", id(s[2])), ()))
+        elif s[0] == "if":
+            for arm, truth in ((s[2], True), (s[3], False)):
+                if arm:
+                    todo.append((arm, len(arm)))
+                elif i > 1 and ss[i - 2][0] == "asm":
+                    out |= _arm_ways(s[1], ss[i - 2][1], truth)
+                else:
+                    return None
+        elif s[0] not in _NO_FALL:
+            return None
+    return out
+
+
+def _leaf(blk) -> bool:
+    """Whether `blk` ends its path and leads nowhere, at a throw, a `return` or a jump out
+    of the function, and so reads the same wherever it is printed (`_throws_in_place`).
+    A `br` with no edge out of it is such a jump: each type test stub ends in one.
+    Not a trap: the call before a `brk` prints as a call, and under a branch with more
+    code after it that would read as going on into it. Nor a branch out on a condition,
+    the last row of a cut body, which prints as an `if`."""
+    return (blk is not None and not blk.succ and bool(blk.insns)
+            and blk.insns[-1][1] not in TRAPS and not blk.cond
+            and (blk.ends_path or blk.insns[-1][1] in ("ret", "br")
+                 or blk.exit_target >= 0))
 
 
 def _args_kept(blocks, raw, stack) -> bool:
@@ -18725,14 +19025,20 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # The blocks before the sections that a block of one jumps to, and those of the body
     # a goto out of the proven entry's body jumps to.
     unreached = set(blocks) - placed
-    dead = unreached - second
-    gone = frozenset(dead - cut_off(blocks, unreached, g.cut))
+    unled = frozenset(unreached - second)
+    gone = unled - cut_off(blocks, unreached, g.cut)
     rejoined = frozenset(t for b in gone
                          for t in blocks[b].succ if t in placed or t in second)
     rejoined_second = frozenset(t for b in second for t in blocks[b].succ if t in placed)
     rejoined_trap = frozenset(t for b in trapped for t in blocks[b].succ
                               if t in placed and t not in trapped)
-    dispatch = detect_dispatch(stripped)
+    dispatch, save_wrapped = detect_dispatch(stripped), _save_wrapped_calls(stripped)
+    pool_at = getattr(ann, "pool_at", None) or {}
+    if g.origin:
+        # What is known of a row by its place in the code holds for each copy of it.
+        dispatch.update((new, dispatch[old]) for new, old in g.origin.items()
+                        if old in dispatch)
+        save_wrapped |= {new for new, old in g.origin.items() if old in save_wrapped}
     fp_lost = _fp_lost_at(blocks, raw)
     meets, moves, joins, cross, spat, fpat, wrote = _frame_plan(blocks, entry, raw,
                                                                 fp_lost)
@@ -18742,7 +19048,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # read of one in code a catch entry reaches is the frame slot, as it was (#420).
     skip = set()
     if stack:
-        todo = list(dead - cut_off(blocks, unreached, g.cut))
+        todo = list(gone)
         while todo:
             b = todo.pop()
             if b in skip or b not in blocks:
@@ -18753,7 +19059,6 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # write one, and the ones `_frame_plan` starts a frame at.
     shift_rows = {a: (False, 0) for a in moves.keys() - wrote.keys()}
     shift_rows.update(wrote)
-    save_wrapped = _save_wrapped_calls(stripped)
     cast_at = {}
     if casts is not None and casts.pool:
         from .fields import cast_accesses
@@ -18761,7 +19066,6 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                                 slow=slow, raw=raw)
 
     data, elem_box = _data_offsets(compressed), {}
-    pool_at = getattr(ann, "pool_at", None) or {}
 
     #: (goto-join, register) pairs a walk found it could not name: an edge reached the
     #: join with the register lost, or the join read the name before every way in had
@@ -18940,7 +19244,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                 lifter.pair, lifter._pair = pairs, None
         lifter.labels = labels
         lifter.joinable, lifter.orphans, lifter.rejoined = joinable, orphans, rejoined
-        lifter.dead = gone
+        lifter.dead = unled
         lifter.roots, lifter.placed, lifter.second = g.roots, frozenset(placed), second
         lifter.rejoined_second, lifter.rejoined_trap = rejoined_second, rejoined_trap
         lifter.keep = keep

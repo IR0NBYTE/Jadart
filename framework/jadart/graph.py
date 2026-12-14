@@ -249,15 +249,17 @@ def block_graph(image, cr, dis, ann, mono=None):
         g = tier3_graph(ann, cut_end(cr, dis), mono)
         if g is None:
             return None
-        g_blocks, entry, nxt = g.blocks, g.entry, None
+        g_blocks, entry, nxt, origin = g.blocks, g.entry, None, g.origin
     else:
         if not ann:
             return None
-        g_blocks, entry = build_cfg(ann, tier2=True)
+        (g_blocks, entry), origin = build_cfg(ann, tier2=True), {}
         addrs = [r[0] for r in ann]
         nxt = dict(zip(addrs, addrs[1:] + [end_of_rows]))
     blocks, edges = [], []
-    for addr in sorted(g_blocks):
+    # A block tier 3 copied, to print it at each goto, is one block of the code still, and
+    # each edge to a copy of it is an edge to it (`Tier3Graph.origin`, #425).
+    for addr in sorted(g_blocks.keys() - origin.keys()):
         blk = g_blocks[addr]
         if not blk.insns:
             continue
@@ -275,7 +277,7 @@ def block_graph(image, cr, dis, ann, mono=None):
         else:
             kinds = ["fall"]
         for i, to in enumerate(blk.succ):
-            edges.append({"from": addr, "to": to,
+            edges.append({"from": addr, "to": origin.get(to, to),
                           "kind": kinds[i] if i < len(kinds) else "fall"})
     return {"entry": entry, "blocks": blocks, "edges": edges}
 

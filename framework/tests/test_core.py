@@ -3,6 +3,7 @@
 Ground truth is our FluBench Dart 3.12.2 build. Run: python3 -m pytest, or
 python3 tests/test_core.py.
 """
+import functools
 import math
 import os
 import random
@@ -357,6 +358,20 @@ def _stores(line, rhs):
     """
     return bool(re.fullmatch(r"\s*(?:x2|t\d+)\.field_0x8 = %s;" % re.escape(rhs),
                              line))
+
+
+def _gotos_kept(test):
+    """`test` with no short block copied to the gotos that reach it (#425): it is about
+    what a goto hands its label or a label reads, and the blocks it lifts are short enough
+    to copy, which would leave neither. A longer one keeps its label."""
+    @functools.wraps(test)
+    def run(*args, **kw):
+        from unittest import mock
+        from jadart import expr
+        with mock.patch.object(expr, "_TAIL_COPY", 0), \
+                mock.patch.object(expr, "_TAIL_TRIES", 0):
+            return test(*args, **kw)
+    return run
 
 
 def _needs_capstone():
@@ -4815,6 +4830,7 @@ def test_two_frame_slots_do_not_render_as_the_same_element():
         f"share an expression\n{body}")
 
 
+@_gotos_kept
 def test_a_goto_join_keeps_only_what_every_path_agrees_on():
     # walk() renders a tree, and a goto is the one edge whose source state never reaches
     # its target: the walker arrives with whatever the path it was on left behind. x0 at
@@ -5304,6 +5320,7 @@ _UNREACHED_ASM = [
 ]
 
 
+@_gotos_kept
 def test_a_block_nothing_reaches_does_not_supply_a_value():
     # `structure` emits blocks in an order that is not always a path, and a block reachable
     # from nothing is still emitted, rightly, since dropping it would hide code an
@@ -7710,6 +7727,7 @@ def test_a_follow_node_is_the_scan_s_where_it_is_read_off_the_dominator_tree():
     assert seen["read"] > 25000, seen
 
 
+@_gotos_kept
 def test_a_follow_node_costs_the_same_where_the_joins_are_far_below():
     """N checks in a row that each jump to a block of their own after all of them, and
     N more that jump to the same blocks: every one of the first N meets its other arm
@@ -8318,7 +8336,8 @@ def test_chain_future_names_the_answer_of_its_subtype_test():
         assert main(["lift", CLEAN, "0x20058"]) == 0
     body = [ln.strip() for ln in buf.getvalue().splitlines()]
     at = body.index("var t0 = pool_0x28.field_0x8(...);")
-    assert body[at + 1] == "if (t0 != NULL) {" and "var t0;" not in body
+    # (a name for the value its two arms leave may be declared in between)
+    assert "if (t0 != NULL) {" in body[at + 1:at + 3] and "var t0;" not in body
 
 
 def test_static_bit_is_calibrated_not_hardcoded():
@@ -9486,6 +9505,20 @@ def test_a_cast_name_is_not_printed_in_a_block_a_section_prints_again():
     # The same block with no way in from the section is named: the join is the reason.
     named = _cast_body(rows[:5], _cast_layout())
     assert ".next" in named, named
+
+def _cast_loop(n):
+    """`x0 as Box` in a loop n times over: each turn casts again, reads a field off the
+    value and branches back to the top, so the top is a join of n paths and each brings
+    a proof from a cast of its own. The shape that once made each update re-meet every
+    path with every cast's provenance, cubic in n."""
+    stub = ("bl", "#0x400", "-> _iso_stub_DefaultTypeTestStub")
+    rows = [("ldr", "x8, [x27, #0x10]"), stub]
+    for _ in range(n):
+        rows += [("ldr", "x8, [x27, #0x10]"), stub,
+                 ("ldur", "x1, [x0, #0x13]"), ("stur", "x1, [x6, #7]"),
+                 ("cbnz", "x3, #0x8")]
+    return rows + [("ret", "")]
+
 
 def _cast_loop(n):
     """`x0 as Box` in a loop n times over: each turn casts again, reads a field off the
@@ -11428,7 +11461,8 @@ def test_a_slow_path_laid_out_after_a_throw_keeps_its_goto():
     throw before it, and it is the body's: the machine reaches it, from the stack check
     or the Mint box the strip folded, so it is not a section past a trap (#157, #283).
     The rows are `[]` of an Int32List on the clean fixture at 3.12.2, from 0x194460,
-    where the box's store and the allocation stub's way back are left as they were."""
+    where the box's store and the allocation stub's way back are left as they were.
+    The label they share takes its names from that way in, the only one printed (#425)."""
     rows = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15"),
             ("ldr", "x2, [x29, #0x18]"), ("ldur", "w3, [x2, #0x13]"),
             ("ldr", "x4, [x29, #0x10]"), ("sbfx", "x5, x4, #1, #0x1f"),
@@ -11451,8 +11485,10 @@ def test_a_slow_path_laid_out_after_a_throw_keeps_its_goto():
     ann = _slots_509([(0x1000 + i * 4, mn, op, notes.get(0x1000 + i * 4, ""))
                       for i, (mn, op) in enumerate(rows)])
     body = [ln.strip() for ln in lift_function(ann)]
-    assert body[-6:] == ["L_0x1070:", "x0.field_0x8 = x2 << 32 >> 32;", "goto L_0x1078;",
-                         "L_0x1088:", "var t3 = new int();", "goto L_0x1070;"], body
+    assert body[-9:] == ["L_0x1070:", "t3.field_0x8 = t4 << 32 >> 32;", "goto L_0x1078;",
+                         "L_0x1088:", "var t5 = new int();",
+                         "var t6 = (FP - 8).field_0x0;", "t3 = t5;", "t4 = t6;",
+                         "goto L_0x1070;"], body
     assert not any(REJOIN in ln for ln in body), body
 
 
@@ -11549,6 +11585,7 @@ def test_a_monomorphic_entry_of_another_shape_is_lifted_as_before():
     assert body[:1] + body[2:] == plain[:1] + plain[2:], body
 
 
+@_gotos_kept
 def test_a_check_that_also_branches_into_the_body_is_not_a_proven_entry():
     """Only a check whose taken arm goes back to the miss handler above it is lifted as
     the root of a body. One that also branches into the body dominated, as a root, a join
@@ -13829,6 +13866,7 @@ _GOTO_SHAPES = {
 }
 
 
+@_gotos_kept
 def test_a_goto_target_reads_what_the_jump_left():
     # A block only a goto reaches is lifted from the state its one predecessor left, and
     # that state was recorded BEFORE the printed program writes loop names back on the
@@ -13896,6 +13934,7 @@ def test_a_goto_target_reads_what_the_jump_left():
         assert got == mu.reg_read(a64.UC_ARM64_REG_X0), (name, ret, got)
 
 
+@_gotos_kept
 def test_a_function_writes_out_a_bounded_number_of_values_before_its_gotos():
     # A loop that spills S slots and leaves by G gotos asked `_arrive` for S x G
     # write-outs, every slot before every goto: 4,000 slots and 250 gotos took 6 s and a
@@ -14572,6 +14611,7 @@ _FROM_POINTS = [
     ("mov", "x6, x4"), ("stur", "x6, [x1, #15]"), ("stur", "x8, [x1, #7]"), ("ret", "")]
 
 
+@_gotos_kept
 def test_a_join_reads_no_name_only_some_of_its_paths_set():
     # A name is set on the paths through the place it is set, and only those. A goto join
     # kept every register no block between wrote, and naming a value writes none, so the
@@ -15076,6 +15116,7 @@ def test_a_copy_of_thr_is_read_and_written_at_the_offset_as_written():
         ["return THR.field_0x7d0;"]
 
 
+@_gotos_kept
 def test_a_copy_of_thr_is_the_thread_only_while_every_way_in_holds_it():
     """The role is the value the walk holds, so it ends where that value does (#273). A
     write or a call that clobbers the copy ends it, a join keeps it only where every way
@@ -17155,6 +17196,7 @@ def test_a_loop_body_costs_the_same_per_instruction_at_any_length():
     assert 0 < small and large < 1.5 * small, (small, large)
 
 
+@_gotos_kept
 def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     # A goto out of a loop handed its target the state the walk had at the jump, the
     # first trip's, where a register the loop writes later still held its value from
@@ -17390,6 +17432,7 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     assert "x2.field_0x60 = x7;" in body, body
 
 
+@_gotos_kept
 def test_a_loop_reload_costs_its_length():
     # Which registers a trip reloads from their slots was a set of every register and
     # slot pair, rebuilt at each instruction, so a loop that writes many registers after
@@ -18802,6 +18845,7 @@ def test_a_name_is_not_read_after_its_declaration_closed():
         f"{got['undecl']} names read that no line of the body binds; see #205")
 
 
+@_gotos_kept
 def test_a_declined_frame_reload_names_the_read_and_not_the_register():
     """A frame reload the walk cannot answer says the read, under a fresh name (#198).
 
@@ -19574,6 +19618,7 @@ def test_a_store_through_a_base_the_join_lost_names_it_unknown():
     assert "THR.field_0xb = x1;" in thr, thr
 
 
+@_gotos_kept
 def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
     # What the review of #154 left (#162). A call writes LR, and LR read the same after
     # it. A store replaced only the slots it filled, so one it covered part of kept its
@@ -20134,6 +20179,7 @@ def _flat_stmts(stmts, out=None):
     return out
 
 
+@_gotos_kept
 def test_the_section_after_a_trap_does_not_feed_the_join_below_it():
     # `structure` places the code after a trap, or after a call that cannot return, as its
     # own section (#57, #234), because an exception edge the CFG does not model may reach
@@ -28376,6 +28422,7 @@ def test_naming_plain_joins_costs_the_same_per_row_at_any_length():
         expr.Lifter._lift_block = real
 
 
+@_gotos_kept
 def test_a_join_a_goto_reaches_has_a_name_every_way_in_writes():
     """`umulh x3, x5, x6; cbz x1, 1f; mov x3, #7; cbz x2, 2f; 1: add x4, x4, #1; 2: mov
     x0, x3` printed `t0 = 7;` on the way that jumps to `2:` and `t0 = x3;` under the
@@ -28416,6 +28463,7 @@ def test_a_way_into_a_goto_join_that_lost_the_register_leaves_it_bare():
     assert not [ln for ln in got if re.search(r"t\d+ = d0;", ln)], got
 
 
+@_gotos_kept
 def test_naming_goto_joins_takes_no_more_walks_as_they_grow():
     # A guard on the cost, counted and not timed, which passes on main: naming the
     # joins takes the two walks the function took before, however many there are and
@@ -28841,6 +28889,7 @@ _GOTO_485 = ("ldur x4, [x2, #7]\nL1:\nCHECK\nldur x6, [x2, #31]\ncmp x6, x4\nb.g
              "add x0, x5, x4\nret\n")
 
 
+@_gotos_kept
 def test_a_name_set_before_a_loop_is_read_where_a_goto_out_of_the_loop_lands():
     """A value a loop reads in a register is named before the loop, and where a line
     outside that block reads the name its `var` goes to the top of the body, which
@@ -28979,6 +29028,7 @@ def _named_505(got, reg=5):
     return named[0] in got
 
 
+@_gotos_kept
 def test_a_counting_loop_first_in_an_if_arm_keeps_its_names_past_the_label_in_it():
     """The plain counting loop the guards below are built on reads its names under
     the label its check's slow path jumps back to, and so does the same loop with
@@ -29057,6 +29107,7 @@ def test_a_loop_count_in_x17_past_a_cut_stack_check_reads_a_name_no_row_sets():
     assert not any("x17" in ln for ln in got), got
 
 
+@_gotos_kept
 def test_guard_a_loop_by_an_if_arm_that_runs_on_past_a_throw_reads_registers():
     """A guard (#505). An arm of an `if` throws, and a label under the throw starts
     rows that run on to the arm's end. The walk says such an arm does not fall
@@ -29272,6 +29323,7 @@ def test_naming_what_a_row_of_loops_left_takes_two_walks_at_any_length():
     assert len(large) - len(small) == 11 * 52, (len(small), len(large))
 
 
+@_gotos_kept
 def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
     # The cost, counted and not timed: each join here reads the name of the one before
     # through an `if`, the first has a way in that lost d0, and so every walk made
@@ -29324,6 +29376,7 @@ def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
     assert len(small) == 107 and len(large) == 627, (len(small), len(large))
 
 
+@_gotos_kept
 def test_a_join_an_if_falls_into_is_named_on_the_way_in_from_each_arm():
     """`umulh x3, x5, x6; cbz x1, 1f; mov x3, #7; cbz x2, 2f; mov x3, #8; cbz x5, 1f;
     mov x3, #9; 1: add x4, x4, #1; 2: mov x0, x3` printed `t1 = x3;` under `1:`, which
@@ -29418,6 +29471,7 @@ def test_a_join_keeps_the_tag_an_arm_put_on_its_value():
         "}", tagged] + done
 
 
+@_gotos_kept
 def test_a_name_set_on_the_way_to_a_label_or_round_a_loop_holds_the_tagged_word():
     """A join that gotos reach reads its name before the walk has seen every way in
     set it, and a loop's name is set again by each trip, so neither can say how each
@@ -29470,6 +29524,7 @@ def test_a_name_for_a_tagged_value_keeps_the_width_the_tag_was_made_at():
         "var t0 = x5;", "if ((t0.toSigned(31) << 1) < 4) {"] + done
 
 
+@_gotos_kept
 def test_naming_a_join_an_if_falls_into_takes_two_walks_at_any_length():
     # The cost, counted and not timed: the join above and a run of joins a goto
     # reaches after it, each reading the name of the one before. It was three walks,
@@ -33237,6 +33292,7 @@ _LOOP_507 = """
 """
 
 
+@_gotos_kept
 def test_a_loop_carries_a_register_only_its_exits_read():
     """x2 is set above the loop and by a `mov` on its back edge, and read only where
     the loop is left: one exit printed past the loop, one placed as a section, both
@@ -33263,6 +33319,7 @@ def test_a_loop_carries_a_register_only_its_exits_read():
     assert body.count("t2 = t0;") == 2 and "x3.field_0x18 = t2;" in body, body
 
 
+@_gotos_kept
 def test_a_read_the_walk_that_names_a_join_prints_has_the_loop_carry_it():
     """Only the exit printed past the loop reads x2, into the name of a join that is
     reached by a goto as well. The first walk has no name for the join and prints no
@@ -33359,6 +33416,7 @@ def test_an_exit_that_swaps_has_the_loop_carry_the_register_it_dropped():
     assert "t3 = t1;" in body and "t4 = t0;" in body, body
 
 
+@_gotos_kept
 def test_an_exit_to_a_block_other_ways_reach_has_the_loop_carry_what_it_reads():
     """The loop leaves by a goto to a block the function also reaches without
     entering the loop. Such a block starts from what every way in agrees on, so the
@@ -33391,6 +33449,7 @@ def test_an_exit_to_a_block_other_ways_reach_has_the_loop_carry_what_it_reads():
     assert body[body.index("L_0x1030:") + 1] == "x3.field_0x18 = t2;", body
 
 
+@_gotos_kept
 def test_a_chain_of_loops_carries_what_each_hands_the_next():
     """Three loops in a row: the first sets x8 by a `mov`, the second copies x8 into
     x11 on its back edge, the third copies x11 into x2, and only the exits of the
@@ -33447,6 +33506,7 @@ def test_a_chain_of_loops_carries_what_each_hands_the_next():
     assert sum(ln.startswith("while") for ln in body) == 5, body
 
 
+@_gotos_kept
 def test_a_goto_out_of_a_later_loop_carries_what_an_earlier_one_dropped():
     """The first loop sets x11 by a `mov` and is left at its foot. A second loop
     leaves by a goto to a block the function also reaches past both loops, and
@@ -33631,6 +33691,7 @@ def test_a_field_read_named_above_a_loop_is_one_the_label_reads_and_the_loop_kee
         assert "return t2 + t1;" in got, got
 
 
+@_gotos_kept
 def test_what_a_loop_names_for_a_label_is_asked_of_labels_and_once_a_block():
     """What a loop names for a label past it (#506) is asked where the function has a
     label at all, of labels only, and of each block of a nest once. N loops nested
@@ -35730,6 +35791,7 @@ def test_a_test_at_the_target_of_the_branch_before_it_joins_as_well():
     assert got[0] == "if (x5 != 1 && x6 != 2) {", got
 
 
+@_gotos_kept
 def test_guard_a_test_with_a_second_way_in_is_not_joined():
     """A guard for #425: a test that a block other than the one before it also goes
     to, here the add at LP, is asked on that way too, so it cannot be a side of the
@@ -35855,6 +35917,7 @@ def test_a_joined_condition_negates_by_de_morgan():
     assert negate_cond(n) == j and j.blocks() == [0x10, 0x14]
 
 
+@_gotos_kept
 def test_a_test_with_a_second_way_in_stays_apart_beside_a_pair_that_joins():
     """Two tests that join in front of a test a second block also goes to: the pair
     prints as one condition, and the later test, which the add at LP reaches too, keeps
@@ -35879,6 +35942,7 @@ def test_guard_tests_whose_arms_all_meet_print_nothing_of_their_own():
     assert got == ["x3.field_0x10 = x6;", "return x0;"], got
 
 
+@_gotos_kept
 def test_a_value_the_joined_tests_carry_to_a_label_is_named_on_both_ways():
     """Two tests in a loop that both leave for the store, joined as one condition, and
     the loop's own exit that adds 100 on its way there. The goto the joined `if` prints
@@ -35894,6 +35958,7 @@ def test_a_value_the_joined_tests_carry_to_a_label_is_named_on_both_ways():
                         "return x0;"], got
 
 
+@_gotos_kept
 def test_a_name_one_join_gives_a_loop_register_is_named_again_where_ways_meet():
     """A loop whose trip ends at a label two others lead to, each of which named x4,
     the loop's counter, on the ways into it. No block between writes x4, so the label
@@ -35975,6 +36040,7 @@ def test_a_join_names_no_double_only_a_zeroing_past_it_reads():
     assert "t3 = 1.0;" in body and "t3 = 0.0;" in body, body
 
 
+@_gotos_kept
 def test_a_dead_section_into_a_label_past_a_return_keeps_its_names():
     # L_0x44 is printed past a return, and the section at 0x3c that no edge reaches
     # falls into it too. That section is printed apart, so the join does not wait on it
@@ -35993,6 +36059,7 @@ def test_a_dead_section_into_a_label_past_a_return_keeps_its_names():
     assert "x20.field_0x28 = x4;" not in label, body
 
 
+@_gotos_kept
 def test_a_label_past_a_return_takes_no_role_register_from_its_dominator():
     # x21 is DISPATCH. The block before the loop set it to x2 and a block between
     # set it again, which `_join_kill` does not count for a role: the label read the
@@ -36583,6 +36650,7 @@ def test_a_loop_on_a_way_back_carries_out_what_the_head_reads():
     assert got[-3:] == ["t0 = t5;", "t1 = t3 + 1;", "goto L_0x1010;"], got
 
 
+@_gotos_kept
 def test_a_join_on_a_way_back_to_a_loop_s_head_names_the_count():
     """The way back to the loop's head runs through joins printed past the body, and
     the first of them held the count in x19 by a name one way in had made. The join
@@ -36672,6 +36740,7 @@ def test_a_name_no_line_reads_at_the_head_prints_no_bare_copy_into_it():
     assert not any(re.search(r"\bx8\b", ln) for ln in got), got
 
 
+@_gotos_kept
 def test_an_exit_whose_target_reads_no_name_copies_nothing_into_it():
     """The block two gotos leave to reads x8, so the loop carries it, and the `break`
     out to the block that only returns copied the bare register into the name, `t1 =
@@ -36688,6 +36757,7 @@ def test_an_exit_whose_target_reads_no_name_copies_nothing_into_it():
     assert not any(re.search(r"\bx8\b", ln) for ln in got), got
 
 
+@_gotos_kept
 def test_a_continue_copies_no_name_the_loop_head_never_reads():
     """The loop writes x8 first on every trip and carries it for the `break` whose
     block stores it. An arm that goes back to the head by a `continue` copied its own
@@ -36706,6 +36776,7 @@ def test_a_continue_copies_no_name_the_loop_head_never_reads():
     assert not any(re.search(r"\bx8\b", ln) for ln in got), got
 
 
+@_gotos_kept
 def test_a_goto_that_copies_no_name_still_names_the_value_its_target_reads():
     """The goto's target reads x0, loaded through x6 at the index x3 holds, and not x3:
     the loop's `t0 += 1;` before the goto is a copy nothing reads, and goes (#504). The
@@ -36714,12 +36785,13 @@ def test_a_goto_that_copies_no_name_still_names_the_value_its_target_reads():
     at the goto while it means what it says, it reads as `t2`; handed on as it was, the
     target dropped it and returned `x0 + 7`, the x0 the function came in with."""
     got = _lift_485("cbz x20, LT0\nmov x3, #0\nL1:\ncmp x3, x4\nb.ge Lout\n"
-                    "add x3, x3, #1\nmov x6, x6\nldr x0, [x6, x3, lsl #3]\ncmp x0, x5\n"
+                    "add x3, x3, #1\nmov x9, x6\nmov x6, x9\n"
+                    "ldr x0, [x6, x3, lsl #3]\ncmp x0, x5\n"
                     "b.eq Lg\nb L1\nLout:\nmov x0, #0\nret\nLg:\nadd x0, x0, #7\nret\n"
                     "LT0:\nbl THROW\n")
-    at = got.index("goto L_0x1030;")
+    at = got.index("goto L_0x1034;")
     assert got[at - 1] == "t2 = x6[t0 + 1];", got
-    assert got[got.index("L_0x1030:") + 1] == "return t2 + 7;", got
+    assert got[got.index("L_0x1034:") + 1] == "return t2 + 7;", got
 
 
 def test_a_double_is_lost_at_a_pool_call_box_that_keeps_no_fpu():
@@ -38986,14 +39058,15 @@ def test_the_class_checks_at_isolate_0x88_print_as_one_condition():
 
 def test_guard_a_joined_test_whose_rows_print_a_line_is_lifted_unjoined():
     """A guard for #425: the test at 0x8c34 of isolate+0x8858 on the clean fixture
-    reloads two stack slots before it compares them, and the walk names one, `var t28 =
+    reloads two stack slots before it compares them, and the walk names one, `var t26 =
     (FP - 56).field_0x0;`. A condition has no place for that line: carried, it was
-    dropped and t28 read undeclared, so the function is lifted again with that test
+    dropped and t26 read undeclared, so the function is lifted again with that test
     nested, and the line prints where it ran."""
     _needs_capstone()
     body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x8858")
             for ln in f["body"]]
-    assert "var t28 = (FP - 56).field_0x0;" in body, body
+    named = re.compile(r"var t\d+ = \(FP - 56\)\.field_0x0;")
+    assert any(named.fullmatch(ln) for ln in body), body
 
 
 def test_guard_a_thousand_tests_a_fold_joins_keep_the_rows_before_them_structured():
@@ -39014,6 +39087,7 @@ def test_guard_a_thousand_tests_a_fold_joins_keep_the_rows_before_them_structure
     assert body[:3] == ["br x16   // x16 holds THR.field_0x258",
                         "// " + MONOMORPHIC_ENTRY, "// " + TOO_DEEP], body[:4]
 
+@_gotos_kept
 def test_a_loop_left_by_a_joined_test_names_what_it_carries_at_the_label_after():
     """A loop that ends where `x24 == 0`, or where x1, the value it carries round, is not
     zero, and a goto out of an inner loop to the same label, which returns x1. The two
@@ -40084,6 +40158,33 @@ def test_a_label_names_what_the_label_before_it_lost():
     assert sum(ln.endswith("= t0 - 1;") for ln in got) == 5, got
 
 
+def test_no_continue_prints_where_both_branches_above_it_have_left():
+    """The block both branches of an `if` came to has copies at each of them, and the
+    way back to the loop's head after it is on no path: it printed a `continue;`, with
+    the loop's names written back above it, below an `if` whose branches both leave."""
+    got = _lift_485("""
+        LH:
+        cbz x24, LX
+        cbz x4, LB
+        cbz x4, LA
+        cbnz x4, LT
+        cbnz x1, LB
+        LA:
+        b LC
+        LB:
+        bl #0x9000
+        LC:
+        b LH
+        LX:
+        ret
+        LT:
+        add x4, x4, #8
+        ret
+    """)
+    text = " ".join(got)
+    assert not re.search(r"else { goto \w+; } (t\d+ = \w+; )*continue;", text), got
+
+
 def test_a_value_an_arm_moves_away_and_back_is_not_lost():
     """x1 holds x4 + 1 before the test. One arm keeps it in x9 around a store, puts it
     back and then writes x4: the same value, and not one computed again from an x4 that
@@ -40275,6 +40376,12 @@ def test_a_register_tagged_in_a_loop_leaves_it_tagged():
         sbfiz x2, x3, #1, #0x1f
         LJ:
         ldur x2, [x20, #23]
+        stur x2, [x20, #31]
+        stur x2, [x20, #39]
+        stur x2, [x20, #47]
+        stur x2, [x20, #55]
+        stur x2, [x20, #63]
+        stur x2, [x20, #71]
         add x0, x3, #1
         ret
         """)
@@ -40361,6 +40468,910 @@ def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
     """)
     assert got[-2:] == ["t5.field_0x8 = d0;", "return d0;"], got
     assert not any(ln.endswith(" = d0;") for ln in got[:-2]), got
+
+
+#: Two tests in different arms that both go to LR, a block that returns or jumps out.
+_LEAF_425 = ("cmp x5, #1\nb.eq LA\ncmp x6, #2\nb.eq LR\nstur x6, [x3, #0x17]\nb LJ\nLA:\n"
+             "cmp x7, #3\nb.eq LR\nstur x7, [x3, #0xf]\nLJ:\nstur x5, [x3, #0x1f]\nret\n"
+             "LR:\n{tail}")
+
+
+def _no_gotos_425(got):
+    return not [ln for ln in got if ln.startswith(("goto L_", "L_0x"))]
+
+
+def test_a_short_block_that_returns_prints_at_each_way_in():
+    """A block that returns ends its path as a throw does, so it reads the same at
+    each branch to it. Tier 3 printed it once under a label, inside the arm that came
+    first, and reached it by a goto from the other (#425)."""
+    got = _lift_485(_LEAF_425.format(tail="mov x0, x4\nret\n"))
+    assert got.count("return x4;") == 2 and _no_gotos_425(got), got
+
+
+def test_a_short_block_that_jumps_out_prints_at_each_way_in():
+    """A tail call out of the function leads nowhere in it either, and its jump prints
+    after the copy as after the block: `goto sub_0x9000;` at each branch, where tier 3
+    printed a label and a goto to it (#425)."""
+    got = _lift_485(_LEAF_425.format(tail="b #0x9000\n"))
+    assert got.count("goto sub_0x9000;") == 2 and _no_gotos_425(got), got
+
+
+def test_a_jump_out_through_a_register_prints_at_each_way_in():
+    """The function this issue shows ends in `ldr x16, [x26, #0x280]` and `br x16`, as
+    every type test stub does: a jump out whose target no row names. It is copied as one
+    to an address is, and `goto L_0x8f4f8;` led to a line that says `goto SlowTypeTest;`
+    on the clean fixture (#425)."""
+    got = _lift_485(_LEAF_425.format(tail="ldr x16, [x26, #0x280]\nbr x16\n"))
+    assert len([ln for ln in got if ln.startswith("br x16")]) == 2, got
+    assert _no_gotos_425(got), got
+
+
+def test_a_long_block_that_returns_keeps_its_label():
+    """Eight rows are copied and nine are not (`_TAIL_COPY`): a return with more than
+    that before it is read once, under its label. A row strip_boilerplate blanked
+    prints nothing and is not counted: the five that box a result made a one-line
+    `return t6;` too long to copy (#425)."""
+    for rows, blank, copied in ((8, 0, True), (9, 0, False), (8, 5, True)):
+        tail = "stur x4, [x3, #0x27]\n" * (rows - 1) + "nop\n" * blank + "ret\n"
+        got = _lift_485(_LEAF_425.format(tail=tail))
+        assert _no_gotos_425(got) is copied, (rows, got)
+
+
+def test_what_is_left_of_a_label_after_its_gotos_are_copied_reads_its_own_way_in():
+    """Three ways into LJ: two branches out of a loop, and the code after the loop
+    falling in. Copied in the text alone, both gotos went and the graph still had them
+    lead to LJ, so it waited for names from ways that were gone and printed
+    `x3.field_0x58 = x4;`, the x4 from before the loop, where the machine stores the
+    one the loop loaded. Each copy is a block of its own in the graph, with the edges
+    its goto stood for, and LJ has the one way in that is left (#425)."""
+    got = _lift_485("""
+        mov x2, #5
+        ldur x8, [x3, #0x1f]
+        mov x7, #0
+        LH:
+        ldur x4, [x3, #0xf]
+        cbz x4, LA
+        cbz x6, LB
+        cmp x7, x5
+        b.ge LE
+        add x7, x7, #1
+        mov x2, x7
+        mov x8, x7
+        b LH
+        LE:
+        stur x8, [x3, #0x4f]
+        LJ:
+        stur x4, [x3, #0x57]
+        stur x2, [x3, #0x5f]
+        ret
+        LA:
+        b LJ
+        LB:
+        mov x2, x8
+        b LJ
+    """)
+    stores = [ln for ln in got if ln.startswith(("x3.field_0x58 =", "x3.field_0x60 ="))]
+    assert len(stores) == 6, got
+    assert "goto L_0x1034;" not in got and "L_0x1034:" not in got, got
+    assert not [ln for ln in stores if re.search(r"= x\d+;", ln)], got
+
+
+def test_a_copied_return_in_the_body_of_a_proven_entry_stays_in_that_body():
+    """The sets of blocks tier 3 keeps beside the graph name the copies and not the
+    block they took the place of: a monomorphic entry's body held the block's address
+    after it was gone, and the lift raised a KeyError (#425)."""
+    from jadart import expr
+    seen = []
+    real = expr._tier3_graph
+
+    def spy(*args, **kw):
+        g = real(*args, **kw)
+        if g is not None:
+            seen.append(g)
+        return g
+    from unittest import mock
+    with mock.patch.object(expr, "_tier3_graph", spy):
+        test_loop_exits_and_goto_joins_answer_what_the_walks_over_ancestors_did()
+    copied = [g for g in seen if max(g.blocks) >= expr._COPY_AT]
+    assert copied and any(g.second for g in copied)
+    for g in copied:
+        assert g.second <= g.blocks.keys() and g.trapped <= g.blocks.keys()
+        for b in g.second:
+            assert all(t in g.second for t in g.blocks[b].succ if t >= expr._COPY_AT)
+
+
+def test_a_label_its_copies_emptied_does_not_end_the_body():
+    """Three loops, the outer one closed by a goto from past the inner two. Nothing
+    breaks out of the middle one, so the goto after it to a return never runs. With
+    every way into that return printed at its branch, the goto and the label it names
+    were left, a block no edge reaches in the middle of the body, and the walk took it
+    for the start of the sections after the body: the outer loop's `t0 = t1 - 1;` went
+    and it never ended (#425). They go with the last edge."""
+    body = """
+        and x23, x5, #3
+        LH:
+        and x24, x4, #3
+        LM:
+        and x25, x4, #3
+        LI:
+        cbz x25, LT
+        cbz x25, LR
+        cbnz x25, LN
+        ret
+        LN:
+        cbnz x4, LT
+        b LI
+        LT:
+        cbz x24, LO
+        sub x24, x24, #1
+        b LM
+        LO:
+        cbz x23, LR
+        sub x23, x23, #1
+        b LH
+        LR:
+        """
+    got = _lift_485(body + "ret\n")
+    count = [m.group(1) for ln in got if (m := re.fullmatch(r"(t\d+) = t\d+ - 1;", ln))]
+    assert count and f"var {count[0]};" in got, got
+    assert f"{count[0]} = x5 & 3;" in got and got.count("return x0;") == 3, got
+    for ln in got:
+        assert not ln.startswith("goto L_") or ln[5:-1] + ":" in got, (ln, got)
+    got = _lift_485(body + "b #0x9000\n")
+    assert got.count("goto sub_0x9000;") == 2 and got.count("return x0;") == 1, got
+
+
+def test_a_label_only_dead_code_still_names_does_not_end_the_body():
+    """The jump out at LT has a copy at each way in from the body, and a test nothing
+    leads to, the last row, branches to it as well. Kept for that one, its label stood in
+    mid body, and the goto back to the head of the outer loop, past it, wrote none of the
+    names that loop carries: its counter went and it never ended (#425)."""
+    got = _lift_485("""
+        cbz x24, L5
+        b L3
+        LT:
+        b #0x9000
+        L5:
+        and x19, x3, #3
+        LH:
+        cbz x19, LT
+        sub x19, x19, #1
+        LI:
+        cbz x23, LN
+        sub x23, x23, #1
+        cbz x3, L3
+        ldur x6, [x20, #39]
+        cbz x3, L3
+        b LI
+        LN:
+        b LH
+        L3:
+        b #0x9100
+        cbz x25, LT
+        """)
+    count = [m.group(1) for ln in got if (m := re.fullmatch(r"(t\d+) = t\d+ - 1;", ln))]
+    assert count and f"{count[0]} = x3 & 3;" in got, got
+    for ln in got:
+        assert not ln.startswith("goto L_") or ln[5:-1] + ":" in got, (ln, got)
+
+
+def test_a_label_past_a_loop_is_left_the_ways_that_break_out_of_it():
+    """Four ways lead to the return: two are tests in a loop, one is the test past it,
+    and one is a `break` of the loop after that, which the goto printed there stands
+    for. That goto was not taken for a way that could be copied, and as the one way left
+    it was read off the state past the loop, which had no name for x5: `return x5;` for
+    the field the loop loads (#425)."""
+    got = _lift_485("""
+        L4:
+        sub x25, x25, #1
+        cbz x25, L6
+        and x24, x1, #3
+        L7:
+        cbz x24, LR
+        sub x24, x24, #1
+        ldur x5, [x6, #23]
+        b L7
+        L6:
+        cbz x4, LR
+        cbz x19, L10
+        b L6
+        L10:
+        cbz x19, L13
+        cbz x25, LR
+        b L10
+        L13:
+        b L4
+        LR:
+        mov x0, x5
+        ret
+        """)
+    load = [m.group(1) for ln in got
+            if (m := re.fullmatch(r"(t\d+) = x6.field_0x18;", ln))]
+    assert load and f"return {load[0]};" in got and got.count("return x5;") == 2, got
+
+
+def test_a_branch_out_on_a_condition_is_not_a_block_to_copy():
+    """The last row of a cut body can branch out of the function on a condition, and its
+    block then leads nowhere in the graph as a tail call's does. It prints as an `if`,
+    which a copy followed by the jump out alone would leave out (#425)."""
+    from jadart import expr
+    from jadart.cfg import build_cfg
+    for mn, leaf in (("b.eq", False), ("b", True)):
+        rows = [(0x1000, "cbz", "x1, #0x1008", ""), (0x1004, "ret", "", ""),
+                (0x1008, "cmp", "x2, #1", ""), (0x100c, mn, "#0x9000", "")]
+        blocks, _entry = build_cfg(rows, traps=expr.TRAPS, cut_end=0x2000)
+        assert not blocks[0x1008].succ and blocks[0x1008].exit_target == 0x9000
+        assert expr._leaf(blocks[0x1008]) is leaf, mn
+
+
+def test_what_follows_a_loop_nothing_leaves_reads_nothing_from_it():
+    """The loop has no break, and the goto after it, which never ran, went with the copy
+    of the return it named. The walk takes the rows after a loop for reached by it, so
+    the test at LK read x1 as the loop left it, a value with no name, and printed
+    `if (? == 0)` where every way there holds the x1 the function came in with (#425)."""
+    got = _lift_485("""
+        tbz w0, #3, LK
+        cbz x1, LR
+        cbz x6, LA
+        LK:
+        cbnz x1, LA
+        eor x0, x1, x0
+        LA:
+        nop
+        LO:
+        nop
+        LI:
+        cbnz x0, LC
+        tbz w6, #5, LF
+        add x1, x25, #1
+        LC:
+        cbnz x5, LX
+        cbz x6, LF
+        cbz x2, LN
+        ret
+        LN:
+        b LI
+        LF:
+        b LO
+        nop
+        LX:
+        nop
+        LR:
+        ret
+        """)
+    assert "if (x1 == 0) {" in got and not [ln for ln in got if "?" in ln], got
+
+
+def test_disasm_graph_shows_the_blocks_of_the_code_and_no_copy_of_one():
+    """`disasm --graph` draws the graph tier 3 lifts, and a copy made for the printed
+    text is no block of the code: its address is not one, and the function has one
+    block there, with an edge from each way in (#425)."""
+    from types import SimpleNamespace as NS
+    from jadart import graph
+    rows = _rows_noted_425(_LEAF_425.format(tail="mov x0, x4\nret\n"))
+    cr = NS(pc_offset=rows[0][0], size=4 * len(rows))
+    g = graph.block_graph(None, cr, rows, rows)
+    last = rows[-2][0]
+    starts = [b["start"] for b in g["blocks"]]
+    assert starts == sorted(set(starts)) and max(starts) == last, g
+    assert len([e for e in g["edges"] if e["to"] == last]) == 2, g
+
+
+def test_a_short_value_two_branches_share_prints_in_each():
+    """`x is Foo` ends in two blocks that set its answer, and the null test, the Smi test
+    and the class id test all lead to `false`: tier 3 printed it once, under a label in
+    the arm that came first, with a `goto` from the other. Two branches into one tail
+    print without one (#425)."""
+    got = _lift_485("""
+        cbz x1, LF
+        tbz w1, #0, LF
+        ldur x3, [x1, #-1]
+        ubfx x3, x3, #0xc, #0x14
+        cmp x3, #0x373
+        b.eq LT
+        cmp x3, #0x55f
+        b.eq LT
+        LF:
+        add x0, x22, #0x30
+        b LJ
+        LT:
+        add x0, x22, #0x20
+        LJ:
+        stur x0, [x2, #7]
+        ret
+        """)
+    assert _no_gotos_425(got), got
+    assert sum(ln.endswith(" = false;") for ln in got) == 2, got
+    assert sum(ln.endswith(" = true;") for ln in got) == 1, got
+
+
+#: A test, a store and a second test that both leave to LF, whose rows are `tail`.
+_VALUE_425 = ("cbz x1, LF\nldur x4, [x2, #0xf]\nstur x4, [x2, #0x17]\ncbz x4, LF\n"
+              "mov x0, #1\nb LJ\nLF:\n{tail}LJ:\nstur x0, [x2, #7]\nret\n")
+
+
+def test_only_a_short_tail_with_no_call_in_it_is_copied():
+    """Three rows are copied and four are not (`_VALUE_COPY`), and no call is, however
+    short its block: printed twice it would read as two calls (#425)."""
+    for tail, copied in (("mov x0, #2\n", True),
+                         ("stur x5, [x2, #0x1f]\nstur x6, [x2, #0x27]\n"
+                          "mov x0, #2\n", True),
+                         ("stur x5, [x2, #0x1f]\nstur x6, [x2, #0x27]\n"
+                          "stur x7, [x2, #0x2f]\nmov x0, #2\n", False),
+                         ("nop\nnop\nnop\nmov x0, #2\n", True),
+                         ("bl #0x9000\n", False)):
+        got = _lift_485(_VALUE_425.format(tail=tail))
+        assert _no_gotos_425(got) is copied, (tail, got)
+        assert sum("sub_0x9000" in ln for ln in got) == (tail[:2] == "bl"), got
+
+
+def test_a_copy_that_saves_no_goto_is_put_back():
+    """The branch back at L4 goes on to a `ret` a loop leaves to as well. A copy of it
+    would go on to that same goto, so it saves none, and the block stays where it is, with
+    the `ret` as its own copy (#425)."""
+    got = _lift_485("""
+        cbnz x6, L2
+        cbz x6, L1
+        b L3
+        L2:
+        cbz x24, L5
+        cbz x4, L6
+        b L7
+        L6:
+        ret
+        L7:
+        b L2
+        L5:
+        L3:
+        b L6
+        L1:
+        ldur x3, [x20, #7]
+        """)
+    assert len([ln for ln in got if ln.startswith("goto L_")]) == 1, got
+    assert got.count("return x0;") == 2 and got[-2:-1] == ["L_0x1020:"], got
+
+
+def test_no_goto_names_the_address_of_a_copy():
+    """A copy stands at an address no row has. Laid out with a copy of the `ret` for each
+    goto to it, two branches lead to one of them, by a goto: that would print its label,
+    `L_0x1000000000000:`, so the copy is put back (#425)."""
+    got = _lift_485("""
+        cbnz x1, LR
+        cbz x2, LB
+        cbnz x3, LA
+        ret
+        LA:
+        cbz x6, LC
+        cbz x7, LR
+        b LD
+        LC:
+        cbnz x8, LR
+        LD:
+        ldur x3, [x20, #31]
+        LB:
+        sub x25, x25, #1
+        LR:
+        ret
+        """)
+    assert not [ln for ln in got if re.search(r"L_0x[0-9a-f]{7}", ln)], got
+
+
+def test_a_copy_that_goes_on_to_a_goto_is_put_back():
+    """Two lone branches lead on to the last `ret`. A copy of the first went on to a goto
+    to the next, which saves none. With it put back, the next is copied and no goto is
+    left (#425)."""
+    got = _lift_485("""
+        cbz x23, LR
+        cbnz x1, LC
+        cbz x2, LA
+        cbnz x25, LT
+        cbz x3, LB
+        LA:
+        stur x23, [x20, #31]
+        LB:
+        b LC
+        LC:
+        b LR
+        LR:
+        ret
+        LT:
+        ret
+        """)
+    assert _no_gotos_425(got), got
+
+
+def test_copies_are_put_back_and_laid_out_again_twice():
+    """Put back, a copy leaves a layout where another saves no goto: the third one is the
+    first with every copy of use, and prints one goto less than the body has (#425)."""
+    got = _lift_485("""
+        tbz w4, #4, LR
+        cbz x1, LA
+        cbz x2, LC
+        b LB
+        LA:
+        cbz x23, LB
+        cbnz x5, LC
+        LB:
+        cbz x25, LC
+        ret
+        LC:
+        b LR
+        LR:
+        ret
+        """)
+    assert len([ln for ln in got if ln.startswith("goto L_")]) == 2, got
+
+
+def test_copies_are_kept_only_where_they_leave_fewer_gotos():
+    """The branch back to L2 is the one goto. With a copy of L2 on the way in the rows
+    from L3 make a loop, and a goto leads out of that: one for one, and so the body is
+    printed as it was (#425)."""
+    got = _lift_485("""
+        tbz w0, #4, L2
+        b L3
+        L2:
+        nop
+        L3:
+        cbnz x23, L5
+        L4:
+        ret
+        L5:
+        cbz x0, L2
+        cbz x23, L4
+        ret
+        """)
+    assert not any(ln.startswith("while") for ln in got), got
+    assert len([ln for ln in got if ln.startswith("goto L_")]) == 1, got
+
+
+#: Two arms that each do `a` or `b` and then leave to LR, whose rows are `tail`.
+_WAYS_425 = ("cmp x5, #1\nb.eq LA\n{b}\ncbz x19, LR\nstur x6, [x20, #0x17]\nb LJ\nLA:\n"
+             "{a}\ncbz x23, LR\nstur x7, [x20, #0xf]\nLJ:\nstur x5, [x20, #0x1f]\nret\n"
+             "LR:\n{tail}\nret\n")
+
+
+def test_each_copy_of_a_row_is_read_as_its_own_way_in_leaves_it():
+    """The lifter keeps what it proves of a row by the row's address, and copies that
+    shared one answered for each other: the class a cast proved on one way named the
+    field on both, and a call listed an argument only one way had set, or left it out on
+    the way that had. Each copy has rows at addresses of its own (#425)."""
+    cast = ("ldur x2, [x1, #0x13]\nmov x0, x1\nldur x4, [x0, #-1]\n"
+            "ubfx x4, x4, #0xc, #0x14\ncmp x4, #5\nb.eq LC\nldr x8, [x27, #0x10]\n"
+            "ldr x3, [x27, #0x18]\nbl #0x400\nLC:")
+    stub = "-> _iso_stub_DefaultTypeTestStub"
+    for a, b in ((cast, "nop"), ("nop", cast)):
+        src = _WAYS_425.format(a=a, b=b, tail="ldur x0, [x0, #0x13]")
+        out = _cast_body([(mn, op, stub) if mn == "bl" else (mn, op)
+                          for mn, op in _rows_485(src, 0)], _cast_layout())
+        assert out.count("return x0.next;") == 1, (a, out)
+        assert out.count("return x0.field_0x14;") == 1, (a, out)
+
+    state = _double_408((), ("d0",), False)
+    for a, b in (("mov x1, x9", "nop"), ("nop", "mov x1, x9")):
+        src = _WAYS_425.format(a=a, b=b, tail="fmov d0, #1.0\nbl #0x100")
+        got = _lift_358(_rows_485(src, 0), None, state)
+        assert got.count("return sub_0x100(1.0);") == 1, (a, got)
+        assert got.count("return sub_0x100(...);") == 1, (a, got)
+
+    # SP moved on one way only: the slot the return reads is another one there.
+    slots = "\n".join(f"stur x{i}, [x29, #{-8 * i}]" for i in (1, 2, 3))
+    for a, b in (("sub x29, x29, #8", "nop"), ("nop", "sub x29, x29, #8")):
+        got = _lift_485("stp x29, x30, [x15, #-16]!\nmov x29, x15\nsub x15, x15, #0x20\n"
+                        + slots + "\n"
+                        + _WAYS_425.format(a=a, b=b, tail="ldur x0, [x29, #-8]"))
+        read = [ln for ln in got if ln in ("return x1;", "return x2;")]
+        assert read == (["return x1;", "return x2;"] if b == "nop"
+                        else ["return x2;", "return x1;"]), (a, got)
+
+
+def test_a_copy_of_a_dispatch_call_is_read_as_one():
+    """What the rows before the lift say of a call, that it goes through the dispatch
+    table, is kept by its address too, and holds for each copy of it (#425)."""
+    call = ("ldur x0, [x1, #-1]\nubfx x0, x0, #0xc, #0x14\nsub x30, x0, #0xfda\n"
+            "ldr x30, [x21, x30, lsl #3]\nblr x30")
+    got = _lift_485(_WAYS_425.format(a="nop", b="nop", tail=call))
+    assert got.count("return x1.sel_m0xfda(...);") == 2 and _no_gotos_425(got), got
+
+
+def test_the_ways_to_a_goto_are_the_blocks_the_statements_prove():
+    """A copy takes the edges its goto stands for, so those are read off the statements
+    (`_came_from`), and where they do not say, at a label or with no test before an arm,
+    the goto stays (#425)."""
+    from jadart.expr import _came_from
+    arm = [("goto", 16)]
+    stmts = [("asm", 4), ("if", "x2 == 0", arm, []), ("asm", 8), ("goto", 16)]
+    up = {id(arm): (stmts, 1, True)}
+    assert _came_from(arm, 0, up) == {4} and _came_from(stmts, 3, up) == {8}
+    assert _came_from([("asm", 8), ("label", 4), ("goto", 16)], 2, {}) is None
+    assert _came_from(arm, 0, {}) is None
+    # Both arms of an `if` falling to one goto are two ways in. One with nothing in it is
+    # the test's own edge, and is not proven with no test before it.
+    both = [("asm", 0), ("if", "x1 == 0", [("asm", 8)], [("asm", 4)]), ("goto", 16)]
+    assert _came_from(both, 2, {}) == {4, 8}
+    one = [("asm", 0), ("if", "x1 == 0", [("asm", 8)], []), ("goto", 16)]
+    assert _came_from(one, 2, {}) == {0, 8}
+    assert _came_from(one[1:], 1, {}) is None
+    # Nothing runs on from a return, and past a loop the ways in are its breaks.
+    left = [("asm", 0), ("if", "x1 == 0", [("asm", 8), ("exit", 0x9000)], [("asm", 4)]),
+            ("goto", 16)]
+    assert _came_from(left, 2, {}) == {4}
+    inner = [("asm", 4), ("if", "x2 == 0", [("break",)], [])]
+    loop = [("loop", 4, inner), ("goto", 16)]
+    up = {id(inner[1][2]): (inner, 1, True), ("break", id(inner)): [(inner[1][2], 0)]}
+    assert _came_from(loop, 1, up) == {4}
+    assert _came_from([("loop", 4, [("asm", 4)]), ("goto", 16)], 1, {}) == set()
+
+
+def test_a_return_out_of_a_loop_moves_to_the_goto_where_it_is_short():
+    """Eight rows move to the one goto that leads to them and nine stay under their label,
+    as with a tail two branches share (#425)."""
+    for rows, moved in ((8, True), (9, False)):
+        tail = "stur x4, [x3, #0x27]\n" * (rows - 1) + "ret\n"
+        got = _lift_485("LH:\ncbz x22, LT\nldur x22, [x22, #7]\ncbnz x23, LH\n"
+                        "stur x19, [x20, #0x67]\nret\nLT:\n" + tail)
+        assert _no_gotos_425(got) is moved, (rows, got)
+
+
+def test_a_label_past_a_boxed_value_names_it_and_asks_nothing_of_the_slow_path():
+    """x0 is x3 tagged at LJ, on the way through LB and on the copy of LB in the loop. The
+    path that allocates a Mint leads to LJ too. It is never printed, and while the label
+    waited for it to write its name x0 was printed as it is: `t7 = x0;` (#425)."""
+    got = _lift_485("""
+        LH:
+        cmp x5, x6
+        b.ge LX
+        cbnz x7, LB
+        ldur x1, [x20, #7]
+        cmp x6, #3
+        b.le LB
+        stur x1, [x20, #15]
+        cmp x6, #9
+        b.hs LT
+        cbnz x8, LB
+        b LN
+        LB:
+        sbfiz x0, x3, #1, #0x1f
+        cmp x3, x0, asr #1
+        b.eq LJ
+        bl MINT
+        stur x3, [x0, #7]
+        LJ:
+        stp x0, x9, [x15, #-16]!
+        LN:
+        b LH
+        LX:
+        ret
+        LT:
+        bl CALL
+        """)
+    assert sum(ln.endswith(" = x3 << 1;") for ln in got) == 2, got
+    assert not any(ln.endswith(" = x0;") and ln != "var t0 = x0;" for ln in got), got
+
+
+def test_a_copied_box_keeps_its_value_where_the_copies_meet():
+    """Both ways to the box of x1 get a copy of it, so no label is left and the `if`s name
+    x0 where they meet. One copy boxes x0 itself, which x1 holds there: the body came out
+    as `return x0;` and nothing else (#425)."""
+    got = _lift_485("""
+        tbnz x7, #2, LB
+        mov x1, x0
+        tbz x0, #1, LJ
+        LB:
+        sbfiz x0, x1, #1, #0x1f
+        cmp x1, x0, asr #1
+        b.eq LJ
+        bl MINT
+        stur x1, [x0, #7]
+        LJ:
+        ret
+        """)
+    assert got == ["var t1;", "if ((x7 >> 2) & 1 == 0) {", "var t0 = x0;",
+                   "if ((x0 >> 1) & 1 != 0) {", "t0 = x0 << 1;", "}", "t1 = t0;",
+                   "} else {", "t1 = x1 << 1;", "}", "return t1;"], got
+
+
+def test_guard_a_label_keeps_its_names_when_the_body_is_walked_again():
+    """Guard. The row past `b LH` is a section no edge reaches, leading to LB, whose label
+    does not wait for it to write x0. The body is walked again once the loop's unread
+    names are known, and the label has to know the section then too: it lost its name on
+    that walk, and the `return` printed x24 (#425)."""
+    got = _lift_485("""
+        and x24, x1, #3
+        LH:
+        cbz x24, LC
+        sub x24, x24, #1
+        cbz x23, LB
+        mov x1, #2
+        b LH
+        cbz x2, LC
+        LB:
+        mov x2, #9
+        LC:
+        mov x1, x1
+        mov x0, x24
+        ret
+        """)
+    assert [ln for ln in got if ln.startswith("return ")][0] == "return t2;", got
+    assert got.count("t2 = t1;") == 2, got
+
+
+def test_a_return_moves_to_a_goto_only_where_that_is_every_way_into_it():
+    """One goto out of a loop to a return is where the return prints. Not where the block
+    has another way in, falls under a note, which the machine comes into by no edge, or is
+    an entry (#425)."""
+    from jadart import expr
+    from jadart.cfg import Block
+    blocks = {4: Block(4, [(4, "cbz", "x2, #16", "")], succ=[16, 8]),
+              8: Block(8, [(8, "b", "#4", "")], succ=[4]),
+              16: Block(16, [(16, "ret", "", "")])}
+
+    def moves(head=(), stay=frozenset(), ways=frozenset({4})):
+        stmts = [("loop", 4, [("asm", 4), ("if", "x2 == 0", [("goto", 16)], []),
+                              ("asm", 8)]), *head, ("label", 16), ("asm", 16)]
+        return expr._moves(blocks, 16, expr._goto_sites(stmts), stay, {16: ways})
+    assert moves() and not moves(head=[("note", "n")])
+    assert not moves(stay={16}) and not moves(ways={4, 8})
+
+
+def test_what_a_row_hid_holds_for_each_copy_of_it():
+    """Tier 3 blanks the rows of the frame, of a write barrier and of a save round a
+    call, and keeps by address what they did. A copy of such a block that lost that
+    read the slot of a frame already torn down, `return x1;`, the x17 a barrier stub
+    overwrites, `return x9;`, and listed the registers saved round a call as its
+    arguments, where the block itself did not (#425)."""
+    frame = "stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nsub x15, x15, #0x20\n"
+
+    def lift(tail, head=""):
+        got = _lift_485(head + _WAYS_425.format(a="nop", b="nop", tail=tail))
+        assert _no_gotos_425(got), got
+        return got
+    got = lift("mov x15, x29\nldp x29, x30, [x15], #0x10\nldur x0, [x29, #-8]",
+               frame + "stur x1, [x29, #-8]\n")
+    assert sum(ln.endswith(" = (FP - 8).field_0x0;") for ln in got) == 2, got
+    assert "return x1;" not in got, got
+    got = lift("stur x1, [x0, #7]\ntst x16, x28, lsr #32\nb.eq LW\nbl WB\nLW:\n"
+               "mov x0, x17", "mov x17, x9\n")
+    assert got.count("x0.field_0x8 = x1;") == 2 and "return x9;" not in got, got
+    got = lift("stp x0, x1, [x15, #-0x10]!\nbl #0x9000\nldp x0, x1, [x15], #0x10", frame)
+    assert got.count("sub_0x9000(...);") == 2, got
+
+
+def test_code_no_edge_reaches_keeps_its_own_value_at_a_tail_it_shares():
+    """The rows after the second `b LJ` are reached by no edge, and go on to LT as two of
+    the body's branches do. With one of those copied the label had one way in left, and
+    read the 5 of that one for the section's goto too: the 9 was gone. The section has a
+    copy as well, though one goto only took the place of another by it (#425)."""
+    code = """
+        cbz x1, LA
+        mov x4, #5
+        cbz x2, LT
+        b LJ
+        LA:
+        mov x4, #6
+        cbz x5, LT
+        b LJ
+        mov x4, #9
+        {}
+        LT:
+        mov x0, x4
+        LJ:
+        stur x0, [x3, #0xf]
+        {}
+        ret
+        """
+    stores = "\n".join(f"stur x6, [x3, #{23 + 8 * k}]" for k in range(8))
+    for more in "", stores:
+        got = _lift_485(code.format("", more))
+        at = next(i for i, ln in enumerate(got) if ln.startswith("// reached by no edge"))
+        assert any(re.search(r"\b9;", ln) for ln in got[at:]), (more, got)
+        assert not any(re.search(r"\b9;", ln) for ln in got[:at]), (more, got)
+
+
+def test_a_tail_code_past_a_trap_goes_to_as_well_is_not_copied():
+    """The section past the `brk` leaves to LT, as two of the body's branches do. It is
+    no way in the lines under a label are worked out for, so LT keeps its label and the
+    section the 9 it sets (#425)."""
+    from jadart import expr
+    rows = _rows_noted_425("""
+        cbz x1, LA
+        cbz x2, LT
+        stur x5, [x9, #7]
+        b LE
+        LA:
+        cbz x3, LT
+        stur x6, [x9, #7]
+        LE:
+        cbz x7, LQ
+        ret
+        LQ:
+        brk #0
+        mov x4, #9
+        cbz x6, LT
+        stur x7, [x9, #15]
+        ret
+        LT:
+        mov x0, x4
+        ret
+        """)
+    assert not [b for b in expr.tier3_graph(rows).blocks if b >= expr._COPY_AT]
+    got = [ln.strip() for ln in expr.lift_function(rows)]
+    assert got.count("return 9;") == 1 and got.count("return x4;") == 1, got
+
+
+def test_a_tail_left_to_the_code_past_a_trap_is_of_that_code():
+    """LT is the tail of a branch out of the loop, and the code after a trap runs on into
+    it. The branch has a copy, so LT is left to the code past the trap alone, and the
+    blocks tier 3 takes for that code are asked of the new graph (#425)."""
+    from jadart import cfg, expr
+    rows = _rows_noted_425("""
+        L4:
+        cbz x23, L5
+        cbz x1, LT
+        b L4
+        L5:
+        brk #0
+        nop
+        LT:
+        mov x0, x4
+        ret
+        """)
+    g = expr.tier3_graph(rows)
+    assert len([b for b in g.blocks if b >= expr._COPY_AT]) == 1, sorted(g.blocks)
+    assert 0x1014 in g.trapped and g.trapped == cfg.past_trap(
+        g.blocks, g.entry, cfg.entry_reach(g.blocks, g.entry), g.cut), g.trapped
+
+
+def test_a_value_code_no_edge_reaches_goes_to_as_well_keeps_its_label():
+    """The row that sets 9 goes on into LT, which two branches that set 5 and 6 go to.
+    With one of those copied, the label was the 5's own block, below the line that names
+    it, and the section's 9 was set nowhere (#425)."""
+    got = _lift_485("cbz x1, LA\nmov x4, #5\ncbz x2, LT\nb LJ\nLA:\nmov x4, #6\n"
+                    "cbz x5, LT\nb LJ\nmov x4, #9\nLT:\nmov x0, x4\nLJ:\n"
+                    "stur x0, [x3, #0xf]\nret\n")
+    at = got.index("t0 = 9;")
+    assert got[at + 1].startswith("goto L_0x1020;"), got
+    assert got[got.index("L_0x1020:") + 1] == "t1 = t0;", got
+
+
+def test_a_value_set_before_a_tail_that_reloads_the_register_is_kept():
+    """`x = (c && f()) ? 6 : x`, x1 read back from its slot in a tail both tests go to.
+    With a copy of the tail for each, the 6 is one way of two in and printed (#425)."""
+    got = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #32
+        stur x1, [x29, #-8]
+        cbz x2, LA
+        bl #0x9000
+        cbz x0, LA
+        mov x1, #6
+        b LB
+        LA:
+        ldur x1, [x29, #-8]
+        LB:
+        stur x1, [x20, #15]
+        mov x0, x1
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+    """)
+    assert got == ["var t2 = x1;", "if (x2 != 0) {", "var t0 = sub_0x9000(...);",
+                   "var t1 = x1;", "if (t0 != 0) {", "t1 = 6;", "}", "t2 = t1;", "}",
+                   "x20.field_0x10 = t2;", "return t2;"], got
+
+
+def test_a_block_that_may_leave_or_runs_off_the_rows_is_not_a_value_to_copy():
+    """A tail that ends in a branch out of the function goes on to one block, and one the
+    decoded rows end in goes on to none: neither only sets a value for the join (#425)."""
+    from jadart import expr
+    head = ("cbz x9, LX\ncbz x8, LB\nstur x5, [x9, #7]\nb LJ\nLX:\ncbz x1, LB\n"
+            "stur x6, [x9, #7]\n{}LB:\nstur x7, [x9, #15]\n{}")
+    join = "LJ:\nstur x0, [x2, #7]\nret\n"
+    for end, copies in ((("b LJ\n", "cbz x5, #0x9000\n" + join), 0),
+                        ((join, ""), 0), (("b LJ\n", join), 1)):
+        g = expr.tier3_graph(_rows_noted_425(head.format(*end)))
+        assert sum(b >= expr._COPY_AT for b in g.blocks) == copies, (end, g.blocks)
+
+
+def test_a_jump_out_of_a_loop_moves_with_where_it_goes():
+    """A range decoded in part jumps to a row past the part, which prints as an address
+    and not as another function. So it does where the block moves to the goto out of the
+    loop (#425)."""
+    from jadart import expr
+    rows = _rows_noted_425("""
+        L1:
+        cbz x1, LA
+        cbz x2, LT
+        sub x1, x1, #1
+        b L1
+        LA:
+        stur x5, [x9, #7]
+        ret
+        LT:
+        mov x0, x4
+        b #0x1800
+        """)
+    for end, kind in ((0x2000, "cut"), (None, "exit")):
+        g = expr.tier3_graph(rows, cut_end=end)
+        assert f"[('again', {0x1018}), ('{kind}', {0x1800})]" in str(g.stmts), g.stmts
+
+
+def test_a_function_that_cannot_be_laid_out_with_its_copies_prints_without_them():
+    """Copies can nest a function deeper than it was. Where that is too deep to lay out,
+    or leaves sections too deep to print as statements, the body is the one without them
+    and keeps its goto (#425)."""
+    from unittest import mock
+    from jadart import expr
+    rows = _rows_noted_425(_VALUE_425.format(tail="mov x0, #2\n"))
+    real = expr.structure
+
+    def deep(blocks, *args, **kw):
+        if max(blocks) >= expr._COPY_AT:
+            raise RecursionError
+        return real(blocks, *args, **kw)
+
+    def rest(blocks, *args, **kw):
+        out = real(blocks, *args, **kw)
+        return out + [("rest", ())] if max(blocks) >= expr._COPY_AT else out
+    assert max(expr.tier3_graph(rows).blocks) >= expr._COPY_AT
+    for fails in deep, rest:
+        with mock.patch.object(expr, "structure", fails):
+            g = expr.tier3_graph(rows)
+        assert max(g.blocks) < expr._COPY_AT and "goto" in str(g.stmts), g.stmts
+
+
+def test_an_async_return_in_a_loop_writes_none_of_the_loop_s_names():
+    """The one way to the tail that completes an async function's future is out of the
+    loop, so it prints there, as a return. The loop's names were written back before it,
+    as before a jump out, and nothing reads them past a return: `t3 = t10; t4 = x3;` and
+    two more stood above one on the clean fixture (#425)."""
+    got = _lift_rows([
+        ("bl", "#0x8000", "  ; -> _iso_stub_InitAsyncStub"), ("mov", "x3, #0"),
+        ("cmp", "x3, x4"), ("b.ge", "#0x20"), ("ldur", "x5, [x6, #7]"),
+        ("cbz", "x5, #0x28"), ("add", "x3, x3, #1"), ("b", "#0x8"),
+        ("mov", "x0, #1"), ("b", "#0x9000", _RETURN_ASYNC),
+        ("add", "x3, x3, #2"), ("mov", "x0, x3"), ("b", "#0x9000", _RETURN_ASYNC)])
+    at = got.index("return t2 + 2;")
+    assert got[at - 1] == "if (t1.field_0x8 == 0) {" and got.count("t2 += 1;") == 1, got
+
+
+def test_a_block_the_machine_enters_by_another_way_does_not_move():
+    """What `_throws_in_place` may not move: the entries and the blocks a blanked row led
+    to (#425)."""
+    from unittest import mock
+    from jadart import expr
+    src = _checks_485("L1:\nCHECK\ncbz x1, LA\ncbz x2, LT\nsub x1, x1, #1\nb L1\nLA:\n"
+                      "stur x5, [x9, #7]\nret\nLT:\nmov x0, x4\nret\n")
+    rows = _slots_509(_noted_509(_rows_485(src, 0x1000), 0x1000))
+    with mock.patch.object(expr, "_throws_in_place", wraps=expr._throws_in_place) as put:
+        g = expr.tier3_graph(rows)
+    assert g.cut and put.call_args.args[2] == g.cut.union(g.roots, (g.entry,))
+
+
+def test_copying_tails_takes_no_more_layouts_as_a_function_grows():
+    """The cost, counted and not timed: a function is laid out again a fixed number of
+    times however many tails it copies, the ways to a goto are asked a fixed number of
+    times a goto, and the rows copied are few at each, where a block is padded with rows
+    that print nothing as well: 480 copies of one with 5,000 took 15 s (#425)."""
+    from unittest import mock
+    from jadart import expr
+
+    def counts(n):
+        src = "".join(_VALUE_425.format(tail="mov x0, #2\n").replace("ret\n", "")
+                      .replace("LF", f"LF{k}").replace("LJ", f"LJ{k}") for k in range(n))
+        rows = _rows_noted_425(src + "ret\n")
+        with mock.patch.object(expr, "structure", wraps=expr.structure) as laid, \
+                mock.patch.object(expr, "_came_from", wraps=expr._came_from) as asked:
+            g = expr.tier3_graph(rows)
+        assert len([b for b in g.blocks if b >= expr._COPY_AT]) == n, sorted(g.blocks)
+        return laid.call_count, asked.call_count
+    (few, small), (many, large) = counts(5), counts(40)
+    assert few == many <= 3 and large == 8 * small, (few, many, small, large)
+    for pad, copied in ((4, True), (expr._COPY_ROWS, False)):
+        for code, end in ((_VALUE_425, ""), (_LEAF_425, "ret\n")):
+            tail = "nop\n" * pad + "mov x0, #2\n" + end
+            g = expr.tier3_graph(_rows_noted_425(code.format(tail=tail)))
+            assert (max(g.blocks) >= expr._COPY_AT) is copied, (pad, end)
 
 
 if __name__ == "__main__":

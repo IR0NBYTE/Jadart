@@ -338,6 +338,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A short tail two branches share prints in each of them, not as a goto (#425).** Two
+  branches into one block have no nesting of `if`s that prints the block once, so tier 3
+  printed it under a label in the first and wrote a `goto` in the other. `x is Foo` is
+  the common one: the null test, the Smi test and the class id test all lead to `false`.
+  A block that returns or jumps out of the function within eight rows, or sets a value
+  for the join after it within three and calls nothing, now has a copy for each `goto`,
+  where that leaves fewer of them. On nine binaries gotos go from 62,858 to 27,695.
+  `disasm --graph` shows the blocks of the code as before.
+
 - **A register one path turns into a Smi keeps its value (#425).** The tag is kept beside
   the value's text, which still read as the register, so the path was taken for one that
   had lost it. After an `if` or at a label that gave `return x0;` with the shift printed
