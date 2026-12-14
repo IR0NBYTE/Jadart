@@ -40084,6 +40084,84 @@ def test_a_label_names_what_the_label_before_it_lost():
     assert sum(ln.endswith("= t0 - 1;") for ln in got) == 5, got
 
 
+def test_a_value_an_arm_moves_away_and_back_is_not_lost():
+    """x1 holds x4 + 1 before the test. One arm keeps it in x9 around a store, puts it
+    back and then writes x4: the same value, and not one computed again from an x4 that
+    was lost. The name at the join took the bare register there, `t0 = x1;`. So too
+    kept in a stack slot."""
+    for away, back in (("mov x9, x1", "mov x1, x9"),
+                       ("stur x1, [x29, #-8]", "ldur x1, [x29, #-8]")):
+        got = _lift_485(f"""
+            stp x29, x30, [x15, #-16]!
+            mov x29, x15
+            sub x15, x15, #16
+            add x1, x4, #1
+            cbz x2, LA
+            {away}
+            mov x1, #5
+            stur x1, [x20, #7]
+            {back}
+            mov x4, #0
+            b LB
+            LA:
+            mov x1, #9
+            LB:
+            stur x1, [x20, #15]
+            stur x4, [x20, #23]
+            mov x15, x29
+            ldp x29, x30, [x15], #16
+            ret
+        """)
+        assert "t0 = x1;" not in got and "var t0 = x4 + 1;" in got, got
+
+
+def test_guard_a_register_lost_before_an_if_stays_lost_where_one_arm_puts_it_back():
+    """x1 was overwritten before the `if`, and one arm sets it to the value the function
+    came in with. The two are spelled alike, and past the join x1 is the lost one."""
+    from jadart.expr import State, _came_in, _merge
+    for back in (0, 1):
+        st = State()
+        st.tmpc = [0]
+        st.forget("x1")
+        arms = st.copy(), st.copy()
+        arms[back].reg["x1"] = _came_in("x1")
+        _merge(st, *arms)
+        assert st.reg["x1"].text == "x1" and st.reg["x1"] is not _came_in("x1"), back
+
+
+def test_guard_a_value_one_inner_arm_computes_again_is_not_the_one_from_before():
+    """x1 holds x4 ^ x7 before the tests. Inside, one arm leaves it and the other computes
+    it again from the x4 that `umulh` wrote: alike to read, and another value. The outer
+    join may not set its name to the first one for both."""
+    for away in ("", "mov x1, #5\nstur x1, [x20, #31]\nldur x1, [x29, #-8]\n"):
+        got = _lift_485(f"""
+            stp x29, x30, [x15, #-16]!
+            mov x29, x15
+            sub x15, x15, #16
+            eor x1, x4, x7
+            stur x1, [x29, #-8]
+            cbz x2, LO
+            cbnz x3, LI
+            stur x7, [x20, #7]
+            b LJ
+            LI:
+            umulh x4, x5, x6
+            eor x1, x4, x7
+            stur x1, [x29, #-8]
+            LJ:
+            stur x7, [x20, #23]
+            {away}b LE
+            LO:
+            mov x1, #9
+            LE:
+            stur x1, [x20, #15]
+            mov x15, x29
+            ldp x29, x30, [x15], #16
+            ret
+        """)
+        assert "t1 = 9;" in got and "var t1 = x4 ^ x7;" not in got, (away, got)
+
+
 def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
     """A slow path saves d0 around its call and pops it: `d0` is all there is to print
     for it, the value loaded before the test, and it is no value the function was entered
