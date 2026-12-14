@@ -347,6 +347,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A value saved round an allocation keeps its name.** Where an object allocated in line
+  finds no room, its slow path pushes the live registers, calls the stub and pops them.
+  That arm printed the registers bare after the call, as in `t77 = d1;`, where the other
+  arm had the value. The pushes and pops are now read as the save they are. On five
+  binaries 6,187 lines in 2,874 functions printed such a register, and none does now. In
+  `removeViewInsets` of the clean fixture a field that was set to `d1` is now set to
+  `0.0.max(this.field_0x2c.field_0x20 - t0.field_0x20)`.
+
 - **`export` prints every piece of code in the binary, and says how much that is.** It
   stopped at 200 methods a class and left out each function the snapshot keeps apart
   from its class, closures and field initializers for the most part, and each code range

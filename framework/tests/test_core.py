@@ -28588,10 +28588,10 @@ def test_a_join_one_way_in_lost_the_register_at_stays_the_register():
     """A guard, which passes on main: where one way in changed the register and ends
     with it spelled as itself, that way has no value to give a name, so the join stays
     the bare register, which is a gap and says nothing false (#409). Here the slow
-    path of an allocation pushes q0, calls the stub and pops q0 again."""
+    path of an allocation pushes q1, calls the stub and pops that into q0."""
     stub = "  ; -> _iso_stub_AllocateDoubleStub"
     rows = [("ldur", "d0, [x0, #7]", ""), ("cbz", "x5, #0x14", ""),
-            ("str", "q0, [x15, #-0x10]!", ""), ("bl", "#0x100", stub),
+            ("str", "q1, [x15, #-0x10]!", ""), ("bl", "#0x100", stub),
             ("ldr", "q0, [x15], #0x10", ""), ("stur", "d0, [x1, #7]", ""),
             ("ret", "", "")]
     from jadart.expr import lift_function
@@ -28667,10 +28667,10 @@ def test_a_way_into_a_goto_join_that_lost_the_register_leaves_it_bare():
     """A guard, which passes on main: a way into a join a goto reaches that changed
     the register and ends with it spelled as itself has no value to give a name, so
     that register stays bare there, a gap, and the others the ways in disagree about
-    are named (#414). The slow path of an allocation pops q0 after the stub's call."""
+    are named (#414). The slow path of an allocation pushes q1 and pops it into q0."""
     stub = "  ; -> _iso_stub_AllocateDoubleStub"
     rows = [("ldur", "d0, [x0, #7]", ""), ("cbz", "x1, #0x18", ""),
-            ("str", "q0, [x15, #-0x10]!", ""), ("bl", "#0x100", stub),
+            ("str", "q1, [x15, #-0x10]!", ""), ("bl", "#0x100", stub),
             ("ldr", "q0, [x15], #0x10", ""), ("cbz", "x2, #0x1c", ""),
             ("add", "x4, x4, #1", ""), ("stur", "d0, [x3, #7]", ""),
             ("stur", "x4, [x3, #15]", ""), ("ret", "", "")]
@@ -29551,7 +29551,8 @@ def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
     # answer; the walk that names every join says which ones lean on which, so the
     # second and third are counted and three walks are made, at any length (#414).
     #
-    # The way in that loses d0 pops it after a stub's call. The first join here was
+    # The way in that loses d0 pops into it what d1 was saved as, round a stub's call.
+    # One that pops d0 itself keeps it. The first join here was
     # one an `if` falls into, which lost x3 only because the join never saw that way
     # in; it has a name now (#461, the test below), and nothing leans on a lost one.
     import jadart.expr as expr
@@ -29565,7 +29566,7 @@ def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
 
     def cliff(n):
         rows = [("ldur", "d0, [x0, #7]", ""), ("cbz", "x1, #0x18", ""),
-                ("str", "q0, [x15, #-0x10]!", ""), ("bl", "#0x100000", stub),
+                ("str", "q1, [x15, #-0x10]!", ""), ("bl", "#0x100000", stub),
                 ("ldr", "q0, [x15], #0x10", ""), ("cbz", "x2, #0x1c", ""),
                 ("add", "x4, x4, #1", "")]
         for i in range(n):
@@ -35745,10 +35746,11 @@ def test_the_new_object_is_one_value_however_the_body_reads_it():
 def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():
     """`removeViewInsets` on the clean fixture boxes a double in line, and printed
     `(t1 - 15).tags = 0x3e19c;   // 127182 if Smi` and `dmb ishst` where the slow
-    path beside it prints `new double()`. `lift` hands the lifter the release's cid
-    table with the allocation stubs (fields.recover_allocations), so class id 62 is
-    `double`, both paths say so, and the field stored after the join is off the one
-    name they both write (#360)."""
+    path beside it prints `new double()`. That path saves d1 round the stub's call, so
+    the field is stored the value d1 was made as. `lift` hands the lifter the
+    release's cid table with the allocation stubs (fields.recover_allocations), so
+    class id 62 is `double`, both paths say so, and the field stored after the join is
+    off the one name they both write (#360)."""
     _needs_capstone()
     import contextlib
     import io
@@ -35765,7 +35767,8 @@ def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():
             if ln.endswith(f" = {made.group(1)};")]
     assert len(join) == 1, body
     assert re.fullmatch(r"var t\d+ = new double\(\);", body[end + 1]), body
-    assert f"{join[0]}.field_0x8 = d1;" in body, body
+    assert (f"{join[0]}.field_0x8 = 0.0.max(this.field_0x2c.field_0x20 - "
+            "t0.field_0x20);") in body, body
     assert not [ln for ln in body if ".tags" in ln or "dmb" in ln], body
 
 
@@ -41816,6 +41819,577 @@ def test_the_ranges_give_way_to_a_library_of_their_name(tmp_path, monkeypatch):
     assert f"// lib: {mine}" in texts["_RANGES/stubs.dart"]
     assert "_ranges~2/stubs.dart" in texts
     assert "in sources/_ranges~2/" in (tmp_path / "summary.txt").read_text()
+
+
+#: A double boxed in line. `{slow}` is the arm for when there is no room, where d1, d2,
+#: x2 and x6 are live: the rows the compiler puts there save them, call the stub, and
+#: pop them.
+_BOX_ROOM = """
+    ldur d1, [x1, #7]
+    ldur x5, [x1, #0xf]
+    fadd d2, d1, d0
+    add x6, x5, #1
+    ldp x3, x4, [x26, #0x60]
+    add x3, x3, #0x10
+    cmp x4, x3
+    b.ls LS
+    str x3, [x26, #0x60]
+    sub x3, x3, #0xf
+    LB:
+    stur d1, [x3, #7]
+    stur d2, [x2, #0x17]
+    stur x6, [x2, #0x1f]
+    stur x0, [x2, #0x27]
+    ret
+    LS:
+    {slow}
+    b LB
+    """
+_PUSH_BOX = "stp q1, q2, [x15, #-0x20]!\nstp x2, x6, [x15, #-0x10]!\n"
+_POP_BOX = "ldp x2, x6, [x15], #0x10\nldp q1, q2, [x15], #0x20"
+
+
+def _box_room(slow):
+    """(whether d1 and d2, whether x2 and x6 read after the two arms as before them, the
+    lines) for `_BOX_ROOM` with `slow` as its slow path."""
+    got = _lift_485(_BOX_ROOM.format(slow=slow))
+    after = got[len(got) - got[::-1].index("}"):]
+    return ("x1.field_0x8 + d0" in " ".join(after),
+            "x2.field_0x20 = x1.field_0x10 + 1;" in after, got)
+
+
+def test_what_a_slow_path_saves_round_an_allocation_keeps_its_value():
+    """Where there is no room for a double the code pushes the registers in use, calls
+    the stub and pops them. The stub was read as any call is, so the pops found nothing
+    and the arm printed `t6 = d2;` and `t3 = SP.field_0x8;` for what the other arm had by
+    name: 363 lines in 133 functions of the clean fixture."""
+    for slow in (
+            _PUSH_BOX + "bl DBL\nmov x3, x0\n" + _POP_BOX,
+            _PUSH_BOX + "bl MINT1\nmov x3, x0\n" + _POP_BOX,
+            "str q1, [x15, #-0x10]!\nstr q2, [x15, #-0x10]!\nstp x2, x6, [x15, #-0x10]!\n"
+            "bl DBL\nmov x3, x0\nldp x2, x6, [x15], #0x10\nldr q2, [x15], #0x10\n"
+            "ldr q1, [x15], #0x10"):
+        d, x, got = _box_room(slow)
+        assert d and x and not any("SP" in ln or "= d" in ln for ln in got), got
+
+
+def test_x0_saved_round_an_allocation_is_what_it_was_after_the_pop():
+    """x0 is pushed and popped with the rest, and between the two it is the new object.
+    It read as a word off the stack after the pop, `SP.field_0x0`."""
+    save = _PUSH_BOX + "str x0, [x15, #-8]!\nbl DBL\nmov x3, x0\nldr x0, [x15], #8\n"
+    src = _BOX_ROOM.replace("LB:", "LB:\nstur x0, [x2, #0x2f]")
+    src = src.replace("fadd d2, d1, d0", "fadd d2, d1, d0\nadd x0, x5, #3")
+    got = _lift_485(src.format(slow=save + _POP_BOX))
+    assert "x2.field_0x28 = x1.field_0x10 + 3;" in got, got
+    got = _lift_485("""
+        add x0, x1, x5, lsl #2
+        cbz x3, LS
+        LB:
+        stur w6, [x0, #0xf]
+        ret
+        LS:
+        str x0, [x15, #-8]!
+        bl DBL
+        ldr x0, [x15], #8
+        b LB
+        """)
+    assert got[-1] == "return x1 + (x5 << 2);" and "SP" not in " ".join(got), got
+
+
+def test_a_value_spelled_from_a_register_saved_round_an_allocation_is_not_named_anew():
+    """The pop of x5 writes what x5 already holds, so `x5 + 1` in x19 still says what it
+    said. Taken for a new x5 it was named in each arm: `var t5 = x5 + 1;` twice over."""
+    got = _lift_485("""
+        add x19, x5, #1
+        cbz x3, LS
+        LB:
+        stur x19, [x2, #7]
+        stur x5, [x2, #0xf]
+        ret
+        LS:
+        str x5, [x15, #-8]!
+        bl DBL
+        ldr x5, [x15], #8
+        b LB
+        """)
+    assert sum("x5 + 1" in ln for ln in got) == 1, got
+
+
+def test_a_register_the_rows_do_not_give_back_is_the_call_s():
+    """What may not keep a value: one popped into another register or in another order,
+    a double saved by its low half, a pop by less than was pushed, a pop left out, SP
+    moved or a saved slot written on either side of the call, the result or another
+    register moved where a pop then writes, into SP or out of one the call took, a push
+    that leaves room, and a save round a call of anything but an allocation. Each reads
+    as the call left it. FP and LR are the frame's and not values: never among them."""
+    x_pair = "ldp x2, x6, [x15], #0x10\n"
+    call = "bl DBL\nmov x3, x0\n"
+    low = "stp d1, d2, [x15, #-0x10]!\nstp x2, x6, [x15, #-0x10]!\n"
+    for slow in (
+            _PUSH_BOX.replace("q2", "q3") + call + _POP_BOX,
+            _PUSH_BOX + call + x_pair + "ldp q2, q1, [x15], #0x20",
+            low + call + x_pair + "ldp d1, d2, [x15], #0x10",
+            _PUSH_BOX + call + x_pair + "ldp q1, q2, [x15], #0x10",
+            _PUSH_BOX + call + x_pair + "add x15, x15, #0x20"):
+        d, x, got = _box_room(slow)
+        assert x and not d, (slow, got)
+    for slow in (
+            _PUSH_BOX + "sub x15, x15, #0x10\n" + call + _POP_BOX,
+            _PUSH_BOX + call + "add x15, x15, #0x10\n" + _POP_BOX,
+            _PUSH_BOX + "str x5, [x15, #8]\n" + call + _POP_BOX,
+            _PUSH_BOX + call + "str x0, [x15, #8]\n" + _POP_BOX,
+            _PUSH_BOX + "bl DBL\nmov x6, x0\n" + _POP_BOX,
+            _PUSH_BOX + "bl DBL\nmov x3, x6\n" + _POP_BOX,
+            _PUSH_BOX + "bl DBL\nmov x15, x0\n" + _POP_BOX,
+            _PUSH_BOX.replace("-0x10", "-0x20") + call + _POP_BOX,
+            _PUSH_BOX + "bl CALL\nmov x3, x0\n" + _POP_BOX,
+            "bl DBL\nmov x3, x0"):
+        d, x, got = _box_room(slow)
+        assert not d and not x, (slow, got)
+    from jadart.expr import _saved_round, lift_function
+    stub = "  ; -> _iso_stub_%sStub"
+    rows = [("cbz", "x3, #0xc"), ("add", "x0, x2, #1"), ("ret", ""),
+            ("str", "x2, [x15, #-8]!"), ("bl", "#0x900", None),
+            ("ldr", "x2, [x15], #8"), ("b", "#0x4")]
+    for name, kept in (("AllocateDouble", True), ("InstantiateTypeArguments", False)):
+        got = lift_function(_noted_509([(*r[:2], stub % name) if len(r) > 2 else r
+                                        for r in rows]))
+        assert any("SP" in ln for ln in got) is not kept, (name, got)
+    rows = _noted_509([("stp", "x29, x30, [x15, #-0x10]!"), ("bl", "#0x900"),
+                       ("ldp", "x29, x30, [x15], #0x10")])
+    assert not _saved_round(rows, 1)
+
+
+def test_a_register_not_saved_round_an_allocation_is_the_call_s():
+    """The stub is free to write every register the rows do not push: the one beside the
+    saved ones reads as the call left it."""
+    d, x, got = _box_room("stp q1, q2, [x15, #-0x20]!\nstr x2, [x15, #-8]!\nbl DBL\n"
+                          "mov x3, x0\nldr x2, [x15], #8\nldp q1, q2, [x15], #0x20")
+    assert d and not x, got
+
+
+def test_a_register_with_no_value_is_not_saved_under_its_bare_name():
+    """A bare name says what the function came in with. After a call in a loop x0 has no
+    value, and at a join of a way past such a loop neither has x7: saved round the stub
+    and kept, they printed `return x0;` and `x2.field_0x8 = x7;` for what the call left.
+    They read as any other load of the stack does."""
+    got = _lift_485("""
+        L1:
+        cbz x24, L3
+        bl CALL
+        b L1
+        L3:
+        cbz x23, LS
+        b L3
+        L4:
+        ret
+        LS:
+        stp x0, x2, [x15, #-0x10]!
+        stp x4, x7, [x15, #-0x10]!
+        bl DBL
+        ldp x4, x7, [x15], #0x10
+        ldp x0, x2, [x15], #0x10
+        b L4
+        """)
+    assert any("new double()" in ln for ln in got), got
+    assert "return x0;" not in got, got
+    got = _lift_485("""
+        cbz x3, L3
+        L1:
+        cbz x5, L2
+        sub x5, x5, #1
+        bl CALL
+        b L1
+        L2:
+        cbnz x6, L4
+        stur x6, [x2, #0x1f]
+        L4:
+        b L5
+        L3:
+        cmp x5, x6
+        b.ge L5
+        ret
+        L5:
+        cbz x4, LS
+        LB:
+        stur x7, [x2, #7]
+        ret
+        LS:
+        str x7, [x15, #-8]!
+        bl DBL
+        ldr x7, [x15], #8
+        b LB
+        """)
+    assert any("new double()" in ln for ln in got), got
+    assert not any(ln.endswith(".field_0x8 = x7;") for ln in got), got
+
+
+def test_a_register_a_join_lost_is_not_marked_as_the_one_that_came_in():
+    """No instruction writes d1 and the join past the loop, reached by a goto, has it for
+    lost. The save must not set that right on one way only: the join then named it, and
+    both ways assigned the name `d1` again."""
+    got = _lift_485("""
+        b.ge L3
+        L1:
+        cbz x25, L2
+        cbnz x24, L6
+        b LR
+        L6:
+        b L1
+        L2:
+        cbnz x24, LS
+        LB:
+        L3:
+        stur d1, [x20, #0x27]
+        LR:
+        ret
+        LS:
+        stp q0, q1, [x15, #-0x20]!
+        stp q2, q3, [x15, #-0x20]!
+        stp x0, x1, [x15, #-0x10]!
+        bl DBL
+        ldp x0, x1, [x15], #0x10
+        ldp q2, q3, [x15], #0x20
+        ldp q0, q1, [x15], #0x20
+        b LB
+        """)
+    assert "x20.field_0x28 = d1;" in got, got
+
+
+def test_a_box_whose_way_in_is_not_printed_does_not_name_what_it_pops():
+    """The check for a small integer cuts off the arm that boxes a large one, and that
+    arm's slow path then has no way in that was walked. What it saves is not known there:
+    kept, x2 printed by its bare name, which reads as the x2 the function came in with,
+    for a word loaded from a list."""
+    got = _lift_485("""
+        cmp x5, x6
+        b.hs LE
+        ldur x1, [x2, #7]
+        add x16, x1, x5, lsl #2
+        ldrsw x2, [x16]
+        sbfiz x0, x2, #1, #0x1f
+        cmp w2, w0, asr #1
+        b.eq LR
+        ldp x0, x1, [x26, #0x60]
+        add x0, x0, #0x10
+        cmp x1, x0
+        b.ls LS
+        str x0, [x26, #0x60]
+        sub x0, x0, #0xf
+        mov x1, #0xd19c
+        movk x1, #3, lsl #16
+        stur x1, [x0, #-1]
+        dmb ishst
+        LB:
+        sxtw x1, w2
+        stur x1, [x0, #7]
+        LR:
+        ret
+        LE:
+        bl RANGE
+        LS:
+        str x2, [x15, #-8]!
+        bl MINT1
+        ldr x2, [x15], #8
+        b LB
+        """)
+    assert any("new int()" in ln for ln in got), got
+    assert not any(re.search(r"\bx2\b(?!\.)", ln) for ln in got), got
+
+
+def test_a_join_past_a_save_round_an_allocation_names_what_the_ways_bring():
+    """x2 is the same after the slow path, and the pop of it is a write all the same. The
+    head of the loop, which a goto reaches, then took the first way in for one that had
+    lost x2 and gave it no name, so each trip read the x2 the function came in with."""
+    got = _lift_485("""
+        cbz x3, LS
+        LB:
+        L1:
+        cbz x5, LR
+        sub x5, x5, #1
+        cbnz x2, L2
+        ret
+        L2:
+        add x2, x2, #8
+        L3:
+        cbz x4, L4
+        cmp x3, x2
+        b.lt L5
+        ret
+        L5:
+        b L3
+        L4:
+        b L1
+        LR:
+        mov x0, x2
+        ret
+        LS:
+        stp x2, x4, [x15, #-0x10]!
+        stp x3, x5, [x15, #-0x10]!
+        bl DBL
+        ldp x3, x5, [x15], #0x10
+        ldp x2, x4, [x15], #0x10
+        b LB
+        """)
+    n = next(m.group(1) for m in (re.fullmatch(r"(?:var )?(t\d+) = x2;", ln)
+                                  for ln in got) if m)
+    assert any(re.fullmatch(rf"{n} = t\d+ \+ 8;", ln) for ln in got), got
+
+
+def test_a_loop_that_saves_a_value_round_an_allocation_reads_the_one_it_came_in_with():
+    """d3 is loaded in one loop and boxed in the next, which saves it round the stub and
+    so never changes it. With nothing to carry the second loop read the register, and the
+    first, which had dropped it, was not asked to carry it out: `d3` for the field."""
+    got = _lift_485("""
+        L1:
+        ldur d3, [x1, #7]
+        cbz x3, L2
+        sub x3, x3, #1
+        b L1
+        L2:
+        cbz x4, LS
+        LB:
+        stur d3, [x2, #7]
+        sub x4, x4, #1
+        cbnz x5, L2
+        ret
+        LS:
+        str q3, [x15, #-0x10]!
+        bl DBL
+        ldr q3, [x15], #0x10
+        b LB
+        """)
+    n = next(ln.split()[0] for ln in got if ln.endswith(" = x1.field_0x8;"))
+    assert any(ln.endswith(f".field_0x8 = {n};") for ln in got), got
+    assert not any("d3" in ln for ln in got), got
+    got = _lift_485("""
+        L1:
+        ldur x7, [x1, #7]
+        cbz x3, L2
+        sub x3, x3, #1
+        b L1
+        L2:
+        cbz x4, LS
+        ret
+        LS:
+        str x7, [x15, #-8]!
+        bl DBL
+        ldr x7, [x15], #8
+        stur x7, [x0, #7]
+        ret
+        """)
+    n = next(ln.split()[-3] for ln in got if ln.endswith(" = x1.field_0x8;"))
+    assert any(ln.endswith(f".field_0x8 = {n};") for ln in got), got
+
+
+
+def _read_round_a_box(read, reg="x5", save=True, dart="3.12.2"):
+    """Tier 3 of a box with no room whose slow path saves `reg`, which the rows `read`
+    set before it, and which is stored after the two ways meet."""
+    push, pop = (f"str {reg}, [x15, #-8]!", f"ldr {reg}, [x15], #8") if save else ("", "")
+    if reg[0] == "d" and save:
+        push, pop = f"str q{reg[1:]}, [x15, #-0x10]!", f"ldr q{reg[1:]}, [x15], #0x10"
+    return _lift_485(f"""
+        {read}
+        ldp x3, x4, [x26, #0x60]
+        add x3, x3, #0x10
+        cmp x4, x3
+        b.ls LS
+        str x3, [x26, #0x60]
+        sub x3, x3, #0xf
+        LB:
+        stur d0, [x3, #7]
+        stur {reg}, [x19, #0x67]
+        ret
+        LS:
+        {push}
+        bl DBL
+        mov x3, x0
+        {pop}
+        b LB
+        """, dart=dart)
+
+
+def _named_before_the_stub(got, text):
+    """Whether the way that calls the stub gives `text` a name above the call, and
+    nothing below the call reads it."""
+    n = next(i for i, ln in enumerate(got) if ln.endswith("new double();"))
+    way = got.index("} else {")
+    return (any(ln.startswith("var t") and ln.endswith(f" = {text};")
+                for ln in got[way:n])
+            and not any(text in ln for ln in got[n:]))
+
+
+def test_what_an_allocation_moves_is_read_before_it():
+    """The stub moves the top of new space, and a collection its end and other words of
+    the thread. A register saved round the call holds what it read before, so it takes
+    a name above the call: the arm printed `t4 = THR.field_0x60;` after the double was
+    made, which is another address. So does one the stub itself keeps, x23, and x0,
+    which the stub gives back last of all."""
+    for read, text in (
+            ("ldr x5, [x26, #0x60]", "THR.field_0x60"),
+            ("ldr x5, [x26, #0x68]", "THR.field_0x68"),
+            ("ldr x5, [x26, #0x48]", "THR.field_0x48"),
+            ("ldr x5, [x26, #0x78]", "THR.field_0x78"),
+            ("ldr x5, [x26, #0x60]\nadd x5, x5, #0x20", "THR.field_0x60 + 32"),
+            ("ldur x5, [x1, #-1]", "x1.tags")):
+        got = _read_round_a_box(read)
+        assert _named_before_the_stub(got, text), (text, got)
+    got = _read_round_a_box("ldr x23, [x26, #0x60]", "x23", save=False)
+    assert _named_before_the_stub(got, "THR.field_0x60"), got
+    got = _read_round_a_box("ldr x0, [x26, #0x60]", "x0")
+    assert _named_before_the_stub(got, "THR.field_0x60"), got
+
+
+def test_a_double_an_allocation_moves_is_read_before_it():
+    """A V register is saved whole, q1, and its value is held as d1: a pin that asked for
+    the register by the name of its save left the read off the thread below the call."""
+    for read, text in (
+            ("ldr d1, [x26, #0x68]", "THR.field_0x68"),
+            ("ldr x5, [x26, #0x60]\nscvtf d1, x5", "THR.field_0x60.toDouble()")):
+        got = _read_round_a_box(read, "d1")
+        assert _named_before_the_stub(got, text), (text, got)
+
+
+def test_what_nothing_reads_after_an_allocation_takes_no_name():
+    """The rows of an in-line allocation load top and end themselves, so nearly every
+    slow path has both in x0 and x1 as it calls the stub, with nothing to read them
+    after. A name there is one line more in each, for a register not saved, for one
+    whose pop nothing reads, and for a slot never loaded again."""
+    def names(rows):
+        return [ln for ln in _lift_485(rows, dart="3.12.2")
+                if ln.startswith("var t") and " = THR." in ln]
+    for save, back in (("str q0, [x15, #-0x10]!", "ldr q0, [x15], #0x10"),
+                       ("str q0, [x15, #-0x10]!\nstr x1, [x15, #-8]!",
+                        "ldr x1, [x15], #8\nldr q0, [x15], #0x10")):
+        got = names(f"""
+            ldp x0, x1, [x26, #0x60]
+            add x0, x0, #0x10
+            cmp x1, x0
+            b.ls LS
+            str x0, [x26, #0x60]
+            sub x0, x0, #0xf
+            LJ:
+            stur d0, [x0, #7]
+            ret
+            LS:
+            {save}
+            bl DBL
+            {back}
+            b LJ
+            """)
+        assert got == ["var t0 = THR.field_0x60 + 16;"], got      # the way with room
+    assert not names("""
+        ldr x5, [x26, #0x60]
+        stur x5, [x29, #-8]
+        ldr d1, [x26, #0x68]
+        ldr x0, [x26, #0x60]
+        str q1, [x15, #-0x10]!
+        str x0, [x15, #-8]!
+        bl DBL
+        ldr x0, [x15], #8
+        ldr q1, [x15], #0x10
+        mov x0, x20
+        ret
+        """)
+    assert not names("""
+        ldr x5, [x26, #0x60]
+        stur x5, [x29, #-8]
+        bl DBL
+        mov x0, x20
+        ret
+        """)
+    # x0 takes one name where V1 is popped beside it.
+    assert len(names("""
+        ldr x0, [x26, #0x60]
+        str q1, [x15, #-0x10]!
+        str x0, [x15, #-8]!
+        bl DBL
+        ldr x0, [x15], #8
+        ldr q1, [x15], #0x10
+        stur x0, [x19, #0x67]
+        stur d1, [x19, #0x6f]
+        ret
+        """)) == 1
+
+
+def test_a_header_of_any_width_is_read_before_an_allocation():
+    """The collector keeps its bits in the low byte of a header, which a read of any
+    width at 0 takes, and one off a pointer untagged by hand. The class id is above
+    them, so the shift that takes it out needs no name."""
+    for read, text in (
+            ("ldurb w5, [x1, #-1]", "x1.field1_0x0"),
+            ("ldurh w5, [x1, #-1]", "x1.field2_0x0"),
+            ("ldur w5, [x1, #-1]", "x1.tags"),
+            ("sub x5, x1, #1\nldrb w5, [x5]", "(x1 - 1).field1_0x1")):
+        got = _read_round_a_box(read)
+        assert _named_before_the_stub(got, text), (text, got)
+    got = _lift_485("""
+        ldur q1, [x1, #-1]
+        str q1, [x15, #-0x10]!
+        bl DBL
+        ldr q1, [x15], #0x10
+        stur q1, [x19, #0x67]
+        ret
+        """, dart="3.12.2")
+    assert got[0] == "var t0 = x1.field16_0x0;", got
+    assert "x19.field16_0x68 = t0;" in got, got
+    for shift in ("lsr x5, x5, #12", "ubfx x5, x5, #12, #20"):
+        got = _read_round_a_box("ldur x5, [x1, #-1]\n" + shift)
+        assert not _named_before_the_stub(got, "x1.tags >>> 12"), got
+        assert any("x1.tags >>" in ln for ln in got[got.index("}"):]), got
+
+
+def test_what_an_allocation_moves_is_named_in_a_slot_and_an_element():
+    """The other places a value is held across the call: a frame slot, whether its value
+    is there or only on record, the parts of an element address, and a read off the
+    thread at an index."""
+    def after(rows):
+        got = _lift_485(rows + "\nret", dart="3.12.2")
+        return got[next(i for i, ln in enumerate(got) if "new double();" in ln):]
+    got = after("""
+        ldr x5, [x26, #0x60]
+        stur x5, [x29, #-8]
+        bl DBL
+        ldur x6, [x29, #-8]
+        stur x6, [x19, #0x67]""")
+    assert "x19.field_0x68 = t0;" in got, got
+    got = after("""
+        ldr x5, [x26, #0x60]
+        add x5, x5, x4
+        stur x5, [x29, #-8]
+        mov x4, #3
+        bl DBL
+        ldur x6, [x29, #-8]
+        stur x6, [x19, #0x67]""")
+    assert not any("THR" in ln for ln in got), got
+    got = after("""
+        ldr x3, [x26, #0x60]
+        add x23, x20, x3, lsl #3
+        bl DBL
+        ldur x5, [x23, #0xf]
+        stur x5, [x19, #0x67]""")
+    assert "x19.field_0x68 = t0.field_0x10;" in got, got
+    got = after("""
+        ldr x23, [x26, x20]
+        bl DBL
+        stur x23, [x19, #0x67]""")
+    assert "x19.field_0x68 = t0;" in got, got
+
+
+def test_what_an_allocation_does_not_move_keeps_its_text():
+    """No stub writes the block of object slots of the thread, a static field or a field
+    of an object made before the call, so a value that reads one needs no name. Which
+    slots those are is the release's layout to say: with none, a read off the thread
+    takes a name."""
+    static = "ldr x5, [x26, #0x78]\nldr x5, [x5, #0x980]"
+    for read, text, heap in (("ldr x5, [x26, #0x90]", "THR.field_0x90", False),
+                             (static, "THR.field_0x78.field_0x981", False),
+                             ("ldur x5, [x1, #0xf]", "x1.field_0x10", True)):
+        got = _read_round_a_box(read)
+        assert f"x19.field_0x68 = {text};" in got, (text, got)
+        got = _read_round_a_box(read, dart=None)
+        assert _named_before_the_stub(got, text) != heap, (text, got)
 
 
 if __name__ == "__main__":

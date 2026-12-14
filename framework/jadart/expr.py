@@ -390,6 +390,14 @@ _THR_SLOT = re.compile(r"THR\.field_0x([0-9a-f]+)")
 #: A word read off the static field table the thread points at:
 #: `THR.field_0x78.field_0x981`.
 _STATIC_SLOT = re.compile(r"THR\.field_0x([0-9a-f]+)\.field_0x[0-9a-f]+")
+#: A read off the thread of any width, and whether a word is read off what it gives.
+_THR_READ = re.compile(r"\bTHR\.field(\d*)_0x([0-9a-f]+)(\.field)?")
+#: A read of an object's header that takes its low byte, where the collector keeps its
+#: bits: a word (`.tags`) or any other width at 0, off the tagged pointer or off one
+#: untagged by hand, `(x1 - 1).field_0x1`. A shift that takes the size or the class id
+#: out of the word leaves those bits out.
+_GC_BITS = re.compile(r"\.tags\b(?! >>>? (?:[89]|[1-9]\d)\b)|\.field\d*_0x0\b"
+                      r"| - 1\)\.field\d*_0x1\b")
 
 # NULL_REG + offset -> Bool singleton. Getting these backwards would invert a boolean,
 # which is the worst thing this file could do quietly, so they are measured rather than
@@ -4777,6 +4785,53 @@ def _save_wrapped_calls(rows) -> set:
     return out
 
 
+#: Whether an operand is a register by its whole width, `x3` or `q3`.
+_WHOLE_REG = re.compile(r"[xq]\d+\Z").match
+
+
+def _saved_round(rows, i: int) -> dict:
+    """{index of a pop: the registers it gives back} for the rows that save registers
+    round the allocation stub called at `rows[i]`, the rows of one block.
+
+    The slow path of an object allocated in line (BoxAllocationSlowPath, il_arm64.cc)
+    pushes what is live, calls the stub, moves the result where it goes and pops what it
+    pushed, `str q2, [SP, #-0x10]!; bl AllocateDouble; ldr q2, [SP], #0x10`. The stub
+    takes its arguments in registers and writes nothing above SP, so a register popped
+    from where it was pushed holds what it held.
+
+    Only what the rows show. Each pop has to be the push it meets read backwards: the
+    same registers in the same order, SP back by what it went down, and that no more and
+    no less than the registers are wide. The first pair that differs ends the run, so a
+    register popped elsewhere, or pushed and left, is the call's. One row may stand
+    between the call and the pops, the move of the result, and not into a register that
+    was pushed: its pop would undo the move. A whole V register only, as the call takes
+    the top half of one saved as d."""
+    out: dict = {}
+    k, to = i + 1, None
+    if k < len(rows) and rows[k][1] == "mov":
+        ops = _split_ops(rows[k][2])
+        if len(ops) != 2 or ops[1] != _T.ret_int or _T.roles.get(canon(ops[0])):
+            return out
+        to = canon(ops[0])
+        k += 1
+    sp = _frame_regs()[0]
+    for j in range(i - 1, -1, -1):
+        n = {"str": 1, "stp": 2}.get(rows[j][1])
+        if n is None or k >= len(rows) or rows[k][1] != ("", "ldr", "ldp")[n]:
+            break
+        push, pop = _split_ops(rows[j][2]), _split_ops(rows[k][2])
+        regs = push[:n]
+        size = sum(16 if r[:1] == "q" else 8 for r in regs)
+        if (pop[:n] != regs
+                or not all(_WHOLE_REG(r) and r != to and r not in _T.roles for r in regs)
+                or _addr(push) != ((sp, -size, None, 0, True), 0)
+                or _addr(pop) != ((sp, 0, None, 0, False), size)):
+            break
+        out[k] = regs
+        k += 1
+    return out
+
+
 def _frame_moves(blocks, raw, wrote=None) -> dict:
     """{address: (whether FP moves, how far SP moves)} for each instruction that moves
     a frame register where `_step` does not see it move (#165). `_step` follows the
@@ -5707,6 +5762,11 @@ class Lifter:
         self._vo = None
         #: The block being lifted and the index of the instruction in it; see _reads_next.
         self._insns, self._at = (), 0
+        #: {address of a pop: what x0 held at the push} for the pops that give back what
+        #: is saved round the last allocation stub walked; see _keep_saved.
+        self._given_back: dict = {}
+        #: What is live past each row of the block being walked (`_live_after` by row).
+        self._row_live = ()
         #: Temporaries minted for a call result. Only these may be folded back into their
         #: use by _inline_single_use; a temp that exists to STOP an expression growing
         #: must not be inlined back into the expression it was cut out of.
@@ -6176,7 +6236,8 @@ class Lifter:
         return bool(self._d0_read(self._insns[self._at][0])
                     or (callable(res) and res(target) == _T.ret_fp))
 
-    def _clobber_call(self, st: State, result: str = None, two: bool = False):
+    def _clobber_call(self, st: State, result: str = None, two: bool = False,
+                      kept=_NO_REGS):
         """Forget every value a call destroys.
 
         `_CALL_CLOBBERS` already says what a call takes with it, kDartVolatileCpuRegs,
@@ -6199,6 +6260,8 @@ class Lifter:
         heard of, so writing the other forty-odd in would cost map churn at every call site
         and change no output. LR is one that would: untouched, it renders as `LR`, the
         function's return address, and the call has just put its own there (#162).
+
+        `kept` are registers the rows save round the call and give back (_saved_round).
         """
         touched = (set(st.reg) | set(st.elem) | set(st.poolbase) | set(st.pair)
                    | set(st.pair.values()) | set(self.alias) | {_lr()})
@@ -6206,6 +6269,8 @@ class Lifter:
         # the load as what was stored (#114).
         # `_call_forgets` is the one list, read by `_elem_offsets` too (#308).
         gone = _call_forgets("blr", "")
+        if kept:
+            gone -= kept
         for r in sorted(r for r in touched if r in gone
                         or (_fp_n(r) is not None and f"d{_fp_n(r)}" in gone)):
             st.forget(r)
@@ -6352,6 +6417,38 @@ class Lifter:
         self._fpu_read_ahead(0)
         return live & (~fpu | self._read_in.get(join, fpu))
 
+    def _keep_saved(self, st: State) -> frozenset:
+        """The registers the slow path being walked saves round the allocation stub it
+        calls at this row (_saved_round), x0 apart: the stub hands the object back in it,
+        so what it held is kept for its pop, `_given_back`.
+
+        Until this the stub took every register, and the pops found the outgoing area
+        dropped: the value printed as `t77 = d1;` in this arm and by name in the other.
+
+        A pop of a register the walk has no value for reads as any other load does, and
+        so does the register saved beside it: its bare name would say the value the
+        function came in with. That is one a join lost, any in a block whose way in is
+        not lifted, as the Mint slow path the box-or-tag check cuts off, and an x0 that
+        a call has written. A bare V register is bare after either."""
+        kept, x0 = set(), _T.ret_int
+        back = self._given_back = {}
+        came = any(p in self._exit for p in self._preds.get(self._insns[0][0], ()))
+        for k, regs in _saved_round(self._insns, self._at).items():
+            if regs[0][0] == "x" and any(
+                    r in st.lost or (self._leaf(r, st).text == r and (
+                        not came or r == x0 and st.get(r) is not _came_in(r)))
+                    for r in regs):
+                continue
+            back[self._insns[k][0]] = self._leaf(x0, st)
+            kept.update("d" + r[1:] if r[0] == "q" else r for r in regs if r != x0)
+        if came:
+            # The pop counts as a write (`_written_by`), so one that nothing has set says
+            # that it holds what the function came in with: a join takes it for lost
+            # otherwise and gives it no name.
+            for r in kept - st.lost - st.opaque:
+                st.reg.setdefault(r, _came_in(r))
+        return frozenset(kept)
+
     def _pin_call(self, st: State, dying=None) -> list:
         """Name every live value that READS MEMORY, before a call that may rewrite it.
 
@@ -6387,6 +6484,78 @@ class Lifter:
             tmp, decl = self._mint(st, v.text)
             out.append(decl)
             st.reg[key] = self._name_of(tmp, v)
+        return out
+
+    def _stub_moves(self, text: str) -> bool:
+        """Whether an allocation stub may change what `text` reads, whole or in part.
+
+        The stub takes room by moving the top of new space, and where there is none the
+        collector runs: it moves top and end, and writes the store buffer, the marking
+        stack and other words of the thread. So a read off the thread may change, but
+        for two kinds the release's layout tells apart (`heap_slots`): the block of
+        object slots, set once when the thread starts, and a static field, read off the
+        table, as no code of the program runs in the stub. With no layout every read off
+        the thread may.
+
+        The field of an object stays: the stub writes the object it makes, which nothing
+        read before the call can be, and a collection that moves an object moves its
+        fields with it and keeps what they refer to. All but the target of a weak
+        reference, which it may clear: read off a target held in no register, as in
+        `x1.field_0x8.field_0x10`, the text is kept all the same, here as in a register
+        the stub does not write. Only the header has bits of the collector's
+        (`_GC_BITS`)."""
+        if _GC_BITS.search(text):
+            return True
+        if "THR[" in text:
+            return True             # a slot picked by a register
+        slots = self.heap_slots
+        for wide, off, then in _THR_READ.findall(text):
+            off = int(off, 16)
+            if wide or slots is None or not (
+                    slots.objects <= off < slots.objects_end
+                    or then and off == slots.field_table):
+                return True
+        return False
+
+    def _pin_stub(self, st: State) -> list:
+        """Name each value held round the allocation stub called at this row that the
+        stub may change (`_stub_moves`). `THR.field_0x60`, read before the call and
+        printed after it, is the top the stub has moved.
+
+        Run once `_clobber_call` has forgotten what the call takes, so a register of
+        either file that still has a value is one held past the call, whichever way.
+        Only a value read there before it is written: the rows of an in-line allocation
+        load top and end themselves, and few slow paths save those. A pop writes its
+        register, so one saved round the call is asked about past its pop, and the x0 a
+        pop gives back is too. The masks hold both files, d1 for every view of V1."""
+        fp = next((r for r, v in _T.roles.items() if v == "FP"), "x29")
+        live, given = self._live_after, {}
+        for k, regs in _saved_round(self._insns, self._at).items():
+            m = _reg_mask(regs)
+            live = live & ~m | self._row_live[k] & m
+            a = self._insns[k][0]
+            if (_T.ret_int in regs and a in self._given_back
+                    and live & _reg_mask((_T.ret_int,))):
+                given[a] = self._given_back[a]
+        out = []
+        for held in (st.reg, given, st.slot):
+            for key, v in sorted(held.items()):
+                if (not self._stub_moves(v.text)
+                        or held is st.reg and not live & _reg_mask((key,))
+                        or held is st.slot and not (
+                            key.startswith(fp) and self._slot_live_after(key))):
+                    continue
+                tmp, decl = self._mint(st, v.text)
+                out.append(decl)
+                held[key] = self._name_of(tmp, v)
+        self._given_back.update(given)
+        # An element address is held as its parts too, and they spell the read again.
+        for r in [r for r, e in st.elem.items()
+                  if self._stub_moves(e[0].text) or self._stub_moves(e[1].text)]:
+            del st.elem[r]
+        for k, (v, fresh) in st.dropped.items():
+            if fresh and self._stub_moves(v.text):
+                st.dropped[k] = (v, False)
         return out
 
     def _call_reads(self, insns) -> dict:
@@ -10632,6 +10801,8 @@ class Lifter:
             name = note.split("-> ", 1)[1].strip() if "-> " in note else None
             target = _imm(ops[0]) if ops and ops[0].startswith("#") else None
             exc = g(_T.ret_int)        # captured before the call clobbers it (throw)
+            allocs = "_iso_stub_Allocate" in note
+            kept = self._keep_saved(st) if allocs else _NO_REGS
             st.set(_T.ret_int, V(_T.ret_int, P_ATOM))
             # Read the outgoing area BEFORE dropping it, the order `blr` uses. `entry_arity`
             # declines for one reason, that the callee reads its arguments off the stack,
@@ -10672,7 +10843,9 @@ class Lifter:
                 # context are in registers the stub is free to destroy.
                 made = (self._closure_args(st, name)
                         if kind == "alloc" and label == "Closure" else "")
-                pre = self._clobber_call(st)
+                pre = self._clobber_call(st, kept=kept)
+                if allocs:
+                    pre = self._pin_stub(st) + pre
                 if kind == "throw":
                     self.called.append(("throw", "stub", target))
                     return pre + [f"throw {exc.text};"]
@@ -11165,6 +11338,13 @@ class Lifter:
             if frame and index is not None:
                 return self._verbatim(st, mn, op, op, dst)       # as for a store
             if frame:                                        # reload a stack slot
+                if here in self._given_back:
+                    # The register never lost its value here, but for x0, which had the
+                    # allocation's result since.
+                    if _T.ret_int in (dst, canon(ops[1])):
+                        st.set(_T.ret_int, self._given_back[here])
+                    self._frame_moved(st, base, delta)
+                    return []
                 # A 64-bit incoming argument or spill occupies two adjacent slots, and the
                 # same adjacency rule applies as for a field: the previous access was one
                 # word below, off the same base.
@@ -12876,7 +13056,7 @@ class Lifter:
                 if insns[k][1] == "ret":
                     us = self._ret_use(insns[k][0], us)
                 m = us | more.get(k, 0) | (m & ~de)
-        self._insns = insns
+        self._insns, self._row_live = insns, after
         # Registers live into a JOIN this block feeds (a successor more than one block
         # reaches). A move or a computed result that reassigns one of these is the phi
         # machinery's to name, not #187's (see the hook below).
@@ -12914,7 +13094,7 @@ class Lifter:
             # printed `= x2 + 173`, reading the reassigned x2. Only an expression (a
             # bare-register copy stays bare for arg/phi/afresh rules), only st.reg (a slot
             # is #173's, via stale_on_write below). The pin goes before the write.
-            if mn not in _CALLS and mn not in _CSEL:
+            if mn not in _CALLS and mn not in _CSEL and a not in self._given_back:
                 # Not a conditional select either (`csel`, `cset`, ..): it reads the flags
                 # to render, and pinning before it would clear a comparison that names the
                 # register it sets, leaving the select itself with no flags and raw.
@@ -14732,6 +14912,13 @@ class Lifter:
                 for r in _REG_RE.findall(v.text):
                     if canon(r) in lost:
                         self.lost_reads.add(canon(r))
+        # One whose phi goes reads as what it came in with, and where an earlier loop
+        # wrote and dropped it that is its bare name: on record too, so that loop carries
+        # it. A loop that saves it round an allocation and pops it back (_keep_saved)
+        # leaves it as it was.
+        unknown = {r for r in drop if init[r].text == r
+                   and (r in st.opaque or r in st.stale)}
+        self.lost_reads.update(unknown)
         if drop:
             # The name was minted moments ago and is unique, so a word-boundary swap reaches
             # exactly the occurrences this function created and nothing else.
