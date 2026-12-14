@@ -347,6 +347,23 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **`export` prints every piece of code in the binary, and says how much that is.** It
+  stopped at 200 methods a class and left out each function the snapshot keeps apart
+  from its class, closures and field initializers for the most part, and each code range
+  with no function. An obfuscated build lost nearly everything: 1.7% of the bytes of
+  code in the fixture were printed, 87.3% in the clean one and 76.6% in FluffyChat, and
+  `summary.txt` counted methods that were nowhere in the tree. Now it is 100%, 99.8% and
+  99.9%. Those functions come after the classes of their library, with the class and,
+  for a closure, the function it is written in over each. What no library is known for
+  goes to `sources/_ranges/` by address, under the name `lift` gives it, and no owner is
+  guessed. `summary.txt` counts the bodies, the methods marked `no code` and the bytes
+  printed out of those in the instruction table. `--app` leaves out the code no library
+  is known for and says how much that was. `max_methods` of `jadart.export()` has no
+  limit unless one is passed, and then each class says what it left out. Bodies printed
+  before read the same. FluffyChat takes 33 s where it took 24, and one process holds
+  949 MB where it held 541: one field initializer there is 901,452 bytes, and lifting it
+  whole takes the rest.
+
 - **`export` no longer stops where the process is out of descriptors.** Each worker takes
   a pipe, and with a low `ulimit -n` and a high `--jobs` the first one that could not be
   had ended in an internal error with nothing written. It goes on with the workers it has.

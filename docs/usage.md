@@ -17,6 +17,7 @@ jadart export app.apk -o out/
 ```
 out/
   sources/        decompiled Dart, one file per library
+    _ranges/      the code no library is known for, by address
   assets/         the Flutter asset bundle, unwrapped and decoded
   assets.txt      what each asset is, and which are worth opening first
   container.txt   what else is in the container, and what reads it
@@ -33,8 +34,39 @@ it takes `~2` (or the next free number) before `.dart`, the same on every platfo
 come in pairs like `Ahd` and `ahd`. Assets take the same rule, and `assets.txt` lists the
 ones it moved.
 
-The classes are decompiled in several processes, one per CPU up to eight and to a quarter
-of the memory of the machine or the container. `--jobs N` sets the number: each process
+Every piece of code in the binary is printed once. After the classes of a library come the
+functions the snapshot keeps apart from them, closures and field initializers for the most
+part. The comment over each gives its class, and the function a closure is written in
+where the snapshot says:
+
+```
+// class NoSuchMethodError, in toString
+<anonymous closure>(a0, a1, a2) {  // 0x208cb8, 324 bytes
+```
+
+What has no function, or none whose library is known, goes to `sources/_ranges/`, 300 to a
+file. Each file is named after the address it starts at, and each body is called what
+`lift` calls it there, `sub_0x...` for most. `stubs.dart` holds the VM stubs the snapshot
+names. Jadart does not guess an owner, so in an obfuscated build, which drops the record
+of most functions, nearly all the code is here. With `--app` only the allocation stubs of
+the app's own classes are: the rest may be the framework's, and is left out.
+
+`summary.txt` says how much of the code that is:
+
+```
+methods     1602 in the files of their libraries
+ranges      7950 more pieces of code, in sources/_ranges/
+bodies      8188 printed; the other 1364 are marked `no code`
+code        1832736 of 1832736 bytes in the instruction table printed (100.0%)
+```
+
+Methods and ranges add up to the bodies and the `no code` lines. What falls short of 100%
+is the end of a method of more than 4,000 instructions, whose first line says `TRUNCATED`,
+and under `--app` the framework and the code no library is known for. The second has a
+line of its own: `424 more left out, 38840 bytes: no library is known for them (-a)`.
+
+All of it is decompiled in several processes, one per CPU up to eight and to a quarter of
+the memory of the machine or the container. `--jobs N` sets the number: each process
 holds about two thirds of what one alone does, 370 MB on a large app. The files are the
 same bytes whatever it is. Windows has no `fork`, so there it is always one.
 

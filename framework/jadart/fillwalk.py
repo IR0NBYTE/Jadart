@@ -161,6 +161,10 @@ class FillResult:
     #: disassembler label placed there is on code normal calls never execute.
     code_payload_info: dict = field(default_factory=dict)
     func_data: dict = field(default_factory=dict)         # Function ref -> its `data` ref
+    #: ClosureData ref -> the Function the closure was made in, its first ref
+    #: (raw_object.h UntaggedClosureData, parent_function). Null in most of an obfuscated
+    #: build.
+    closure_parent: dict = field(default_factory=dict)
     #: Function ref -> its `signature` ref, and FunctionType ref -> its `parameter_types`
     #: Array ref. An instance function's first parameter type is its receiver's, written
     #: by another cluster than the function's owner, which is what lets fields.py check a
@@ -316,7 +320,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     class_library: dict = {}
     libraries: list = []
     meta = {"field": {}, "patch": {}, "fdata": {}, "fsig": {}, "ftparams": {},
-            "fcount": {}, "pscript": {}, "script": {}, "cscript": {},
+            "fcount": {}, "pscript": {}, "script": {}, "cscript": {}, "cparent": {},
             "epoch": epoch}
     code_stub_refs: list = []
     sized_lengths: dict = {}
@@ -485,7 +489,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       script_urls={r: strings.get(u, "")
                                    for r, u in meta["script"].items()},
                       code_payload_info=code_payload_info,
-                      func_data=meta["fdata"],
+                      func_data=meta["fdata"], closure_parent=meta["cparent"],
                       func_signature=meta["fsig"], ftype_params=meta["ftparams"],
                       ftype_counts=meta["fcount"],
                       arrays=arrays, doubles=doubles, instances=instances,
@@ -656,6 +660,8 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
             fields.append((cl.start_ref + i, name_ref, owner_ref))
             if meta is not None:
                 meta["field"][cl.start_ref + i] = (kind_bits, value_ref)
+        elif cl.name == "ClosureDataCid" and meta is not None:
+            meta["cparent"][cl.start_ref + i] = first_ref
         elif is_patch and meta is not None:
             # Field.owner is a Class OR a PatchClass (object.h Field::owner), and a
             # PatchClass's first ref is the class it wraps (raw_object.h:1348). Without

@@ -11121,7 +11121,9 @@ def test_tier2_names_arm32_conditional_calls(monkeypatch, tmp_path):
     image.code_ranges = {7: image.all_ranges[0]}
     fr = types.SimpleNamespace(functions=[(7, 1, 3, 0)], strings={1: "run"},
                                names={1: "run"}, pool=[], arrays={}, smi_values={},
-                               codes=[], field_meta=None)
+                               codes=[], field_meta=None, classes=[], spans=[],
+                               library_urls={}, class_library={}, class_script={},
+                               script_urls={}, closure_parent={}, func_data={})
     box = types.SimpleNamespace(name="Box", ref=3, super_name="Object", members=[])
     prog = types.SimpleNamespace(user_classes=lambda: [box], classes=[box],
                                  libraries=lambda: {"package:app/box.dart": [box]},
@@ -13814,7 +13816,9 @@ def test_export_gives_every_library_a_file_of_its_own(tmp_path, monkeypatch):
     files = doc["files"]
     on_disk = [os.path.relpath(j(d, f), out / "sources")
                for d, _, fs in os.walk(out / "sources") for f in fs]
-    assert sorted(on_disk) == sorted(files) and len(files) == doc["libraries"]
+    assert sorted(on_disk) == sorted(files)
+    of_libraries = [f for f in files if not f.startswith("_ranges" + os.sep)]
+    assert len(of_libraries) == doc["libraries"] < len(files)
     assert len({ex._fold(f) for f in files}) == len(files)
     assert doc["renamed"] == {j("zz", "foo.dart"): j("zz", "foo~2.dart"),
                               j("zz", "case.dart"): j("zz", "case~2.dart")}
@@ -34404,7 +34408,8 @@ def test_export_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     out = tempfile.mkdtemp()
     program.build_program = lambda *a, **kw: OneClass(real(*a, **kw))
     try:
-        stats = export.export(CLEAN, os.path.join(out, "tree"))
+        # of the app alone, which leaves out the code of every class not in the program
+        stats = export.export(CLEAN, os.path.join(out, "tree"), app_only=True)
         src = os.path.join(out, "tree", "sources")
         text = "".join(open(os.path.join(d, f)).read()
                        for d, _s, fs in os.walk(src) for f in fs)
@@ -41581,6 +41586,230 @@ def test_copying_tails_takes_no_more_layouts_as_a_function_grows():
             tail = "nop\n" * pad + "mov x0, #2\n" + end
             g = expr.tier3_graph(_rows_noted_425(code.format(tail=tail)))
             assert (max(g.blocks) >= expr._COPY_AT) is copied, (pad, end)
+
+
+#: The line over a body in an exported tree: the address, the size, the cut.
+_BODY_LINE = re.compile(r"^(  )?(\S.*)\(.*\) \{  // (?:isolate\+)?0x([0-9a-f]+), "
+                        r"(\d+) bytes(?:, TRUNCATED: (\d+) of (\d+) instructions)?$")
+
+
+def _exported(out) -> tuple:
+    """({address: (file, name, bytes, instructions cut)}, lines marked no code, text of
+    each file) of an exported tree, read from what it prints and nothing else."""
+    src, bodies, empty, texts = os.path.join(str(out), "sources"), {}, 0, {}
+    for d, _dirs, files in os.walk(src):
+        for f in files:
+            rel = os.path.relpath(os.path.join(d, f), src).replace(os.sep, "/")
+            with open(os.path.join(d, f), encoding="utf-8") as fh:
+                texts[rel] = fh.read()
+            for ln in texts[rel].split("\n"):
+                m = _BODY_LINE.match(ln)
+                if m:
+                    at = int(m[3], 16)
+                    assert at not in bodies, (rel, bodies[at], ln)
+                    bodies[at] = (rel, m[2], int(m[4]), int(m[6] or 0) - int(m[5] or 0))
+                empty += "();  // no code (" in ln
+    return bodies, empty, texts
+
+
+def test_export_prints_every_code_range_once_and_counts_what_it_printed(tmp_path):
+    """`export` stopped at 200 methods a class and left out each function behind a
+    PatchClass and each range with no Function: 1.7% of the obfuscated fixture's code was
+    printed, and summary.txt counted methods that were nowhere in the tree."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions, va_of
+    from jadart.export import _FILE_RANGES, export
+    for so, share in ((CLEAN, 0.99), (OBF, 1), (CLEAN_X64, 0.99)):
+        if not os.path.exists(so):
+            continue
+        out = tmp_path / str(share) / os.path.basename(os.path.dirname(so))
+        stats = export(so, str(out), tier=1)
+        image, _fr, _hdr = load_instructions(so)
+        table = {va_of(image, cr.pc_offset): cr.size for cr in image.all_ranges}
+        bodies, empty, texts = _exported(out)
+        assert {at: b[2] for at, b in bodies.items()} == table
+        ranges = {at: b for at, b in bodies.items() if b[0].startswith("_ranges/")}
+        assert stats["ranges"] == len(ranges)
+        assert stats["methods"] == len(bodies) - len(ranges) + empty
+        assert (stats["bodies"], stats["no_code"]) == (len(bodies), empty)
+        assert stats["bytes_total"] == sum(table.values())
+        if so != CLEAN_X64:
+            assert stats["bytes_printed"] == sum(b[2] - 4 * b[3] for b in bodies.values())
+        assert share <= stats["bytes_printed"] / stats["bytes_total"] <= 1
+        assert (stats["percent"] == 100) is (
+            stats["bytes_printed"] == stats["bytes_total"])
+        summary = (out / "summary.txt").read_text()
+        assert f"methods     {stats['methods']} in the files" in summary
+        assert f"ranges      {len(ranges)} more" in summary
+        assert f"bodies      {len(bodies)} printed; the other {empty} are" in summary
+        assert (f"code        {stats['bytes_printed']} of {stats['bytes_total']} "
+                in summary)
+        # By address, a few hundred to a file, each file named after its first.
+        files = sorted(r for r in texts if r.startswith("_ranges/0x"))
+        order = [at for at, b in ranges.items() if b[0] != "_ranges/stubs.dart"]
+        by_file = [[at for at in order if ranges[at][0] == f] for f in files]
+        assert sum(by_file, []) == sorted(order)
+        assert all(0 < len(run) <= _FILE_RANGES for run in by_file)
+        assert [int(f[8:-5], 16) for f in files] == [run[0] for run in by_file]
+
+
+def test_export_prints_a_range_as_lift_does_and_says_what_it_is(tmp_path, capsys):
+    """A body outside a class is the one `lift` prints at its address, under the name it
+    has there, and the comment over it is what the snapshot records: the function a
+    closure is written in, the class an allocation stub is for."""
+    _needs_capstone()
+    from unittest import mock
+    from jadart import cli, expr
+    from jadart.disasm import load_instructions, va_of
+    from jadart.export import export
+    real = expr.lift_function
+    for so, wanted in (
+            (CLEAN, {"<anonymous closure>": "in _rootHandleError@5048458",
+                     "_startMicrotaskLoop@5048458":
+                         "tear-off of _startMicrotaskLoop@5048458",
+                     "_iso_stub_ReturnAsyncNotFutureStub": None,
+                     "RotationTransition": "allocation stub of RotationTransition"}),
+            (OBF, {"sub": None})):
+        out = tmp_path / os.path.basename(os.path.dirname(os.path.dirname(
+            os.path.dirname(so))))
+        image, fr, _hdr = load_instructions(so)
+        pcs = {}
+        export(so, str(out), tier=1)
+        bodies, _empty, texts = _exported(out)
+        for name, note in wanted.items():
+            for at, (rel, nm, size, _cut) in sorted(bodies.items()):
+                lines = texts[rel].split("\n")
+                if name == "sub":
+                    hit = rel.startswith("_ranges/0x") and size > 400
+                elif note and note.startswith("allocation"):
+                    hit = rel.startswith("_ranges/") and f"// {note}" in lines
+                else:
+                    hit = nm == name
+                if not hit:
+                    continue
+                above = [lines[i - 1] for i, ln in enumerate(lines)
+                         if f"  // 0x{at:x}, {size} bytes" in ln][0]
+                if note is None or above == f"// {note}":
+                    pcs[at] = note
+                    break
+            else:
+                raise AssertionError(f"{name}: no body under // {note}")
+        # Lifting a whole fixture takes half a minute of CPU, so only these are.
+        keep = {at - va_of(image, 0) for at in pcs}
+        with mock.patch.object(expr, "lift_function", lambda ann, *a, **kw: real(
+                ann, *a, **kw) if ann[0][0] in keep else []):
+            export(so, str(out), tier=3)
+        _bodies, _empty, texts = _exported(out)
+        for at in pcs:
+            assert cli.main(["lift", so, hex(at)]) == 0
+            head, *lifted = capsys.readouterr().out.rstrip("\n").split("\n")
+            name, params, size = re.match(
+                r"// (.*)(\(.*\))  0x[0-9a-f]+  \((\d+) bytes\)$", head).groups()
+            want = [f"{name}{params} {{  // 0x{at:x}, {size} bytes", *lifted, "}"]
+            assert "\n".join(want) in texts[bodies[at][0]], head
+
+
+def test_export_says_what_a_limit_on_methods_left_out(tmp_path):
+    """`max_methods` cuts a class only where a caller passes it, and then the class and
+    summary.txt say how many methods it left out."""
+    _needs_capstone()
+    from jadart.export import export
+    whole = export(CLEAN, str(tmp_path / "whole"), tier=1)
+    cut = export(CLEAN, str(tmp_path / "cut"), tier=1, max_methods=3)
+    _bodies, _empty, texts = _exported(tmp_path / "cut")
+    said = [int(n) for t in texts.values()
+            for n in re.findall(r"^  // (\d+) more methods left out: max_methods is 3$",
+                                t, re.M)]
+    assert whole["cut_methods"] == 0 and len(said) > 100
+    assert sum(said) == cut["cut_methods"] == whole["methods"] - cut["methods"]
+    assert cut["ranges"] == whole["ranges"]         # not moved there
+    for name, n in (("cut", sum(said)), ("whole", 0)):
+        summary = (tmp_path / name / "summary.txt").read_text()
+        assert (f"            {n} more left out: max_methods is 3" in summary) is (n > 0)
+
+
+def test_export_cuts_no_body_that_nothing_else_prints(tmp_path):
+    """One range of a large app is 901,452 bytes, 6.6% of its code, and the cut at
+    MAX_INSNS left out all but 16,000 of them. A class's method is cut as before, with the
+    cut said; the same function with no Function in the obfuscated build is whole."""
+    _needs_capstone()
+    from jadart.disasm import MAX_INSNS
+    from jadart.export import export
+    for so, cut in ((CLEAN, 19160 // 4 - MAX_INSNS), (OBF, 0)):
+        export(so, str(tmp_path / str(cut)), tier=1)
+        bodies, _empty, _texts = _exported(tmp_path / str(cut))
+        assert [b[3] for b in bodies.values() if b[2] == 19160] == [cut], so
+
+
+def test_export_of_the_app_alone_leaves_out_what_has_no_known_library(tmp_path):
+    """`-a` keeps the functions and the allocation stubs of the app's libraries. A range
+    whose library is not known may be the framework's, so it is counted in summary.txt
+    and not printed."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.export import export, is_framework
+    stats = export(CLEAN, str(tmp_path), tier=1, app_only=True)
+    bodies, empty, texts = _exported(tmp_path)
+    for rel, text in texts.items():
+        for url in re.findall(r"^// lib: (.*)$", text, re.M):
+            assert not is_framework(url), rel
+    image, fr, _hdr = load_instructions(CLEAN)
+    library = {r: fr.library_urls.get(lib, "") for r, lib in fr.class_library.items()}
+    names = {fr.names.get(nr) for r, nr, _cid, _s in fr.classes
+             if not is_framework(library.get(r) or "dart:")}
+    kept = [t for rel, t in texts.items() if rel.startswith("_ranges/")]
+    stubs = re.findall(r"^// allocation stub of (.*)$", "\n".join(kept), re.M)
+    assert len(stubs) == stats["ranges"] > 0 and set(stubs) <= names
+    assert stats["methods"] == len(bodies) - len(stubs) + empty
+    n, size = stats["ranges_left_out"], stats["bytes_left_out"]
+    assert 0 < n < len(image.all_ranges) and size > 0
+    assert (f"            {n} more left out, {size} bytes: no library is known for them "
+            f"(-a)") in (tmp_path / "summary.txt").read_text()
+
+
+def test_export_of_the_app_alone_prints_its_mixin_application_functions(
+        tmp_path, monkeypatch):
+    """`-a` leaves out dart:mixin_deduplication, and with it the one class that lists
+    these functions, so each is printed beside the library its script names. The app of
+    the fixture has none, so Flutter counts as the app here."""
+    _needs_capstone()
+    import importlib
+    from jadart import callgraph as cg
+    from jadart.disasm import addr_label, load_instructions
+    ex = importlib.import_module("jadart.export")       # the package's name is the function
+    monkeypatch.setattr(ex, "is_framework", lambda url: url.startswith("dart:"))
+    image, fr, _hdr = load_instructions(CLEAN)
+    library = {r: fr.library_urls.get(lib, "") for r, lib in fr.class_library.items()}
+    scripts, want = cg.script_libraries(fr), {}
+    for ref, _nr, ow, _kt in fr.functions:
+        cr, url = image.code_ranges.get(ref), scripts.get(cg.function_script(fr, ow))
+        if cr and url and library.get(ow) == cg.MIXIN_DEDUP and not ex.is_framework(url):
+            want[addr_label(image, cr.pc_offset)] = url
+    assert len(want) > 50
+    ex.export(CLEAN, str(tmp_path), tier=1, app_only=True)
+    _bodies, _empty, texts = _exported(tmp_path)
+    of = {at: text for text in texts.values()
+          for at in re.findall(r"\{  // ([^,\n]+), \d+ bytes", text)}
+    assert not want.keys() - of.keys()
+    for at, url in want.items():
+        assert f"// lib: {url}\n" in of[at], (at, url)
+
+
+def test_the_ranges_give_way_to_a_library_of_their_name(tmp_path, monkeypatch):
+    """A library url is the binary's to choose, and the file of one that is named after
+    the directory of the ranges stays where it was."""
+    _needs_capstone()
+    import importlib
+    export = importlib.import_module("jadart.export")
+    real = export.library_path
+    mine = "package:flubench_corpus/constructs.dart"
+    monkeypatch.setattr(export, "library_path", lambda url: os.path.join(
+        "_RANGES", "stubs.dart") if url == mine else real(url))
+    export.export(CLEAN, str(tmp_path), tier=1)
+    _bodies, _empty, texts = _exported(tmp_path)
+    assert f"// lib: {mine}" in texts["_RANGES/stubs.dart"]
+    assert "_ranges~2/stubs.dart" in texts
+    assert "in sources/_ranges~2/" in (tmp_path / "summary.txt").read_text()
 
 
 if __name__ == "__main__":
