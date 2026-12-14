@@ -13935,6 +13935,9 @@ class Lifter:
                             st.lost.discard(r)
                         else:
                             self._join_phi_set[s[1]].add(r)
+                            if scout:
+                                v = st.reg[r] = replace(st.reg[r])
+                                self._join_tag[id(v)] = (v, frozenset(((s[1], r),)))
                     if mem:
                         st.slot = _Slots()
                         st.dropped.clear()
