@@ -338,6 +338,11 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A loop's count goes on under the second of two labels (#425).** A label drops a name
+  only one of the ways into it sets, and gets a name of its own. The next label was handed
+  the bare register with nothing to say a label had lost it, so it got none, and the loop
+  wrote `t0 = x23;` at its end: the count started over on every trip.
+
 - **A value one branch sets is kept where the other reloads the register (#425).**
   `x = c ? 6 : x` with x read back from its stack slot printed `return x1;` for both and
   the 6 nowhere: the way that put x1 back was taken to have lost it. Both now have a name,

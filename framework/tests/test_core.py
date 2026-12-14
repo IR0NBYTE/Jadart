@@ -40050,6 +40050,40 @@ def test_guard_a_register_a_loop_lost_stays_lost_where_one_way_reloads_it():
                         "t3 = t2;", "}", "return t3;"], got
 
 
+def _rows_425(at):
+    """Four stores of x19 into x20 from offset `at`: a block too long to copy."""
+    return "\n".join(f"stur x19, [x20, #{at + 8 * n}]" for n in range(4))
+
+
+def test_a_label_names_what_the_label_before_it_lost():
+    """Three labels in a row in a loop that counts x23 down. The first gives the count a
+    name, which the ways into the second that do not come by it never set, so it is lost
+    there and the second asks for a name of its own. The third was handed the bare
+    register with nothing to say a label had lost it, asked for none, and the loop
+    started its count over on every trip, `t0 = x23;`."""
+    got = _lift_485(f"""
+        LH:
+        cbz x23, LX
+        sub x23, x23, #1
+        cbz x4, LC
+        tbz w4, #4, LA
+        cbnz x19, LB
+        tbz w2, #0, LX
+        cbnz x4, LB
+        LA:
+        {_rows_425(7)}
+        LB:
+        {_rows_425(39)}
+        LC:
+        {_rows_425(71)}
+        b LH
+        LX:
+        ret
+    """)
+    assert "t0 = x23;" not in got, got
+    assert sum(ln.endswith("= t0 - 1;") for ln in got) == 5, got
+
+
 def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
     """A slow path saves d0 around its call and pops it: `d0` is all there is to print
     for it, the value loaded before the test, and it is no value the function was entered
