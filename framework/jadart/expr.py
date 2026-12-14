@@ -1780,6 +1780,17 @@ def _index_mem(s: _Slots) -> None:
     s.mem, s.heads = mem, heads
 
 
+_CAME_IN: dict = {}
+
+
+def _came_in(reg: str) -> V:
+    """The value of a register nothing has set yet, one object for each. A register whose
+    value was dropped (`State.forget`) is spelled the same and is another object, so a
+    copy of this one is known for what it is wherever it is put back (`_phi`). Where the
+    two meet, `_joined` keeps the other."""
+    return _CAME_IN.get(reg) or _CAME_IN.setdefault(reg, V(reg, P_ATOM))
+
+
 class State:
     __slots__ = ("reg", "slot", "elem", "result", "poolbase", "spill", "tmpc", "pair",
                  "src", "via", "views", "lost", "lost_slot", "slot_by_reg", "dropped",
@@ -1919,7 +1930,7 @@ class State:
             return V("0", P_ATOM, calc=True)
         if reg in self.reg:
             return self.reg[reg]
-        return V(ROLE.get(reg, reg), P_ATOM)
+        return _came_in(ROLE.get(reg, reg))
 
     def restore(self, reg: str):
         """`reg` holds what it held on entry again: the frame chain put it back, so it
@@ -2059,8 +2070,8 @@ class State:
         if n is None:
             return
         d = "d" + n
-        if reg != d and d in self.reg:
-            self.reg[d] = V(d, P_ATOM)
+        if reg != d:
+            self.reg[d] = V(d, P_ATOM)      # set or not before: absent is untouched
             self.elem.pop(d, None)
             self.poolbase.pop(d, None)
         others = self.views.get(n)
@@ -2967,6 +2978,9 @@ def _joined(a: V, b: V):
     an instruction past the join that computes with the register reads the word: the
     paths do not agree, and `_phi` names what each one holds (`V.smi`, #478)."""
     if a == b:
+        # Spelled alike, the value a register came in with and one lost: it is lost.
+        if a is _CAME_IN.get(a.text):
+            a = b
         # One value by two paths, and what each knew of it: computed on either is
         # computed, and the constant it stands off its base by holds where both have
         # the same one (`V.calc`, #329).
@@ -3023,6 +3037,11 @@ def _merge(dst: State, a: State, b: State):
     dropped = set()
     for r in sorted(a.reg.keys() | b.reg.keys()):
         if r not in agreed:
+            # Put back on one arm and not touched on the other: the same value (#425).
+            v = _CAME_IN.get(ROLE.get(r, r))
+            if v is not None and a.reg.get(r, v) is v and b.reg.get(r, v) is v:
+                agreed[r] = v
+                continue
             agreed[r] = V(r, P_ATOM)
             dropped.add(r)
     dst.reg = agreed
@@ -12640,14 +12659,16 @@ class Lifter:
                                        if r in kill and st.get(r).text == r)
         for r in self.join_doubt.get(addr, ()):
             if (r not in self.join_firm and r not in self._printed_regs
-                    and st.get(r).text == r and self._written_by(srcs, r)):
+                    and st.get(r).text == r and st.reg.get(r) is not _came_in(r)
+                    and self._written_by(srcs, r)):
                 self._join_would.add((addr, r))
         owner = self._join_owner
         for r in sorted(self.join_phi.get(addr) or ()):
             if r not in self._printed_regs:
                 held = st.get(r).text
                 if held == r:
-                    if r not in self.join_firm and self._written_by(srcs, r):
+                    if (r not in self.join_firm and st.reg.get(r) is not _came_in(r)
+                            and self._written_by(srcs, r)):
                         self._join_lost.add((addr, r))
                 elif (held in owner and owner[held][1] == r
                         and owner[held] != (addr, r) and self._written_by(srcs, r)):
@@ -13521,7 +13542,8 @@ class Lifter:
             return wrote[k]
 
         def lost(k, v, r, pre):
-            if v.text != pre.text or r not in writes(k) or v.smi != pre.smi:
+            if (v.text != pre.text or r not in writes(k) or v.smi != pre.smi
+                    or v is _came_in(r)):
                 return False
             return v.text == r or any(canon(m) in writes(k)
                                       for m in _REG_RE.findall(v.text))
@@ -13552,6 +13574,9 @@ class Lifter:
             # its stub on one arm would cost four lines at every cast. Not where the other
             # arm holds a name this lifter MINTED: a `t3` exists only in the printed
             # body, so declining drops the binding that said what the register holds.
+            # And not where the arm put back the value the function was entered with
+            # (`_came_in`): `cbz x2, 1f; mov x1, #6; b 2f; 1: ldur x1, [x29, #-8]; 2:`,
+            # the slot holding x1, printed `return x1;` and the 6 nowhere.
             # And not where a printed line has written the register, a raw
             # instruction's destination, which the bare name then reads:
             # `umulh x3, x5, x6; cbz x1, 1f; mov x3, #7; 1: mov x0, x3` printed the
@@ -13563,7 +13588,7 @@ class Lifter:
                     and not _OF_MINTED_RE.fullmatch(va.text)
                     and not _OF_MINTED_RE.fullmatch(vb.text)
                     and any(v.text == r and (pre.text != r or r in writes(k))
-                            for k, v in enumerate((va, vb)))):
+                            and v is not _came_in(r) for k, v in enumerate((va, vb)))):
                 if r not in self._printed_regs and r not in self.phi_shown:
                     self.phi_skipped.add(r)
                     continue
