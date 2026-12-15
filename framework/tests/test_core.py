@@ -42579,6 +42579,478 @@ def test_the_benchmark_scores_jadart_on_its_planted_programs(tmp_path):
     assert t["correct"] >= 0.9 * t["total"]
 
 
+# ---- the --dart print mode (dartspell) -------------------------------------------------
+
+#: One of each spelling tier 3 prints that the Dart parser refuses, as an export writes
+#: it, and beside it what `--dart` prints instead.
+_DART_SPELLINGS = (r"""class _Map@3099033 extends __Map&_HashVMBase&MapMixin@3099033 {
+  _index@3099033;   // @0x8
+  unknown;
+
+  []=(a1, a2) {  // 0x2cb234, 144 bytes
+    if (a1 u< this._index@3099033.length) {
+      []=(this._index@3099033, a1, a2);
+    }
+    var t0 = get:iterator(...);
+    t0.[](?);
+    return -(t0, ?) u>= (a2 + 1) ? true : false;
+  }
+  get:length();  // no code (inlined, abstract, or no range)
+}
+
+// class Foo, in <anonymous closure>
+<anonymous closure>(a0, ...) {  // 0x1aac90, 80 bytes
+  var t1 = await send(NULL, const Codec{field_0x8: "a$b\U0001f600", f: ?});
+  x0 = const[200] @0x60d8{0x1e, 0x2, ...}[a0 & 0xff];
+  _Error@0150898.(new Closure(#tearoff#x, this), <TypeArguments>);
+  unknown(asm, t1.unknown);
+  if (a0 != NULL) {
+    goto L_0x248;
+  }
+  goto 0x228e54;  // TRUNCATED: past the instruction cut
+  L_0x248:
+  csel x2, x16, x2, ls   // x16 holds "$"
+  return dyn:+(a0);
+  L_0x24c:
+}""", r"""class _Map$3099033 extends __Map$and$_HashVMBase$and$MapMixin$3099033 {
+  var _index$3099033;   // @0x8
+  var unknown$n$;
+
+  $indexset$(a1, a2) {  // 0x2cb234, 144 bytes
+    if (ult(a1, this._index$3099033.length)) {
+      $indexset$(this._index$3099033, a1, a2);
+    }
+    var t0 = get$_iterator(unknownArgs);
+    t0.$index$(unknown);
+    return uge($sub$(t0, unknown), (a2 + 1)) ? true : false;
+  }
+  external get$_length();  // no code (inlined, abstract, or no range)
+}
+
+// class Foo, in <anonymous closure>
+$anonymous_closure$(a0, unknownArgs) async {  // 0x1aac90, 80 bytes
+  var t1 = await send(NULL, const Codec(field_0x8: "a\$b\u{01f600}", f: unknown));
+  x0 = constList(200, 0x60d8, [0x1e, 0x2, ...more])[a0 & 0xff];
+  _Error$0150898.new(new Closure($h$tearoff$h$x, this), $lt$TypeArguments$gt$);
+  unknown$n$(asm$n$, t1.unknown);
+  if (a0 != NULL) {
+    goto(#L_0x248);
+  }
+  goto(0x228e54);  // TRUNCATED: past the instruction cut
+  L_0x248:;
+  asm("csel x2, x16, x2, ls");   // x16 holds "$"
+  return dyn$_$add$(a0);
+  L_0x24c:;
+}""")
+
+
+def _dart_tokens_left(lines) -> list:
+    """The lines of respelled text that still hold a spelling the Dart parser refuses,
+    by their tokens: what stands in for `dart format` where there is no dart."""
+    from jadart import dartspell
+    bad = []
+    for ln in lines:
+        code = dartspell._split(ln)[0]
+        toks = [t for k, t in dartspell._tokens(code, dartspell._DART)
+                if k not in ("ws", "str")]
+        text = " ".join(toks)
+        if ("@" in toks or " u< " in f" {text} " or "( ... )" in text or ", ... )" in text
+                or "goto" in toks and "goto (" not in text
+                or code.strip() and code.rstrip()[-1] not in ";{}"):
+            bad.append(ln)
+    return bad
+
+
+def test_the_dart_spelling_of_each_thing_dart_cannot_say_reads_back():
+    """Tier 3 printed 0 of 500 planted bodies the Dart parser takes, and 19% of the
+    clean fixture's: `f(...)`, `name@123`, `a u< b`, `get:x`, `goto L;`, a label before
+    `}`, a raw instruction and `?` are not Dart. `--dart` respells each, and `unspell`
+    gives the default text back, so the two never part."""
+    from jadart import dartspell
+    default, dart = (t.split("\n") for t in _DART_SPELLINGS)
+    assert dartspell.spell(default) == dart
+    assert dartspell.unspell(dart) == default
+    assert not _dart_tokens_left(dart)
+    # Text that already reads like this mode's own is kept apart from it.
+    own = ["f() {  // 0x0, 4 bytes", "  x = const C(more) + goto(1) + y.new(unknown);",
+           '  asm("a");', "}"]
+    assert dartspell.spell(own)[1:3] == [
+        "  x = const C$n$(more$n$) + goto$n$(1) + y.new$n$(unknown$n$);",
+        '  asm$n$("a");']
+    assert dartspell.unspell(dartspell.spell(own)) == own
+    # An obfuscated build names a class `if`: a name wherever the printer puts no
+    # keyword, and the statement keeps its own spelling.
+    kw = ["class if extends hf {", "  do(a1) {  // 0x10, 8 bytes",
+          "    if (a1 is in) {", "      return new if();", "    }",
+          "    var t1 = const if{f: 1} + const if(2) + is(a1) + x.for;", "  }", "}"]
+    assert dartspell.spell(kw) == [
+        "class if$n$ extends hf {", "  do$n$(a1) {  // 0x10, 8 bytes",
+        "    if (a1 is$n$ in$n$) {", "      return new if$n$();", "    }",
+        "    var t1 = const if$n$(f: 1) + const if$n$$n$(2) + is$n$(a1) + x.for$n$;",
+        "  }", "}"]
+    assert dartspell.unspell(dartspell.spell(kw)) == kw
+    # Every unknown is still a word to count, and none became an empty argument list.
+    text = "\n".join(dart)
+    assert text.count("unknownArgs") == "\n".join(default).count("...") - 1 == 2
+    assert text.count("...more") == 1 and text.count('asm("') == 1
+    assert len(re.findall(r"(?<![\w$.])unknown(?![\w$])", text)) == 3
+    # The words of the mode are declared in what every file begins with.
+    declared = "\n".join(dartspell.PREAMBLE)
+    for word in dartspell.HELPERS:
+        assert re.search(rf"\b{word}\b[(;= ]", declared), word
+    assert all(ln.isascii() and len(ln) <= 90 for ln in dartspell.PREAMBLE)
+
+
+def test_a_name_becomes_one_dart_identifier_and_reads_back():
+    """A name of the binary is any text. The code that makes it an identifier has to
+    read back whatever it is, a name spelled like the code itself included."""
+    import random
+    from jadart.dartspell import HELPERS, _RESERVED, decode, encode
+    names = ["a", "_x@12", "get:x", "a$b", "==", "[]=", "<anonymous closure>", "new",
+             "9lives", "", "a@b", "x:1", "na\u00efve", "$n$", "a$x41$", "dyn:+", "$1",
+             "a$$b", "\\... (12 chars)", "_A&B&C@7", "X|get#y", "unary-", "$_", "$",
+             *HELPERS, *sorted(_RESERVED)]
+    rng = random.Random(5)
+    alphabet = "ab_$@:#|&<>=+-[] .x41n09\u00e9"
+    names += ["".join(rng.choice(alphabet) for _ in range(rng.randrange(1, 9)))
+              for _ in range(3000)]
+    seen = {}
+    for name in names:
+        ident = encode(name)
+        assert re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", ident), (name, ident)
+        assert ident not in HELPERS and ident not in _RESERVED, (name, ident)
+        assert decode(ident) == name, (name, ident)
+        assert seen.setdefault(ident, name) == name, (name, seen[ident], ident)
+    assert encode("_list@4220832") == "_list$4220832"
+    assert encode("get:iterator") == "get$_iterator"
+    # A plain identifier is left alone, and so is one the code did not make.
+    assert encode("field_0x8") == "field_0x8" and decode("a$zz") == "a$zz"
+
+
+def _dart_trees(tmp_path, so, **how):
+    """An export of `so` in the default spelling and one with `dart`: {file: lines}
+    of each, and the two stats."""
+    from jadart.export import export
+    trees, stats = [], []
+    for dart in (False, True):
+        out = tmp_path / ("dart" if dart else "default")
+        stats.append(export(so, str(out), dart=dart, **how))
+        trees.append({rel: text.split("\n") for rel, text in _exported(out)[2].items()})
+    return trees, stats, tmp_path
+
+
+def test_export_with_dart_is_the_default_tree_respelled(tmp_path):
+    _needs_capstone()
+    from jadart import dartspell
+    (default, dart), (s0, s1), top = _dart_trees(tmp_path, CLEAN, app_only=True)
+    assert default.keys() == dart.keys() and len(dart) > 1
+    assert s0 == s1
+    pre = list(dartspell.PREAMBLE)
+    for rel, lines in dart.items():
+        n = lines.index(pre[0])
+        assert lines[n:n + len(pre)] == pre and lines[n + len(pre)] == "", rel
+        assert all(ln.startswith("// ") for ln in lines[:n]), rel
+        assert dartspell.unspell(lines[:n] + lines[n + len(pre):]) == default[rel], rel
+        assert not any(ln in pre for ln in default[rel]), rel
+        assert not _dart_tokens_left(lines), (rel, _dart_tokens_left(lines)[:3])
+    own = "\n".join(dart["flubench_corpus/constructs.dart"])
+    assert "(unknownArgs)" in own and "(...)" not in own
+    # What is not source is the same file, and summary.txt says which spelling it is.
+    for name in ("strings.txt", "pool.txt", "selectors.txt", "constants.txt"):
+        same = [(top / tree / name).read_bytes() for tree in ("default", "dart")]
+        assert same[0] == same[1], name
+    said = (top / "dart" / "summary.txt").read_text()
+    assert "spelling    --dart: spelled to parse as Dart" in said
+    assert "every body parses" not in said      # nothing an export did not check
+    assert "render as (unknownArgs)" in said
+    assert "--dart" not in (top / "default" / "summary.txt").read_text()
+
+
+def test_the_dart_spelling_reads_back_for_every_body_of_the_fixtures(tmp_path):
+    """The reverse map is what lets the CPU scorer keep one parser, so it has to hold
+    for every body printed, not for a sample."""
+    _needs_capstone()
+    from jadart import dartspell
+    from jadart.export import export
+    for so in (CLEAN, OBF):
+        out = tmp_path / os.path.basename(os.path.dirname(os.path.dirname(
+            os.path.dirname(so))))
+        stats = export(so, str(out), tier=3)
+        bodies = 0
+        for rel, text in _exported(out)[2].items():
+            lines = text.split("\n")
+            dart = dartspell.spell(lines)
+            assert dartspell.unspell(dart) == lines, rel
+            left = _dart_tokens_left(dart)
+            assert not left, (rel, left[:3])
+            bodies += sum(bool(dartspell._DART_HEADER.match(ln)) for ln in dart)
+            # No line of a fixture is kept whole, and a build that is not obfuscated
+            # has no name spelled like a keyword: a `$n$` there would be a keyword the
+            # printer writes in a shape this mode does not know.
+            said = "\n".join(dart)
+            assert "verbatim(" not in said, rel
+            assert so == OBF or "$n$" not in said, rel
+        assert bodies == stats["bodies"] > 5000, (so, bodies)
+
+
+def test_export_with_dart_parses(tmp_path):
+    """Every file `export --dart` writes goes through the Dart parser. It needs dart on
+    the path, and skips where there is none."""
+    import shutil
+    import subprocess
+    _needs_capstone()
+    dart = shutil.which("dart")
+    if dart is None:
+        _skip("  SKIP test_export_with_dart_parses (no dart on the path)")
+    from jadart.export import export
+    for name, how in (("default", {}), ("dart", {"dart": True})):
+        export(CLEAN, str(tmp_path / name), app_only=True, **how)
+        p = subprocess.run([dart, "format", "-o", "none",
+                            str(tmp_path / name / "sources")],
+                           capture_output=True, text=True, timeout=600)
+        refused = set(re.findall(r"^line \d+, column \d+ of (\S+\.dart):",
+                                 p.stdout + p.stderr, re.M))
+        if name == "dart":
+            assert not refused and p.returncode == 0, (p.stdout + p.stderr)[-2000:]
+        else:
+            assert refused, "the default spelling parses now: is this mode still needed?"
+    # The names an obfuscated build has, spelled like the words Dart reserves.
+    from jadart import dartspell
+    body = ["f(a1) {  // 0x0, 4 bytes", *("  " + ln for ln in _DART_KEYWORD_NAMES), "}"]
+    (tmp_path / "names.dart").write_text(
+        "\n".join([*dartspell.PREAMBLE, *dartspell.spell(body)]))
+    p = subprocess.run([dart, "format", "-o", "none", str(tmp_path / "names.dart")],
+                       capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, (p.stdout + p.stderr)[-2000:]
+
+
+def test_lift_with_dart_prints_a_function_the_default_reads_back_from(capsys):
+    _needs_capstone()
+    from jadart import cli, dartspell
+    assert cli.main(["lift", CLEAN, "benchWithdraw"]) == 0
+    default = capsys.readouterr().out.split("\n")
+    assert cli.main(["lift", CLEAN, "benchWithdraw", "--dart"]) == 0
+    dart = capsys.readouterr().out.split("\n")
+    pre = list(dartspell.PREAMBLE)
+    assert dart[:len(pre)] == pre
+    fn = [ln for ln in dart[len(pre):] if ln]
+    assert dartspell._DART_HEADER.match(fn[0]) and fn[-1] == "}", fn[:1]
+    back = dartspell.unspell(fn)
+    assert back[1:-1] == [ln for ln in default[1:] if ln]
+    assert cli.main(["lift", CLEAN, "benchWithdraw", "--dart", "-j"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["functions"][0]["dart"] is True
+    assert doc["functions"][0]["body"] == [ln.strip() for ln in fn[1:-1]]
+    assert cli.main(["lift", CLEAN, "benchWithdraw", "-j"]) == 0
+    plain = json.loads(capsys.readouterr().out)["functions"][0]
+    assert dartspell.unspell_body(doc["functions"][0]["body"]) == plain["body"]
+    assert "dart" not in plain
+
+
+def test_export_with_dart_is_of_tier_3_only(tmp_path, capsys):
+    from jadart import cli
+    out = tmp_path / "out"
+    assert cli.main(["export", CLEAN, "--dart", "-t", "2", "-q", "-o", str(out)]) == 2
+    assert "--dart spells tier 3" in capsys.readouterr().err
+    assert not out.exists()
+
+
+#: Lines an obfuscated build can print: a name spelled like a word Dart reserves, in
+#: each place a name stands. Beside each, what `--dart` prints.
+_DART_KEYWORD_NAMES = {
+    "if (t0.as(a1) u< t1) {": "if (ult(t0.as(a1), t1)) {",
+    "}": "}",
+    "if (in.field_0x8 u< t1) return C.(a) u< b;":
+        "if (ult(in$n$.field_0x8, t1)) return ult(C.new(a), b);",
+    "var t2 = as(a1) u>= 4 ? a1.as u< t1 : return.x u> 2;":
+        "var t2 = uge(as(a1), 4) ? ult(a1.as, t1) : ugt(return$n$.x, 2);",
+    "var t3 = await f(a) u<= const C{f: 1};":
+        "var t3 = ule(await f(a), const C(f: 1));",
+    "var t4 = new if(a) u< for + await + new.x + var(1) + this.null;":
+        "var t4 = ult(new if$n$(a), for$n$ + await$n$ + new$n$.x + var$n$(1) "
+        "+ this.null$n$);",
+    "return new Closure(if, ...);": "return new Closure(if$n$, unknownArgs);",
+    r"throw foo\u202ebar(a1) u< do;": "throw ult(foo$x5c$u202ebar(a1), do$n$);",
+}
+
+
+def test_a_name_spelled_like_a_keyword_stays_whole_beside_an_unsigned_compare():
+    """`t0.as(a1) u< t1` came out `t0.asult((a1), t1)` and did not read back: the scan
+    for the left operand of the compare stopped at any word spelled like a keyword,
+    and a name can be spelled like one. Only a keyword in the shape the printer writes
+    it ends an operand; every other word is a name, and is part of it."""
+    from jadart import dartspell
+    default = ["f(a1) {  // 0x0, 4 bytes", *("  " + ln for ln in _DART_KEYWORD_NAMES),
+               "}"]
+    dart = dartspell.spell(default)
+    assert [ln.strip() for ln in dart[1:-1]] == list(_DART_KEYWORD_NAMES.values())
+    assert dartspell.unspell(dart) == default
+    assert not _dart_tokens_left(dart)
+    # The keywords keep their own spelling where the printer writes them.
+    own = ["f() async {  // 0x0, 4 bytes", "  while (true) {", "    if (a) break;",
+           "    var t1 = await g(new C(), const D(f: 1));", "  } else {", "    rethrow;",
+           "  }", "  if (b) continue;", "  throw new E(a);", "  return;", "}"]
+    assert dartspell.spell(dartspell.unspell(own)) == own
+    assert not re.search(r"\$n\$", "\n".join(own))
+
+
+def _dart_statements(count):
+    """Statements in the printer's grammar, over names that include every word Dart
+    reserves that fits, the words of the `--dart` mode and what its name code writes."""
+    import random
+    rng = random.Random(20261216)
+    names = ("t0 a1 this THR if in is do for new as await case var const return throw "
+             "else while break unknown unknownArgs goto ult uge asm more constList "
+             "verbatim _x@12 get:len a$b $n$ if$n$ C$n$ dyn:+ A&B@3 #t#x NULL true "
+             "null == [] $1").split() + ["<anonymous closure>"]
+    ops = "+ - * ~/ << >> & | ^ == != < >= u< u<= u> u>= && || ??".split()
+
+    def name():
+        return rng.choice(names)
+
+    def args(depth):
+        r = rng.random()
+        if r < .2:
+            return "..."
+        got = [expr(depth + 2) for _ in range(rng.randrange(3))]
+        return ", ".join(got + ["..."] if r < .3 else got)
+
+    def atom(depth):
+        r = rng.random()
+        if r < .28:
+            return name()
+        if r < .36:
+            return "?"
+        if r < .42:
+            return rng.choice(("0x1f", "12", '"s$x"', '"a u< b ..."'))
+        if r < .54:
+            return f"{name()}({args(depth)})"
+        if r < .64:
+            return f"{atom(depth + 1)}.{name()}"
+        if r < .72:
+            return f"{atom(depth + 1)}.{name()}({args(depth)})"
+        if r < .77:
+            return f"{atom(depth + 1)}[{expr(depth + 1)}]"
+        if r < .82:
+            return f"new {name()}({args(depth)})"
+        if r < .87:
+            return f"const {name()}{{f: {expr(depth + 2)}, ...}}"
+        if r < .90:
+            return f"const {name()}{{...}}"
+        if r < .94:
+            return f"const[9] @0x60d8{{{expr(depth + 2)}, ...}}"
+        if r < .96:
+            return f"{name()}.({args(depth)})"
+        return f"({expr(depth + 1)})"
+
+    def side(depth):
+        e = expr(depth + 1)
+        return f"({e})" if " " in e and rng.random() < .5 else e
+
+    def expr(depth=0):
+        r = rng.random()
+        if depth > 3 or r < .35:
+            return atom(depth)
+        if r < .80:
+            return f"{side(depth)} {rng.choice(ops)} {side(depth)}"
+        if r < .88:
+            return f"{side(depth)} ? {side(depth)} : {side(depth)}"
+        return f"{rng.choice('!-')}{atom(depth + 1)}"
+
+    forms = ("if ({}) {{", "var t1 = {};", "return {};", "t0.field_0x8 = {};",
+             "if ({}) break;", "throw {};", "var t1 = await {};", "{};")
+    return [rng.choice(forms).format(expr()) for _ in range(count)]
+
+
+def test_generated_statements_read_back_through_the_dart_spelling():
+    """The reverse map over text nobody chose: 4,000 statements whose names are the
+    words most likely to be mistaken, in every place a name stands. One in sixty of
+    them did not read back while a name spelled like a keyword ended an operand."""
+    from jadart import dartspell
+    bad = []
+    for text in _dart_statements(4000):
+        default = ["f(a1) {  // 0x0, 4 bytes", "  " + text, "}"]
+        dart = dartspell.spell(default)
+        if dartspell.unspell(dart) != default or re.search(
+                r"\b(?:if|in|is|do|for|new|as|await|case|var|const)u[lg][te]\(", dart[1]):
+            bad.append((text, dart[1]))
+    assert not bad, (len(bad), bad[:3])
+
+
+def test_a_constant_cut_for_length_is_not_counted_as_an_unknown():
+    """`const C{...}` is a constant the binary holds whole and the printer cut, and it
+    came out `const C(unknownArgs)`, the word for an argument list that was never
+    recovered: fourteen lines of each fixture counted as unknowns that are not. What
+    is known and not printed is `more`, in an object as in a list."""
+    from jadart import dartspell
+    default = ["f(a1) {  // 0x0, 4 bytes",
+               "  var t1 = g(const _Defaults@103{...}, t0, ...);",
+               "  var t2 = const C{f: 1, g: const D{...}, ...}.more(...);",
+               "  var t3 = const[200] @0x60d8{0x30, more, ...};", "}"]
+    dart = dartspell.spell(default)
+    assert dart[1:-1] == [
+        "  var t1 = g(const _Defaults$103(more), t0, unknownArgs);",
+        "  var t2 = const C(f: 1, g: const D(more), more).more(unknownArgs);",
+        "  var t3 = constList(200, 0x60d8, [0x30, more$n$, ...more]);"]
+    assert dartspell.unspell(dart) == default
+    text = "\n".join(dart)
+    assert text.count("unknownArgs") == 2 == "\n".join(default).count("...)")
+    assert re.search(r"\bmore\b", "\n".join(dartspell.PREAMBLE))
+
+
+def test_a_line_with_no_spelling_is_kept_whole_and_reads_back():
+    """`x = [...a];` came out `x = [unknownArgsa];`, one word of two, and read back as
+    that. The printer writes no such line, but the reverse map is promised for what
+    `spell` returns, so `spell` checks each line it returns and keeps whole the line
+    that would not read back. An empty constant list and a part of what a call
+    returned, `t11.$1`, are lines the printer does write, and have their spelling."""
+    from jadart import dartspell
+    default = ["f(a1) {  // 0x0, 4 bytes", "  x = [...a];", "  L_1:;",
+               '  y = "a\\$b" + ?x;  // why', "  x = const[0]{};",
+               "  var t12 = t11.$1 + $1 + verbatim(a1);", "}"]
+    dart = dartspell.spell(default)
+    assert dart[1:-1] == [
+        '  verbatim("x = [...a];");', '  verbatim("L_1:;");',
+        '  verbatim("y = \\"a\\\\\\$b\\" + ?x;");  // why', "  x = constList(0, []);",
+        "  var t12 = t11.$1 + $$1 + verbatim$n$(a1);"]
+    assert dartspell.unspell(dart) == default
+    assert not _dart_tokens_left(dart)
+
+
+def test_the_benchmark_scores_the_dart_spelling_as_the_default_text(tmp_path):
+    """The scorer reads `--dart` text through `unspell`, with the parser it has for the
+    default text, so the two spellings of a body can only score the same."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_the_benchmark_scores_the_dart_spelling_as_the_default_text "
+              "(the score is taken on the CPU: no unicorn or no capstone)")
+    score, rows, cache = _bench()
+    import subprocess
+    from jadart import dartspell
+    out = tmp_path / "s"
+    fw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    p = subprocess.run([sys.executable, os.path.join(_BENCH, "plant.py"), "replay",
+                        _BENCH_PROGRAMS, str(out)], capture_output=True, text=True,
+                       env=dict(os.environ, JADART_FW=fw))
+    assert p.returncode == 0, p.stderr
+    texts, dart = {}, {}
+    for r in rows:
+        (fn,) = jadart.decompile(str(out / "libapp.so"), hex(r["pc"] + score.TEXT_VA))
+        # A body under its header, indented as export prints one.
+        lines = ["f() {  // 0x0, 4 bytes", *("  " + ln for ln in fn["body"]), "}"]
+        texts[r["id"]] = "\n".join(lines)
+        dart[r["id"]] = "\n".join(dartspell.spell(lines))
+        assert not _dart_tokens_left(dart[r["id"]].split("\n"))
+        assert dartspell.unspell_body(dartspell.spell_body(fn["body"])) == fn["body"]
+    assert dart != texts
+    sys.path.insert(0, _BENCH)
+    try:
+        a = score.score_tool("jadart", rows, texts, "M", cache)
+        b = score.score_tool("jadart_dart", rows, dart, "M", cache)
+    finally:
+        sys.path.remove(_BENCH)
+    assert a == b and score.totals(a)["correct"] > 0
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

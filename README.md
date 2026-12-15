@@ -2,7 +2,7 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1186](https://img.shields.io/badge/tests-1186-brightgreen.svg)](#tests)
+[![tests: 1198](https://img.shields.io/badge/tests-1198-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
@@ -171,6 +171,7 @@ jadart constants app.apk                   # embedded data tables, elements and 
 jadart constants app.apk @0xb9b0           # the one table a body names, whole
 jadart xrefs app.apk "some literal"        # who references it
 jadart export app.apk out/                 # the whole browsable tree on disk
+jadart export app.apk out/ --dart          # the same, spelled so that it parses as Dart
 jadart symbols app.apk --format r2         # name every function in radare2 (also ida, ghidra)
 jadart hook app.apk Vault.unlock           # a Frida script that logs that function's calls
 jadart serve app.apk --socket ~/.jadart/s  # keep it loaded: later calls take a tenth
@@ -391,7 +392,10 @@ the app's own functions stay anonymous, because no reference contains them.
 **No UI.** Jadart is a CLI. A navigable viewer is on the roadmap, not in the box.
 
 **Arguments and unmodelled instructions are marked, not invented.** Calls using the stack
-convention print `(...)`. Any instruction the lifter doesn't model prints as arm64. The
+convention print `(...)`. Any instruction the lifter doesn't model prints as arm64. With
+`--dart`, `export` and `lift` spell the same text so that it parses as Dart,
+`f(unknownArgs)` and `asm("...")`, and every unknown is still a word to count
+([usage](docs/usage.md#text-the-dart-parser-takes---dart)). The
 whole annotate, strip, CFG, structure, lift pipeline runs with **zero exceptions over
 16,382 code ranges**, the clean build's 8,194 and the obfuscated build's 8,188, and over a
 real third-party app.
@@ -536,7 +540,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1186 tests
+cd framework && python3 -m pytest tests -q     # 1198 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -544,7 +548,7 @@ cd framework && python3 -m pytest tests -q     # 1186 tests
 Some tests need something this repository does not ship: a multi-version corpus, an
 `--obfuscate` build of another app, `unicorn` for the differential oracles. Those skip
 with the reason named, and pytest reports them as skips rather than passes. On a fresh
-clone with capstone installed, expect about 1145 of the 1186 to run and the other 41 to
+clone with capstone installed, expect about 1155 of the 1198 to run and the other 43 to
 skip for one of those reasons.
 
 The arm64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh clone runs

@@ -26,9 +26,9 @@ entry point.
 | `ffi` | the native boundary: shared-object names in the ObjectPool, the code that reads them, and the symbol literals that reach a call site there | `--full`, `--sigs FILE` |
 | `verify` | the byte-exact acceptance gates | |
 | `signatures REF...` | build a signature library from reference builds, so an `--obfuscate` binary can be named by shape | `-o, --out FILE`, `-q, --quiet` |
-| `lift SYMBOL` | Tier 3 pseudo-Dart for one function, including top-level ones that belong to no class | `--sigs FILE` |
+| `lift SYMBOL` | Tier 3 pseudo-Dart for one function, including top-level ones that belong to no class | `--dart`, `--sigs FILE` |
 | `libraries` | libraries the snapshot was built from, by class count | `-a, --app`, `-g, --grep STR` |
-| `export` | the whole app to a browsable tree: decompiled Dart plus the Flutter asset bundle, with the rest of the container inventoried and attributed | `-o, --out DIR`, `-t, --tier`, `-a, --app`, `-q, --quiet`, `--sigs FILE` |
+| `export` | the whole app to a browsable tree: decompiled Dart plus the Flutter asset bundle, with the rest of the container inventoried and attributed | `-o, --out DIR`, `-t, --tier`, `-a, --app`, `-q, --quiet`, `--jobs N`, `--dart`, `--sigs FILE` |
 
 Global: `-j` / `--json` emits one JSON document on stdout instead of a report, so every
 command composes with `jq` and friends. Failures are JSON too, carrying the same exit code,

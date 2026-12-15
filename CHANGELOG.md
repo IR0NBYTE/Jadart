@@ -13,6 +13,24 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+### Added
+
+- **`export --dart` and `lift --dart` print text that parses as Dart.** Tier 3 is
+  pseudo-Dart, and `f(...)`, `name@123`, `a u< b`, `goto L;` and a label before a
+  closing brace stop a Dart parser: `dart format` took 1,581 of the clean fixture's
+  8,194 bodies and none of the open benchmark's 500. With `--dart` the same text is
+  respelled token for token, `f(unknownArgs)`, `name$123`, `ult(a, b)`, `goto(#L);`,
+  `asm("csel x2, x16, x2, ls");`, and every file begins with the declarations of the
+  eleven words the mode adds. All 8,194 bodies of the clean fixture, all 8,188 of the
+  obfuscated one and all 500 of the benchmark now parse. Nothing is lifted twice and
+  nothing is guessed. Every unknown is still a word to count, a jump is a call Dart
+  reads as never returning, and `jadart.dartspell.unspell` gives the default text
+  back character for character, which is how the benchmark scores the two spellings
+  equal, site for site. The text parses and is not a program: `dart analyze` still
+  reports about 87,000 errors on the clean fixture, names that no file declares, and
+  the mode does not declare them away. Without the flag the tree is byte for byte
+  what it was.
+
 - **`bench/` scores Flutter decompilers by running what they print.** Each tool
   decompiles a copy of the clean fixture with 500 generated programs planted over real
   bodies, and the text it prints for each is run under one interpreter and compared with

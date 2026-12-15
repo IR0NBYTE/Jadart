@@ -22,9 +22,11 @@ def _files(root, ext):
 
 
 def jadart(outdir, rows, text_va):
+    """Also the tree `export --dart` writes, whose header says `async` of a body that
+    awaits: the text comes back as printed, which is what fmt.py parses."""
     want = {p["pc"] + text_va: p["id"] for p in rows}
     got = {}
-    hdr = re.compile(r"^\s*\S.*\) \{  // 0x([0-9a-f]+), (\d+) bytes")
+    hdr = re.compile(r"^\s*\S.*\)(?: async)? \{  // 0x([0-9a-f]+), (\d+) bytes")
     for f in _files(os.path.join(outdir, "sources"), ".dart"):
         lines = open(f, errors="replace").read().split("\n")
         for i, ln in enumerate(lines):
@@ -97,4 +99,4 @@ def disasm(outdir, rows, text_va):
     return got
 
 
-TOOLS = dict(jadart=jadart, aotopsy=aotopsy, dae=dae, flutterdec=flutterdec, flutterdec_default=flutterdec, disasm=disasm)
+TOOLS = dict(jadart=jadart, jadart_dart=jadart, aotopsy=aotopsy, dae=dae, flutterdec=flutterdec, flutterdec_default=flutterdec, disasm=disasm)
