@@ -54,6 +54,18 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- The benchmark now remembers the last release. `tools/bench.py --check` held each
+  change to 1.5 times the baseline before it, and since every change that moves a number
+  retakes that baseline, a run of small steps could add up to anything: lifting every
+  code range of the clean fixture took 6.1 s on 1.2.0 and 18.4 s on 1.3.0, and no single
+  change tripped the check. `--check` now also holds the run to
+  `flubench/bench/release.json`, the same workloads measured on 1.5.0 and retaken only
+  when a release is cut, with the same limits, whatever baseline `--file` names, on the
+  workloads that run in one process: `export` spreads over every core and swings too
+  much with the rest of the machine for a number taken once, and the work it spreads is
+  `lift`'s. It judges only on the machine and Python that file names, and says so
+  elsewhere.
+
 - **Stable Dart 3.14.0 to 3.14.3 is named as supported.** The 3.14 entry was registered
   from the beta Flutter 3.50.0-0.4.pre ships (#449), and the stable releases were only
   predicted from source to share its hash. Four official SDKs now prove it: 3.14.0,

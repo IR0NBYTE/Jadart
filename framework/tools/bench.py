@@ -36,6 +36,21 @@ on main first, then check the branch against it:
 
     python3 tools/bench.py --baseline --file /tmp/main.json     # on main
     python3 tools/bench.py --check --file /tmp/main.json        # on the branch
+
+A baseline is retaken whenever a change means to move a number, so `--check` against it
+holds each change to 1.5x of the one before and lets ten of them add up to anything:
+`lift` went from 6.1 s on 1.2.0 to 18.4 s on 1.3.0 and no single step tripped the
+check. So `--check` also holds the run to flubench/bench/release.json, the same
+workloads measured on the last release and retaken only when the next one is cut,
+from framework/ on the release commit:
+
+    python3 tools/bench.py --baseline --file ../flubench/bench/release.json
+
+with the same limits, so the growth a whole release adds is what the limit bounds. That
+check covers the workloads that run in one process (RELEASE_GUARDED: `export` spreads
+over every core and is too noisy for a number taken once), and is made only on the
+machine and Python the release file names, skipped with a line saying so elsewhere,
+because a ratio across machines is no verdict.
 """
 from __future__ import annotations
 
@@ -56,11 +71,19 @@ CLEAN = os.path.join(ROOT, "flubench/artifacts/clean/lib/arm64-v8a/libapp.so")
 OBF = os.path.join(ROOT, "flubench/artifacts/obf/lib/arm64-v8a/libapp.so")
 CORPUS = os.path.join(ROOT, "flubench/corpus")
 BASELINE = os.path.join(ROOT, "flubench", "bench", "baseline.json")
+#: The same workloads on the last release, retaken only when a release is cut.
+RELEASE = os.path.join(ROOT, "flubench", "bench", "release.json")
 
 #: The workloads a baseline records and `--check` guards. `signatures` is left out because
 #: it needs corpus binaries the checkout may not have, and `import` because 15 ms is
 #: below what a fresh process can measure repeatably.
 GUARDED = ("info", "classes", "strings", "functions", "xrefs", "export", "exportobf", "lift")
+#: The workloads the last release holds a run to. `export` and `exportobf` spread over one
+#: process per core, so their time follows whatever else the machine is doing: on one day
+#: the same code measured 0.77x to 1.33x its own baseline taken minutes before. Against a
+#: number taken once at a quiet moment that is a coin toss at 1.5x. The work they spread
+#: is `lift`'s, which runs in one process and is held here.
+RELEASE_GUARDED = ("info", "classes", "strings", "functions", "xrefs", "lift")
 
 TIME_TOLERANCE = 1.5     # a median may grow to this multiple of its baseline
 RSS_TOLERANCE = 1.25     # peak RSS likewise
@@ -264,7 +287,7 @@ def write_baseline(path: str, known: dict, measured: dict, n: int) -> None:
         f.write("\n")
 
 
-def compare(baseline: dict, measured: dict) -> tuple:
+def compare(baseline: dict, measured: dict, against: str = "the baseline") -> tuple:
     """Judge `measured` against `baseline`: (rows, failures).
 
     rows are (name, base, got, tags) for the report; failures are the lines that explain
@@ -282,11 +305,11 @@ def compare(baseline: dict, measured: dict) -> tuple:
         bm, gm = base["peak_rss_mb"], got["peak_rss_mb"]
         if gt > bt * TIME_TOLERANCE and gt - bt > TIME_FLOOR_S:
             tags.append("SLOWER")
-            failures.append(f"bench: {name} median {gt:.3f}s is {gt / bt:.2f}x the baseline "
+            failures.append(f"bench: {name} median {gt:.3f}s is {gt / bt:.2f}x {against} "
                             f"{bt:.3f}s (limit {TIME_TOLERANCE}x)")
         if gm > bm * RSS_TOLERANCE and gm - bm > RSS_FLOOR_MB:
             tags.append("BIGGER")
-            failures.append(f"bench: {name} peak RSS {gm:.1f}MB is {gm / bm:.2f}x the baseline "
+            failures.append(f"bench: {name} peak RSS {gm:.1f}MB is {gm / bm:.2f}x {against} "
                             f"{bm:.1f}MB (limit {RSS_TOLERANCE}x)")
         if name == "info" and gt > COLD_START_S:
             tags.append("COLD START")
@@ -294,6 +317,29 @@ def compare(baseline: dict, measured: dict) -> tuple:
                             f"cold start budget")
         rows.append((name, base, got, tags or ["ok"]))
     return rows, failures
+
+
+def same_machine(doc: dict, here: dict, python: str) -> bool:
+    """Whether `doc` was taken on this CPU and this Python minor version."""
+    return (here.get("cpu") == doc["machine"].get("cpu")
+            and python.rsplit(".", 1)[0] == doc["python"].rsplit(".", 1)[0])
+
+
+def compare_release(release: dict, measured: dict, here: dict, python: str) -> tuple:
+    """Judge `measured` against the last release's numbers: (failures, note).
+
+    The per change baseline moves with every change that retakes it; this one moves only
+    at a release, so a run of small steps that each pass the baseline still fails here
+    once they add up past the limits. On another machine or Python it judges nothing and
+    the note says why, as a ratio across machines is noise. Pure, like `compare`."""
+    tag = f"release {release.get('jadart', '?')}"
+    if not same_machine(release, here, python):
+        return [], (f"  {tag}: taken on {release['machine'].get('cpu', '?')}, Python "
+                    f"{release['python']}, so not checked on this machine")
+    sub = {"workloads": {n: w for n, w in release["workloads"].items()
+                         if n in measured and n in RELEASE_GUARDED}}
+    _rows, failures = compare(sub, measured, against=tag)
+    return failures, None
 
 
 def _line(name: str, r: dict) -> str:
@@ -317,6 +363,10 @@ def main() -> int:
                          "bigger than it allows")
     ap.add_argument("--file", default=BASELINE, metavar="FILE",
                     help=f"the baseline to write or check (default {os.path.relpath(BASELINE, ROOT)})")
+    ap.add_argument("--release", default=None, metavar="FILE",
+                    help=f"with --check, the last release's numbers to hold the run to as "
+                         f"well (default {os.path.relpath(RELEASE, ROOT)}, whatever --file "
+                         f"is; 'none' skips it)")
     a = ap.parse_args()
     if a.n < 1:
         ap.error("-n must be at least 1")
@@ -386,6 +436,22 @@ def main() -> int:
                   f"vs {base['peak_rss_mb']:6.1f}MB ({r['peak_rss_mb'] / base['peak_rss_mb']:4.2f}x)")
         sub = {"workloads": {n: baseline["workloads"][n] for n in names}}
         _rows, failures = compare(sub, measured)
+        release = a.release
+        # Whatever --file is: check.sh and the two-file workflow above both name their
+        # own baseline, and a guard that only the default path reached would never run.
+        if release is None and os.path.exists(RELEASE):
+            release = RELEASE
+        if release and release != "none":
+            try:
+                rel = load_baseline(release)
+            except BaselineError as exc:
+                print(f"bench: {exc}", file=sys.stderr)
+                return 2
+            more, note = compare_release(rel, {n: r for n, r in measured.items() if r},
+                                         here, py_here)
+            failures += more
+            print(note or f"  release {rel.get('jadart', '?')}: checked against "
+                          f"{_rel(release)} as well")
         for line in failures:
             print(line)
         if failures:
