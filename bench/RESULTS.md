@@ -188,12 +188,19 @@ wrapped in `class C { ... }`):
 | tool | bodies | parse | share |
 |---|---|---|---|
 | Jadart | 500 | 0 | 0.000 |
+| Jadart, `export --dart` | 500 | 500 | 1.000 |
 | AOTopsy | 500 | 488 | 0.976 |
 | dae | 500 | 500 | 1.000 |
 | flutterdec | 156 | 143 | 0.917 |
 
-Jadart's text is not Dart: `clone(...)` argument placeholders, statement labels such as
-`L_0x584:`, and `.$N` call-result parts fail the parser in every body.
+Jadart's text is not Dart: `clone(...)` argument placeholders and statement labels such
+as `L_0x584:` before a closing brace fail the parser in every body.
+
+The `--dart` row was added after the scored run. It is the same text respelled
+(`clone(unknownArgs)`, `L_0x584:;`, `goto(#L_0x584);`), and `run_tools.sh jadart_dart`
+with `score.py --tools jadart,jadart_dart` scores it through the reverse map,
+`jadart.dartspell.unspell`: on seed 20261215 the two rows are equal site for site at
+both levels, 877 of 880 correct.
 
 Wall time for the whole library (run_tools.sh, one job at a time on a shared machine),
 single runs:

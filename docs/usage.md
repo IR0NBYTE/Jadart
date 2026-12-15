@@ -70,6 +70,60 @@ the memory of the machine or the container. `--jobs N` sets the number: each pro
 holds about two thirds of what one alone does, 370 MB on a large app. The files are the
 same bytes whatever it is. Windows has no `fork`, so there it is always one.
 
+### Text the Dart parser takes: `--dart`
+
+Tier 3 is pseudo-Dart, and some of what it prints is not Dart: `f(...)`, `name@123`,
+`a u< b`, `goto L;`. An editor, a formatter or a script built on a Dart parser stops at
+the first of them. `export --dart` and `lift --dart` print the same text with those
+respelled, token for token:
+
+| default | `--dart` | what it is |
+|---|---|---|
+| `f(...)` | `f(unknownArgs)` | an argument list that was not recovered |
+| `?` | `unknown` | a value that was not recovered |
+| `_list@4220832` | `_list$4220832` | a private name with its library key |
+| `get:iterator(x)` | `get$_iterator(x)` | an accessor: `$_` is the `:` |
+| `==(a, b)`, `[]=(a, i, v)` | `$eq$(a, b)`, `$indexset$(a, i, v)` | a function named after an operator |
+| `<anonymous closure>` | `$anonymous_closure$` | a closure |
+| `a u< b` | `ult(a, b)` | an unsigned compare, with `ule`, `ugt`, `uge` |
+| `goto L_0x248;` | `goto(#L_0x248);` | a jump |
+| `L_0x248:` | `L_0x248:;` | a label |
+| `csel x2, x16, x2, ls` | `asm("csel x2, x16, x2, ls");` | an instruction the lifter does not model |
+| `const C{f: v}` | `const C(f: v)` | a constant object |
+| `const[200] @0x60d8{a, ...}` | `constList(200, 0x60d8, [a, ...more])` | a constant list, here printed in part |
+| `C.(a)` | `C.new(a)` | the unnamed constructor |
+| `x;` in a class | `var x;` | a field |
+| `f();  // no code` | `external f();  // no code` | a function with no body in the binary |
+
+A function whose body awaits gets `async` after its parameters, and a `$` in a string
+is written `\$`. A name that is a word Dart reserves, which an obfuscated build can have,
+ends in `$n$`: `new if$n$()`. Every file begins with the declarations of the words
+above, so each stands alone.
+
+What it claims is that the text **parses as Dart**. On the clean fixture all 8,194
+printed bodies go through `dart format -o none`, against 1,581 in the default
+spelling, and on the obfuscated one all 8,188 against 2,519. It is not a program, and
+`dart analyze` still reports errors, about 87,000 on the clean fixture (warnings are
+not counted). Two in five are a register or a word of the VM the text names, `NULL`,
+`THR`, `x0`. The rest are names no file declares: a class here lists the fields and
+functions the binary keeps and no more, and no file imports another. Declaring every
+such name `dynamic` would bring the count to zero and say nothing true, so the mode
+stops at the words it adds.
+
+What the text means is the same in both spellings:
+
+- Every unknown is still a word you can count: `grep -c unknownArgs`, `unknown`,
+  `asm(`. None became an empty argument list, which would read as a call that takes
+  nothing.
+- Dart has no jump. `goto(#L_0x248);` is a call to a function declared `Never`, so a
+  Dart reader also knows that control does not go on to the next line. The label stays
+  where it was, as `L_0x248:;`.
+- `jadart.dartspell.unspell(lines)` gives back the default text of what
+  `spell(lines)` printed, character for character, for every body of both fixtures.
+  Anything that reads the default text keeps doing so through it.
+
+Without `--dart` the tree is the same bytes as before. The flag is for tier 3.
+
 There is no `resources/` or `native/`. Unpacking `res/`, `META-INF/` and three copies of a
 10 MB Flutter engine would add nothing to bytes you already have, and `unzip` and apktool do
 that better. On the app above it was the difference between 41 MB of output and 3.2 MB.

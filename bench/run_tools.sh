@@ -17,6 +17,8 @@ if [ "$THR" = 1 ]; then export GOMAXPROCS=1 RAYON_NUM_THREADS=1; JJ=1; else JJ=8
 t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 case $TOOL in
   jadart)  (cd "$FW" && $PY -m jadart export "$LIB" -o "$OUT" -t 3 -q --jobs $JJ) ;;
+  jadart_dart) (cd "$FW" && $PY -m jadart export "$LIB" -o "$OUT" -t 3 -q --jobs $JJ \
+             --dart) ;;
   aotopsy) $B/rivals/run.sh $R/aotopsy-1.6.0/aotopsy export-dart -lib "$LIB" \
              -out "$OUT/dart" -max 0 ;;
   dae)     $B/rivals/run.sh $R/dae-0.1.17/dae-macOS-arm64 decompile "$LIB" -o "$OUT" ;;

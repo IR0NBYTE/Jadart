@@ -237,9 +237,17 @@ def cmd_classes(args) -> int:
     return EXIT_OK
 
 
+#: What `--dart` says of itself, for `export` and for `lift`.
+_DART_HELP = ("spell tier 3 so that it parses as Dart: f(unknownArgs) for f(...), "
+              "_x$123 for _x@123, ult(a, b) for a u< b, goto(#L) for goto L. The text "
+              "means the same and is not a program")
+
+
 def cmd_export(args) -> int:
     """Decompile the whole binary to a browsable source tree, the way jadx and blutter do."""
     from .export import export
+    if getattr(args, "dart", False) and args.tier != 3:
+        return _fail(JadartError("--dart spells tier 3; leave out -t, or give -t 3"))
     # main() has already turned an apk/ipa/directory into a snapshot path.
     seen = [0]
     # Progress goes to stdout, so in JSON mode it would land inside the document. Same
@@ -257,7 +265,8 @@ def cmd_export(args) -> int:
                        progress=None if quiet else progress,
                        label=getattr(args, "container", None) or str(args.libapp),
                        container=getattr(args, "container", None),
-                       sigs=getattr(args, "sigs", None), jobs=args.jobs)
+                       sigs=getattr(args, "sigs", None), jobs=args.jobs,
+                       dart=getattr(args, "dart", False))
     except JadartError as e:
         if not quiet:
             print()
@@ -392,14 +401,28 @@ def cmd_lift(args) -> int:
                              stack=entry.stack(cr), thread=thread)
         # The names the body reads its arguments by, so no `a1` in it goes undeclared.
         params = entry.params(cr, body)
+        text = None
+        if getattr(args, "dart", False):
+            # As `export --dart` prints it: a function under its header, respelled.
+            from .dartspell import PREAMBLE, parameters, spell
+            text = spell([f"{nm}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
+                          f"{cr.size} bytes", *body, "}"])
         if getattr(args, "json", False):
             if starts is None:
                 starts = frozenset(c.pc_offset for c in image.all_ranges)
             out.append({"name": nm, "pc_offset": cr.pc_offset,
                         "va": va_of(image, cr.pc_offset), "size": cr.size,
-                        "instructions": len(dis), "params": params,
-                        "body": [ln.strip() for ln in body],
+                        "instructions": len(dis),
+                        "params": parameters(params) if text else params,
+                        "body": [ln.strip() for ln in (text[1:-1] if text else body)],
+                        **({"dart": True} if text else {}),
                         **body_reads(body, image, starts)})
+            continue
+        if text:
+            if not out:
+                print("\n".join(PREAMBLE) + "\n")
+            out.append(nm)
+            print("\n".join(text) + "\n")
             continue
         print(comment(f"// {nm}({params})  {addr_label(image, cr.pc_offset)}  "
                       f"({cr.size} bytes)"))
@@ -2237,6 +2260,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jobs", type=_jobs, metavar="N",
                    help="processes to decompile with (default one per CPU, up to 8 and "
                         "to a quarter of the memory); the output is the same")
+    p.add_argument("--dart", action="store_true", help=_DART_HELP)
     _add_sigs(p)
     p.set_defaults(func=cmd_export)
 
@@ -2339,6 +2363,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = _add(sub, common, "lift", "Tier 3 pseudo-Dart for one function")
     p.add_argument("symbol", help="function name, including top-level functions")
+    p.add_argument("--dart", action="store_true", help=_DART_HELP)
     _add_sigs(p)
     p.set_defaults(func=cmd_lift)
 

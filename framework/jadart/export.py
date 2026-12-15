@@ -369,7 +369,8 @@ def _rendered(render_piece, ks: list, size, jobs):
 
 def export(path, outdir: str, tier: int = 3, app_only: bool = False,
            max_methods: int = None, progress=None, label: str = None,
-           container: str = None, sigs: str = None, jobs: int = 1) -> dict:
+           container: str = None, sigs: str = None, jobs: int = 1,
+           dart: bool = False) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
 
     Every code range of the binary is printed once. A function its class does not list,
@@ -380,6 +381,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     `jobs` is how many processes render them, None for as many as suit the machine
     (workers.automatic). The tree is the same whatever it is: this process does all the
     writing, in order, and renders itself what a worker could not.
+
+    `dart` prints tier 3 in the spelling the Dart parser takes (dartspell): the same
+    text, token for token, and `dartspell.unspell` gives the default tree back.
 
     `container` is the apk/ipa the snapshot came out of, when there was one. The Dart is
     one file out of a hundred in a shipped app, and the assets beside it, pinned
@@ -400,6 +404,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     from .program import build_program
     from .serve import headroom
 
+    from .dartspell import PREAMBLE, spell
     _check_outdir(outdir)
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
@@ -484,6 +489,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 out.append(f"  // {left} more methods left out: max_methods is "
                            f"{max_methods}")
             out.append("}")
+        if dart:
+            out = spell(out)
         return "\n".join(out), bodies, printed
 
     def class_rows(k) -> list:
@@ -665,7 +672,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             dest = os.path.join(src, rel)
             _makedirs(outdir, os.path.dirname(dest) or src)
             body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}",
-                    *heads, ""]
+                    *heads, *(PREAMBLE if dart else ()), ""]
             for k in ks:
                 text, bodies, printed = next(ready) or render(k)
                 body += (text, "")
@@ -743,6 +750,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         fh.write(f"epoch       {prog.epoch_name} (dart {prog.dart})\n")
         fh.write(f"target      {hdr.arch}\n")
         fh.write(f"tier        {tier}\n")
+        if dart:
+            fh.write("spelling    --dart: every body parses as Dart; it is not a "
+                     "program, and dartspell.unspell gives the default text back\n")
         fh.write(f"libraries   {stats['libraries']}\n")
         fh.write(f"classes     {stats['classes']} written\n")
         fh.write(f"            {stats['classes_total']} in the snapshot: "
@@ -820,8 +830,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                  f"call them\n")
         fh.write("  field names   AOT tree-shakes the metadata; fields render by byte "
                  "offset\n")
+        unread = "unknownArgs" if dart else "..."
         fh.write("  arguments     shown only where the callee's register arity is known; "
-                 "stack-convention calls render as (...)\n")
+                 f"stack-convention calls render as ({unread})\n")
         fh.write("  unmodelled    any instruction the lifter does not model is emitted as "
                  "its arm64 line rather than guessed\n")
     return stats
