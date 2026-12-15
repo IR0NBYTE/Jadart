@@ -39225,6 +39225,123 @@ def test_dart_3_14_beta_passes_the_gates_on_its_own_build():
         345, 100, 1, 8)
 
 
+def test_dart_3_14_entry_names_the_stable_releases_that_write_its_hash():
+    """Stable 3.14.0 to 3.14.3 write the hash the 3.14 beta was registered under.
+
+    Read from the official macOS arm64 SDKs: each one's gen_snapshot carries
+    6b959e99..., and an AOT snapshot each compiles has it in its header. `--version`
+    says so, while `dart` stays the beta build the stub and root tables are keyed on.
+    The desktop snapshots are uncompressed, a target nothing has gated for 3.14, so
+    they are still refused by name."""
+    import io
+    import contextlib
+    from jadart import cli, versions
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    assert epoch.releases == "3.14.0 to 3.14.3" and epoch.dart == "3.14.0-315.3.beta"
+    assert all(not e.releases for h, e in versions._EPOCHS.items() if h != DART_3_14_BETA)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            cli.main(["--version"])
+        except SystemExit:
+            pass
+    row = [ln for ln in buf.getvalue().splitlines() if "objectheader-3.14" in ln]
+    assert len(row) == 1 and "dart 3.14.0 to 3.14.3 6b959e99" in row[0], row
+    feats = ("product no-asan no-msan no-tsan no-shared_data no-code_comments "
+             "no-dwarf_stack_traces arm64 macos no-compressed-pointers")
+    with pytest.raises(versions.UnsupportedTarget) as e:
+        versions.resolve(DART_3_14_BETA, feats)
+    assert "supported for 64-bit compressed pointers only" in str(e.value), str(e.value)
+
+
+def _tagwatch():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import tagwatch
+    return tagwatch
+
+
+def _tagwatch_run(argv, **kw):
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        rc = _tagwatch().main(argv, **kw)
+    return rc, buf.getvalue()
+
+
+def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeypatch):
+    """A Dart release that moves the format must be a named failure, not a user's
+    UnknownEpoch. tagwatch reads hashes from a recorded table and never touches the
+    network for a tag the table holds, so this runs offline."""
+    import json
+    import urllib.request
+
+    def no_network(*a, **k):
+        raise AssertionError("tagwatch reached for the network")
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    tw = _tagwatch()
+
+    # Betas sort before the stable release they lead to, and the floor drops 2.19.0's.
+    assert tw.since(["3.15.0", "3.15.0-118.1.beta", "3.14.3", "2.19.0-444.2.beta",
+                     "2.19.6", "latest", "45692"]) == [
+        "2.19.6", "3.14.3", "3.15.0-118.1.beta", "3.15.0"]
+
+    # A registered tag passes, an acknowledged one passes, a new unknown one fails and
+    # is named with its hash.
+    table = tmp_path / "hashes.json"
+    table.write_text(json.dumps({
+        "acknowledged": {"3.14.0-95.1.beta": "beta superseded by registered 3.14.0"},
+        "hashes": {"3.14.0": "a" * 32, "3.14.0-95.1.beta": "d" * 32,
+                   "3.15.0-118.1.beta": "b" * 32}}))
+    rc, out = _tagwatch_run(["--offline", "--table", str(table)], registered={"a" * 32})
+    assert rc == 1, out
+    assert "NOT REGISTERED  3.15.0-118.1.beta" in out and "b" * 32 in out, out
+    assert out.count("NOT REGISTERED") == 1 and "1 acknowledged" in out, out
+    rc, out = _tagwatch_run(["--offline", "--table", str(table)], registered={"a" * 32},
+                            tags=["3.14.0", "3.14.0-95.1.beta"])
+    assert rc == 0 and "NOT REGISTERED" not in out, out
+    rc, out = _tagwatch_run(["--offline", "--table", str(table)],
+                            registered={"a" * 32, "b" * 32})
+    assert rc == 0, out
+
+    # A tag the table lacks is hashed by `compute` and, with --update, recorded; with no
+    # way to hash it the run says so and does not pass.
+    seen = []
+    rc, out = _tagwatch_run(["--table", str(table), "--update"], registered={"a" * 32},
+                            tags=["3.14.0", "3.15.1"],
+                            compute=lambda t: seen.append(t) or "c" * 32)
+    assert seen == ["3.15.1"] and rc == 1 and "3.15.1" in out, (seen, out)
+    saved = json.loads(table.read_text())
+    assert saved["hashes"]["3.15.1"] == "c" * 32
+    assert saved["acknowledged"] == {
+        "3.14.0-95.1.beta": "beta superseded by registered 3.14.0"}
+    rc, out = _tagwatch_run(["--offline", "--table", str(table)], registered={"a" * 32},
+                            tags=["3.16.0"])
+    assert rc == 2 and "NOT HASHED      3.16.0" in out, out
+
+
+def test_tagwatch_recorded_table_matches_the_registry():
+    """The shipped table covers every stable and beta tag from 2.19.6 up and records the
+    stable 3.14 releases under the registered 3.14 hash. Every tag versions.py cannot
+    read is acknowledged with a reason except the current 3.15 beta, so a run today
+    fails naming it, and a new Dart tag that moves the format fails it the same way."""
+    from jadart import versions
+    tw = _tagwatch()
+    table, acked = tw.load_table(), tw.load_acknowledged()
+    for tag in ("3.14.0", "3.14.1", "3.14.2", "3.14.3", "3.14.0-315.3.beta"):
+        assert table[tag] == DART_3_14_BETA, tag
+    assert table["3.13.0"] == DART_3_13 and table["2.19.6"]
+    known = set(versions.known_hashes())
+    for tag, why in acked.items():
+        assert why.strip() and tag in table and table[tag] not in known, (tag, why)
+    assert "3.15.0-118.1.beta" not in acked
+    rc, out = _tagwatch_run(["--offline"])
+    named = [ln.split()[2:4] for ln in out.splitlines()
+             if ln.startswith("NOT REGISTERED")]
+    assert rc == 1 and named == [["3.15.0-118.1.beta",
+                                  "3d20a5ddcccc3190bf086bc37d678162"]], out
+
 #: A Smi test and a class-id test that both go to LT: the class id is loaded into x9
 #: between the two, and LT reads x6 or, in the guard, the x9 the load wrote (#425).
 _CARRY_425 = ("tbz w0, #0, LT\nldur x9, [x0, #-1]\nubfx x9, x9, #0xc, #0x14\n"

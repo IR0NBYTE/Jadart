@@ -272,6 +272,10 @@ class Epoch:
     # unnamed, which is what every epoch did before #234.
     roots: RootLayout | None = None
     notes: str = ""
+    # Every release known to write this hash, as `--version` prints it. Empty means
+    # `dart` alone. `dart` stays the build the entry was registered from, because the
+    # stub and root tables are keyed on it.
+    releases: str = ""
 
     def typed_data_kind(self, cid: int) -> str | None:
         """'internal' | 'view_or_external' | None, per this epoch's typed-data range."""
@@ -369,6 +373,15 @@ _IDENTIFIED = {
     # (_FILL_SIZED).
     "6b959e9909a17b8e29b0663a6d99e646": ("objectheader-3.14", "3.14.0-315.3.beta",
                                          ERA_3_14, 114, 170, 7),
+}
+
+#: Releases beyond the registered build that write the same hash, read from the SDKs
+#: themselves. Stable 3.14.0, 3.14.1, 3.14.2 and 3.14.3 from the dart-archive each carry
+#: `6b959e99...` in gen_snapshot and write it into an AOT snapshot header, the hash the
+#: 3.14.0-315.3.beta build was registered under; tools/tagwatch.py hashes every tag
+#: from source and names any later 3.14 that moves off it.
+_RELEASES = {
+    "6b959e9909a17b8e29b0663a6d99e646": "3.14.0 to 3.14.3",
 }
 
 #: Carried by a real app in the sweep and still not placed. Bracketed rather than guessed:
@@ -514,7 +527,7 @@ _WIDE_NULLABILITY = frozenset({"cidcanonical-2.19", "cidcanonical-3.0", "cidcano
 
 for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
     _EPOCHS[_h] = Epoch(
-        name=_name, dart=_dart, cid_table=_table,
+        name=_name, dart=_dart, cid_table=_table, releases=_RELEASES.get(_h, ""),
         # ClassIdTag is `BitField<..., SizeTagBits::kNextBit, 20>` throughout this era, so
         # the cid field sits at bit 12 in all of them. The IMMUTABLE bit did move: a
         # canonical String cluster tag reads 0x5d082 on 3.12.2 (bit 7) and 0x5d042 on 3.11.5
