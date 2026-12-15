@@ -2,7 +2,7 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1182](https://img.shields.io/badge/tests-1182-brightgreen.svg)](#tests)
+[![tests: 1186](https://img.shields.io/badge/tests-1186-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
@@ -278,6 +278,14 @@ Max, Python 3.14.7, jadart 1.5.0, taken 2026-12-15 with `tools/bench.py --baseli
 1.5x its baseline or peak RSS past 1.25x, so the table cannot go stale quietly.
 <!-- bench:end -->
 
+## How it compares
+
+`bench/` scores Jadart, AOTopsy, dae and flutterdec by running what each prints for 500
+generated programs planted in a real library, and comparing every store, call and return
+with the CPU. Jadart is ahead on getting values right there, and behind on speed and on
+output that parses as Dart. The programs come from the generator Jadart is fuzzed on,
+which favours it, so read [bench/RESULTS.md](bench/RESULTS.md) before quoting a number.
+
 ## Why "it parsed" is not evidence
 
 A snapshot parser that guesses wrong does not crash. It produces a plausible, entirely
@@ -528,7 +536,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1182 tests
+cd framework && python3 -m pytest tests -q     # 1186 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -536,7 +544,7 @@ cd framework && python3 -m pytest tests -q     # 1182 tests
 Some tests need something this repository does not ship: a multi-version corpus, an
 `--obfuscate` build of another app, `unicorn` for the differential oracles. Those skip
 with the reason named, and pytest reports them as skips rather than passes. On a fresh
-clone with capstone installed, expect about 1145 of the 1182 to run and the other 37 to
+clone with capstone installed, expect about 1145 of the 1186 to run and the other 41 to
 skip for one of those reasons.
 
 The arm64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh clone runs

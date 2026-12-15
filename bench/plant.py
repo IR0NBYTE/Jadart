@@ -1,0 +1,127 @@
+"""plant.py: write generated arm64 programs over real function bodies of a copy of the
+clean fixture, so that every decompiler reads them and the truth is exact.
+
+  plant.py gen SEED N OUTDIR      N non-throwing programs from gen.py, seed SEED (needs
+                                  a clang that assembles arm64 Mach-O, so macOS)
+  plant.py replay PROGRAMS OUTDIR the programs of programs/seed_*.json.gz, already
+                                  assembled, planted over the same hosts (any host)
+  plant.py calib OUTDIR           the calibration plants (calibrate.py reads them)
+
+OUTDIR gets libapp.so (the planted copy) and planted.json: one row per body with the
+host pc, host size, host name, program source, its machine code (hex, calls still
+pointing at the placeholder) and the callee pc every `bl` was pointed at. The original
+fixture is never written. Calls are pointed at one real, small function of the fixture.
+"""
+import sys, os, struct, json, random, pickle, subprocess, gzip
+HERE = os.path.dirname(os.path.abspath(__file__))
+FW = os.environ.get("JADART_FW", os.path.join(HERE, "..", "framework"))
+sys.path.insert(0, FW)
+from jadart.disasm import load_instructions
+FIXTURE = os.path.join(HERE, "..", "flubench", "artifacts", "clean", "lib", "arm64-v8a", "libapp.so")
+BRK = struct.pack("<I", 0xD4200000)
+BL = 0x94000000
+
+
+def calib_programs():
+    """Each calibration plant isolates one spelling: a register, a load, a store, a call."""
+    P = []
+    for n in list(range(0, 15)) + [16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]:
+        P.append((f"reg_x{n}", f"mov x0, x{n}\nret"))
+    for b in (1, 5, 6, 20):
+        for k in (7, 0xf, 0x17, 0x1f, 0x27):
+            P.append((f"load_x{b}_{k:#x}", f"ldur x0, [x{b}, #{k}]\nret"))
+            P.append((f"store_x{b}_{k:#x}", f"stur x2, [x{b}, #{k}]\nret"))
+    pro, epi = "stp x29, x30, [x15, #-16]!\nmov x29, x15\n", "mov x15, x29\nldp x29, x30, [x15], #16\n"
+    P.append(("call_noarg", pro + "bl STUB\n" + epi + "ret"))
+    P.append(("call_x1", pro + "mov x1, x3\nbl STUB\n" + epi + "ret"))
+    P.append(("call_ret", pro + "mov x1, x3\nbl STUB\nmov x19, x0\n" + epi + "mov x0, x19\nret"))
+    P.append(("call_two", pro + "bl STUB\nmov x23, x0\nmov x1, x23\nbl STUB\n" + epi + "add x0, x23, x0\nret"))
+    P.append(("add_imm", "add x0, x1, #8\nret"))
+    P.append(("add_reg", "add x0, x1, x2\nret"))
+    P.append(("eor_reg", "eor x0, x1, x2\nret"))
+    P.append(("and_imm", "and x0, x1, #3\nret"))
+    P.append(("mov_imm", "mov x0, #7\nret"))
+    P.append(("cbz", "cbz x1, L1\nmov x0, x2\nret\nL1:\nmov x0, x3\nret"))
+    P.append(("cbnz", "cbnz x1, L1\nmov x0, x2\nret\nL1:\nmov x0, x3\nret"))
+    P.append(("tbz", "tbz w1, #3, L1\nmov x0, x2\nret\nL1:\nmov x0, x3\nret"))
+    for c in ("eq", "ne", "lt", "ge"):
+        P.append((f"cmp_{c}", f"cmp x1, x2\nb.{c} L1\nmov x0, x3\nret\nL1:\nmov x0, x4\nret"))
+    P.append(("loop", "and x19, x1, #3\nmov x0, #0\nL1:\ncbz x19, L2\nsub x19, x19, #1\nadd x0, x0, x2\nb L1\nL2:\nret"))
+    P.append(("store_loop", "and x19, x1, #3\nL1:\ncbz x19, L2\nsub x19, x19, #1\nstur x19, [x20, #7]\nb L1\nL2:\nret"))
+    return [dict(src=s.replace("L1", f"Lc{i}_1").replace("L2", f"Lc{i}_2"), throws=[], label=lab)
+            for i, (lab, s) in enumerate(P)]
+
+
+def assemble(progs, wd):
+    sys.path.insert(0, HERE)
+    from asm import assemble as asm
+    os.makedirs(wd, exist_ok=True)
+    codes = asm([p["src"].replace("bl STUB", ".long 0x94000000") for p in progs], wd)
+    for p, c in zip(progs, codes):
+        p["code"] = c
+
+
+def plant(progs, outdir):
+    lib = os.path.join(outdir, "libapp.so")
+    image, fr, hdr = load_instructions(FIXTURE)
+    data = bytearray(open(FIXTURE, "rb").read())
+    text = bytes(image.text)
+    base = bytes(data).find(text[:4096])
+    assert base > 0 and bytes(data).find(text[:4096], base + 1) < 0, "text not located uniquely"
+    named = {ref: fr.names.get(nr, "") for ref, nr, ow, kt in fr.functions}
+    hosts = sorted((cr for ref, cr in image.code_ranges.items() if named.get(ref) and cr.size >= 400),
+                   key=lambda c: c.pc_offset)
+    callee = min((cr for ref, cr in image.code_ranges.items() if named.get(ref) and 16 <= cr.size <= 64),
+                 key=lambda c: c.pc_offset)
+    assert len(progs) <= len(hosts), (len(progs), len(hosts))
+    step = len(hosts) // len(progs)
+    planted = []
+    for i, (p, cr) in enumerate(zip(progs, hosts[::step])):
+        assert len(p["code"]) + 4 <= cr.size
+        code = bytearray(p["code"])
+        for k in range(0, len(code), 4):
+            if struct.unpack_from("<I", code, k)[0] == BL:
+                delta = (callee.pc_offset - (cr.pc_offset + k)) // 4
+                struct.pack_into("<I", code, k, BL | (delta & 0x03FFFFFF))
+        body = bytes(code) + BRK * ((cr.size - len(code)) // 4)
+        data[base + cr.pc_offset: base + cr.pc_offset + cr.size] = body
+        planted.append(dict(id=i, pc=cr.pc_offset, size=cr.size, name=named[cr.owner_ref],
+                            owner=cr.owner_ref, src=p["src"], code=p["code"].hex(),
+                            label=p.get("label", ""), callee=callee.pc_offset,
+                            callee_name=named[callee.owner_ref], text_file_offset=base))
+    open(lib, "wb").write(data)
+    json.dump(planted, open(os.path.join(outdir, "planted.json"), "w"), indent=0)
+    print(f"planted {len(planted)} bodies in {lib}; calls go to {callee.pc_offset:#x} {named[callee.owner_ref]}")
+    return planted
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == "replay":
+        rows = json.load(gzip.open(sys.argv[2], "rt"))
+        out = sys.argv[3]
+        os.makedirs(out, exist_ok=True)
+        progs = [dict(src=r["src"], code=bytes.fromhex(r["code"]), label=r.get("label", ""))
+                 for r in rows]
+        got = plant(progs, out)
+        assert [(r["pc"], r["code"]) for r in rows] == [(g["pc"], g["code"]) for g in got], \
+            "the hosts differ from the recorded ones: the fixture or the loader changed"
+        return
+    if mode == "calib":
+        out = sys.argv[2]
+        os.makedirs(out, exist_ok=True)
+        progs = calib_programs()
+        assemble(progs, os.path.join(out, "asm"))
+    else:
+        seed, n, out = int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+        os.makedirs(out, exist_ok=True)
+        pk = os.path.join(out, f"gen_{seed}.pkl")
+        # gen.py draws throwing programs too; ask for enough to keep N without a throw
+        subprocess.run([sys.executable, os.path.join(HERE, "gen.py"), str(seed), str(int(n * 2.2)), pk], check=True)
+        progs = [p for p in pickle.load(open(pk, "rb")) if not p["throws"] and len(p["code"]) <= 380][:n]
+        assert len(progs) == n, len(progs)
+    plant(progs, out)
+
+
+if __name__ == "__main__":
+    main()
