@@ -42542,7 +42542,7 @@ def _bench():
 def test_the_benchmark_scores_the_disassembly_baseline_exact():
     score, rows, cache = _bench()
     t = score.totals(score.score_tool("disasm", rows, {}, "M", cache))
-    assert t["total"] > 0
+    assert t["total"] == 16
     assert (t["correct"], t["wrong"], t["unknown"], t["missing"], t["phantom"]) == \
         (t["total"], 0, 0, 0, 0)
 
@@ -42551,7 +42551,7 @@ def test_the_benchmark_calls_a_mutated_baseline_wrong():
     # Change a correct instruction's result: the harness must call that site wrong.
     score, rows, cache = _bench()
     t = score.totals(score.score_tool("disasm", rows, {}, "M", cache, mutate=1.0))
-    assert t["wrong"] > 0
+    assert t["wrong"] == t["total"] == 16
 
 
 def test_the_benchmark_counts_a_body_never_printed_as_missing():
@@ -42565,9 +42565,10 @@ def test_the_benchmark_scores_jadart_on_its_planted_programs(tmp_path):
     import subprocess
     out = tmp_path / "s"
     fw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-    subprocess.run([sys.executable, os.path.join(_BENCH, "plant.py"), "replay",
-                    _BENCH_PROGRAMS, str(out)], check=True, capture_output=True,
-                   env=dict(os.environ, JADART_FW=fw))
+    p = subprocess.run([sys.executable, os.path.join(_BENCH, "plant.py"), "replay",
+                        _BENCH_PROGRAMS, str(out)], capture_output=True, text=True,
+                       env=dict(os.environ, JADART_FW=fw))
+    assert p.returncode == 0, p.stderr
     texts = {}
     for r in rows:
         (fn,) = jadart.decompile(str(out / "libapp.so"), hex(r["pc"] + score.TEXT_VA))

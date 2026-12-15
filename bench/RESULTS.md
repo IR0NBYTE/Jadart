@@ -2,7 +2,7 @@
 
 Rules: RULES.md. They were drafted before any number, but not all fixed then: five
 changes followed the first numbers, all on 2026-12-15 (phantom counting, the mutation
-check, defined events only, call arguments, and the changes after the independent
+check, defined events only, call arguments, and the changes after a review of the
 review), each logged with its reason at the bottom of RULES.md. Every column is printed
 as measured, including the ones Jadart loses.
 
@@ -146,7 +146,7 @@ are inside bodies it printed.
 ## Second seed (777)
 
 The same pipeline on a second generator seed, 777 (500 planted programs, 898 defined
-sites, level M only). Generated and run by the independent review
+sites, level M only). Generated and run during that review
 (`plant.py gen 777 500`, then the same commands); the tables above are seed 20261215.
 
 | tool | bodies | c/w/u/m/ph | precision [95% CI] | recall [95% CI] |
@@ -229,31 +229,30 @@ tool's own text (a loop with no exit, a register read after a call clobbered it,
 `break;` outside a loop), with two exceptions in the AOTopsy adapter found later: it
 stripped the omitted-code marker and ran `_block_N()` as a call (fixes 5 and 6 below).
 
-**The AOTopsy `wrong` check was wrong the first time.** An independent review found that
-14 of the 30 `wrong` sites passed earlier were runs that fell into code AOTopsy prints
-after the marker `// --- code omitted by the structured walk, shown verbatim ---` and its
-`// orphan block N` lines, which the plan these rules were drafted from lists as unknown.
-The earlier check
-missed it because the sheet printed the adapter's output with comments already stripped,
-so the marker was invisible and the dead orphan code read as live code. The sheet now
-prints the tool's raw text. After the orphan fix the 30 were redone from scratch, reading
-the CPU value, the inputs, both paths and the raw text each time: 29 held. The one that
-did not (program 291) returned `_block_42()`, a block AOTopsy outlines after the
-function's closing brace whose body jumps to the enclosing function's labels; the adapter
-ran it as a call and scored the stub's return value. That is now unknown too (3 bodies
-use it), every tool was rescored, and a fresh sample of 30 held 30/30. What the 30 show:
-AOTopsy drops a reload or an assignment and returns the stale register (for example
-`return x25;` where the CPU computed `x25 = x6 & 3`), drops loop countdowns, and in its
-text `x0` means the value x0 had on entry, not the call result (program 429 confirms
-this reading; letting a call set x0 changes 2 AOTopsy sites and fixes none of the 53).
-The AOTopsy `unknown` sheet was redone on the current adapter with comments kept. Its
+**The AOTopsy `wrong` check was wrong the first time.** A review of the adapters found
+that 14 of the 30 `wrong` sites passed earlier were runs that fell into code AOTopsy
+prints after the marker `// --- code omitted by the structured walk, shown verbatim ---`
+and its `// orphan block N` lines, code AOTopsy says its structured walk could not place.
+The earlier check missed it because the sheet printed the adapter's output with comments
+already stripped, so the marker was invisible and the dead orphan code read as live code.
+The sheet now prints the tool's raw text. After the orphan fix the 30 were redone from
+scratch, reading the CPU value, the inputs, both paths and the raw text each time: 29
+held. The one that did not (program 291) returned `_block_42()`, a block AOTopsy outlines
+after the function's closing brace whose body jumps to the enclosing function's labels;
+the adapter ran it as a call and scored the stub's return value. That is now unknown too
+(3 bodies use it), every tool was rescored, and a fresh sample of 30 held 30/30. What the
+30 show: AOTopsy drops a reload or an assignment and returns the stale register (for
+example `return x25;` where the CPU computed `x25 = x6 & 3`), drops loop countdowns, and
+in its text `x0` means the value x0 had on entry, not the call result (program 429
+confirms this reading; letting a call set x0 changes 2 AOTopsy sites and fixes none of the
+53). The AOTopsy `unknown` sheet was redone on the current adapter with comments kept. Its
 393 unknown sites: 310 where the run falls off the structured text into the omitted-code
 marker, 63 over the step budget, 10 on a branch on an unknown value (5 of them named
-fields), 8 with an unknown value, 2 at `_block_N()`. Of the 30 read, 24 are the marker
-(in 19 the run had just left a `while ((X & 3) == 0)` loop the CPU counts down), 5 the
-budget and 1 a named field; a reader agrees each is unknown under RULES.md (the code that
-runs next is code AOTopsy says it left out; the budget loops print no countdown).
-AOTopsy has no `missing` site left at 880 (1 on all 1,025), so that sheet is empty.
+fields), 8 with an unknown value, 2 at `_block_N()`. Of the 30 read, 24 are the marker (in
+19 the run had just left a `while ((X & 3) == 0)` loop the CPU counts down), 5 the budget
+and 1 a named field; a reader agrees each is unknown under RULES.md (the code that runs
+next is code AOTopsy says it left out; the budget loops print no countdown). AOTopsy has
+no `missing` site left at 880 (1 on all 1,025), so that sheet is empty.
 
 ## Adapter fixes made during the hand check (every tool rescored after each)
 
@@ -265,7 +264,7 @@ AOTopsy has no `missing` site left at 880 (1 on all 1,025), so that sheet is emp
    (program 104 returned the CPU's value once followed). 21 jumps resolve; 146 target a
    loop head dae left out of its text and stay unknown ("jump to undefined label").
 5. AOTopsy (after the review): the omitted-code marker and every `// orphan block N`
-   stop the run as unknown (the plan these rules were drafted from). The adapter used to
+   stop the run as unknown (AOTopsy says that code was not placed). The adapter used to
    strip them as
    comments, so runs fell into dead code. 880 sites: wrong 95 to 54, precision 0.764 to
    0.861.

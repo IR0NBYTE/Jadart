@@ -53,8 +53,8 @@ The shared interpreter (`ir.py`) runs it from the same registers and memory as t
   its step budget stops the run there. Nothing after it is guessed.
 - Text a tool marks as left out is unknown. For AOTopsy that is the marker
   `// --- code omitted by the structured walk, shown verbatim ---` and every
-  `// orphan block N` after it (the plan these rules were drafted from lists the marker as
-  unknown): a run that
+  `// orphan block N` after it (AOTopsy prints the marker over code its structured walk
+  could not place, so the text no longer says where control goes): a run that
   falls off the structured text into the marker stops there, and the events after it are
   unknown, not missing and not wrong. A `goto` to a label inside an orphan block is
   followed.
@@ -145,10 +145,10 @@ table says *trade-off* or *tie*. Every column is printed whichever tool leads it
     or the call itself is missing (including a function with no body).
   The baseline scores 1.00 on it. The argument column is reported beside the table and
   is not part of precision, recall or the headline. The event counts are unchanged.
-- 2026-12-15, after an independent review (change 5).
+- 2026-12-15, after a review of the adapters (change 5).
   - AOTopsy: the marker `// --- code omitted by the structured walk, shown verbatim ---`
-    and each `// orphan block N` after it are unknown (the plan these rules were drafted
-    from lists it).
+    and each `// orphan block N` after it are unknown: AOTopsy prints the marker over
+    code its structured walk could not place.
     The adapter had stripped them as comments, so a run fell into dead orphan code and
     scored it. Falling into the marker now stops the run (unknown), as the rule under
     "Running a tool's text" says. Every tool was rescored.

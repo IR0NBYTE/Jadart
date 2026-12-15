@@ -19,7 +19,7 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   the CPU, store by store, call by call and at the return. Jadart 1.5.0, AOTopsy 1.6.0,
   dae 0.1.17 and flutterdec 0.1.0-alpha.4 are scored, on two seeds, with intervals and
   hand checks of every rival's wrong, missing and unknown sites. Jadart leads on values
-  (precision and recall 0.997, where the rivals reach 0.81 to 0.88 and 0.16 to 0.57) and
+  (precision and recall 0.997, where the rivals reach 0.80 to 0.88 and 0.16 to 0.57) and
   trails on speed and on output that parses as Dart. The programs come from the
   generator Jadart is fuzzed on, which favours it; `bench/RESULTS.md` says so first.
   `bench/rerun_jadart.sh` reproduces Jadart's rows with no rival installed.

@@ -13,7 +13,7 @@ for t in ["jadart", "aotopsy", "dae", "flutterdec"]:
     d = os.path.join(wd, "fmt_" + t); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
     for k, v in texts.items():
         open(os.path.join(d, f"b{k}.dart"), "w").write("class C {\n" + v + "\n}\n")
-    p = subprocess.run(["/opt/homebrew/bin/dart", "format", "-o", "none", d], capture_output=True, text=True)
+    p = subprocess.run([os.environ.get("DART") or shutil.which("dart") or "dart", "format", "-o", "none", d], capture_output=True, text=True)
     bad = set(re.findall(r"^line \d+, column \d+ of \S*b(\d+)\.dart:", p.stdout + p.stderr, re.M))
     n = len(texts); ok = n - len(bad)
     print(f"{t:11s} bodies={n} pass={ok} share={ok/max(n,1):.3f} rc={p.returncode}")

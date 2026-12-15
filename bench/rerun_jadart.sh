@@ -3,11 +3,13 @@
 # seeds.txt, with no rival. For each seed: plant the recorded programs over a copy of the
 # fixture, export the planted library with this checkout's Jadart, and score at levels M
 # and S. Needs python3 with capstone and unicorn (PYTHON overrides it); no clang, no
-# network. The tables in RESULTS.md were made at tag v1.5.0; check it out to match them.
+# network. RESULTS.md was made with Jadart 1.5.0, and the commit that adds bench/ gives
+# the same rows; a later Jadart may move them.
 set -e
 B=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}
 W=${1:-$B/work}
+mkdir -p "$W" && W=$(cd "$W" && pwd)
 for seed in $(grep -v '^#' "$B/seeds.txt"); do
   D=$W/s_$seed
   "$PY" "$B/plant.py" replay "$B/programs/seed_$seed.json.gz" "$D"

@@ -33,9 +33,10 @@ generator Jadart's lifter is fuzzed on. Read RESULTS.md before quoting any numbe
 
 It plants the recorded programs of each seed, exports the planted library with this
 checkout's Jadart, and prints the Jadart and baseline rows at levels M and S. No clang,
-no network and no rival is needed. RESULTS.md was made at tag v1.5.0; on that tag the
-rows match it exactly. Four tests in `framework/tests/test_core.py`
-(`test_the_benchmark_...`) run the harness on ten programs in a few seconds.
+no network and no rival is needed. RESULTS.md was made with Jadart 1.5.0, and the commit
+that adds bench/ gives the same rows exactly; a later Jadart may move them. Four tests in
+`framework/tests/test_core.py` (`test_the_benchmark_...`) run the harness on ten
+programs in a few seconds.
 
 ## Rivals
 
