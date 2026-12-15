@@ -57,24 +57,33 @@ Version coverage, measured. `tools/sdk_source.py` computes the snapshot hash any
 about 2.5 MiB over HTTP, with no clone and no VM build. Predicted and observed hashes have
 agreed on every corpus build, so a release can be identified before any binary of it exists.
 
-**Dart 2.19.6 through 3.13.0 are supported, and the 3.14 beta with them**: twenty
-registered format epochs across sixteen grammar families, each gated on a real binary.
-Every one through 3.12.2 is also gated on a 32-bit build of that release. 3.13.0 and
-3.14 are not: each is gated on one Android arm64 build, so they claim 64-bit compressed
-pointers and refuse an iOS or arm32 build by name. Three of the twenty are beta builds,
-because Flutter's beta channel pins a Dart release of its own and an app published from
-it carries that hash for ever.
+**Dart 2.19.6 through 3.14.3 are supported**: twenty registered format epochs across
+sixteen grammar families, each gated on a real binary. Every one through 3.12.2 is also
+gated on a 32-bit build of that release. 3.13 and 3.14 are not: each is gated on one
+Android arm64 build, so they claim 64-bit compressed pointers and refuse an iOS or arm32
+build by name. Three of the twenty are beta builds, because Flutter's beta channel pins
+a Dart release of its own and an app published from it carries that hash for ever.
 
-The 3.14 entry is the beta Flutter 3.50.0-0.4.pre ships, Dart 3.14.0-315.3.beta (hash
-`6b959e9909a17b8e29b0663a6d99e646`), built into the corpus app by
-`tools/build_corpus.py`. Its format is 3.13's with one cid inserted:
+The 3.14 entry, hash `6b959e9909a17b8e29b0663a6d99e646`, covers stable 3.14.0 to 3.14.3
+and the beta Flutter 3.50.0-0.4.pre ships, Dart 3.14.0-315.3.beta, which is the build it
+was registered from and gated on (`tools/build_corpus.py`). The stable releases were
+read, not assumed: the official SDKs for 3.14.0, 3.14.1, 3.14.2 and 3.14.3 each carry
+that hash in `gen_snapshot` and write it into the header of an AOT snapshot they
+compile. Those desktop snapshots have uncompressed pointers, a target the entry does
+not claim, so `info` refuses them by name; no stable 3.14 Android arm64 build has been
+through `verify` yet. Its format is 3.13's with one cid inserted:
 LocalVarDescriptor became an object of its own at cid 28, so every cid from 28 up is one
 higher, and the roots grew from 1,689 to 1,698 (eight more handles, three of them
 stubs, and one more class). A Code object's state bits also gained a bit, which moved
 the discarded flag; jadart no longer reads that flag, because no supported release
-writes a discarded Code into the snapshot. A stable 3.14 release with a different hash
-is a new entry of the same family. `jadart --version` prints the
-registry, oldest first, with the targets each epoch covers.
+writes a discarded Code into the snapshot. `jadart --version` prints the registry,
+oldest first, with the targets each epoch covers.
+
+`tools/tagwatch.py` keeps the list honest. It hashes every stable and beta Dart tag from
+2.19.6 up, from a recorded table or from the tag's own source, and exits 1 naming each tag
+whose hash is neither registered nor acknowledged in its table with a reason (the older
+betas a registered stable release superseded). A Dart release that moves the format is
+then a named failure on the day it is tagged, not an UnknownEpoch report from a user.
 
 An epoch usually covers a whole minor line, so one profile serves every 3.11 release. That
 is a measurement, not a rule, and it fails in both directions: 3.12.0 and 3.12.2 have

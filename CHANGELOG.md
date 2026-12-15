@@ -9,6 +9,33 @@ package (`header`, `program`, `verify`, `export`, `decompile`, `strings`, `selec
 Everything under `jadart.*` submodules is implementation and may move in a minor release.
 A new Dart format epoch is a minor release, because it only ever adds binaries that parse.
 
+## Unreleased
+
+### Added
+
+- **`tools/tagwatch.py` names every Dart tag whose hash is not registered.** A release
+  that moves the snapshot format used to surface as a user's UnknownEpoch report. The
+  tool hashes every stable and beta tag from 2.19.6 up, from the recorded table
+  `tools/tagwatch_hashes.json` or from the tag's own source when the table lacks it,
+  and exits 1 naming each tag versions.py cannot read and nobody has acknowledged.
+  Every stable tag is registered. The 43 older betas that are not are acknowledged in
+  the table, each with its reason, such as a beta its registered stable release
+  superseded. `3.15.0-118.1.beta` is not, so the tool fails today naming it. It reads
+  Dart tags only: a Flutter beta whose Dart build has no published tag is not seen.
+
+### Changed
+
+- **Stable Dart 3.14.0 to 3.14.3 is named as supported.** The 3.14 entry was registered
+  from the beta Flutter 3.50.0-0.4.pre ships (#449), and the stable releases were only
+  predicted from source to share its hash. Four official SDKs now prove it: 3.14.0,
+  3.14.1, 3.14.2 and 3.14.3 each carry `6b959e99...` in `gen_snapshot` and its sibling
+  binaries, and each writes it into the header of an AOT snapshot it compiles. The hash
+  is the VM's own compatibility key, so a stable build reads as the beta does. No app
+  fixture built by a stable 3.14 Flutter exists yet. `jadart --version`, the README and
+  docs/support.md say 3.14.0 to 3.14.3. The entry still claims 64-bit compressed
+  pointers only, so the uncompressed desktop snapshots those SDKs build are refused by
+  name.
+
 ## 1.5.0 - 2026-12-15
 
 Upgrading from 1.4.0. Every command and option of 1.4.0 is still there, and each exit
