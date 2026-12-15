@@ -9971,6 +9971,39 @@ def test_bench_compare_fails_only_past_the_tolerance_and_the_floor():
     assert failures == [] and rows[1][3] == ["skip"]
 
 
+def test_guard_bench_holds_a_run_to_the_last_release():
+    # The per change baseline is retaken by every change that moves a number, so ten
+    # steps of 1.3x each pass it and `lift` went 6.1 s to 18.4 s between two releases.
+    # The release file moves only at a release: a run inside the limit of the baseline
+    # but past it against the release fails, naming the release; on another machine the
+    # release is not judged at all, and says so.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    here = {"cpu": "Test CPU", "arch": "arm64", "system": "x"}
+    release = {"jadart": "1.5.0", "python": "3.14.7", "machine": dict(here),
+               "workloads": {"lift": {"median_s": 6.0, "peak_rss_mb": 80.0},
+                             "info": {"median_s": 0.048, "peak_rss_mb": 28.5}}}
+    step = {"workloads": {"lift": {"median_s": 14.0, "peak_rss_mb": 100.0}}}
+    now = {"lift": {"median_s": 18.0, "peak_rss_mb": 100.0}}
+    assert bench.compare(step, now)[1] == []
+    failures, note = bench.compare_release(release, now, here, "3.14.2")
+    assert note is None and len(failures) == 1, failures
+    assert "release 1.5.0" in failures[0] and "18.000s" in failures[0]
+    assert bench.compare_release(release, {"lift": {"median_s": 7.0, "peak_rss_mb": 80.0}},
+                                 here, "3.14.7") == ([], None)
+    # export spreads over every core and is too noisy for a fixed number; lift holds it
+    spread = {"export": {"median_s": 9.0, "peak_rss_mb": 80.0}}
+    assert bench.compare_release(dict(release, workloads={"export": {
+        "median_s": 4.0, "peak_rss_mb": 80.0}}), spread, here, "3.14.7") == ([], None)
+    failures, note = bench.compare_release(release, now, dict(here, cpu="Other"), "3.14.7")
+    assert failures == [] and "not checked" in note
+    failures, note = bench.compare_release(release, now, here, "3.13.1")
+    assert failures == [] and "not checked" in note
+    # the committed release file is a baseline the check can read
+    if os.path.exists(bench.RELEASE):
+        assert bench.load_baseline(bench.RELEASE)["workloads"]
+
+
 def test_bench_baseline_round_trip_and_the_check_cli():
     # check.sh runs the gate as a subprocess, so the paths that decide its exit code are
     # exercised the way the shell sees them: a fresh baseline passes, a baseline naming a
@@ -9999,8 +10032,15 @@ def test_bench_baseline_round_trip_and_the_check_cli():
         assert doc["workloads"]["classes"]["median_s"] == 2.0 and doc["machine"]["cpu"]
         assert set(doc["fixtures_mb"]) == {"clean", "obf"}
 
-        rc, out = run("--check", "--file", path, "-n", "1")
+        rc, out = run("--check", "--file", path, "-n", "1", "--release", "none")
         assert rc == 0 and "nothing slower" in out, out
+        # The release is judged whatever baseline --file names: check.sh always names
+        # one, so a release check tied to the default path would never have run. Only
+        # that it is judged is asserted here: one timing on a loaded machine is no
+        # verdict.
+        if os.path.exists(bench.RELEASE):
+            rc, out = run("--check", "--file", path, "-n", "1")
+            assert f"release {bench.load_baseline(bench.RELEASE)['jadart']}:" in out, out
 
         doc["workloads"]["gone"] = doc["workloads"].pop("classes")
         with open(path, "w") as f:
