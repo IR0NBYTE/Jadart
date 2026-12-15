@@ -560,7 +560,7 @@ fixture.
 
 | axis | jadart 1.3.0 | AOTopsy |
 |---|---|---|
-| wall clock, whole image | 5.75 s `lift`, 4.55 s `export` | 12.8 s analyze, 21.0 s with `--decompile` |
+| wall clock, whole image | not taken on 1.3.0; 5.75 s `lift` and 4.55 s `export` on 1.1.0, 23.7 s and 4.7 s on 1.5.0 | 12.8 s analyze, 21.0 s with `--decompile` |
 | code ranges rendered | 8,194 | 8,194 |
 | lines of pseudocode | 184,060 | 261,039 |
 | field accesses printed | 71,036, of which 2,693 by name | 71,068, of which 0 by name |
