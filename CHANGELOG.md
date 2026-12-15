@@ -9,7 +9,47 @@ package (`header`, `program`, `verify`, `export`, `decompile`, `strings`, `selec
 Everything under `jadart.*` submodules is implementation and may move in a minor release.
 A new Dart format epoch is a minor release, because it only ever adds binaries that parse.
 
-## Unreleased
+## 1.5.0 - 2026-12-15
+
+Upgrading from 1.4.0. Every command and option of 1.4.0 is still there, and each exit
+code means what it meant. A few things a script may hold on to are different:
+
+- Tier 3 bodies changed in many functions: names where bare registers stood, `u<` for an
+  unsigned compare, `await`, `new Closure(f, ctx)`, doubles and const instances where pool
+  offsets stood. Temporaries such as `t3` are numbered differently. Match on what a line
+  does, not on the number.
+- `-j` prints one compact line when stdout is not a terminal, and indents only on a
+  terminal. The parsed value is the same.
+- `export` writes every piece of code: closures and field initializers after the classes
+  of their library, and code with no known library in `sources/_ranges/` (`_ranges~2` on
+  a name clash). `--app` leaves that code out and says how much.
+- `summary.txt` has new lines (`ranges`, `bodies`, `code X of Y bytes ... printed`, and
+  the counts left out), and its methods line ends in "in the files of their libraries".
+- `jadart.export()` has `max_methods=None` (was 200) and `jobs=1`; its stats gain
+  `no_code`, `cut_methods`, `ranges`, `bodies`, `bytes_printed`, `bytes_total`, `percent`.
+- `jadart export` runs in several processes, one per CPU up to 8 and within a quarter of
+  memory; `--jobs 1` gives one. The tree is the same bytes for any count.
+- `xrefs` text prints the referring function's name after its size; `-j` entries in
+  `referenced_by`, `called_by` and `may_be_called_by` gain `name` and `class` (`""` when
+  none).
+- `xrefs pool OFFSET` answers every slot, with a header line in text and `holds` in `-j`.
+  A valid slot nothing labelled exits 0 where it exited 1.
+- `lift -j` and `jadart.decompile()` gain `calls` and `strings`.
+- `lift` and `disasm` asked by address print the name `functions` gives the range.
+- The vm snapshot is read, so `functions`, `classes`, `selectors` and the rest name more
+  and count differently, and a library prints by its url, `dart:core` (was `dart.core`).
+- A refused vm snapshot is said once on stderr and in `notes` of `-j`, and `verify` fails
+  G13 for it (Tier B, exit unchanged).
+- A module snapshot, an arm64e build, a Dart bytecode file and a Windows PE file raise
+  `NotReadYet`, exit 2, `"type": "NotReadYet"` in `-j`. It is an `InputError` and a
+  `ContainerError`, re-exported from `jadart`. arm64e used to raise `UnsupportedTarget`.
+- A header that counts more objects than the stream has bytes for raises `AllocError`.
+- x86_64 builds answer `disasm`, `functions`, `xrefs`, `behavior` and `decompile -t 1` and
+  `-t 2`, where they were refused. `-t 3` and `ffi` still refuse them.
+- The Dart 3.14 beta hash (Flutter 3.50.0 beta) is read, Android arm64 compressed only.
+- New: `serve`, `diff`, `behavior`; `--server` and `--server-wait` (or `JADART_SERVER`,
+  `JADART_SERVER_WAIT`); `xrefs function NAME --graph`, `--depth`, `--direction`, `--dot`,
+  `--whole`, `-n`; `disasm NAME --graph`, `--dot`; `constants FILE OFFSET`; `--jobs`.
 
 ### Added
 
