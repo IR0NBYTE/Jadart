@@ -16,7 +16,7 @@ It does not. The public toolchain is simply fragmented, version-fragile, and sto
 assembly.
 
 **The rule that shapes everything here: Jadart never prints a confident guess.** An
-instruction it does not model prints as raw arm64. A call argument it cannot reconstruct
+instruction it does not model prints as assembly. A call argument it cannot reconstruct
 prints `(...)`. A field whose name is not in the binary prints `field_0x8`. A Dart release
 whose format is not registered raises a typed error instead of parsing with a grammar that
 might be wrong. Gaps are visible on purpose, because a plausible wrong answer is worse than
