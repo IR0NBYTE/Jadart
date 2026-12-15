@@ -11,10 +11,12 @@ reads it (the CPU scorer, a diff of two exports) keeps one parser by going throu
 `unspell`.
 
 What the text means does not change. Every unknown stays a word a reader can count:
-`unknown`, `unknownArgs`, `asm("...")`. A jump is `goto(#L_0x248);`, which Dart reads
-as a call that never returns: Dart has no jump, and a label alone would leave the
-reader guessing where control went. The result parses as Dart. It is not a program:
-names are not resolved, and `dart analyze` still reports them.
+`unknown`, `unknownArgs`, `asm("...")`. What a constant holds and the printer cut for
+length, `const C{...}`, is `more`: known to the binary, so it is not counted as one.
+A jump is `goto(#L_0x248);`, which Dart reads as a call that never returns: Dart has
+no jump, and a label alone would leave the reader guessing where control went. The
+result is spelled to parse as Dart, and every body of both fixtures does. It is not
+a program: names are not resolved, and `dart analyze` still reports them.
 
 Names. A name the parser would refuse becomes an identifier, by one code that reads
 back without a table of the names seen:
@@ -31,13 +33,13 @@ import re
 
 #: The words this mode adds. A name of the binary spelled like one gets `$n$`.
 HELPERS = ("goto", "ult", "ule", "ugt", "uge", "asm", "unknown", "unknownArgs",
-           "constList", "more")
+           "constList", "more", "verbatim")
 _UNSIGNED = {"u<": "ult", "u<=": "ule", "u>": "ugt", "u>=": "uge"}
 _SIGNED = {v: k for k, v in _UNSIGNED.items()}
 
 #: What every file of a `--dart` export begins with, after its own comment lines.
 PREAMBLE = (
-    "// Printed with --dart: this text parses as Dart and is not a program. The words",
+    "// Printed with --dart: spelled to parse as Dart, and not a program. The words",
     "// below spell what Dart cannot say; `jadart.dartspell.unspell` gives the default",
     "// text back. `_list$4220832` is the name `_list@4220832`, `get$_x` is `get:x`.",
     "Never goto(Object target) => throw target;  // a jump, to #label or an address",
@@ -49,14 +51,19 @@ PREAMBLE = (
     "dynamic unknown;                            // a value not recovered",
     "dynamic unknownArgs;                        // an argument list not recovered",
     "dynamic constList(int n, a, [b]) => null;   // const[n]{...}: n constants",
-    "const more = [];                            // the constants not printed here",
+    "const more = [];                            // what a constant holds, not printed",
+    "dynamic verbatim(String line) => null;      // a line with no spelling, as printed",
 )
 
-#: Words Dart reserves. One of them as a member or as the name of a function gets `$n$`.
+#: Words Dart reserves, and `await`, which it reserves in a body printed `async`. A
+#: name of the binary spelled like one gets `$n$`.
 _RESERVED = frozenset(
-    "assert break case catch class const continue default do else enum extends false "
-    "final finally for if in is new null rethrow return super switch this throw true try "
-    "var void while with".split())
+    "assert await break case catch class const continue default do else enum extends "
+    "false final finally for if in is new null rethrow return super switch this throw "
+    "true try var void while with".split())
+#: The reserved words that mean in the printed text what they mean in Dart. One is a
+#: name only where no value can stand: a member, a class, a callee.
+_LITERALS = frozenset(("this", "null", "true", "false"))
 
 _CODES = {
     "<anonymous closure>": "anonymous_closure",
@@ -142,11 +149,14 @@ def decode(ident: str) -> str:
 _OPS = (">>>=", "<<=", ">>=", ">>>", "...", "[]=", "&&", "||", "==", "!=", "<=", ">=",
         "<<", ">>", "~/", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "??", "=>",
         "++", "--", "[]")
-_NAME_HEAD = r"[^\W\d]|[$#]"
-_NAME_CHAR = r"[\w$]"
+#: What fill.printable writes for a character of a name that would hide: `\\u202e`.
+_ESC = r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|[\\nrt])"
+_NAME_HEAD = rf"[^\W\d]|[$#]|[^\x00-\x7f]|{_ESC}"
+_NAME_CHAR = rf"(?:[\w$]|[^\x00-\x7f]|{_ESC})"
 #: One token of the default text. A name takes its `@key`, and the `:`, `#`, `|` and `&`
 #: that join its parts with no space: `get:iterator`, `_State&TickerProviderStateMixin`.
-#: The operators of an expression are printed with a space on both sides.
+#: It takes any character past ASCII and any escape too: no operator is spelled with
+#: one. The operators of an expression are printed with a space on both sides.
 _TOKEN = re.compile(
     r"(?P<ws>[ \t]+)"
     r'|(?P<str>"(?:[^"\\]|\\.)*")'
@@ -165,9 +175,19 @@ _DART = re.compile(
     r"|(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)"
     r"|(?P<op>" + "|".join(re.escape(o) for o in _OPS) + r"|.)", re.S)
 
-#: Names of the printed text that are words of its grammar, not operands.
-_KEYWORDS = frozenset("return throw await var new const else if while do for in "
-                      "is as break continue case".split())
+#: The keywords the printer writes. Each is one only in the shape the printer gives it
+#: (`_keyword`): it prints no `is`, `as`, `in`, `do`, `for` or `case` at all, so those
+#: letters are always a name of the binary, and an obfuscated build has such names.
+_KEYWORDS = frozenset("return throw await var new const else if while break continue "
+                      "rethrow".split())
+#: The keywords that begin an operand. The others end the operand to their left.
+_PREFIX = frozenset(("await", "new", "const"))
+_NEW, _CONST = ["kw", "new"], ["kw", "const"]
+_ASSIGNS = frozenset(("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+                      ">>>="))
+#: `t8.$1`: a part of what a call returned, which Dart reads as the same thing, the
+#: field of a record. It is not respelled.
+_PART = re.compile(r"\$\d+\Z")
 #: An operator a function can be named after, so `[]=(a, b, c)` is a call.
 _NAMED_OPS = frozenset(_CODES) - {"<anonymous closure>", " ", ".", "#", "@", ",", "?",
                                   "!", "="}
@@ -272,7 +292,9 @@ def _comma(toks: list, i: int, end: int) -> int:
 
 def _unsigned(toks: list) -> list:
     """`a u< b` as `ult(a, b)`. An operand runs to the nearest token that binds looser
-    than a compare, at the depth of the compare, as Dart's own would."""
+    than a compare, at the depth of the compare, as Dart's own would. Of the words only
+    a keyword ends it (`return a u< b`), and `_spell_code` says which words are: a
+    name spelled like one, `t0.as(a1) u< t1`, is part of the operand."""
     while True:
         at = next((i for i, t in enumerate(toks) if t[0] == "uop"), -1)
         if at < 0:
@@ -287,7 +309,7 @@ def _unsigned(toks: list) -> list:
                     break
                 depth -= 1
             elif depth == 0 and (kind == "op" and text in _STOPS or kind == "uop"
-                                 or kind == "name" and text in _KEYWORDS):
+                                 or kind == "kw" and text not in _PREFIX):
                 break
             lo -= 1
         hi, depth = at + 1, 0
@@ -326,6 +348,20 @@ def _signed(toks: list) -> list:
     return toks
 
 
+def _elided(toks: list, i: int, end: int) -> list:
+    """Where the constant in the brackets from `i` to `end` is cut: each `...` at their
+    depth. What is cut is known to the binary and not printed, so it is no unknown."""
+    at, depth = [], 0
+    for k in range(i + 1, end):
+        if toks[k][0] == "op" and toks[k][1] in _OPEN:
+            depth += 1
+        elif toks[k][0] == "op" and toks[k][1] in _CLOSE:
+            depth -= 1
+        elif toks[k] == ["op", "..."] and depth == 0:
+            at.append(k)
+    return at
+
+
 def _const_lists(toks: list) -> list:
     """`const[4]{a, b}` as `constList(4, [a, b])`, and `const[200] @0x60d8{a, ...}`, a
     list of the pool printed in part, as `constList(200, 0x60d8, [a, ...more])`."""
@@ -343,14 +379,8 @@ def _const_lists(toks: list) -> list:
         if end < 0:
             i += 1
             continue
-        depth = 0
-        for k in range(j + 1, end):
-            if toks[k][0] == "op" and toks[k][1] in _OPEN:
-                depth += 1
-            elif toks[k][0] == "op" and toks[k][1] in _CLOSE:
-                depth -= 1
-            elif toks[k] == ["op", "..."] and depth == 0:
-                toks[k] = ["raw", "...more"]
+        for k in _elided(toks, j, end):
+            toks[k] = ["raw", "...more"]
         toks[end:end + 1] = [["op", "]"], ["op", ")"]]
         toks[i:j + 1] = [["raw", "constList"], ["op", "("], toks[i + 2], ["op", ","],
                          ["ws", " "], *where, ["op", "["]]
@@ -367,6 +397,8 @@ def _unconst_lists(toks: list) -> list:
         j, where = i + 5, []
         if toks[j][0] == "num" and toks[j + 1:j + 3] == [["op", ","], ["ws", " "]]:
             where, j = [["ws", " "], ["op", "@"], toks[j]], j + 3
+        if toks[j:j + 1] == [["op", "[]"]]:      # `constList(0, [])`: no constant in it
+            toks[j:j + 1] = [["op", "["], ["op", "]"]]
         end = _match(toks, j) if j < len(toks) and toks[j] == ["op", "["] else -1
         if end < 0 or toks[end + 1:end + 2] != [["op", ")"]]:
             continue
@@ -380,8 +412,50 @@ def _unconst_lists(toks: list) -> list:
     return toks
 
 
+def _begins(toks: list, j: int) -> bool:
+    """Whether the token at `j` begins an operand. An operator does when no space
+    follows it, `-x` and `==(a, b)`: the printer puts a space after a binary one."""
+    if j >= len(toks):
+        return False
+    kind, text = toks[j]
+    if kind != "op":
+        return kind != "uop"
+    if text in ("(", "[", "?", "..."):
+        return True
+    return (text not in (")", "]", "}", ",", ";", ":", ".")
+            and j + 1 < len(toks) and toks[j + 1][0] != "ws")
+
+
+def _keyword(toks: list, i: int, out: list, operand: bool) -> bool:
+    """Whether the word at `i` is a keyword. It is one only in the shape the printer
+    writes it in: `if (`, `} else {`, `break;`, `var t1`, `return x;`, `await x`,
+    `new C(`. The same letters anywhere else are a name of the binary."""
+    text = toks[i][1]
+    nxt = toks[i + 1] if i + 1 < len(toks) else None
+    then = toks[i + 2] if i + 2 < len(toks) else None
+    spaced = nxt is not None and nxt[0] == "ws" and then is not None
+    back = out[-2] if len(out) >= 2 and out[-1][0] == "ws" else None
+    # Where a statement begins: the line, `if (c) break;`, `} else if (`.
+    stmt = all(k == "ws" for k, _t in out) or back in (["op", ")"], ["kw", "else"])
+    if text in ("if", "while"):
+        return stmt and spaced and then == ["op", "("]
+    if text == "else":
+        return back == ["op", "}"] and spaced
+    if text in ("break", "continue", "rethrow"):
+        return stmt and nxt == ["op", ";"]
+    if text == "var":
+        return stmt and spaced and then[0] in ("name", "angle")
+    if text in ("return", "throw"):
+        return stmt and (nxt == ["op", ";"] or spaced and not (
+            then[0] == "op" and then[1] in _ASSIGNS))
+    if operand or not spaced:               # await, new, const: they begin an operand
+        return False
+    return _begins(toks, i + 2) if text == "await" else then[0] in ("name", "angle")
+
+
 def _spell_code(code: str) -> str:
-    """One line of code of a body, or the parameters of a header."""
+    """One line of code of a body, or the parameters of a header. A keyword leaves
+    here tagged `kw`, and every other word is a name."""
     toks = _const_lists(_tokens(code))
     out, operand = [], False                # operand: the last token ended an operand
     for i, (kind, text) in enumerate(toks):
@@ -395,24 +469,26 @@ def _spell_code(code: str) -> str:
             text = _string(text)
         elif kind == "angle":
             kind, text = "name", encode(text)
+        elif kind == "elided":
+            kind, text = "name", "more"
         elif kind == "name":
-            # A word Dart reserves is a name where the printer writes no keyword: a
-            # member, the class after `new` or `const`, and a callee, `if(a)`, since
-            # the statement is printed `if (a)`. An obfuscated build has such names.
-            named = member or text in _RESERVED and (
-                after == ["op", "("] or len(out) >= 2 and out[-1][0] == "ws"
-                and out[-2] in (["name", "new"], ["name", "const"]))
-            if text not in _KEYWORDS or named:
-                operand = True
-                # A member spelled like a word of this mode, `x.unknown`, is not one.
-                if (not _IDENT.match(text) or "$" in text
-                        or text in (_RESERVED if named else HELPERS)
-                        or text in HELPERS and not member):
-                    text = encode(text)
-                out.append(["name", text])
+            if text in _KEYWORDS and not member and _keyword(toks, i, out, operand):
+                out.append(["kw", text])
+                operand = False
                 continue
-            out.append([kind, text])
-            operand = False
+            # Where a literal word cannot stand it is a name too: a member, the class
+            # after `new` or `const`, a callee.
+            back = out[-2] if len(out) >= 2 and prev[0] == "ws" else None
+            named = member or after == ["op", "("] or back in (_NEW, _CONST)
+            operand = True
+            if member and _PART.match(text):
+                pass
+            elif (not _IDENT.match(text) or "$" in text
+                    or text in _RESERVED and (named or text not in _LITERALS)
+                    # A member spelled like a word of this mode, `x.unknown`, is not one.
+                    or text in HELPERS and not member):
+                text = encode(text)
+            out.append(["name", text])
             continue
         elif kind == "op":
             if text == "?" and not operand:
@@ -438,6 +514,8 @@ def _spell_code(code: str) -> str:
                 if end > 0:
                     toks[end] = ["op", ")"]
                     text = "("
+                    for k in _elided(toks, i, end):
+                        toks[k] = ["elided", "..."]
             operand = text in (")", "]", "}")
             out.append([kind, text])
             continue
@@ -457,7 +535,7 @@ def _call(toks: list, i: int) -> bool:
 def _literal(out: list) -> bool:
     """Whether the `{` about to be written opens a constant object: `const C{`."""
     return (len(out) >= 3 and out[-1][0] == "name" and out[-2][0] == "ws"
-            and out[-3] == ["name", "const"])
+            and out[-3] == _CONST)
 
 
 def _kept(name: str) -> bool:
@@ -476,9 +554,13 @@ def _unspell_code(code: str) -> str:
         elif kind == "name":
             if text == "new" and member and toks[i + 1:i + 2] == [["op", "("]]:
                 continue
-            if not member and text == "unknown":
+            if member and _PART.match(text):
+                pass
+            elif not member and text in _KEYWORDS:
+                kind = "kw"                 # a name spelled like one came with `$n$`
+            elif not member and text == "unknown":
                 text = "?"
-            elif not member and text == "unknownArgs":
+            elif not member and text in ("unknownArgs", "more"):
                 text = "..."
             elif "$" in text:
                 text = decode(text)
@@ -505,7 +587,7 @@ _DART_FIELD = re.compile(
     r"^(  )var ([A-Za-z_$][A-Za-z0-9_$]*);((?:   // @0x[0-9a-f]+.*)?)$")
 _GOTO = re.compile(r"^(\s*)goto (\S.*);$")
 _DART_GOTO = re.compile(r"^(\s*)goto\((#?)(\S.*)\);$")
-_ASM = re.compile(r'^(\s*)asm\("((?:[^"\\]|\\.)*)"\);$')
+_ASM = re.compile(r'^(\s*)(asm|verbatim)\("((?:[^"\\]|\\.)*)"\);$')
 _LABEL = re.compile(r"^(\s*)(\S+):$")
 
 
@@ -514,8 +596,24 @@ def _awaits(line: str) -> bool:
     return any(t == ["name", "await"] for t in _tokens(_split(line)[0], _DART))
 
 
+def _quoted(pad: str, word: str, code: str, rest: str) -> str:
+    """A line kept whole: its text as the one argument of `word`."""
+    text = code[len(pad):].replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'{pad}{word}("{text}");{rest}'
+
+
 def _spell_line(line: str) -> str:
-    """One line of a body."""
+    """One line of a body. What it returns reads back as `line` whatever `line` holds,
+    because that is checked here: a line whose spelling would not, text the printer
+    does not write (`x = [...a];`), is kept whole as `verbatim("...")`."""
+    dart = _respelled(line)
+    if _unspell_line(dart) == line:
+        return dart
+    code, rest = _split(line)
+    return _quoted(code[:len(code) - len(code.lstrip())], "verbatim", code, rest)
+
+
+def _respelled(line: str) -> str:
     code, rest = _split(line)
     if not code.strip():
         return line
@@ -530,9 +628,7 @@ def _spell_line(line: str) -> str:
         return f"{m.group(1)}goto(#{encode(to)});{rest}"
     if code[-1] not in ";{}":
         # An instruction the lifter does not model, printed as its arm64 line.
-        pad = code[:len(code) - len(code.lstrip())]
-        text = code.strip().replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
-        return f'{pad}asm("{text}");{rest}'
+        return _quoted(code[:len(code) - len(code.lstrip())], "asm", code, rest)
     return _spell_code(code) + rest
 
 
@@ -546,7 +642,7 @@ def _unspell_line(line: str) -> str:
         return f"{m.group(1)}goto {decode(to) if m.group(2) else to};{rest}"
     m = _ASM.match(code)
     if m:
-        text = re.sub(r"\\(.)", r"\1", m.group(2))
+        text = re.sub(r"\\(.)", r"\1", m.group(3))
         return f"{m.group(1)}{text}{rest}"
     m = re.match(r"^(\s*)([A-Za-z_$][A-Za-z0-9_$]*):;$", code)
     if m:

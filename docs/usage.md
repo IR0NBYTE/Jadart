@@ -90,6 +90,7 @@ respelled, token for token:
 | `L_0x248:` | `L_0x248:;` | a label |
 | `csel x2, x16, x2, ls` | `asm("csel x2, x16, x2, ls");` | an instruction the lifter does not model |
 | `const C{f: v}` | `const C(f: v)` | a constant object |
+| `const C{...}`, `const C{f: v, ...}` | `const C(more)`, `const C(f: v, more)` | a constant object cut for length: the binary holds the rest |
 | `const[200] @0x60d8{a, ...}` | `constList(200, 0x60d8, [a, ...more])` | a constant list, here printed in part |
 | `C.(a)` | `C.new(a)` | the unnamed constructor |
 | `x;` in a class | `var x;` | a field |
@@ -97,8 +98,10 @@ respelled, token for token:
 
 A function whose body awaits gets `async` after its parameters, and a `$` in a string
 is written `\$`. A name that is a word Dart reserves, which an obfuscated build can have,
-ends in `$n$`: `new if$n$()`. Every file begins with the declarations of the words
-above, so each stands alone.
+ends in `$n$`: `new if$n$()`. A word is a keyword only in the shape the printer writes
+it, `if (`, `return x;`, `new C(`, and a name anywhere else. A part of what a call
+returned, `t8.$1`, is what Dart calls the field of a record, and stays. Every file
+begins with the declarations of the words above, so each stands alone.
 
 What it claims is that the text **parses as Dart**. On the clean fixture all 8,194
 printed bodies go through `dart format -o none`, against 1,581 in the default
@@ -114,12 +117,16 @@ What the text means is the same in both spellings:
 
 - Every unknown is still a word you can count: `grep -c unknownArgs`, `unknown`,
   `asm(`. None became an empty argument list, which would read as a call that takes
-  nothing.
+  nothing. `more` is not one of them: it stands for what a constant holds and the
+  printer cut for length, in an object as in a list, so the binary has it.
 - Dart has no jump. `goto(#L_0x248);` is a call to a function declared `Never`, so a
   Dart reader also knows that control does not go on to the next line. The label stays
   where it was, as `L_0x248:;`.
 - `jadart.dartspell.unspell(lines)` gives back the default text of what
   `spell(lines)` printed, character for character, for every body of both fixtures.
+  `spell` checks that of every line of a body as it writes it. A line that would not
+  read back is kept whole, as `verbatim("...")`: the printer writes no such line, and
+  neither fixture has one.
   Anything that reads the default text keeps doing so through it.
 
 Without `--dart` the tree is the same bytes as before. The flag is for tier 3.

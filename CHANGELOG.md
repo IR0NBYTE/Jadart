@@ -21,7 +21,7 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   8,194 bodies and none of the open benchmark's 500. With `--dart` the same text is
   respelled token for token, `f(unknownArgs)`, `name$123`, `ult(a, b)`, `goto(#L);`,
   `asm("csel x2, x16, x2, ls");`, and every file begins with the declarations of the
-  ten words the mode adds. All 8,194 bodies of the clean fixture, all 8,188 of the
+  eleven words the mode adds. All 8,194 bodies of the clean fixture, all 8,188 of the
   obfuscated one and all 500 of the benchmark now parse. Nothing is lifted twice and
   nothing is guessed. Every unknown is still a word to count, a jump is a call Dart
   reads as never returning, and `jadart.dartspell.unspell` gives the default text

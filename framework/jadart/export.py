@@ -404,7 +404,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     from .program import build_program
     from .serve import headroom
 
-    from .dartspell import PREAMBLE, spell
+    if dart:
+        from .dartspell import PREAMBLE, spell
     _check_outdir(outdir)
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
@@ -751,7 +752,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         fh.write(f"target      {hdr.arch}\n")
         fh.write(f"tier        {tier}\n")
         if dart:
-            fh.write("spelling    --dart: every body parses as Dart; it is not a "
+            fh.write("spelling    --dart: spelled to parse as Dart; it is not a "
                      "program, and dartspell.unspell gives the default text back\n")
         fh.write(f"libraries   {stats['libraries']}\n")
         fh.write(f"classes     {stats['classes']} written\n")
