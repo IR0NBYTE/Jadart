@@ -42509,6 +42509,75 @@ def test_what_an_allocation_does_not_move_keeps_its_text():
         assert _named_before_the_stub(got, text) != heap, (text, got)
 
 
+# The open benchmark (bench/): its harness on ten recorded programs, eight with loops and
+# the first two with none, 16 event sites, scored with Jadart and the disassembly
+# baseline only. No rival is run. bench/RULES.md says what the labels mean.
+_BENCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bench")
+_BENCH_PROGRAMS = os.path.join(_BENCH, "programs", "seed_20261215.json.gz")
+_BENCH_IDS = (0, 1, 2, 3, 4, 5, 6, 7, 17, 28)
+
+
+@functools.lru_cache(maxsize=None)
+def _bench_loaded():
+    import gzip
+    import json
+    sys.path.insert(0, _BENCH)
+    try:
+        import score
+    finally:
+        sys.path.remove(_BENCH)
+    with gzip.open(_BENCH_PROGRAMS, "rt") as f:
+        rows = [r for r in json.load(f) if r["id"] in _BENCH_IDS]
+    return score, rows, score.cpu_cache(rows)[0]
+
+
+def _bench():
+    """The harness, the ten programs and their CPU trace. The trace runs the CPU, so
+    every test of the benchmark needs unicorn and capstone, and skips without them."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("the open benchmark runs the CPU, which needs unicorn and capstone")
+    return _bench_loaded()
+
+
+def test_the_benchmark_scores_the_disassembly_baseline_exact():
+    score, rows, cache = _bench()
+    t = score.totals(score.score_tool("disasm", rows, {}, "M", cache))
+    assert t["total"] > 0
+    assert (t["correct"], t["wrong"], t["unknown"], t["missing"], t["phantom"]) == \
+        (t["total"], 0, 0, 0, 0)
+
+
+def test_the_benchmark_calls_a_mutated_baseline_wrong():
+    # Change a correct instruction's result: the harness must call that site wrong.
+    score, rows, cache = _bench()
+    t = score.totals(score.score_tool("disasm", rows, {}, "M", cache, mutate=1.0))
+    assert t["wrong"] > 0
+
+
+def test_the_benchmark_counts_a_body_never_printed_as_missing():
+    score, rows, cache = _bench()
+    t = score.totals(score.score_tool("jadart", rows, {}, "M", cache))
+    assert t["missing"] == t["total"] > 0
+
+
+def test_the_benchmark_scores_jadart_on_its_planted_programs(tmp_path):
+    score, rows, cache = _bench()
+    import subprocess
+    out = tmp_path / "s"
+    fw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    subprocess.run([sys.executable, os.path.join(_BENCH, "plant.py"), "replay",
+                    _BENCH_PROGRAMS, str(out)], check=True, capture_output=True,
+                   env=dict(os.environ, JADART_FW=fw))
+    texts = {}
+    for r in rows:
+        (fn,) = jadart.decompile(str(out / "libapp.so"), hex(r["pc"] + score.TEXT_VA))
+        texts[r["id"]] = "\n".join(["f() {"] + fn["body"] + ["}"])
+    t = score.totals(score.score_tool("jadart", rows, texts, "M", cache))
+    assert t["missing"] == 0
+    assert t["wrong"] == 0 and t["phantom"] == 0
+    assert t["correct"] >= 0.9 * t["total"]
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

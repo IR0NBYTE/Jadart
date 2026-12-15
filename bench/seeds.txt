@@ -1,0 +1,3 @@
+# One generator seed per line. 20261215 is the main seed; 777 is the second seed.
+20261215
+777

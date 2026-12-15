@@ -13,6 +13,17 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`bench/` scores Flutter decompilers by running what they print.** Each tool
+  decompiles a copy of the clean fixture with 500 generated programs planted over real
+  bodies, and the text it prints for each is run under one interpreter and compared with
+  the CPU, store by store, call by call and at the return. Jadart 1.5.0, AOTopsy 1.6.0,
+  dae 0.1.17 and flutterdec 0.1.0-alpha.4 are scored, on two seeds, with intervals and
+  hand checks of every rival's wrong, missing and unknown sites. Jadart leads on values
+  (precision and recall 0.997, where the rivals reach 0.81 to 0.88 and 0.16 to 0.57) and
+  trails on speed and on output that parses as Dart. The programs come from the
+  generator Jadart is fuzzed on, which favours it; `bench/RESULTS.md` says so first.
+  `bench/rerun_jadart.sh` reproduces Jadart's rows with no rival installed.
+
 - **`tools/tagwatch.py` names every Dart tag whose hash is not registered.** A release
   that moves the snapshot format used to surface as a user's UnknownEpoch report. The
   tool hashes every stable and beta tag from 2.19.6 up, from the recorded table
