@@ -283,9 +283,10 @@ Max, Python 3.14.7, jadart 1.5.0, taken 2026-12-15 with `tools/bench.py --baseli
 
 `bench/` scores Jadart, AOTopsy, dae and flutterdec by running what each prints for 500
 generated programs planted in a real library, and comparing every store, call and return
-with the CPU. Jadart is ahead on getting values right there, and behind on speed and on
-output that parses as Dart. The programs come from the generator Jadart is fuzzed on,
-which favours it, so read [bench/RESULTS.md](bench/RESULTS.md) before quoting a number.
+with the CPU. Jadart is ahead on getting values right there and behind on speed. Its
+default text does not parse as Dart; with `--dart` every body does, and scores the same.
+The programs come from the generator Jadart is fuzzed on, which favours it, so read
+[bench/RESULTS.md](bench/RESULTS.md) before quoting a number.
 
 ## Why "it parsed" is not evidence
 
