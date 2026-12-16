@@ -10696,6 +10696,11 @@ class Lifter:
             out.append(_lr())
         return tuple(out)
 
+    def _before_brk(self) -> bool:
+        """Whether the row being stepped has one row after it in its block, a `brk`."""
+        insns, k = self._insns, self._at
+        return len(insns) == k + 2 and insns[k + 1][1] == "brk"
+
     def _step_row(self, st: State, addr, mn, op, note) -> list:
         ops = _split_ops(op)
         g = lambda r: self._leaf(r, st)
@@ -10948,11 +10953,22 @@ class Lifter:
             res = self._stc_result(tgt)
             pins = self._pin_call(st)
             pins += self._clobber_call(st, res)
+            # A call with nothing but a `brk` after it never comes back: the compiler
+            # puts the trap there because nothing follows the call, and a call that
+            # returned would run into it. So it ends its path, as a call to a stub
+            # that throws does, and prints as one. Printed as a call it read as going
+            # on into the code after the join (#594). Only `brk`, and only as the
+            # last row: a trap elsewhere says nothing about the call before it.
+            ends = self._before_brk()
             if tgt_val and tgt_val.prec >= P_POST and "DISPATCH" not in tgt_val.text:
                 callee = _wrap(tgt_val, P_POST)
                 self.called.append((callee, "indirect", None))
+                if ends:
+                    return pins + [f"throw {callee}({shown});"]
                 return pins + self._result(st, f"{callee}({shown})", reg=res)
             self.called.append(("(dynamic call)", "indirect", None))
+            if ends:
+                return pins + [f"throw (dynamic call)({shown});"]
             return pins + self._result(st, f"(dynamic call)({shown})", reg=res)
 
         # stores: object field (side effect) vs stack slot (tracked, no output)
@@ -18708,9 +18724,9 @@ def _throws_in_place(blocks, stmts, stay=frozenset()) -> list:
     it needs no label, no goto, and none of what a goto writes out for its target.
 
     A block that throws is one that ends at a call the caller said cannot return
-    (`build_cfg`'s `ends`) and leads nowhere. Not one that ends at a trap: the call
-    before a `brk` prints as a call, and under a branch with more code after it that
-    would read as going on into it.
+    (`build_cfg`'s `ends`) and leads nowhere. Not one that ends at a trap: only the
+    call right before a `brk` prints as a throw (#594), and any other row before a
+    trap, under a branch with more code after it, would read as going on into it.
 
     With one goto and a section of its own, the block moves: the goto prints it and the
     section goes. With more ways in, each goto prints a copy, each lifted from its own
@@ -19058,8 +19074,9 @@ def _leaf(blk) -> bool:
     """Whether `blk` ends its path and leads nowhere, at a throw, a `return` or a jump out
     of the function, and so reads the same wherever it is printed (`_throws_in_place`).
     A `br` with no edge out of it is such a jump: each type test stub ends in one.
-    Not a trap: the call before a `brk` prints as a call, and under a branch with more
-    code after it that would read as going on into it. Nor a branch out on a condition,
+    Not a trap: only the call right before a `brk` prints as a throw (#594), and any
+    other row before one, under a branch with more code after it, would read as going
+    on into it. Nor a branch out on a condition,
     the last row of a cut body, which prints as an `if`."""
     return (blk is not None and not blk.succ and bool(blk.insns)
             and blk.insns[-1][1] not in TRAPS and not blk.cond

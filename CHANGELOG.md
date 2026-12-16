@@ -77,6 +77,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A runtime call that never returns prints as a throw.** Where the compiler puts a
+  `brk` right after a call, nothing follows the call, but tier 3 printed it as a call
+  that returns, so under an `if` the arm read as going on into the code after the join.
+  `_indexSizeToHashMask` on the clean fixture printed `THR.field_0x210(...);` and then
+  `t2 = 0;`, which a negative shift count never reaches. Such a call now prints as
+  `throw THR.field_0x210(...);`, as a call to a stub that throws does. That is 47 calls
+  on the clean fixture and 1,646 over the seven apps of the sweep. Only a `brk` that is
+  the very next row counts (#594).
+
 - **`jadart serve` always hears a stop.** Python runs a signal handler between bytecodes,
   so a SIGINT, SIGTERM or SIGHUP that landed just as the server went back to wait for
   the next client was only seen when that wait ended: at the next request, or after the
