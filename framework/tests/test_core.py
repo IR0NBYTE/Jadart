@@ -12128,6 +12128,43 @@ def test_a_compound_condition_negates_as_a_whole():
     assert negate_cond('x0 == "a || b == c"') == '!(x0 == "a || b == c")'
 
 
+#: An `if` arm that calls the runtime through THR + 0x210 on a negative x2 and has a
+#: `brk` after the call, the shape of `_indexSizeToHashMask` at 0x145cb0 on the clean
+#: fixture, nested so that `t0 = 0` follows the `if` as code after the join (#594).
+_NORETURN_594 = [("cbz", "x4, #0x1020"), ("tbz", "x2, #0x3f, #0x1018"),
+                 ("str", "x2, [x26, #0x8a0]"), ("ldr", "x30, [x26, #0x210]"),
+                 ("blr", "x30"), ("brk", "#0"), ("mov", "x0, #0"), ("b", "#0x1024"),
+                 ("mov", "x0, #1"), ("add", "x0, x0, #2"), ("ret", "")]
+
+
+def test_a_call_a_brk_follows_ends_its_path_as_a_throw():
+    """A call with nothing but a `brk` after it never returns, so it prints as a throw,
+    as a call to a stub that throws does. Printed as a call, the arm read as going on
+    into `t0 = 0` after the join, which the machine never reaches from it (#594)."""
+    body = _lift_rows(_NORETURN_594, 0x1000)
+    assert body == ["var t0;", "if (x4 != 0) {", "if ((x2 >> 63) & 1 != 0) {",
+                    "THR.field_0x8a0 = x2;", "throw THR.field_0x210(...);", "}",
+                    "t0 = 0;", "} else {", "t0 = 1;", "}", "return t0 + 2;"], body
+
+
+def test_guard_a_thr_call_no_brk_follows_still_prints_as_a_call():
+    """The same call with a row other than a `brk` after it, or a row between it and the
+    `brk`, prints as a call that returns: only a `brk` right after it says it does not
+    (#594)."""
+    for k, row in ((5, ("nop", "")), (4, ("mov", "x3, #3"))):
+        rows = list(_NORETURN_594)
+        if k == 5:
+            rows[5] = row
+        else:
+            rows[5:5] = [row]       # mov after the call, then the brk
+            rows[1] = ("tbz", "x2, #0x3f, #0x101c")
+            rows[0] = ("cbz", "x4, #0x1024")
+            rows[8] = ("b", "#0x1028")
+        body = _lift_rows(rows, 0x1000)
+        assert "THR.field_0x210(...);" in body, (row, body)
+        assert not any(ln.startswith("throw") for ln in body), (row, body)
+
+
 def test_a_trap_ends_its_block_and_nothing_runs_on_past_it():
     """A `brk` or `bkpt` ends its block with no successor.
 
