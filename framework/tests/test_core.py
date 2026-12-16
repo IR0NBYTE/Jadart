@@ -26053,6 +26053,85 @@ def test_serve_over_its_socket(monkeypatch):
         shutil.rmtree(d)
 
 
+def test_serve_never_waits_long_enough_to_lose_a_stop(monkeypatch, capsys):
+    """A signal that lands just before the server starts to wait in accept is only seen
+    when that wait ends, so no wait is longer than a second or so, whatever `--idle`
+    says. The idle stop still comes when the last request is that many minutes old, and
+    `--idle 0` still never stops on its own."""
+    import signal
+    import socket
+    import types
+    from jadart import keep, serve
+
+    now = [0.0]
+    waits = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Listener:
+        def __init__(self, requests_at, give_up_after=None):
+            self.requests_at = list(requests_at)
+            self.give_up_after = give_up_after
+            self.timeout = None
+
+        def settimeout(self, t):
+            self.timeout = t
+            waits.append(t)
+
+        def accept(self):
+            if self.give_up_after is not None and len(waits) > self.give_up_after:
+                raise KeyboardInterrupt        # what SIGINT raises
+            if self.requests_at and now[0] + self.timeout >= self.requests_at[0]:
+                now[0] = self.requests_at.pop(0)
+                return Conn(), None
+            now[0] += self.timeout             # the whole wait, and nobody came
+            raise socket.timeout()
+
+        def close(self):
+            pass
+
+    served = []
+
+    def run(idle, listener):
+        waits.clear()
+        served.clear()
+        now[0] = 0.0
+        mine = os.lstat(__file__)
+        monkeypatch.setattr(serve, "_bind", lambda path: (listener, mine))
+        rc = serve.serve(types.SimpleNamespace(data=b"x", label="app.so"),
+                         "/nonexistent/s", idle, None)
+        return rc, capsys.readouterr().err
+
+    monkeypatch.setattr(serve, "_load_everything", lambda: None)
+    monkeypatch.setattr(serve, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(serve, "_serve_one",
+                        lambda conn, src, sha, answer: served.append(now[0]))
+    monkeypatch.setattr(keep, "open_session", lambda data: None)
+    monkeypatch.setattr(keep, "close_session", lambda: None)
+    monkeypatch.setattr(signal, "signal", lambda sig, handler: None)
+
+    # 30 idle minutes, no request: many short waits, and the stop at 1800 s exactly
+    rc, err = run(30, Listener([]))
+    assert rc == 0 and "no request for 30 minutes, stopped" in err
+    assert max(waits) <= 2 and now[0] == 1800
+    # a request at 100 s puts the stop at 1900 s
+    rc, err = run(30, Listener([100.0]))
+    assert rc == 0 and served == [100.0] and now[0] == 1900
+    assert max(waits) <= 2
+    # a fraction of a minute is honoured to the second as well
+    rc, err = run(0.05, Listener([]))
+    assert rc == 0 and now[0] == pytest.approx(3) and "no request for 0.05 minutes" in err
+    # `--idle 0`: still waiting after hours of nothing, in short waits, until stopped
+    rc, err = run(0, Listener([], give_up_after=20000))
+    assert rc == 0 and now[0] >= 3600 * 5 and max(waits) <= 2
+    assert "stopped" not in err.split("\n", 1)[1]
+
+
 def test_a_served_command_has_the_depth_a_fresh_one_has(monkeypatch):
     """Tier 3 lifts a body by recursion and prints it flat when the interpreter's limit
     stops it, so how deep a command may go is part of its answer: 494 nested

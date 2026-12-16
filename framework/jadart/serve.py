@@ -69,6 +69,10 @@ MAX_REPLY = 1 << 28
 REQUEST_SECONDS = 5.0
 #: How long a client has to take the reply once it is ready.
 REPLY_SECONDS = 30.0
+#: The longest the server waits in accept at a time. Python runs a signal handler
+#: between bytecodes, so a signal that lands just before accept starts to wait is only
+#: seen when that wait ends: this bounds how long a stop can go unseen.
+WAKE_SECONDS = 1.0
 #: How long a client waits for an answer unless told otherwise (`--server-wait`).
 ANSWER_SECONDS = 10.0
 #: The most nested calls a client may say it had left. Python's default is 1,000.
@@ -475,15 +479,21 @@ def serve(src: Source, path: str, idle_minutes: float, answer) -> int:
         wait = f"it stops after {idle_minutes:g} idle minutes" if idle_minutes > 0 \
             else "it runs until stopped"
         error(f"serving {src.label} at {path} (pid {os.getpid()}); {wait}")
-        sock.settimeout(idle_minutes * 60 if idle_minutes > 0 else None)
+        idle = idle_minutes * 60 if idle_minutes > 0 else None
+        since = time.monotonic()      # the end of the last request, or the start
         while True:
+            left = None if idle is None else idle - (time.monotonic() - since)
+            if left is not None and left <= 0:
+                error(f"no request for {idle_minutes:g} minutes, stopped")
+                return 0
+            sock.settimeout(WAKE_SECONDS if left is None else min(WAKE_SECONDS, left))
             try:
                 conn, _ = sock.accept()
             except socket.timeout:
-                error(f"no request for {idle_minutes:g} minutes, stopped")
-                return 0
+                continue
             with conn:
                 _serve_one(conn, src, sha, answer)
+            since = time.monotonic()
     except KeyboardInterrupt:
         return 0
     finally:
