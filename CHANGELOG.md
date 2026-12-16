@@ -13,8 +13,6 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
-### Added
-
 - **`export --dart` and `lift --dart` print text that parses as Dart.** Tier 3 is
   pseudo-Dart, and `f(...)`, `name@123`, `a u< b`, `goto L;` and a label before a
   closing brace stop a Dart parser: `dart format` took 1,581 of the clean fixture's
@@ -76,6 +74,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   docs/support.md say 3.14.0 to 3.14.3. The entry still claims 64-bit compressed
   pointers only, so the uncompressed desktop snapshots those SDKs build are refused by
   name.
+
+### Fixed
+
+- **`jadart serve` always hears a stop.** Python runs a signal handler between bytecodes,
+  so a SIGINT, SIGTERM or SIGHUP that landed just as the server went back to wait for
+  the next client was only seen when that wait ended: at the next request, or after the
+  idle time, 30 minutes by default. The server now waits at most a second at a time and
+  keeps the idle clock itself, so a stop is seen within a second, `--idle N` still stops
+  N minutes after the last request, and `--idle 0` still runs until stopped.
 
 ## 1.5.0 - 2026-12-15
 
