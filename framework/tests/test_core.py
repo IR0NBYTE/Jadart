@@ -19027,9 +19027,77 @@ def test_a_block_holding_a_nested_one_is_not_empty():
     assert "  var t13;" not in out and "  var t14;" in out, out
 
     # And the guard still fires where it must: an arm whose ONLY line is the dead phi
-    # stays, because the arm is the walk's to render.
-    arm_would_empty = ["  var t13;", "  if (c) {", "    t13 = 1;", "  }"]
+    # stays where another arm of its `if` lives, because the arm is the walk's to render.
+    # Where every arm would empty, the whole `if` goes instead (#570).
+    arm_would_empty = ["  var t13;", "  if (c) {", "    t13 = 1;", "  } else {",
+                       "    f(x);", "  }"]
     assert _drop_dead_phis(arm_would_empty, {"t13"}) == arm_would_empty
+
+
+def test_an_if_that_only_set_a_class_id_nothing_reads_goes_whole():
+    """The rows of #570, `get:_error` on the clean fixture. A type test loads the class
+    id, 60 for a Smi and the `tags` field's bits otherwise, and compares it; the walk
+    strips the test, and the id is left set by an `if` and read by nothing. Dropping its
+    lines would leave the arm empty, so `_drop_dead_phis` kept them: 605 such names on
+    the clean build. Every arm of that `if` would empty and its condition makes no call,
+    so the `if` goes whole, and with it a name only its condition read."""
+    tts = ("tbz w0, #0, L1\nldur x4, [x0, #-1]\nubfx x4, x4, #0xc, #0x14\nL1:\n"
+           "cmp x4, #0x875\nb.eq L2\nldr x8, [x27, #0x1678]\nldr x3, [x27, #0x1888]\n"
+           "bl TTS\nL2:\n")
+    got = _lift_485("mov x4, #0x3c\n" + tts + "ret\n")
+    assert got == ["return x0;"], got
+
+    # The same chain nested in an `else if` chain of the same kind: all of it goes, and
+    # so does `t1`, which only the conditions read.
+    from jadart.expr import _drop_dead_phis
+    nested = ["  var t1 = x1.field_0x8;", "  var t0 = 60;", "  if (t1 & 1 != 0) {",
+              "    t0 = 1;", "    if (x2 != 0) {", "      t0 = 2;", "    }",
+              "  } else if (t1 == 3) {", "    t0 = 3;", "  } else {", "    t0 = 4;",
+              "  }", "  return x0;"]
+    assert _drop_dead_phis(nested, {"t0", "t1"}) == ["  return x0;"]
+
+
+def test_guard_an_if_whose_condition_calls_is_kept_whole():
+    """A condition that makes a call is a side effect: the `if` stays, and its arm keeps
+    the dead name, as before #570, so the arm is not printed empty."""
+    from jadart.expr import _drop_dead_phis
+    lines = ["  var t0 = 60;", "  if (foo(x0) != 0) {", "    t0 = 1;", "  }",
+             "  return x0;"]
+    assert _drop_dead_phis(lines, {"t0"}) == lines
+    chain = ["  var t0 = 60;", "  if (x0 != 0) {", "    t0 = 1;",
+             "  } else if (bar(x1)) {", "    t0 = 2;", "  }", "  return x0;"]
+    assert _drop_dead_phis(chain, {"t0"}) == chain
+
+
+def test_guard_an_if_with_one_live_arm_is_unchanged():
+    """Only an `if` every arm of which would empty goes (#570). One live arm keeps the
+    chain as it was, the dead name included, so its other arm is not printed empty; a
+    label or a jump in an arm keeps it too."""
+    from jadart.expr import _drop_dead_phis
+    live = ["  var t0 = 60;", "  if (x0 & 1 != 0) {", "    t0 = 1;", "  } else {",
+            "    x1.field_0x8 = x0;", "  }", "  return x0;"]
+    assert _drop_dead_phis(live, {"t0"}) == live
+    label = ["  var t0 = 60;", "  if (x0 != 0) {", "    t0 = 1;", "  } else {",
+             "    L1:", "  }", "  return x0;"]
+    assert _drop_dead_phis(label, {"t0"}) == label
+    jump = ["  var t0 = 60;", "  while (true) {", "    if (x0 != 0) {", "      t0 = 1;",
+            "      break;", "    }", "    x0 = x0.field_0x8;", "  }", "  return x0;"]
+    assert _drop_dead_phis(jump, {"t0"}) == [ln for ln in jump if "t0" not in ln]
+
+
+def test_guard_a_loop_whose_body_is_all_dead_is_not_dropped():
+    """A loop never goes, even where its body is only dead names or an `if` that would
+    go: the loop keeps a name, as before #570, rather than print a bare body or lose a
+    loop that runs."""
+    from jadart.expr import _drop_dead_phis
+    loop = ["  var t0 = 0;", "  while (x0 != 0) {", "    t0 = 1;", "  }", "  return x0;"]
+    assert _drop_dead_phis(loop, {"t0"}) == loop
+    inner = ["  var t0 = 0;", "  while (x0 != 0) {", "    if (x1 != 0) {",
+             "      t0 = 1;", "    }", "  }", "  return x0;"]
+    assert _drop_dead_phis(inner, {"t0"}) == inner
+    do = ["  var t0 = 0;", "  do {", "    t0 = 1;", "  } while (x0 != 0);",
+          "  return x0;"]
+    assert _drop_dead_phis(do, {"t0"}) == do
 
 
 def test_every_name_the_body_reads_is_bound_somewhere_in_it():
@@ -36799,11 +36867,13 @@ def test_a_block_that_would_empty_keeps_one_dead_name():
     holds (`_handleStatusChanged` on the clean fixture once the chain behind `t9` goes,
     #491)."""
     from jadart.expr import _drop_dead_phis
-    lines = ["  var t9;", "  var t10 = t6;", "  if (c) {", "    t9 = t6;", "  } else {",
-             "    t9 = x1;", "    t10 = x1;", "  }", "  return x0;"]
+    # The third arm lives, so the `if` is not one every arm of which empties (#570).
+    lines = ["  var t9;", "  var t10 = t6;", "  if (c) {", "    t9 = t6;",
+             "  } else if (d) {", "    t9 = x1;", "    t10 = x1;", "  } else {",
+             "    f(x);", "  }", "  return x0;"]
     out = _drop_dead_phis(lines, {"t9", "t10"})
-    assert out == ["  var t9;", "  if (c) {", "    t9 = t6;", "  } else {",
-                   "    t9 = x1;", "  }", "  return x0;"], out
+    assert out == ["  var t9;", "  if (c) {", "    t9 = t6;", "  } else if (d) {",
+                   "    t9 = x1;", "  } else {", "    f(x);", "  }", "  return x0;"], out
 
 
 def test_guard_a_dead_name_kept_for_its_block_keeps_what_it_reads():
@@ -36812,8 +36882,8 @@ def test_guard_a_dead_name_kept_for_its_block_keeps_what_it_reads():
     only reader is that kept line (#491). Dropping both and keeping one would print
     `t2 = t1;` with no line setting `t1`."""
     from jadart.expr import _drop_dead_phis
-    lines = ["  var t1 = x1;", "  var t2;", "  if (c) {", "    t2 = t1;", "  }",
-             "  return x0;"]
+    lines = ["  var t1 = x1;", "  var t2;", "  if (c) {", "    t2 = t1;", "  } else {",
+             "    f(x);", "  }", "  return x0;"]           # one live arm (#570)
     assert _drop_dead_phis(lines, {"t1", "t2"}) == lines
 
 
@@ -36825,11 +36895,12 @@ def test_guard_a_block_that_would_empty_keeps_the_name_a_line_read():
     the prologue of an async function on one of the corpus builds."""
     from jadart.expr import _drop_dead_phis
     lines = ["  var t0;", "  var t1;", "  if (c) {", "    t0 = 1;", "    t1 = y;",
-             "  } else {", "    t0 = 0;", "    t1 = false;", "  }", "  var t2 = t1;",
-             "  return x0;"]
+             "  } else if (d) {", "    t0 = 0;", "    t1 = false;", "  } else {",
+             "    f(x);", "  }", "  var t2 = t1;", "  return x0;"]   # one live arm (#570)
     out = _drop_dead_phis(lines, {"t0", "t1", "t2"})
-    assert out == ["  var t1;", "  if (c) {", "    t1 = y;", "  } else {",
-                   "    t1 = false;", "  }", "  return x0;"], out
+    assert out == ["  var t1;", "  if (c) {", "    t1 = y;", "  } else if (d) {",
+                   "    t1 = false;", "  } else {", "    f(x);", "  }",
+                   "  return x0;"], out
 
 
 def test_hash_code_and_solve_set_no_name_they_never_read():
