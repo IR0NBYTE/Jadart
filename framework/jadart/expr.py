@@ -18041,7 +18041,19 @@ def _drop_dead_phis(lines: list, names: set) -> list:
     needs none: `t10 = x1;` beside `t9 = x1;` in the arm where `t9 = t6;` is all the
     other one holds. An assignment whose value makes a call is a side effect and is never
     dropped; a phi arm binds no call, so this only guards against one reaching here by
-    another path. A name kept goes on reading what its lines read, and those stay too."""
+    another path. A name kept goes on reading what its lines read, and those stay too.
+
+    Except where EVERY arm of an `if` chain would empty, which is a test nothing acts on:
+    the chain goes whole, headers, arms and closing brace, rather than keep a name. The
+    walk strips a type test whose only input was a class id, and the id stayed behind as
+    `var t0 = 60;` and an `if (x & 1 != 0) {` that sets it from `tags`, 605 names on the
+    clean build that no line reads (#570). A condition reads and has no side effect to
+    keep, so only a chain whose headers make no call goes, and its reads stop counting:
+    a name only a removed condition read goes too. A chain goes only when every line of
+    each arm is one of `names`' that goes, or a chain nested in it that goes. A loop, a
+    label, a jump, a `return`, a raw line or a comment in an arm keeps the chain, and a
+    loop never goes: a body that runs again is the walk's to show. One live arm keeps
+    the chain as it was, and its emptied arms keep a name as above."""
     if not names:
         return lines
     reads, lines_of, left = [], {}, {}
@@ -18058,10 +18070,71 @@ def _drop_dead_phis(lines: list, names: set) -> list:
     # a name no line declares.
     pinned = {n for n, idxs in lines_of.items()
               if any(_CALL_IN_LINE.search(lines[i]) for i in idxs)}
+    owned = {i for idxs in lines_of.values() for i in idxs}
+    # The `if` chains, read once. A chain counts what must go before it can: each line
+    # its arms hold directly, and each chain nested in an arm. Anything else in an arm,
+    # or a header that calls, and it never goes. One walk; each line is looked at once.
+    heads, close, parent, need, ok = [], [], [], [], []
+    owner, frames = {}, []                 # {line: chain whose arm holds it}; open blocks
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        opens, closes = s.endswith("{"), s.startswith("}")
+        top = frames[-1] if frames else None
+        if closes and frames:
+            frames.pop()
+            more = s == "} else {" or s.startswith("} else if (")
+            if top is not None and opens and more:
+                heads[top].append(i)
+                ok[top] = ok[top] and not _CALL_IN_LINE.search(ln)
+                frames.append(top)
+                continue
+            if top is not None:
+                close[top] = i
+                ok[top] = ok[top] and not opens
+            top = frames[-1] if frames else None
+        elif not opens and top is not None:
+            if i in owned:
+                owner[i] = top
+                need[top] += 1
+            else:
+                ok[top] = False
+        if opens:
+            if s.startswith("if ("):
+                heads.append([i])
+                close.append(None)
+                parent.append(top)
+                need.append(0)
+                ok.append(not _CALL_IN_LINE.search(ln))
+                if top is not None:
+                    need[top] += 1
+                frames.append(len(heads) - 1)
+            else:
+                if top is not None:
+                    ok[top] = False
+                frames.append(None)
+    for c in range(len(heads)):
+        ok[c] = ok[c] and close[c] is not None and need[c] > 0
 
     def dead_with(pinned):
-        count, dead = dict(left), set()
+        count, dead, gone, left_ = dict(left), set(), [], list(need)
         work = [n for n in lines_of if n not in pinned and not count.get(n)]
+
+        def lose(u):
+            count[u] -= 1
+            if not count[u] and u in lines_of and u not in pinned:
+                work.append(u)
+
+        def emptied(c):                    # c holds one thing fewer, and goes if empty
+            while c is not None:
+                left_[c] -= 1
+                if left_[c] or not ok[c]:
+                    return
+                gone.append(c)
+                for h in heads[c]:
+                    for u in reads[h]:
+                        lose(u)
+                c = parent[c]
+
         while work:
             n = work.pop()
             if n in dead:
@@ -18069,17 +18142,18 @@ def _drop_dead_phis(lines: list, names: set) -> list:
             dead.add(n)
             for i in lines_of[n]:
                 for u in reads[i]:
-                    count[u] -= 1
-                    if not count[u] and u in lines_of and u not in pinned:
-                        work.append(u)
-        return dead
+                    lose(u)
+                if i in owner:
+                    emptied(owner[i])
+        return dead, gone
 
     # Keep whole a phi any of whose lines is in a block that would otherwise empty. A
     # block holding a NESTED one would not empty, whatever happens to its own lines, and
     # counting it as empty kept a dead phi alive for nothing: the lines it collects are a
     # block's direct ones, so a parent whose body is one dead declaration plus an `if`
     # looked bare. That is invisible while a live declaration sits beside the dead one and
-    # shows the moment anything moves the live one away (#198).
+    # shows the moment anything moves the live one away (#198). A nested chain that goes
+    # is no block, and the names in it count as the parent's own.
     #
     # A block that holds one name keeps it, and then each block that keeps none yet
     # keeps its first name some line read, which goes only with the names reading it:
@@ -18087,26 +18161,45 @@ def _drop_dead_phis(lines: list, names: set) -> list:
     # for an optional argument a chain of copies read, not `t0 = 1;` beside it. The names
     # kept are pinned and the reads of their lines counted again, which ends in one more
     # round: pinning only takes names away, so a block that would empty then would have
-    # emptied before, and one of its names is pinned now.
+    # emptied before, and one of its names is pinned now. The chains that go are worked
+    # out again from the pins each round, as a pin can keep a line inside one.
     while True:
-        dead = dead_with(pinned)
+        dead, gone = dead_with(pinned)
         drop_line = {i: n for n in dead for i in lines_of[n]}
-        empty, stack = [], []
-        for i, ln in enumerate(lines):
-            s = ln.strip()
+        cut = {}                           # {first line of a chain that goes: its last}
+        for c in gone:
+            if parent[c] is None or parent[c] not in gone:
+                cut[heads[c][0]] = close[c]
+        gone = set(gone)
+        empty, stack, i = [], [], 0
+        while i < len(lines):
+            if i in cut:
+                held = [drop_line[j] for j in range(i, cut[i] + 1) if j in drop_line]
+                if stack:
+                    stack[-1][2].extend(held)
+                i = cut[i] + 1
+                continue
+            s = lines[i].strip()
             opens, closes = s.endswith("{"), s.startswith("}")
             if closes and stack:
-                body, nested = stack.pop()
-                if body and not nested and all(j in drop_line for j in body):
-                    empty.append([drop_line[j] for j in body])
+                body, nested, held = stack.pop()
+                if (body or held) and not nested and all(j in drop_line for j in body):
+                    empty.append([drop_line[j] for j in body] + held)
             if not opens and not closes and stack:
                 stack[-1][0].append(i)
             if opens:
                 if stack:
                     stack[-1][1] = True
-                stack.append([[], False])
+                stack.append([[], False, []])
+            i += 1
         if not empty:
-            return [ln for i, ln in enumerate(lines) if i not in drop_line]
+            spans = sorted(cut.items())
+            out, i = [], 0
+            for a, b in spans:
+                out.extend(ln for j, ln in enumerate(lines[i:a], i) if j not in drop_line)
+                i = b + 1
+            out.extend(ln for j, ln in enumerate(lines[i:], i) if j not in drop_line)
+            return out
         keep = {held[0] for held in empty if len(set(held)) == 1}
         for held in empty:
             if keep.isdisjoint(held):

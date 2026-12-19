@@ -77,6 +77,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A type test the walk strips no longer leaves its class id behind.** Where the walk
+  drops a type test, the load that fed it stayed: `var t0 = 60;` and an `if` that sets
+  `t0` from the `tags` field, read by nothing, because taking the dead name would have
+  left the arm empty. `get:_error` on the clean fixture printed four lines for a getter
+  that returns one field. An `if` whose every arm holds only names nothing reads, and
+  whose conditions make no call, now goes whole. Unread class id names fall from 605 to
+  13 on the clean fixture and from 11,409 to 247 over the nine binaries of the sweep. A
+  loop, a label, a jump or a call keeps the `if` as it was (#570).
+
 - **A runtime call that never returns prints as a throw.** Where the compiler puts a
   `brk` right after a call, nothing follows the call, but tier 3 printed it as a call
   that returns, so under an `if` the arm read as going on into the code after the join.
