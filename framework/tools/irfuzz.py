@@ -1644,7 +1644,7 @@ _IF1 = re.compile(r"^if \((.+)\) (break|continue);$")
 _RET = re.compile(r"^return(?: (.+))?;$")
 
 
-def _parse_body(lines, i=0, depth=0):
+def _parse_body(lines, i=0, depth=0, frame=False):
     """The printed body as a statement tree, or _Undecidable.
 
     `_resolve_temps` can only fold a name the body assigns ONCE, so it gives up on any
@@ -1655,23 +1655,30 @@ def _parse_body(lines, i=0, depth=0):
 
     Anything outside the grammar below is refused rather than guessed at, and `goto` is
     the important one: a rendering with a goto is not a structured program and executing
-    it top to bottom would compare against a path the machine never took."""
+    it top to bottom would compare against a path the machine never took.
+
+    With `frame`, a store to a cell of the frame is read too, `(FP - 8).field_0x0 = 3;`,
+    for a run given the frame's memory (`_run_body`), and a Smi note is no part of the
+    statement. Without it such a store is refused as before, so the fuzzer's own runs
+    are what they were."""
     out = []
     while i < len(lines):
         s = lines[i].strip()
+        if frame and "   //" in s:
+            s = s[:s.find("   //")].rstrip()
         if s in ("}", "} else {"):
             return out, i
         m = _IF.match(s)
         if m:
-            then, i = _parse_body(lines, i + 1, depth + 1)
+            then, i = _parse_body(lines, i + 1, depth + 1, frame)
             els = []
             if lines[i].strip() == "} else {":
-                els, i = _parse_body(lines, i + 1, depth + 1)
+                els, i = _parse_body(lines, i + 1, depth + 1, frame)
             out.append(("if", m.group(1), then, els))
             i += 1
             continue
         if s == "while (true) {":
-            body, i = _parse_body(lines, i + 1, depth + 1)
+            body, i = _parse_body(lines, i + 1, depth + 1, frame)
             out.append(("loop", body))
             i += 1
             continue
@@ -1699,6 +1706,11 @@ def _parse_body(lines, i=0, depth=0):
             out.append(("set", m.group(1), m.group(2), m.group(3)))
             i += 1
             continue
+        m = _CELL_SET.match(s) if frame else None
+        if m:
+            out.append(("set", m.group(1), m.group(2), m.group(3)))
+            i += 1
+            continue
         raise _Undecidable(f"statement outside the executable grammar: {s!r}")
     return out, i
 
@@ -1715,6 +1727,24 @@ class _Return(Exception):
     pass
 
 
+#: A store to an eight-byte cell of the frame, as the lifter spells one it does not keep
+#: as a spill (#582); read only for a run given the frame's memory.
+_CELL_SET = re.compile(
+    r"^(\(FP - (?:0x[0-9a-f]+|\d+)\)\.field_0x[0-9a-f]+|FP\.field_0x[0-9a-f]+) "
+    r"([-+*&|^]|~/|<<|>>)?= (.+);$")
+#: An eight-byte cell of the frame in a text, `(FP - 8).field_0x0` or `FP.field_0x10`:
+#: its distance below FP and its field offset, or the offset alone above FP.
+_CELL = re.compile(r"\(FP - (0x[0-9a-f]+|\d+)\)\.field_0x([0-9a-f]+)\b"
+                   r"|\bFP\.field_0x([0-9a-f]+)\b")
+
+
+def _cell_name(m) -> str:
+    """The name a run reads the cell `m` (`_CELL`) under: `fp_m8` for FP - 8."""
+    off = (int(m.group(3), 16) if m.group(3) is not None
+           else int(m.group(2), 16) - int(m.group(1), 0))
+    return f"fp_m{-off}" if off < 0 else f"fp_{off}"
+
+
 _NAME_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 #: The registers the generator writes. The harness's rule for the expression oracle is
 #: that a printed expression still mentioning one of these is the lifter saying it does
@@ -1726,14 +1756,21 @@ _UNKNOWN_RE = re.compile(r"\b(x[0-7])\b")
 class _Run:
     """One execution of a printed body: the values, and what is trustworthy in them."""
 
-    def __init__(self, env):
+    def __init__(self, env, frame=None):
         self.env = env
         self.assigned = set()     # names this run has assigned
         self.dead = set()         # `var n;` with nothing assigned to it yet
         self.tainted = set()      # values resting on a register the lifter had lost
+        #: {cell name: value} of the frame's memory, or None where the run models none
+        #: and a cell's spelling is no expression it can evaluate (`_cell_name`).
+        self.frame = frame
+
+    def cells(self, text) -> str:
+        """`text` with each frame cell spelled as the name it is kept under."""
+        return text if self.frame is None else _CELL.sub(_cell_name, text)
 
     def unknown(self, text) -> bool:
-        names = _NAME_RE.findall(text)
+        names = _NAME_RE.findall(self.cells(text))
         return (any(n in self.tainted for n in names)
                 or any(m not in self.assigned for m in _UNKNOWN_RE.findall(text)))
 
@@ -1742,7 +1779,10 @@ class _Run:
         for name in _NAME_RE.findall(text):
             if name in self.dead:
                 raise _Unsound(f"{name} is read on a path that never assigns it")
-        return _ev(ast.parse(_texpr(text), mode="eval"), self.env) & _U64
+        env = self.env
+        if self.frame is not None:
+            text, env = self.cells(text), {**self.frame, **self.env}
+        return _ev(ast.parse(_texpr(text), mode="eval"), env) & _U64
 
 
 def _exec_body(stmts, run, budget, wrote):
@@ -1764,6 +1804,14 @@ def _exec_body(stmts, run, budget, wrote):
             if op:
                 rhs = f"{name} {op} ({rhs})"
             bad = run.unknown(rhs)
+            if name[:1] in "(F":
+                # A cell of the frame, which only a run given the frame's memory reads.
+                if run.frame is None:
+                    raise _Undecidable("a store to the frame")
+                cell = run.cells(name)
+                run.frame[cell] = run.value(rhs)
+                (run.tainted.add if bad else run.tainted.discard)(cell)
+                continue
             run.env[name] = run.value(rhs)
             run.dead.discard(name)
             run.assigned.add(name)
@@ -1801,9 +1849,13 @@ def _exec_body(stmts, run, budget, wrote):
             raise _Return(run.value(st[1]))
 
 
-def _run_body(stmts, env, budget):
-    """(the run, names it assigned, the value it returned or None)."""
-    run, wrote = _Run(env), set()
+def _run_body(stmts, env, budget, frame=None):
+    """(the run, names it assigned, the value it returned or None).
+
+    `frame`, where given, is the frame's memory, {cell name (`_cell_name`): value},
+    which the run reads and writes in place; the body is to be parsed with `frame`
+    too. Without it no cell of the frame is a value, as before."""
+    run, wrote = _Run(env, frame), set()
     try:
         _exec_body(stmts, run, [budget], wrote)
     except _Return as r:

@@ -6051,6 +6051,10 @@ class Lifter:
         #: memory: what a reload of it prints there is not what a later trip loads, so
         #: no name is set from one on `lost_reads` alone. See `_render_loop`.
         self.exit_unsure: set = set()
+        #: {offset off FP: width} of the frame slots a loop forgot at its header, which
+        #: the text then reads as memory: from there on a store to their bytes prints,
+        #: where a spill prints nothing (#582). See _render_loop and _cell_stores.
+        self._materialized: dict = {}
         #: loop header -> {register: the value _render_loop forgot it to at the header},
         #: for each register the loop writes and does not carry; see _note_goto.
         self._unset: dict = {}
@@ -7246,6 +7250,52 @@ class Lifter:
                 if r in written or self._leaf(r, st) != st.slot[k]:
                     new.add(k)
         return [k for k in keys if k in new]
+
+    def _write_back(self, key: str, v: V) -> list:
+        """The line that writes `v`, a forgotten slot's value on the way into a loop,
+        to the slot's cell, and the slot marked as one whose stores print (#582).
+
+        Only a slot off FP, whose key is its offset in the frame FP started, and only
+        where the function fills it at one width, which says how many bytes the value
+        is: a slot filled at two widths, or a q register's top half, has no one value
+        to write, and is left forgotten as it was."""
+        fp = next((r for r, vv in _T.roles.items() if vv == "FP"), None)
+        if fp is None or not key.startswith(fp) or v is _UPPER or not v.text:
+            return []
+        widths = self._slot_widths()[0].get(key, ())
+        width = 16 if key in self._wide_slots() else (
+            next(iter(widths)) if len(widths) == 1 else None)
+        if width is None:
+            return []
+        off = int(key[len(fp):])
+        self._materialized[off] = max(width, self._materialized.get(off, 0))
+        return [self._assign(self._frame_read(fp, off, None, width), v)]
+
+    def _cell_stores(self, st: State, at, base: str, words, width: int) -> list:
+        """The store lines of a spill whose bytes reach a slot a loop forgot (#582).
+
+        `words` are (offset off `base`, the register stored there), one per register
+        of the store, each `width` bytes. A store off SP counts where `_frame_plan`
+        knows exactly where SP is against FP, and is spelled at that place, as a read
+        there is; one that also moves SP is left out, as its place is the moved one.
+        Each store looks up the 31 offsets whose cell may hold one of its bytes, not
+        each slot marked: a frame of thousands of slots costs the same."""
+        role, cells = _T.roles.get(base), self._materialized
+        lines = []
+        for d, reg in words:
+            lo = d
+            if role == "SP":
+                got = self.sp_at.get(at) if isinstance(at, int) else None
+                if not got or got[1]:
+                    continue
+                lo = got[0] + d
+            elif role != "FP":
+                continue
+            if any(off in cells and cells[off] > lo - off
+                   for off in range(lo - 15, lo + width)):
+                lines.append(self._assign(self._frame_read(base, d, at, width),
+                                          self._leaf(reg, st)))
+        return lines
 
     def _trip_nodes(self, header) -> frozenset:
         """The blocks a second trip round the loop at `header` runs, or none.
@@ -11051,6 +11101,10 @@ class Lifter:
                 if pair and not (base == "x15" and _is_lr_spill(pair[0], st)):
                     out += self._name_slot(st, at, f"{base}{pair[1]:+d}", pair[0],
                                            pair[2], named)
+                if self._materialized and not (delta and _T.roles.get(base) == "SP"):
+                    out += self._cell_stores(
+                        st, at, base,
+                        [(disp, ops[0])] + ([(pair[1], ops[1])] if pair else []), width)
                 if width == 16:
                     # The top half of a q register, which no 8-byte argument is: a run
                     # from SP+0 that reaches one is saves, `stp q1, q3; blr; ldp q1, q3`,
@@ -14827,7 +14881,15 @@ class Lifter:
         # register the loop carries or writes takes with it a slot that held its lost
         # value (#140), and a key both name was gone before a later `del`: a KeyError out
         # of the lifter on a crafted range (#287).
+        #
+        # A forgotten slot is reloaded as the memory it is, `(FP - 8).field_0x0`, and a
+        # spill prints no line, so nothing in the text wrote that cell: the store before
+        # the loop and the one in it were both silent and the counter read as never
+        # changing (#582). So the value it comes in with is written back here, spelled as
+        # the reload spells it, and from here on every store to its bytes prints.
+        backs = []
         for k in self._loop_rewrites(header, st):
+            backs += self._write_back(k, st.slot[k])
             del loop_st.slot[k]
         # A record does not cross into the loop. The body's own fills happen in this copy
         # and are never reconciled back, so a record carried in would survive a store the
@@ -14961,7 +15023,7 @@ class Lifter:
         # for `_mint` in #204 and this site was left out, so its reads were counted and
         # not fixed. `wants_hoist` asks `phi_minted` (#205).
         self.phi_minted.update(names.values())
-        out = [pad + ln for ln in pre]
+        out = [pad + ln for ln in pre + backs]
         for r in sorted(names):
             if names[r] in self.hoist:
                 # Declared at the top; the INITIALISER stays here, because it is the value
