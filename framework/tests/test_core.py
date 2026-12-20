@@ -15432,8 +15432,10 @@ def test_an_access_of_sixteen_bytes_says_so_and_not_eight():
 
     # A 16-byte copy and an 8-byte copy are the same four instructions apart from the
     # register file, and used to print the same two lines.
-    assert lift([("ldr", "q0, [x1, #0x10]"), ("str", "q0, [x2, #0x20]"), ("ret", "")]
-                )[0] == "x2.field16_0x21 = x1.field16_0x11;"
+    # (Its `var t0;` first is the d0 the `ret` hands back, the low half of a q0 nobody
+    # knows the double in, #591.)
+    assert "x2.field16_0x21 = x1.field16_0x11;" in lift(
+        [("ldr", "q0, [x1, #0x10]"), ("str", "q0, [x2, #0x20]"), ("ret", "")])
     assert lift([("ldr", "d0, [x1, #0x10]"), ("str", "d0, [x2, #0x20]"), ("ret", "")]
                 )[0] == "x2.field_0x21 = x1.field_0x11;"
     # A declined 16-byte reload off the frame names the read, now that there is a text
@@ -15462,6 +15464,9 @@ def test_an_access_of_sixteen_bytes_says_so_and_not_eight():
     for store in (("str", "x3, [x1, #0x10]"), ("str", "x3, [x1, #0x18]")):
         inside = lift([("ldr", "q0, [x1, #0x10]"), store,
                        ("str", "q0, [x2, #0x20]"), ("ret", "")])
+        # less the d0 the `ret` hands back, a value nobody knows (#591)
+        assert re.fullmatch(r"var t\d+;", inside[0]) and inside[-1] == "return t1;"
+        inside = inside[1:]
         assert inside[0] == "var t0 = x1.field16_0x11;", (store, inside)
         assert inside[2] == "x2.field16_0x21 = t0;", (store, inside)
     # The note that reads a stored literal as a Smi is about one word, so a write wider
@@ -15879,12 +15884,17 @@ def test_a_write_to_any_view_of_a_simd_register_reaches_the_double_in_it():
     for mid in ((4, "eor", "v0.16b, v0.16b, v0.16b", ""), (4, "movi", "v0.2d, #0", ""),
                 (4, "movi", "d0, #0", "")):
         assert lift(mid) == ["DISPATCH.field_0x7 = 0.0;", "return 0.0;"], mid
-    # anything else that writes the register leaves the double unknown, not stale
-    for mid, raw in (((4, "ldr", "q0, [x22, #0x10]", ""), []),
-                     ((4, "ins", "v0.d[0], x3", ""), ["ins v0.d[0], x3"]),
-                     ((4, "eor", "v0.16b, v0.16b, v1.16b", ""), []),
-                     ((4, "movi", "v0.2d, #0xff", ""), ["movi v0.2d, #0xff"])):
-        assert lift(mid) == raw + ["DISPATCH.field_0x7 = d0;", "return d0;"], mid
+    # anything else that writes the register leaves the double unknown, not stale: a
+    # line kept raw leaves it its name, and the rest a variable nobody set (#591)
+    for mid in ((4, "ins", "v0.d[0], x3", ""), (4, "movi", "v0.2d, #0xff", "")):
+        assert lift(mid) == [f"{mid[1]} {mid[2]}", "DISPATCH.field_0x7 = d0;",
+                             "return d0;"], mid
+    for mid in ((4, "ldr", "q0, [x22, #0x10]", ""),
+                (4, "eor", "v0.16b, v0.16b, v1.16b", "")):
+        got = lift(mid)
+        t = got[0][4:-1]
+        assert re.fullmatch(r"t\d+", t) and got == [
+            f"var {t};", f"DISPATCH.field_0x7 = {t};", f"return {t};"], mid
     # and another register's write leaves it alone
     assert lift((4, "eor", "v1.16b, v1.16b, v1.16b", "")) == [
         "DISPATCH.field_0x7 = x20.field_0x8;", "return x20.field_0x8;"]
@@ -15898,8 +15908,9 @@ def test_a_write_to_any_view_of_a_simd_register_reaches_the_double_in_it():
     # `field16`, both sides: these move SIXTEEN bytes, and with the eight-byte spelling
     # the copy was character for character an eight-byte one and named half the bytes it
     # moved (#209).
-    assert kept[0] == "x2.field16_0x11 = x1.field16_0x11;", kept
-    assert ended[0] == "x2.field16_0x11 = q0;", ended
+    # (After the `var` the `ret` hands back: d0, the low half of a q0 nobody knows, #591.)
+    assert kept[1] == "x2.field16_0x11 = x1.field16_0x11;", kept
+    assert re.fullmatch(r"x2\.field16_0x11 = t\d+;", ended[1]), ended
     # and so does a call, which clobbers the register whatever it is called
     called = copy[:1] + [(4, "bl", "#0x100", ""), (8, "str", "q0, [x2, #0x10]", ""),
                          (12, "ret", "", "")]
@@ -15911,7 +15922,9 @@ def test_a_write_to_any_view_of_a_simd_register_reaches_the_double_in_it():
     looped = copy[:1] + [(4, "fmov", "d0, #1.0", ""), (8, "subs", "x3, x3, #1", ""),
                          (12, "b.ne", "#0x4", ""), (16, "str", "q0, [x2, #0x10]", ""),
                          (20, "ret", "", "")]
-    assert "x2.field16_0x11 = q0;" in [ln.strip() for ln in lift_function(looped)]
+    # (q0 too: not the q0 it came in with, a value nobody knows, #591)
+    assert any(re.fullmatch(r"x2\.field16_0x11 = t\d+;", ln)
+               for ln in [ln.strip() for ln in lift_function(looped)])
 
     # Zeroing a double for a comparison is no vote on what the function returns: x0 here.
     assert [ln.strip() for ln in lift_function(
@@ -24529,8 +24542,10 @@ def test_a_field_read_and_an_element_that_may_be_one_word_are_named_before_the_s
         "x13[x8] = x1;", "return x13.field_0xc;"]
     assert lift(("ldurb", "w4, [x13, #0x1a]"), elem, ("stur", "x1, [x16, #0x17]"),
                 ret) == ["var t0 = x13.field1_0x1b;", "x13[x8] = x1;", "return t0;"]
+    # (after the `var` for the d0 the function hands back, the low half of a q0 that
+    # holds a value nobody knows, #591)
     assert lift(("ldur", "q0, [x13, #7]"), low, ("stur", "w1, [x16, #0xf]"),
-                ("stur", "q0, [x20, #7]"))[:2] == [
+                ("stur", "q0, [x20, #7]"))[1:3] == [
         "var t0 = x13.field16_0x8;", "x13[x8] = x1;"]
     assert lift(elem, ("ldur", "x4, [x16, #0x17]"), ("sturb", "w1, [x13, #0x1a]"),
                 ret) == ["var t0 = x13[x8];", "x13.field1_0x1b = x1;", "return t0;"]
@@ -40827,7 +40842,11 @@ def test_d0_is_not_the_argument_where_one_arm_loads_q0():
             ret
         """)
     got = lift("ldur q0, [x20, #39]")
-    assert not any(ln.endswith("= d0;") and "field" not in ln for ln in got), got
+    # On the first it is the argument, and on the arm that loads q0 a double nobody
+    # knows: not the argument as well (#591), and not left out of the join either.
+    at = got.index("if (x5 == 0) {")
+    t, v = re.fullmatch(r"(t\d+) = (t\d+);", got[at + 1]).groups()
+    assert f"var {t} = d0;" == got[at - 1] and f"var {v};" in got, got
     got = lift("stur x2, [x20, #31]")
     assert "t0 = d0;" in got and "t0 = 1.0;" in got, got
 
@@ -43452,6 +43471,140 @@ def test_the_benchmark_scores_the_dart_spelling_as_the_default_text(tmp_path):
     finally:
         sys.path.remove(_BENCH)
     assert a == b and score.totals(a)["correct"] > 0
+
+
+def _unknown_591(out, name):
+    """Whether `name` is declared in `out` and never assigned: a value nobody knows."""
+    return f"var {name};" in out and not any(ln.startswith(f"{name} = ") for ln in out)
+
+
+def test_a_write_to_d0_leaves_q0_a_value_nobody_knows():
+    # d0 and q0 are one register. `fmov d0` after a load of q0 leaves q0 holding 1.0 in
+    # its low half, and the q0 store printed `x20.field16_0x8 = q0;`, the q0 the function
+    # came in with (#591). It holds a value the lifter does not know, and says so.
+    out = _lift_485("ldur q0, [x20, #39]\nfmov d0, #1.0\nstur q0, [x20, #7]\nret\n")
+    assert out[-1] == "return 1.0;"
+    assert not any(re.search(r"\bq0\b", ln) for ln in out), out
+    m = re.fullmatch(r"x20\.field16_0x8 = (t\d+);", out[-2])
+    assert m and _unknown_591(out, m.group(1)), out
+    # under s0 too, which is d0 to the lifter
+    out = _lift_485("ldur q0, [x20, #39]\nfmov s0, #1.0\nstur q0, [x20, #7]\nret\n")
+    assert not any(re.search(r"\bq0\b", ln) for ln in out), out
+
+
+def test_a_join_whose_arm_wrote_d0_keeps_its_test_and_q0_from_that_arm():
+    # One arm reloads the q0 the function came in with, the other writes d0. Both arms
+    # read as that q0, so the join took them for one value and the `cbz x5` was gone
+    # from the text (#591). The arm that wrote d0 leaves q0 a value nobody knows.
+    out = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #64
+        stur q0, [x29, #-56]
+        cbz x5, L0
+        ldur q0, [x29, #-56]
+        b L1
+        L0:
+        fmov d0, #1.0
+        L1:
+        cbz x2, L2
+        ldur q0, [x20, #39]
+        L2:
+        stur q0, [x20, #7]
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+        """)
+    text = "\n".join(out)
+    assert "if (x5 == 0) {" in text, out
+    arm = out[out.index("if (x5 == 0) {") + 1:]
+    arm = arm[:arm.index("}")]
+    # the q0 phi starts as the entry q0 and the d0 arm sets it to an unknown name
+    q = re.search(r"var (t\d+) = q0;", text).group(1)
+    got = [ln for ln in arm if ln.startswith(f"{q} = ")]
+    assert len(got) == 1 and got[0] != f"{q} = q0;", out
+    assert _unknown_591(out, got[0][len(q) + 3:-1]), out
+    # and the double returned is 1.0 on that path, not d0
+    assert any(re.fullmatch(r"t\d+ = 1\.0;", ln) for ln in arm), out
+
+
+def test_d0_after_a_load_of_q0_is_not_the_entry_d0():
+    # A load of q0 writes d0, its low half, with what the lifter spells under q0 only.
+    # Reading d0 after it printed `return d0;`, the double the function came in with.
+    out = _lift_485("ldur q0, [x20, #39]\nstur q0, [x20, #7]\nret\n")
+    assert out[-2] == "x20.field16_0x8 = x20.field16_0x28;"
+    m = re.fullmatch(r"return (t\d+);", out[-1])
+    assert m and _unknown_591(out, m.group(1)), out
+
+
+def test_a_zeroed_register_stores_zero_under_every_spelling():
+    # `movi v0.2d, #0` and `eor v0.16b, v0.16b, v0.16b` zero all 128 bits, and the lifter
+    # read only d0 as 0.0: the q0 store after printed `= q0;` (#591).
+    from jadart import dartspell
+    for zero in ("movi v0.2d, #0", "eor v0.16b, v0.16b, v0.16b", "movi d0, #0"):
+        out = _lift_485(f"{zero}\nstur q0, [x20, #7]\nret\n")
+        assert out == ["x20.field16_0x8 = 0;", "return 0.0;"], (zero, out)
+        assert dartspell.unspell_body(dartspell.spell_body(out)) == out
+
+
+def test_guard_591_a_spelling_reads_back_what_was_written_under_it():
+    # A value written under a spelling reads back under that spelling as before.
+    out = _lift_485("fmov d0, #1.0\nstur d0, [x20, #7]\nldur q1, [x20, #39]\n"
+                    "stur q1, [x20, #23]\nret\n")
+    assert out == ["x20.field_0x8 = 1.0;", "x20.field16_0x18 = x20.field16_0x28;",
+                   "return 1.0;"]
+
+
+def test_guard_591_a_raw_line_leaves_the_other_spellings_their_names():
+    # A row printed verbatim writes the register, and the lines after it read what it
+    # put there by the register's bare name, under every spelling (#114, #134).
+    out = _lift_485("ldur q0, [x20, #39]\nins v0.d[0], x3\nstur q0, [x20, #7]\nret\n")
+    assert out == ["ins v0.d[0], x3", "x20.field16_0x8 = q0;", "return d0;"]
+
+
+def test_guard_591_plain_double_code_is_unchanged():
+    out = _lift_485("fadd d0, d1, d2\nfmul d0, d0, d3\nfcmp d0, d4\nb.gt L1\n"
+                    "fneg d0, d0\nL1:\nret\n")
+    assert out == ["var t0 = (d1 + d2) * d3;", "if (!(((d1 + d2) * d3) > d4)) {",
+                   "t0 = -((d1 + d2) * d3);", "}", "return t0;"]
+
+
+@_gotos_kept
+def test_guard_591_goto_joins_that_store_q0_take_no_more_walks_as_they_grow():
+    # A guard on the cost, which passes on main: the goto joins of
+    # `test_naming_goto_joins_takes_no_more_walks_as_they_grow`, each way in losing d0
+    # at a stub's call, with q0 stored after them. The q0 a join names for a value
+    # nobody knows, forgotten on a path that did not declare it, leaves d0 what it was
+    # and not bare, so no join loses d0 and the walks do not grow (#591).
+    import jadart.expr as expr
+    from jadart.expr import lift_function
+    init, made = expr.Lifter.__init__, [0]
+    stub = "  ; -> _iso_stub_AllocateDoubleStub"
+
+    def counted_init(self, *args, **kw):
+        made[0] += 1
+        return init(self, *args, **kw)
+
+    def walks(n):
+        rows = [("ldur", "d0, [x0, #7]", "")]
+        for _ in range(n):
+            at = len(rows)
+            rows += [("cbz", f"x1, #{(at + 5) * 4:#x}", ""),
+                     ("str", "q0, [x15, #-0x10]!", ""), ("bl", "#0x100000", stub),
+                     ("ldr", "q0, [x15], #0x10", ""),
+                     ("cbz", f"x2, #{(at + 6) * 4:#x}", ""), ("add", "x4, x4, #1", "")]
+        rows += [("stur", "d0, [x11, #15]", ""), ("stur", "q0, [x11, #31]", ""),
+                 ("stur", "x4, [x11, #47]", ""), ("ret", "", "")]
+        made[0] = 0
+        lift_function([(i * 4, mn, op, note) for i, (mn, op, note) in enumerate(rows)])
+        return made[0]
+
+    expr.Lifter.__init__ = counted_init
+    try:
+        few, many = walks(20), walks(80)
+        assert few == many <= 3, (few, many)
+    finally:
+        expr.Lifter.__init__ = init
 
 
 if __name__ == "__main__":
