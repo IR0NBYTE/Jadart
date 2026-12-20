@@ -3132,7 +3132,7 @@ def _elem_offsets(blocks, data) -> dict:
 #: Lifter._frame_moved. It starts with SP's name, so whatever forgets the area forgets it.
 _LOST = "x15?"
 #: What the slot 8 bytes into a q register's 16 holds: its top half, no value the walk
-#: can name (#162).
+#: can name (#162). And the bytes of a word off SP past a store of fewer (#580).
 _UPPER = V("", P_ATOM)
 
 
@@ -3176,6 +3176,19 @@ def _joined(a: V, b: V):
         # value fits, so both hold its low 31 bits tagged.
         return replace(a, smi=_SMI_TAG, at=None, calc=a.calc or b.calc)
     return None
+
+
+def _keep_parts(dst: State, a: State, b: State):
+    """After `_merge`, the slots off SP either arm holds as bytes no slot names
+    (`_UPPER`) are so after the join too, where the join kept only what both hold.
+    A word one arm stored whole and the other in part read whole on both ways, its
+    top half the whole store's (#580). Asked only in a function that stores part of
+    a word off SP (`Lifter._parts`)."""
+    sp = _frame_regs()[0]
+    for arm in (a, b):
+        for k, v in arm.slot.items():
+            if v is _UPPER and k not in dst.slot and k.startswith(sp):
+                dst.slot[k] = _UPPER
 
 
 def _ways(st: State) -> frozenset:
@@ -6070,6 +6083,9 @@ class Lifter:
         #: {SP slot: (widths, register files) of the stores that filled a slot a move
         #: of SP renamed into it, under the keys it had before}; see _frame_moved.
         self._sp_from: dict = {}
+        #: Whether a store off SP wrote part of a word, so a join keeps the bytes past
+        #: it unnamed (_keep_parts, #580).
+        self._parts = False
         #: {frame register: whether any store in the function is off it}; _cross_write.
         self._stored_off: dict = {}
         #: {loop header: whether every trip brings SP back where the head had it}, and
@@ -8672,8 +8688,11 @@ class Lifter:
             if off < lo - 7 and key not in wide:
                 continue
             if key in st.slot:
+                # The bytes of a word past a store of fewer (_UPPER off a word's
+                # start) hold no value, so a store over them drops none (#580).
+                gone = gone or (key not in own
+                                and not (off % _T.word and st.slot[key] is _UPPER))
                 st.forget_slot(key)
-                gone = gone or key not in own
             else:
                 st.dropped.pop(key, None)
         if gone and base == sp:
@@ -10850,16 +10869,22 @@ class Lifter:
         receiver is already printed as the call's base, it is dropped from the list.
         `values` asks for the values themselves rather than the list printed. A run that
         reaches the top half of a q register (_UPPER) is registers saved round the call,
-        not its arguments, and says nothing (#162)."""
+        not its arguments, and says nothing (#162). Nor does one with a slot off a
+        word's start in it: a store of fewer bytes wrote part of that word, and the
+        rest is what was there before (#580)."""
         if whole and _LOST in st.slot:
             return None                 # a push dropped part of it; see _frame_moved
         slots = {}
+        part, word = None, _T.word      # the lowest slot off a word's start
         sp = next((r for r, v in _T.roles.items() if v == "SP"), "x15")
         for key, val in st.slot.items():
             if not key.startswith(sp):
                 continue
             off = _imm(key[len(sp):])
             if off is not None and off >= 0:
+                if off % word:
+                    part = off if part is None or off < part else part
+                    continue
                 slots[off] = val
         if 0 not in slots:
             return None
@@ -10868,6 +10893,8 @@ class Lifter:
             if not slots[n * 8].text:        # the top half of a q register (_UPPER)
                 return None
             n += 1
+        if part is not None and part < n * 8:
+            return None
         args = [slots[i * 8] for i in range(n - 1, -1, -1)]
         if drop_receiver:
             args = args[1:]
@@ -11337,6 +11364,17 @@ class Lifter:
                 if pair and not (base == "x15" and _is_lr_spill(pair[0], st)):
                     out += self._name_slot(st, at, f"{base}{pair[1]:+d}", pair[0],
                                            pair[2], named)
+                if width < _T.word and _T.roles.get(base) == "SP":
+                    # Fewer bytes than a word: the word's bytes past them hold what was
+                    # there before, which no slot names, and are filed as a q register's
+                    # top half is. `str x2, [SP]; str w9, [SP]` left the word reading
+                    # x9 whole, and a call took it as an argument whose top half is x2's
+                    # (#580). A slot off a word's start is no argument (_stack_args).
+                    for k in [disp] + ([pair[1]] if pair else []):
+                        end = f"{base}{k + width:+d}"
+                        if (k + width) % _T.word and end not in st.slot:
+                            st.slot[end] = _UPPER
+                            self._parts = True
                 if self._materialized and not (delta and _T.roles.get(base) == "SP"):
                     out += self._cell_stores(
                         st, at, base,
@@ -14592,6 +14630,8 @@ class Lifter:
                                                     indent, neg_txt), tlines, elines)
                 if tfalls and efalls:
                     _merge(st, a, b)
+                    if self._parts:
+                        _keep_parts(st, a, b)
                     if self._low32 or self._fit or self._tagged:
                         self._join_low32(st, a, b)
                     # ...and the join value of a named phi is that name, not the register
