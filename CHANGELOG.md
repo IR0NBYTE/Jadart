@@ -77,6 +77,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A register written under one spelling no longer reads as untouched under another.**
+  d0, q0 and v0.16b are one register, but a write to d0 left q0 reading as the value it
+  held when the function was entered: `ldur q0; fmov d0, #1.0; stur q0` printed
+  `x20.field16_0x8 = q0;`, and an `if` whose arms differed only that way lost its test.
+  A write that zeroes the whole register now makes every spelling read zero, and any
+  other write leaves the others a value the lifter declares unknown, `var tN;`. The two
+  fixtures change in 19 functions each, 18 of them only in the numbers of their temps
+  (#591).
+
 - **A loop that keeps a value in a frame slot prints the stores it reads.** Tier 3 forgets
   at a loop's head a slot the loop stores a new value to (#109), so the reload prints as
   the memory it is, `(FP - 8).field_0x0`. But a store to a frame slot is a spill and

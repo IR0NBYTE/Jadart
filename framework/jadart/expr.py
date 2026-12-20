@@ -35,6 +35,7 @@ import contextlib
 import functools
 import heapq
 import re
+import weakref
 from dataclasses import dataclass, field, replace
 from sys import intern
 from typing import NamedTuple
@@ -1789,6 +1790,21 @@ def _index_mem(s: _Slots) -> None:
 
 
 _CAME_IN: dict = {}
+#: A spelling of an FP/SIMD register that holds a value nobody knows and has no name for
+#: it yet (`State.stale_view`), as a join sees it before deciding to name it (#591).
+#: Never printed: `_phi` names it in its arm first.
+_UNKNOWN_VIEW = V("<unknown>", P_ATOM)
+
+
+class _Temps(list):
+    """`State.tmpc` in a lifter's walk, `[next temp number]`, shared by every copy, and
+    with it the lifter a stale FP/SIMD spelling asks (`State.stale_view`): its
+    `_mint_view` names such a value at its first read, and its `_fp_read` says which
+    registers some row reads other than as dN. Here and not on each state, so a copy
+    carries it for nothing, and by weak reference: a state holding its lifter would
+    leave every walk's lifter and states a cycle for the collector (#591). `nofp` is
+    set over a slow path's push, which reads no FP/SIMD register for the body."""
+    __slots__ = ("lifter", "nofp")
 
 
 def _came_in(reg: str) -> V:
@@ -1802,7 +1818,7 @@ def _came_in(reg: str) -> V:
 class State:
     __slots__ = ("reg", "slot", "elem", "result", "poolbase", "spill", "tmpc", "pair",
                  "src", "via", "views", "lost", "lost_slot", "slot_by_reg", "dropped",
-                 "opaque", "stale", "spilled", "hoist", "hoisted")
+                 "opaque", "stale", "spilled", "hoist", "hoisted", "fpview", "fppush")
 
     def __init__(self):
         self.reg: dict = {}          # canonical reg -> V
@@ -1860,6 +1876,16 @@ class State:
         # FP/SIMD register number -> the spellings other than dN it is held under (q0,
         # v0.16b), so a write under one need not search the whole map for the others.
         self.views: dict = {}
+        # FP/SIMD register number -> what a spelling of it that `reg` does not hold
+        # reads as, where that is not its bare name: "0" after a write that zeroes the
+        # whole register, "?" after any other write under one spelling, which leaves
+        # the others holding a value the lifter does not know (#591). Absent, the bare
+        # name is right: the entry value, or a raw line's result (`_verbatim`). None
+        # until the first such write, so a copy of a state with none costs nothing.
+        self.fpview = None
+        #: {n: fpview kind} where a slow path's push read a qN nobody knows (`_rv_push`),
+        #: for its pop to put back (`popped_fp`, #591).
+        self.fppush = None
         # Registers holding a value a join lost: the bare name a `_merge` dropped them to,
         # which reads like the entry value and like a raw line's result. A slot must not
         # store one, as the register will mean something else when the slot is read back
@@ -1904,6 +1930,10 @@ class State:
         s.poolbase = dict(self.poolbase)
         s.pair = dict(self.pair)
         s.views = {n: set(v) for n, v in self.views.items()}
+        if self.fpview:
+            s.fpview = dict(self.fpview)
+        if self.fppush:
+            s.fppush = dict(self.fppush)
         s.lost = set(self.lost)
         s.opaque = set(self.opaque)
         s.stale = set(self.stale)
@@ -1940,7 +1970,56 @@ class State:
             return V("0", P_ATOM, calc=True)
         if reg in self.reg:
             return self.reg[reg]
+        if self.fpview:
+            got = self.stale_view(reg)
+            if got is not None:
+                return got
         return _came_in(ROLE.get(reg, reg))
+
+    def peek(self, reg: str) -> V:
+        """What `get` reads, but a stale FP/SIMD spelling answers `_UNKNOWN_VIEW` and takes
+        no name: for a test of the text alone, whose order over a set of registers would
+        otherwise decide the order names are made in (#591)."""
+        if not self.fpview:
+            return self.get(reg)
+        reg = canon(reg)
+        if reg in self.reg:
+            return self.reg[reg]
+        return self.stale_view(reg, False) or self.get(reg)
+
+    def stale_view(self, reg: str, name: bool = True):
+        """What a spelling of an FP/SIMD register that `reg` does not hold reads as, or
+        None where that is its bare name (`fpview`, #591).
+
+        A write under one spelling leaves the others holding a value the lifter does not
+        know: `ldur q0; fmov d0, #1.0; stur q0` stores q0 with 1.0 in its low half, not
+        the q0 the function came in with. Such a spelling takes a name for a value
+        nobody knows at its first read, as a call's clobber does (`_clobber_call`), and
+        keeps it. With `name` false it is not named but answered with `_UNKNOWN_VIEW`,
+        for a join that has yet to decide whether anything reads it."""
+        n = _fp_n(reg)
+        kind = self.fpview.get(n) if n is not None and self.fpview else None
+        if kind is None:
+            return None
+        if kind == "0":
+            # Every bit is zero, whatever the spelling: 0.0 where it reads as a double,
+            # as the zeroing row itself prints, and 0 where it reads as a vector.
+            return V("0.0" if reg[0] == "d" else "0", P_ATOM)
+        t = self.tmpc
+        lf = t.lifter() if type(t) is _Temps else None
+        if reg[0] != "d" and lf is not None and (t.nofp or n not in lf._fp_read()):
+            # No row reads the register under such a spelling, a slow path's push of it
+            # aside, so nothing ever prints the value: its bare name, as before, mints no
+            # name for a join to drop and leaves the numbering of every temp alone.
+            return None
+        if not name:
+            return _UNKNOWN_VIEW
+        if lf is None:
+            return None
+        v = self.reg[reg] = lf._mint_view(self)
+        if reg != "d" + n:
+            self.views.setdefault(n, set()).add(reg)
+        return v
 
     def restore(self, reg: str):
         """`reg` holds what it held on entry again: the frame chain put it back, so it
@@ -2069,21 +2148,114 @@ class State:
             self.elem.pop(k, None)
             self.poolbase.pop(k, None)
         self.views.pop(n, None)
+        # The insert prints raw, so the wider spellings read as that line's result.
+        if self.fpview:
+            self.fpview.pop(n, None)
 
-    def _other_views(self, reg: str):
+    def unname_view(self, reg: str):
+        """Drop the name a whole-register spelling, q0 or v0.16b, holds, where it is out
+        of scope, and leave the rest of the register as it was. The machine changed
+        nothing: q0 is a value nobody knows here, read under a new name, and d0 still
+        what it was. `forget` would make d0 its bare name, and a join past a slow path
+        that pushed q0 under a name lose it there (#591)."""
+        n = _fp_n(reg)
+        d = "d" + n
+        if d not in self.reg and (not self.fpview or self.fpview.get(n) is None):
+            self.reg[d] = _came_in(d)
+        self.reg.pop(reg, None)
+        self.elem.pop(reg, None)
+        self.poolbase.pop(reg, None)
+        self.views.get(n, set()).discard(reg)
+        self.fp_unknown(n)
+
+    def popped_fp(self, n: str):
+        """A slow path's pop put back the qN it pushed (`_rv_pop`): every spelling holds
+        what it held before the save. Where the pop did not say what dN is, it reads as
+        its bare name, the gap a join leaves alone, not a value nobody knows (#591)."""
+        if n is None:
+            return
+        d = "d" + n
+        kind = self.fppush.pop(n, None) if self.fppush else None
+        t = self.tmpc
+        lf = t.lifter() if type(t) is _Temps else None
+        if kind is None or lf is not None and n not in lf._fp_read():
+            # The pop's own values, as before, where the push read a value it had or
+            # where no row reads a spelling but dN.
+            if self.fpview:
+                self.fpview.pop(n, None)
+        else:
+            # The push read a qN nobody knows unnamed (`pushed_fp`), so what the pop put
+            # back is no value either: a value nobody knows again, named at a read.
+            for r in self.views.pop(n, ()):
+                self.reg.pop(r, None)
+            if self.fpview is None:
+                self.fpview = {}
+            self.fpview[n] = kind
+        self.reg.setdefault(d, V(d, P_ATOM))
+
+    def pushed_fp(self, q: str):
+        """A slow path's push of `q`, qN (`_rv_push`). Where qN holds a value nobody knows
+        the push reads it unnamed, as no line prints it, and keeps that for the pop to
+        put back (`popped_fp`, #591)."""
+        n = _fp_n(q)
+        kind = self.fpview.get(n) if n is not None and self.fpview else None
+        if kind is None or q in self.reg:
+            return
+        if self.fppush is None:
+            self.fppush = {}
+        self.fppush[n] = kind
+
+    def zero_fp(self, n: str):
+        """Every spelling of FP/SIMD register `n` is zero: `movi v0.2d, #0`, `eor v0.16b,
+        v0.16b, v0.16b`. The caller has set dN to 0.0; the others read zero too (#591)."""
+        if self.fpview is None:
+            self.fpview = {}
+        self.fpview[n] = "0"
+
+    def fp_unknown(self, n: str):
+        """Every spelling of FP/SIMD register `n` that `reg` does not hold reads as a value
+        nobody knows (`fpview`, #591)."""
+        if self.fpview is None:
+            self.fpview = {}
+        self.fpview[n] = "?"
+
+    def _other_views(self, reg: str, v: V = None):
         """Forget what the other spellings of `reg`'s FP/SIMD register hold.
 
         d0, v0.16b and q0 are one register, and a value is tracked under the spelling it
         was written with. A write under one left the others describing what was there
         before: `eor v0.16b, v0.16b, v0.16b` (the VM's 0.0), `ldr q0`, `ins v0.d[0], x3`
         and `movi v0.2d, #0` all left d0 holding the double loaded before them, and the
-        store after printed that (#114)."""
+        store after printed that (#114).
+
+        Forgotten is not the whole of it. Absent, a spelling reads as its bare name, the
+        value the function came in with, and so did `ldur q0; fmov d0, #1.0; stur q0`,
+        `x20.field16_0x8 = q0`; a join then saw both arms holding that q0 and dropped
+        the `if` (#591). A write of `v` under one spelling, other than a raw line's own
+        name, leaves the others a value nobody knows (`fpview`, `stale_view`). A raw
+        line's (`v` its own name, or None from `forget` and `restore`) leaves them their
+        bare names, which is how the printed body reads what that line put there."""
         n = _fp_n(reg)
         if n is None:
             return
         d = "d" + n
+        raw = v is None or v.text == reg
+        if not raw:
+            self.fp_unknown(n)
+        elif self.fpview:
+            self.fpview.pop(n, None)
         if reg != d:
-            self.reg[d] = V(d, P_ATOM)      # set or not before: absent is untouched
+            src = v.text if v is not None else ""
+            if (v is not None and v is _CAME_IN.get(src) and _fp_n(src) is not None
+                    and (src[0] == "q" or src[0] == "v" and "[" not in src)):
+                # A whole register as it came in (a frame reload of q0, or a pop of the
+                # q1 pushed), its low half is that one's d on entry, and a join takes
+                # it for that (#591).
+                self.reg[d] = _came_in("d" + _fp_n(src))
+            elif raw:
+                self.reg[d] = V(d, P_ATOM)      # set or not before: absent is untouched
+            else:
+                self.reg.pop(d, None)
             self.elem.pop(d, None)
             self.poolbase.pop(d, None)
         others = self.views.get(n)
@@ -2118,7 +2290,7 @@ class State:
         self.elem.pop(reg, None)
         self.poolbase.pop(reg, None)
         self._unpair(reg)
-        self._other_views(reg)
+        self._other_views(reg, v)
         self._stale_lost(reg)
         self.lost.discard(reg)
         if reg in self.opaque:
@@ -3065,12 +3237,25 @@ def _merge(dst: State, a: State, b: State):
         if r not in agreed:
             # Put back on one arm and not touched on the other: the same value (#425).
             v = _CAME_IN.get(ROLE.get(r, r))
-            if v is not None and a.reg.get(r, v) is v and b.reg.get(r, v) is v:
+            if (v is not None and a.reg.get(r, v) is v and b.reg.get(r, v) is v
+                    and (r in a.reg or not a.fpview or a.stale_view(r, False) is None)
+                    and (r in b.reg or not b.fpview or b.stale_view(r, False) is None)):
                 agreed[r] = v
                 continue
             agreed[r] = V(r, P_ATOM)
             dropped.add(r)
     dst.reg = agreed
+    # What an FP/SIMD spelling neither arm holds reads as (`State.fpview`): what both
+    # say, else a value nobody knows. Bare would be the entry value, which on at least
+    # one of the two paths it is not (#591).
+    if a.fpview or b.fpview:
+        bv = b.fpview or {}
+        dst.fpview = {n: (k if bv.get(n) == k else "?")
+                      for n, k in (a.fpview or {}).items()}
+        for n in bv:
+            dst.fpview.setdefault(n, "?")
+    elif dst.fpview:
+        dst.fpview = None
     dst.slot = sl = _Slots(slots)
     if sl:      # `_slots_of` inline, for the same reason
         sl.unnamed = dict.fromkeys(k for k, v in sl.items()
@@ -6045,6 +6230,7 @@ class Lifter:
         #: the walk prints no register, in a condition (`_lost_in`), as the base of a
         #: store and in a call's arguments. `_lift_function` has their loops carry them.
         self.lost_reads: set = set()
+        self._fp_read_set = None         # `_fp_read`, once a function (#591)
         #: name of an `if`'s join -> the register whose bare name it starts from.
         self._from_bare: dict = {}
         #: The loops a slot comes into holding a read of memory where a trip stores to
@@ -7428,7 +7614,8 @@ class Lifter:
         # A trip only drops what is held, so where no register holds one of these
         # already there is nothing to ask of the trip's blocks (#332).
         values = set(held.values())
-        if not any(st.get(r).text in values for r in regs):
+        look = st.peek if st.fpview else st.get
+        if not any(look(r).text in values for r in regs):
             return set()
         for b in trip:
             insns = self.blocks[b].insns
@@ -8776,6 +8963,40 @@ class Lifter:
         if text is None:
             return name, f"{pad}var {name};"
         return name, f"{pad}var {name} = {text};"
+
+    def _fp_read(self) -> frozenset:
+        """The numbers of the FP/SIMD registers some row reads under a spelling other
+        than dN: q0, v0.16b, h0 or b0 as a source, a store's value, or the destination
+        of a row that keeps the rest of it (`ins v0.d[1], x3`). Not a load's destination
+        and not a slow path's push (`_rv_push`), which reads nothing the body prints.
+        Only these get a name for a value nobody knows (`State.stale_view`, #591)."""
+        got = self._fp_read_set
+        if got is None:
+            out = set()
+            for blk in self.blocks.values():
+                for (_a, mn, op, _n) in blk.insns:
+                    if (mn.startswith("ld") or not _VREG_RE.search(op)
+                            or _rv_push(mn, op)):
+                        continue
+                    ops = _split_ops(op)
+                    if not (mn.startswith("st") or mn in _KEEPS_DST
+                            or ops and "[" in ops[0]):
+                        ops = ops[1:]
+                    for o in ops:
+                        out.update(_VREG_RE.findall(o))
+            got = self._fp_read_set = frozenset(out)
+        return got
+
+    def _mint_view(self, st: State) -> V:
+        """A name for what a spelling of an FP/SIMD register holds after a write under
+        another one, a value nobody knows (`State.stale_view`, #591). Named at its first
+        read, which may be in any line, so it is declared at the top of the body and
+        gets no line here, as a stub's clobber is (`_stub_clobber`), and dropped where
+        nothing reads it after all."""
+        name, _decl = self._mint(st)
+        self.hoisted.add(name)
+        self.raw_names.add(name)
+        return V(name, P_ATOM)
 
     def _pin(self, st: State, name: str, live=None, regs: bool = False) -> list:
         """Give a name to every tracked value that mentions `name`, before `name` changes.
@@ -10767,7 +10988,22 @@ class Lifter:
         # The flags are noted above and the value comes from the plain twin
         # (`_FLAG_VALUE`, #239). `mn` itself is kept for the width rule below, which is
         # the machine's and knows both spellings.
+        # Only where a spelling is stale: elsewhere the push reads nothing it could name.
+        isq = ops and ops[0][:1] == "q"
+        pushed = _rv_push(mn, op) if isq and st.fpview else False
+        if pushed:
+            for r in ops[:-1]:
+                st.pushed_fp(canon(r))
+            # Read bare: the value the push stores is not one the body prints (#591).
+            t = st.tmpc
+            if type(t) is _Temps:
+                nofp, t.nofp = t.nofp, True
         out = self._step_rest(st, addr, _FLAG_VALUE.get(mn, mn), op, note, ops, g)
+        if pushed and type(t) is _Temps:
+            t.nofp = nofp
+        if isq and _rv_pop(mn, op):
+            for r in ops[:-2]:
+                st.popped_fp(_fp_n(canon(r)))
         # One place, after the branch that modelled the instruction, because the rule is
         # the machine's and not any one mnemonic's: a 32-bit destination clears the top
         # half of its register (#235).
@@ -11307,6 +11543,8 @@ class Lifter:
             # 0.0;` in functions returning the object in x0 (lerp, clamp; see #115).
             result = st.result
             st.set("d" + _fp_n(zero), V("0.0", P_ATOM))
+            # ...and the whole register with it, so q0 and v0.16b read 0 too (#591).
+            st.zero_fp(_fp_n(zero))
             st.result = result
             return []
         if mn == "mov" and len(ops) == 2 and ops[0].strip().endswith(".16b"):
@@ -13188,7 +13426,8 @@ class Lifter:
                 for q in sorted(wq):
                     if _reg_mask((q,)) & carried:
                         continue
-                    if mn not in _LOADS and any(_use_re(q).search(st.get(s).text)
+                    look = st.peek if st.fpview else st.get
+                    if mn not in _LOADS and any(_use_re(q).search(look(s).text)
                                                 for s in uses):
                         continue
                     lines.extend(self._name_stale_reg(st, q, plive, mn not in _LOADS))
@@ -13834,13 +14073,38 @@ class Lifter:
             # A register only one arm tracks holds, on the other path, whatever it came in
             # with, which is the register itself, since anything the map knew before the
             # `if` is in both copies of it.
-            va, vb = a.reg.get(r) or bare.setdefault(r, V(r, P_ATOM)), b.reg.get(r) or bare.setdefault(r, V(r, P_ATOM))
+            ra, rb = a.reg.get(r), b.reg.get(r)
+            va, vb = ra or bare.setdefault(r, V(r, P_ATOM)), rb or bare.setdefault(r, V(r, P_ATOM))
+            if ra is None and a.fpview:
+                # Not the register itself where a write under another spelling left it
+                # holding a value nobody knows, or zero (`State.stale_view`, #591).
+                va = a.stale_view(r, False) or va
+            if rb is None and b.fpview:
+                vb = b.stale_view(r, False) or vb
             if _joined(va, vb) is not None or not (live & _reg_mask((r,))):
                 continue
             # The value on entry to the `if`. `a` and `b` are copies of `st` taken before
             # either arm walked, so anything they both still agree with is what `st` had;
             # this reads `st` itself so the declaration cannot depend on which arm ran.
-            pre = st.reg.get(r) or bare.setdefault(r, V(r, P_ATOM))
+            # A value nobody knows before the `if` is named only where an arm is set to
+            # it; elsewhere the name is declared bare, which says the same (#591).
+            pre = (st.reg.get(r) or (st.fpview and st.stale_view(r, False))
+                   or bare.setdefault(r, V(r, P_ATOM)))
+            if va is _UNKNOWN_VIEW or vb is _UNKNOWN_VIEW:
+                # An arm that wrote no spelling of the register holds what it held before
+                # the `if`, and that has its name. A value nobody knows takes none: the
+                # join's name is left unset on that way in, which says as much, and a
+                # name the lines after never read costs no number (#591).
+                d = "d" + _fp_n(r)
+                for k, arm in enumerate((a, b)):
+                    if ((va, vb)[k] is not _UNKNOWN_VIEW or d in writes(k)
+                            or pre.text == r or pre is _UNKNOWN_VIEW):
+                        continue
+                    got = arm.reg[r] = pre
+                    if k:
+                        vb = got
+                    else:
+                        va = got
             # Named, whatever each arm left: a move is a write too. A join of two plain
             # values, a name, a constant or a field read on each way in, was once left as
             # the bare register for the lines it cost, and a bare register past the join
@@ -13870,6 +14134,7 @@ class Lifter:
             # further down that a loop brings back round is in `phi_shown`, from the
             # walk before.
             if (va.prec >= P_POST and vb.prec >= P_POST
+                    and va is not _UNKNOWN_VIEW and vb is not _UNKNOWN_VIEW
                     and not _OF_MINTED_RE.fullmatch(va.text)
                     and not _OF_MINTED_RE.fullmatch(vb.text)
                     and any(v.text == r and not v.smi
@@ -13895,8 +14160,8 @@ class Lifter:
                             and r not in self.phi_shown):
                         self._join_owner[name] = pair
                         break
-            arms = [(lines, arm.reg.get(r) or bare[r]) for arm, lines
-                    in ((a, tlines), (b, elines))]
+            arms = [(lines, v if v is _UNKNOWN_VIEW else arm.reg.get(r) or bare[r])
+                    for arm, lines, v in ((a, tlines, va), (b, elines, vb))]
 
             def changed(v, pre=pre):
                 """Did this arm leave the register holding something else?
@@ -13926,6 +14191,11 @@ class Lifter:
             gone = [lost(k, v, r, pre) for k, (_lines, v) in enumerate(arms)]
             sets = [changed(v) or entered[id(lines)] or r in printed[id(lines)] or gone[k]
                     for k, (lines, v) in enumerate(arms)]
+            if not all(sets) and pre.text != _UNKNOWN_VIEW.text:
+                # The name starts as the value before the `if`, so a way in that holds a
+                # value nobody knows sets it to one, named here (#591).
+                arms = [(lines, arm.stale_view(r) if v is _UNKNOWN_VIEW else v)
+                        for (lines, v), arm in zip(arms, (a, b))]
             # A name set to a Bool on each way in holds a Bool (#361). Asked only of two
             # values that may be one, by their text, so an ordinary join asks nothing.
             ab = self.result_of, self.bool_joins
@@ -13974,13 +14244,14 @@ class Lifter:
                 # state. So the declaration splits into a bare one up there and an
                 # assignment down here (#198).
                 self.hoisted.add(name)
-                if not all(sets):
+                if not all(sets) and pre.text != _UNKNOWN_VIEW.text:
                     decls.append(f"{pad}{name} = {pre.text};")
             else:
-                decls.append(f"{pad}var {name};" if all(sets)
+                decls.append(f"{pad}var {name};"
+                             if all(sets) or pre.text == _UNKNOWN_VIEW.text
                              else f"{pad}var {name} = {pre.text};")
             for (lines, v), assign, g, arm in zip(arms, sets, gone, (a, b)):
-                if assign:
+                if assign and (g or v.text != _UNKNOWN_VIEW.text):
                     line = pad2 + self._assign(V(name, P_ATOM), V(r, P_ATOM) if g else v)
                     lines.append(line)
                     # The line just written is no statement's own, so nothing reads it
@@ -15063,6 +15334,11 @@ class Lifter:
             st.forget(r)
             if r in own:
                 st.opaque.add(r)
+            if r[0] == "d" and (n := _fp_n(r)) is not None:
+                # `written` spells a V register as dN whatever the loop wrote it as, so
+                # every other spelling holds what the last trip left, a value nobody
+                # knows; its bare name says the entry value (#591).
+                st.fp_unknown(n)
         # Forgotten, a register prints as itself, which reads as the last value a printed
         # line put in it. Where a break holds something else in it and the code after the
         # loop reads it, that is the wrong value: `umulh x7, ...` printed, `add x7, x5,
@@ -17716,7 +17992,10 @@ def _forget_temps(st: State, gone) -> None:
         return "t" in text and any(gone(int(m)) for m in _TMP_NUM_RE.findall(text))
     for r, v in sorted(st.reg.items()):
         if late(v.text):
-            st.forget(r)
+            if r[0] in "qv" and _fp_n(r) is not None:
+                st.unname_view(r)
+            else:
+                st.forget(r)
     for k in [k for k, v in st.slot.items() if late(v.text)]:
         st.forget_slot(k)
     # ...and a record naming a name declared only on another path goes too: the text
@@ -19645,6 +19924,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # `State.set` mints a name for a value too long to inline, and it is the one such
         # site outside `_mint`. Sharing these makes those names hoistable too.
         st.hoist, st.spilled, st.hoisted = lifter.hoist, lifter.spilled, lifter.hoisted
+        st.tmpc = t = _Temps(st.tmpc)
+        t.lifter, t.nofp = weakref.ref(lifter), False
         lines, _falls = lifter.walk(stmts, st, indent, depth)
         return lifter, lines
 
