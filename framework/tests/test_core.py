@@ -43607,6 +43607,46 @@ def test_guard_591_goto_joins_that_store_q0_take_no_more_walks_as_they_grow():
         expr.Lifter.__init__ = init
 
 
+#: A frame round `%s`, the stores of #580's calls and the calls.
+_FRAME_580 = ("stp x29, x30, [x15, #-16]!\nmov x29, x15\n%s\n"
+              "mov x15, x29\nldp x29, x30, [x15], #16\nret\n")
+#: Two words pushed for a call, x1 the first.
+_TWO_580 = "str x1, [x15, #-8]!\nstr x2, [x15, #-8]!\n"
+
+
+def test_a_store_of_part_of_a_pushed_word_leaves_the_call_list_unread():
+    """`str x2, [SP]; str w9, [SP]` left the word reading x9 whole, and the call took
+    it as an argument whose top half is x2's: `foo(x1, x9)` (#580). Each store here
+    writes fewer bytes than a word of the list, on one way into the call or on every
+    one, so the list is not known."""
+    two = _TWO_580
+    for stores in (two + "str w9, [x15]", two + "strh w9, [x15]",
+                   two + "strb w9, [x15]", two + "str s0, [x15]",
+                   "sub x15, x15, #16\nstr x1, [x15, #8]\nstr w9, [x15]",
+                   "str x1, [x15, #-8]!\nstr w9, [x15, #-8]!",
+                   "str x1, [x15, #-8]!\nstr w9, [x15, #-8]!\nstr x2, [x15, #-8]!",
+                   "str x1, [x15, #-8]!\nsub x15, x15, #8\nstp w9, w10, [x15]",
+                   two + "cbz x3, L1\nstr w9, [x15]\nb L2\nL1:\nstr x9, [x15]\nL2:",
+                   two + "cbz x3, L1\nstr x9, [x15]\nb L2\nL1:\nstr w9, [x15]\nL2:"):
+        assert _lift_485(_FRAME_580 % (stores + "\nbl CALL")) == [
+            "return foo(...);"], stores
+    # A call before the part store takes its list, and the one after does not.
+    assert _lift_485(_FRAME_580 % (two + "bl CALL\nstr x3, [x15, #-8]!\n"
+                                   "str x4, [x15, #-8]!\nstrb w9, [x15]\nbl CALL")) == [
+        "foo(x1, x2);", "return foo(...);"]
+
+
+def test_guard_580_a_word_stored_whole_reads_as_before():
+    """A whole store over the part, and a join whose ways both store the whole word,
+    read their lists."""
+    def lift(stores):
+        return _lift_485(_FRAME_580 % (_TWO_580 + stores))
+
+    assert lift("str w9, [x15]\nstr x3, [x15]\nbl CALL") == ["return foo(x1, x3);"]
+    assert lift("cbz x3, L1\nstr x9, [x15]\nb L2\nL1:\nstr x9, [x15]\nL2:\n"
+                "bl CALL") == ["return foo(x1, x9);"]
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

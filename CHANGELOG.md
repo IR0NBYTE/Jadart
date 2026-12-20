@@ -77,6 +77,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call no longer reads a pushed word that a narrower store wrote part of.**
+  `str x2, [SP]; str w9, [SP]; bl foo` printed `foo(x1, x9)`, where the word's top half
+  is x2's and not x9's. A `w`, `h`, `b` or `s` store over a word of the outgoing area
+  now leaves the call's list unread, `foo(...)`, also where only one arm of an `if`
+  stored part of it. None of the nine binaries the tests export stores part of a pushed
+  word, so their output is unchanged (#580).
+
 - **A register written under one spelling no longer reads as untouched under another.**
   d0, q0 and v0.16b are one register, but a write to d0 left q0 reading as the value it
   held when the function was entered: `ldur q0; fmov d0, #1.0; stur q0` printed
