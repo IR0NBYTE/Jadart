@@ -465,6 +465,13 @@ _ASYNC_RETURN_STUBS = frozenset({"ReturnAsync", "ReturnAsyncNotFuture",
 #: x2 and hands the instance back in the result register (`Lifter._alloc_tail`).
 _ALLOC_TAILS = frozenset(("AllocateObject", "AllocateObjectParameterized"))
 
+#: The same, as `vmstubs.THREAD_JUMP_STUBS` names the two a class's allocation stub
+#: jumps to through a Thread slot, `ldr x4, [x26, #off]; br x4` (#588).
+_THREAD_ALLOCS = frozenset(("AllocateObject", "AllocateObjectSlow"))
+#: The types an allocation stub's name says, which a call to it prints as the `new`
+#: of: not `Object`, whose stub allocates the class the tags it is handed say (#588).
+_ALLOC_NAMED = frozenset(_ALLOC_TYPE.values()) - {"Object"}
+
 
 def _async_return(mn: str, note: str) -> bool:
     """Whether the row is an async function's return: a jump to one of the stubs it
@@ -6764,7 +6771,7 @@ class Lifter:
                 st.dropped[k] = (v, False)
         return out
 
-    def _call_reads(self, insns) -> dict:
+    def _call_reads(self, insns, tail=False) -> dict:
         """{index: the registers the call there prints, as a mask} for one block.
 
         `_def_use` says a direct call reads no register, which is what the machine needs
@@ -6780,7 +6787,15 @@ class Lifter:
         wrong length, prints `...` and counts its reads all the same; the cost is a name
         nothing reads. An indirect call reads its target and a dispatch call's receiver
         is read by the class id load in front of it, which liveness already sees; the
-        other registers one prints are counted here as a direct call's are."""
+        other registers one prints are counted here as a direct call's are.
+
+        `tail` says the block's last row is a `b` out of the function to no stub, a
+        tail call the walk prints as the call it is (`Lifter._tail`): it gets the plan
+        and the reads a `bl` there would, so `b f` lists what `bl f; ret` does (#588).
+        """
+        if tail:
+            a, _mn, op, note = insns[-1]
+            insns = (*insns[:-1], (a, "bl", op, note))
         out, sites = {}, None
         for i, (a, mn, op, note) in enumerate(insns):
             if mn not in _CALLS:
@@ -7352,7 +7367,8 @@ class Lifter:
         name it first: `foo(x1, x1 + 1)` printed the new x1 in the second argument (#122).
         """
         if self._printed is None:
-            reads = {b: self._call_reads(blk.insns) for b, blk in self.blocks.items()}
+            reads = {b: self._call_reads(blk.insns, self._tail_jump(blk))
+                     for b, blk in self.blocks.items()}
             use, dfn = {}, {}
             for b, blk in self.blocks.items():
                 u = d = 0
@@ -7818,7 +7834,7 @@ class Lifter:
                 v = _off_role(got[0], self.fp_at.get(self._here, 0), False, None)
         return v.wide if narrow and v.wide is not None else v
 
-    def _alloc_tail(self, st: State):
+    def _alloc_tail(self, st: State, thread=None):
         """The AllocSite of this range where the range is a class's allocation stub and
         nothing else, or None.
 
@@ -7832,22 +7848,108 @@ class Lifter:
         jump is a `mov` or a `movk` into x2, so the link register and the stack are the
         caller's and the shared stub returns to the caller. And the value the walk
         holds in x2 at the jump is the site's word. A body that does anything else
-        keeps its `goto` (#359)."""
+        keeps its `goto` (#359).
+
+        `thread` is the stub a `br` that ends the range jumps to through a Thread slot
+        (`_thread_jump`), where that is the jump asked about. One of `_THREAD_ALLOCS`
+        is the same tail, and its rows may also load the slot into the register the
+        `br` reads and set x1, `mov x1, x22`, the type arguments the stub takes (#588).
+        """
         site = self.allocs.get(self.entry)
         if site is None or len(self.blocks) != 1:
             return None
-        *build, (_a, mn, _op, note) = self.blocks[self.entry].insns
-        m = _STUB_RE.search(note) if mn == "b" and "_iso_stub_" in note else None
-        if m is None or m.group(1) not in _ALLOC_TAILS:
-            return None
+        *build, (_a, mn, op, note) = self.blocks[self.entry].insns
+        if thread is None:
+            m = _STUB_RE.search(note) if mn == "b" and "_iso_stub_" in note else None
+            if m is None or m.group(1) not in _ALLOC_TAILS:
+                return None
+            moves, jump = ("x2",), None
+        else:
+            ops = _split_ops(op)
+            if mn != "br" or thread not in _THREAD_ALLOCS or not ops:
+                return None
+            moves, jump = ("x1", "x2"), canon(ops[0])
         for _a, bmn, bop, _n in build:
             ops = _split_ops(bop)
-            if bmn not in ("mov", "movz", "movk") or not ops or canon(ops[0]) != "x2":
+            dst = canon(ops[0]) if ops else None
+            if not ((bmn in ("mov", "movz", "movk") and dst in moves)
+                    or (bmn == "ldr" and jump is not None and dst == jump)):
                 return None
         v = st.reg.get("x2")
         if v is None or v.prec != P_ATOM or not _INT_LITERAL.match(v.text):
             return None
         return site if int(v.text, 0) == site.tags else None
+
+    def _tail(self, st: State, addr, op, note, to, target) -> list:
+        """The lines of a jump out of the function at `addr`, a tail call: what a `bl`
+        to the same place prints there, as the function's return (#588).
+
+        It printed `goto Name;`, and a goto names a label of the body: the call and its
+        arguments were left unsaid. `to` is the name the jump goes by, a stub's as
+        `_jump_name` cuts it, and `target` its pc_offset or None for a jump through a
+        Thread slot (`_thread_jump`). A stub prints as a `bl` spells a stub it keeps,
+        `return SlowTypeTest(...);`, and so does one a `bl` prints nothing for: a jump
+        to the type-testing stub hands the stub's answer back, and must not vanish. A
+        throw prints what a `bl` prints, with nothing to return. A class's allocation
+        stub that ends here prints the class (`_alloc_tail`), a stub whose name says
+        the type prints its `new` as a `bl` does, and `AllocateObject` otherwise is the
+        call to it: the range builds the tags it reads, and they say the class. Anything else is the
+        direct call, its arguments as a `bl` reads them (`_call_args`), under the plan
+        `_call_reads` made for the row. `lift -j` lists it as a tail call."""
+        stub = None
+        if target is None:
+            stub = _classify_stub("_iso_stub_" + to + "Stub")
+            site = self._alloc_tail(st, to)
+        else:
+            stub = _stub_of(note)
+            site = self.allocs.get(target)
+        if site is not None:
+            self.called.append((site.name, "alloc", target))
+            return [f"return new {site.name}();"]
+        if stub is not None:
+            kind, label = stub
+            if kind in ("throw", "rethrow", "throw_err"):
+                said = label if kind == "throw_err" else kind
+                self.called.append((said, "tail", target))
+                return [f"throw {st.get(_T.ret_int).text};" if kind == "throw"
+                        else "rethrow;" if kind == "rethrow" else f"throw {label}();"]
+            if kind == "alloc" and label in _ALLOC_NAMED:
+                # A stub whose name says the type, `AllocateArray`, as a `bl` prints
+                # it: `new List()`, a Closure with what it closes over.
+                name = note.split("-> ", 1)[1].strip() if "-> " in note else to
+                made = self._closure_args(st, name) if label == "Closure" else ""
+                self.called.append((label, "alloc", target))
+                return [f"return new {label}({made});"]
+            self.called.append((to, "tail", target))
+            return [f"return {to}(...);"]
+        pushed = (None if addr in self.save_wrapped
+                  else self._stack_args(st, drop_receiver=False, whole=True,
+                                        values=True))
+        args = self._call_args(target, st, pushed, self._plans.get(addr))
+        self.called.append((to, "tail", target))
+        return [f"return {to}({args});"]
+
+    @staticmethod
+    def _tail_jump(blk) -> bool:
+        """Whether `blk` ends in a `b` out of the function that the walk prints as a
+        direct call (`_tail`): to a block's exit target, past no cut, and to no VM
+        stub, an async function's return among them (#588)."""
+        if blk.exit_target < 0 or blk.past_cut or not blk.insns:
+            return False
+        _a, mn, op, note = blk.insns[-1]
+        ops = _split_ops(op) if mn == "b" else ()
+        return (bool(ops) and _imm(ops[0]) == blk.exit_target
+                and "_iso_stub_" not in (note or ""))
+
+    def _tail_row(self, to):
+        """The row of the block the walk lifted last where it is a `b` to `to`, the jump
+        out of the function a tail call is (`_tail`), else None (#588)."""
+        blk = self.blocks.get(self._last_block)
+        if to < 0 or blk is None or not blk.insns:
+            return None
+        row = blk.insns[-1]
+        ops = _split_ops(row[2]) if row[1] == "b" else ()
+        return row if ops and _imm(ops[0]) == to else None
 
     def _thread_jump(self, st: State, ops) -> str | None:
         """The stub a `br` through `ops[0]` jumps to, where the register holds the word
@@ -11111,8 +11213,8 @@ class Lifter:
         if mn == "br" and self.thread_jumps:
             to = self._thread_jump(st, ops)
             if to is not None:
-                self.called.append((to, "tail", None))
-                return [f"goto {to};"]
+                # As the call to it, which hands back what the stub hands back (#588).
+                return self._tail(st, here, op, note, to, None)
 
         # calls
         if mn == "bl":
@@ -14821,8 +14923,11 @@ class Lifter:
                 # hold where control leaves (#86). The innermost loop's only, as for a
                 # goto: writing back the loops around it too reads names the inner one
                 # has just reassigned. Not before an async function's return, which is
-                # printed as one: nothing reads the names past that (#425).
-                if not (kind == "exit" and s[1] in self._async_returns):
+                # printed as one: nothing reads the names past that (#425). Nor before
+                # a tail call, printed as a return too (#588).
+                row = self._tail_row(s[1]) if kind == "exit" else None
+                if not (kind == "exit" and (s[1] in self._async_returns
+                                            or row is not None)):
                     out.extend(self._carry_out(st, pad, True))
                 if kind == "exit":
                     # A branch out of this function. It is not a local label, and it does
@@ -14850,8 +14955,13 @@ class Lifter:
                         to = _jump_name(self._exit_names.get(s[1], ""))
                         if not jump_name_ok(to):
                             to = self._sub(s[1])
-                        self.called.append((to, "tail", s[1]))
-                        out.append(pad + f"goto {to};")
+                        if row is not None:
+                            # The call it is, as its return (#588).
+                            out.extend(pad + ln for ln in self._tail(
+                                st, row[0], row[2], row[3], to, s[1]))
+                        else:
+                            self.called.append((to, "tail", s[1]))
+                            out.append(pad + f"goto {to};")
                 else:
                     out.append(pad + cut_goto(s[1], self.show))  # inside this function
                 falls = alive = False
@@ -18741,10 +18851,11 @@ class Body(list):
 
     `calls` is one (name, kind, target, count) per callee, in the order the body first
     prints a call to it: the name as the body prints it, the kind (`direct`, `alloc`,
-    `stub`, `virtual`, `indirect`, or `tail` for a `goto` out of the function), the
-    pc_offset a `bl` or that `goto` goes to and None for any other call, and how many
-    calls to it the body prints. `strings` is one (pool offset, text) per pool slot
-    holding a String the body prints, the text as the body prints it.
+    `stub`, `virtual`, `indirect`, or `tail` for a call by a jump out of the
+    function, #588), the pc_offset a `bl` or that jump goes to and None for any other
+    call, and how many calls to it the body prints. `strings` is one (pool offset,
+    text) per pool slot holding a String the body prints, the text as the body
+    prints it.
 
     Both are what the walk that printed the body resolved as it printed each call and
     each load (`Lifter.called`, `Lifter.read_strs`), not read back out of the text. A

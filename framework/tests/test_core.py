@@ -12125,7 +12125,7 @@ def test_lift_prints_a_monomorphic_closure_as_it_reads_from_its_entry():
     regs = [ln for ln in sec if _REG_RE.search(ln.split("//")[0])]
     assert regs == [
         "if (x5.toUnsigned(32) != (((x0.tags >> 12) & 0xfffff) << 1)) {"], regs
-    assert "goto SwitchableCallMiss;" in sec, sec
+    assert "return SwitchableCallMiss(...);" in sec, sec    # its tail call (#588)
 
 
 def test_tier3_leaves_out_what_strip_boilerplate_cuts_on_purpose():
@@ -12234,7 +12234,7 @@ def test_tier3_shows_the_fixture_forwarder_and_catch_entry():
     body = jadart.decompile(CLEAN, "0x12aa10")[0]["body"]
     assert body[2] == "return t1.field_0x20(t0);" and body[-1] == "return NULL;", body
     body = jadart.decompile(CLEAN, "0x104")[0]["body"]
-    miss = "goto SwitchableCallMiss;"                          # its tail call (#365)
+    miss = "return SwitchableCallMiss(...);"        # its tail call (#365, #588)
     # the check is a guard over its miss handler, and the body follows it (#278)
     assert body[0] == miss and body[4:6] == [miss, "}"], body
     # the call it forwards to: `-`, a name the vm snapshot holds (#364)
@@ -28930,7 +28930,7 @@ def test_lift_json_lists_each_callee_with_its_kind_address_and_count():
     assert s["text"] in "\n".join(f["body"])
     # a tail branch to another range, by the name the body prints for it (#359)
     f = _lift_json("0x29d64c")
-    assert f["body"] == ["goto Resume;"], f["body"]
+    assert f["body"] == ["return Resume(...);"], f["body"]
     assert f["calls"] == [{"name": "Resume", "kind": "tail",
                            "va": 0x2d32a8}], f["calls"]
     # a class's allocation stub: the class, and the shared stub it allocates through
@@ -31109,11 +31109,12 @@ def test_an_async_function_returns_what_it_hands_its_return_stub():
                         ("b", "#0x400", _RETURN_ASYNC), ("brk", "#0"),
                         ("mov", "x0, #4"), ("b", "#0x400", _RETURN_ASYNC)])[:5] == [
         "if (x1 != 0) {", "return NULL;", "} else {", "return 4;", "}"]
-    # A jump out of the function to anything else is the jump it was.
-    assert _async_lift([("mov", "x0, x22"), ("b", "#0x400")]) == ["goto sub_0x400;"]
+    # A jump out of the function to anything else is the tail call it is (#588).
+    assert _async_lift([("mov", "x0, x22"), ("b", "#0x400")]) == [
+        "return sub_0x400(...);"]
     assert _async_lift([("mov", "x0, x22"),
                         ("b", "#0x400", "  ; -> _iso_stub_AllocateArrayStub")]) == [
-        "goto AllocateArray;"]
+        "return new List();"]
     # And only a jump is a return: a call to the stub comes back.
     assert _async_lift([("mov", "x0, x22"), ("bl", "#0x400", _RETURN_ASYNC),
                         ("ret", "")]) == ["return ReturnAsync(...);"]
@@ -32143,7 +32144,7 @@ def test_a_frame_around_the_call_on_a_slow_path_hides_no_other_row():
                    "x20.field_0x18 = t0;", "return x0;"], got
     for old, new, text in (("mov x29, x15", "mov x12, x15", "var t0 = SP;"),
                            ("mov x15, x29", "mov x12, x29", "var t0 = FP;"),
-                           ("bl SOVF", "b SOVF", "goto StackOverflow;")):
+                           ("bl SOVF", "b SOVF", "return StackOverflow(...);")):
         got = _lift_485(_CUT_509 % (_FRAMED_509 % "SOVF").replace(old, new))
         assert text in got, (old, got)
     # A push of x12 where FP's is prints nothing, and is not the frame's all the same.
@@ -32309,7 +32310,7 @@ def test_a_write_barrier_is_cut_only_where_its_rows_are_the_barrier():
                     "stur x17, [x20, #0x17]\nret\n")
     assert "if ((x16 & (HEAP >>> 32)) == 0) {" in got, got
     got = _lift_485("mov x12, #7\n" + _BARRIER_509 % "b WB\n" + _STORE_509)
-    assert "goto WriteBarrierWrappers;" in got, got
+    assert "return WriteBarrierWrappers(...);" in got, got
     # A branch past more than the call: the rows it skips and the call there print.
     got = _lift_485("mov x12, #7\ntst x16, x28, lsr #32\nb.eq LF\nbl WB\nLA:\n"
                     + _STORE_509 + "LF:\nbl CALL\nb LA\n")
@@ -33069,15 +33070,18 @@ def test_a_jump_out_of_a_function_prints_the_name_disasm_gives_its_target():
     is how it prints a call to a stub. The list of calls names it the same way (#359)."""
     from jadart.cfg import render_function
     from jadart.expr import lift_function
-    for name, terse in (("_iso_stub_ResumeStub", "Resume"),
-                        ("_iso_stub_RangeErrorSharedWithoutFPURegsStub", "RangeError"),
-                        ("_iso_stub_Odd", "Odd"), ("Foo.bar", "Foo.bar")):
+    # Tier 3 prints the jump as the tail call it is, a throw as the throw (#588).
+    for name, terse, said in (("_iso_stub_ResumeStub", "Resume", "return Resume(...);"),
+                              ("_iso_stub_RangeErrorSharedWithoutFPURegsStub",
+                               "RangeError", "throw RangeError();"),
+                              ("_iso_stub_Odd", "Odd", "return Odd(...);"),
+                              ("Foo.bar", "Foo.bar", "return Foo.bar(...);")):
         rows = _noted_509([("mov", "x3, x22"), ("b", "#0x9000", "  ; -> " + name)],
                           0x1000)
         two = [ln.strip() for ln in render_function(rows, show=None)]
         assert two == ["mov x3, x22", f"goto {name};"], two
         body = lift_function(rows)
-        assert [ln.strip() for ln in body] == [f"goto {terse};"], list(body)
+        assert [ln.strip() for ln in body] == [said], list(body)
         assert body.calls == ((terse, "tail", 0x9000, 1),), body.calls
         # Under a condition as well, where a row carries the note.
         rows = _noted_509([("cmp", "x1, x2"), ("b.eq", "#0x9000", "  ; -> " + name),
@@ -33096,7 +33100,8 @@ def test_a_jump_to_an_address_disasm_does_not_name_keeps_its_address():
         rows = _noted_509([("mov", "x3, x22"), ("b", "#0x9000", note)], 0x1000)
         assert render_function(rows, show=None)[-1].strip() == "goto sub_0x9000;", note
         body = lift_function(rows)
-        assert [ln.strip() for ln in body] == ["goto sub_0x9000;"], (note, list(body))
+        assert [ln.strip() for ln in body] == ["return sub_0x9000(...);"], (
+            note, list(body))                                   # a tail call (#588)
         assert body.calls == (("sub_0x9000", "tail", 0x9000, 1),), body.calls
 
 
@@ -33114,8 +33119,12 @@ def test_a_name_that_reads_as_something_else_is_not_printed_at_a_jump():
         rows = _noted_509([("mov", "x3, x22"), ("b", "#0x9000", "  ; -> " + name)],
                           0x1000)
         body = lift_function(rows)
-        assert body.calls[0][0] == body[-1].strip()[len("goto "):-1], body.calls
-        return render_function(rows, show=None)[-1].strip(), body[-1].strip()
+        # Tier 3 prints the jump as the tail call it is (#588), and the name in it.
+        three = body[-1].strip()
+        assert three.startswith("return ") and three.endswith("(...);"), three
+        assert body.calls[0][0] == three[len("return "):-len("(...);")], body.calls
+        return (render_function(rows, show=None)[-1].strip(),
+                "goto " + three[len("return "):-len("(...);")] + ";")
 
     for name in ("L_0x1018", "sub_0x5000", "sub_0xABCD", "0x5000", "<unresolved>",
                  "a b", "x;y", "Foo.bar; //", "L_0x1018;", "9lives", "f(x)", "",
@@ -33142,7 +33151,7 @@ def test_rows_built_by_hand_do_not_raise_where_a_jump_is_named():
     jump = ("b", "#0x9000", _ALLOC_359)
     for row in (("mov", ""), ("movk", ""), ("mov", "   "), ("mov", ",")):
         got = _lift_noted((row, jump), allocs=_site_359())
-        assert got[-1] == "goto AllocateObject;", (row, got)
+        assert got[-1] == "return AllocateObject(...);", (row, got)      # #588
     for note in (None, b"  ; -> x"):
         rows = [(0x1000, "cbz", "x1, #0x9000", note), (0x1004, "ret", "", "")]
         for lines in (render_function(rows, show=None), lift_function(rows)):
@@ -33178,7 +33187,7 @@ def test_a_range_that_is_more_than_an_allocation_stub_keeps_its_goto():
     link register and the stack as the caller set them. Without any one of them the
     range prints the jump, by the stub's name (#359)."""
     jump = ("b", "#0x9000", _ALLOC_359)
-    goto, new = "goto AllocateObject;", "return new Matrix4();"
+    goto, new = "return AllocateObject(...);", "return new Matrix4();"    # #588
     assert _lift_noted(_BUILD_359 + (jump,), allocs=_site_359()) == [new]
     # No owner says so: no map, a map for another range, a site with no tags word, and
     # a site whose word is another one.
@@ -33191,11 +33200,11 @@ def test_a_range_that_is_more_than_an_allocation_stub_keeps_its_goto():
                   (("mov", "x2, #0x311c"),), (("mov", "x2, x5"),), ()):
         assert _lift_noted(build + (jump,), allocs=_site_359()) == [goto], build
     # Another stub, a function, and an address with no name.
-    for note, text in (("  ; -> _iso_stub_AllocateArrayStub", "goto AllocateArray;"),
+    for note, text in (("  ; -> _iso_stub_AllocateArrayStub", "return new List();"),
                        ("  ; -> _iso_stub_AllocateObjectSlowStub",
-                        "goto AllocateObjectSlow;"),
-                       ("  ; -> AllocateObject", "goto AllocateObject;"),
-                       ("", "goto sub_0x9000;")):
+                        "return AllocateObjectSlow(...);"),
+                       ("  ; -> AllocateObject", "return AllocateObject(...);"),
+                       ("", "return sub_0x9000(...);")):
         got = _lift_noted(_BUILD_359 + (("b", "#0x9000", note),), allocs=_site_359())
         assert got == [text], (note, got)
     # A row that is not part of the tags: one that sets the link register, one that
@@ -33205,8 +33214,9 @@ def test_a_range_that_is_more_than_an_allocation_stub_keeps_its_goto():
         got = _lift_noted(_BUILD_359 + (row, jump), allocs=_site_359())
         assert got[-1] == goto and new not in got, (row, got)
     # The jump under a condition: where it is not taken the range runs on.
+    # It stays the jump: only a `b` is printed as the tail call it is (#588).
     got = _lift_noted(_BUILD_359 + (("b.eq", "#0x9000", _ALLOC_359),), allocs=_site_359())
-    assert goto in got and new not in got, got
+    assert "goto AllocateObject;" in got and new not in got, got
     # Rows past the jump, which no path from the entry reaches: a second set of the same
     # rows that changes the link register first must not read as the stub the first is.
     got = _lift_noted(_BUILD_359 + (jump,) + _BUILD_359 + (("mov", "x30, x5"), jump),
@@ -34709,10 +34719,10 @@ def test_a_jump_through_a_thread_slot_is_the_tail_call_to_the_stub_it_holds():
              "br x17\n", "SlowTypeTest"),
             ("ldr x16, [x26, #0x280]\ncbz x0, L1\nmov x1, #1\nL1:\nbr x16\n",
              "SlowTypeTest")):
-        assert lift(src) == [f"goto {want};"], (src, lift(src))
+        assert lift(src) == [f"return {want}(...);"], (src, lift(src))     # #588
     got = lift("cbz x0, L1\nldr x16, [x26, #0x280]\nbr x16\nL1:\nret\n")
-    assert got == ["if (x0 != 0) {", "goto SlowTypeTest;", "} else {", "return x0;",
-                   "}"], got
+    assert got == ["if (x0 != 0) {", "return SlowTypeTest(...);", "} else {",
+                   "return x0;", "}"], got
     body = lift_function([(0x1000 + 4 * i, *r, "") for i, r in enumerate(
         _rows_485("ldr x16, [x26, #0x280]\nbr x16\n"))], thread=thread)
     assert body.calls == (("SlowTypeTest", "tail", None, 1),), body.calls
@@ -34796,21 +34806,22 @@ def test_the_fixture_jumps_through_thread_slots_its_release_names():
             off = (x >> 10 & 0xFFF) * 8
             seen[off] = seen.get(off, 0) + 1
     assert sum(seen.values()) == 426 and set(seen) <= set(thread), seen
-    want = "goto SlowTypeTest;"
+    want = "return SlowTypeTest(...);"                                  # #588
     assert jadart.decompile(CLEAN, "0x136b3c")[0]["body"][-2:] == [want, "}"]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         assert cli.main(["lift", "--color", "never", CLEAN, "0x136b3c"]) == 0
     assert out.getvalue().splitlines()[-3].strip() == want, out.getvalue()
     text = decompile_class(CLEAN, "Offset")
-    assert "goto SwitchableCallMiss;" in text and "THR.field_0x258" not in text
+    assert "return SwitchableCallMiss(...);" in text and "THR.field_0x258" not in text
 
 
 def test_export_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     """`export` lifts each method of a class with the binary's Thread slots, so the miss
-    handler at a monomorphic entry reads `goto SwitchableCallMiss;` in the tree it
-    writes, as it does in `lift`. Run on one class, Offset, by giving `export` a
-    program of that class alone: the path is the real one, the tree is one file (#365)."""
+    handler at a monomorphic entry reads `return SwitchableCallMiss(...);` (#588) in
+    the tree it writes, as it does in `lift`. Run on one class, Offset, by giving
+    `export` a program of that class alone: the path is the real one, the tree is one
+    file (#365)."""
     _needs_capstone()
     import importlib, shutil, tempfile
     program = importlib.import_module("jadart.program")
@@ -34839,15 +34850,16 @@ def test_export_prints_a_thread_slot_jump_as_the_tail_call_it_is():
         program.build_program = real
         shutil.rmtree(out)
     assert stats["classes"] == 1, stats
-    assert text.count("goto SwitchableCallMiss;") == 6 and "THR.field_0x258" not in text
+    assert text.count("return SwitchableCallMiss(...);") == 6, text                # #588
+    assert "THR.field_0x258" not in text
 
 
 def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
     """`ffi --full` prints the whole lifted body of each function that reads a library
     name, lifted with the binary's Thread slots. No fixture names a library, so the
     test hands `ffi` one pool entry as a library and the type-testing stub of #365 as
-    the code that reads it: its body ends in `goto SlowTypeTest;` (#365), the else of
-    the one condition its three tests join into since #425."""
+    the code that reads it: its body ends in `return SlowTypeTest(...);` (#365, #588),
+    the else of the one condition its three tests join into since #425."""
     _needs_capstone()
     import contextlib, importlib, io, json
     from jadart import cli
@@ -34866,7 +34878,7 @@ def test_ffi_full_prints_a_thread_slot_jump_as_the_tail_call_it_is():
             for r in e["referenced_by"]]
     assert len(refs) == 1 and refs[0]["pc_offset"] == 0xbc, refs
     tail = [ln.strip() for ln in refs[0]["lines"][-2:]]
-    assert tail == ["goto SlowTypeTest;", "}"], refs
+    assert tail == ["return SlowTypeTest(...);", "}"], refs             # #588
 #: A call through the dispatch table at offset 0x40, its result tested by bit 4, the
 #: bit that tells false (NULL + 0x30) from true (NULL + 0x20), and a store on one way.
 _EQ_361 = """
@@ -36365,7 +36377,7 @@ def test_the_class_id_check_of_issue_425_prints_without_a_goto():
             for ln in f["body"]]
     cid = "((x0.tags >> 12) & 0xfffff)"
     assert body == [f"if (x0 & 1 != 0 && ({cid} == 0x87c || {cid} == 0x87f)) {{",
-                    "return x0;", "} else {", "goto SlowTypeTest;", "}"], body
+                    "return x0;", "} else {", "return SlowTypeTest(...);", "}"], body
 
 
 def test_a_chain_of_tests_whose_failures_go_to_one_block_joins_with_and():
@@ -39811,7 +39823,7 @@ def test_the_class_checks_at_isolate_0x88_print_as_one_condition():
             for ln in f["body"]]
     assert not [ln for ln in body if ln.startswith(("goto L_", "L_0x"))], body
     assert body[0].startswith("if (x0 & 1 != 0 && ("), body
-    assert body[-2:] == ["goto SlowTypeTest;", "}"], body
+    assert body[-2:] == ["return SlowTypeTest(...);", "}"], body        # #588
 
 
 def test_guard_a_joined_test_whose_rows_print_a_line_is_lifted_unjoined():
@@ -41252,10 +41264,10 @@ def test_a_short_block_that_returns_prints_at_each_way_in():
 
 def test_a_short_block_that_jumps_out_prints_at_each_way_in():
     """A tail call out of the function leads nowhere in it either, and its jump prints
-    after the copy as after the block: `goto sub_0x9000;` at each branch, where tier 3
-    printed a label and a goto to it (#425)."""
+    after the copy as after the block: `return sub_0x9000(...);` (#588) at each
+    branch, where tier 3 printed a label and a goto to it (#425)."""
     got = _lift_485(_LEAF_425.format(tail="b #0x9000\n"))
-    assert got.count("goto sub_0x9000;") == 2 and _no_gotos_425(got), got
+    assert got.count("return sub_0x9000(...);") == 2 and _no_gotos_425(got), got
 
 
 def test_a_jump_out_through_a_register_prints_at_each_way_in():
@@ -41380,7 +41392,8 @@ def test_a_label_its_copies_emptied_does_not_end_the_body():
     for ln in got:
         assert not ln.startswith("goto L_") or ln[5:-1] + ":" in got, (ln, got)
     got = _lift_485(body + "b #0x9000\n")
-    assert got.count("goto sub_0x9000;") == 2 and got.count("return x0;") == 1, got
+    assert got.count("return sub_0x9000(...);") == 2, got               # #588
+    assert got.count("return x0;") == 1, got
 
 
 def test_a_label_only_dead_code_still_names_does_not_end_the_body():
@@ -43645,6 +43658,128 @@ def test_guard_580_a_word_stored_whole_reads_as_before():
     assert lift("str w9, [x15]\nstr x3, [x15]\nbl CALL") == ["return foo(x1, x3);"]
     assert lift("cbz x3, L1\nstr x9, [x15]\nb L2\nL1:\nstr x9, [x15]\nL2:\n"
                 "bl CALL") == ["return foo(x1, x9);"]
+
+
+# --- a jump out of the function is the call it tail calls (#588) ---
+
+def test_a_jump_to_a_function_prints_the_call_it_tail_calls():
+    """A `b` out of the function to another one is the call to it, which hands its
+    result back to this function's caller. It printed `goto foo;` and dropped the
+    arguments the rows had set up for it. It prints what `bl foo; ret` prints there,
+    as the return, with the same argument list (#588)."""
+    from jadart.expr import lift_function
+    jump = _lift_485("add x0, x1, #1\nb CALL\n")
+    assert jump == ["return foo(...);"], jump
+    assert jump == _lift_485("add x0, x1, #1\nbl CALL\nret\n")
+    # A callee whose arity is known gets the list a `bl` to it gets.
+    ar = _callee_358(2, ("x1", "x2"))
+
+    def lift(tail):
+        rows = [("mov", "x1, #7"), ("add", "x2, x1, #2")] + tail
+        return lift_function([(i * 4, mn, op, "  ; -> bar" if mn[0] == "b" else "")
+                              for i, (mn, op) in enumerate(rows)], arity=ar)
+    jump, call = lift([("b", "#0x100")]), lift([("bl", "#0x100"), ("ret", "")])
+    assert [ln.strip() for ln in jump] == ["return bar(7, 7 + 2);"], list(jump)
+    assert [ln.strip() for ln in jump] == [ln.strip() for ln in call], list(call)
+    assert jump.calls == (("bar", "tail", 0x100, 1),), jump.calls
+    # An address with no name is the call `bl` prints to it.
+    got = _lift_noted([("mov", "x0, x22"), ("b", "#0x9000")])
+    assert got == ["return sub_0x9000(...);"], got
+
+
+def test_a_jump_to_a_stub_prints_the_call_to_the_stub():
+    """A `b` to a VM stub prints as a `bl` spells a stub it keeps, `Resume(...)`, as
+    the return: `_resume@` ends `mov x4, x22; b ResumeStub`, and a closure call with
+    no such method ends in a jump to CallClosureNoSuchMethod. A stub a `bl` prints
+    nothing for is still the call, so the range does not end in nothing, and a throw
+    prints the throw a `bl` prints (#588)."""
+    from jadart.expr import lift_function
+
+    def lift(stub, pre=(("mov", "x4, x22"),)):
+        return _lift_noted(pre + (("b", "#0x9000", f"  ; -> _iso_stub_{stub}Stub"),))
+    assert lift("Resume") == ["return Resume(...);"], lift("Resume")
+    assert lift("CallClosureNoSuchMethod") == ["return CallClosureNoSuchMethod(...);"]
+    assert lift("DefaultTypeTest") == ["return DefaultTypeTest(...);"]
+    # A stub whose name says the type prints its `new`, as a `bl` and `ret` there do.
+    assert lift("AllocateArray") == ["return new List();"]
+    assert _lift_noted((("bl", "#0x9000", "  ; -> _iso_stub_AllocateArrayStub"),
+                        ("ret", ""))) == ["return new List();"]
+    assert lift("Throw", (("mov", "x0, x1"),)) == ["throw x1;"], lift("Throw")
+    assert lift("ReThrow") == ["rethrow;"], lift("ReThrow")
+    assert lift("RangeErrorSharedWithoutFPURegs") == ["throw RangeError();"]
+    body = lift_function(_noted_509((("mov", "x4, x22"),
+                                     ("b", "#0x9000", "  ; -> _iso_stub_ResumeStub")),
+                                    0x1000))
+    assert body.calls == (("Resume", "tail", 0x9000, 1),), body.calls
+
+
+def test_a_thread_slot_jump_prints_the_call_to_the_stub_it_holds():
+    """A `br` through a Thread slot that holds a stub's entry is the tail call to that
+    stub (#359, #365), and prints as the call, `return SlowTypeTest(...);`. A class's
+    allocation stub that reaches the allocation stub this way, its tags in x2 and the
+    type arguments in x1, prints the class, as one ending in a `b` does (#588)."""
+    thread = _thread_365()
+
+    def lift(src, **kw):
+        return _lift_noted(_rows_485(src), thread=thread, **kw)
+    for src, want in (("ldr x16, [x26, #0x280]\nbr x16\n", "SlowTypeTest"),
+                      ("ldr x16, [x26, #0x258]\nbr x16\n", "SwitchableCallMiss"),
+                      ("ldr x3, [x26, #0x228]\nbr x3\n", "AllocateObject"),
+                      ("ldr x4, [x26, #0x238]\nbr x4\n", "AllocateObjectSlow")):
+        assert lift(src) == [f"return {want}(...);"], (src, lift(src))
+    got = lift("cbz x0, L1\nldr x16, [x26, #0x280]\nbr x16\nL1:\nret\n")
+    assert got == ["if (x0 != 0) {", "return SlowTypeTest(...);", "} else {",
+                   "return x0;", "}"], got
+    build = "mov x2, #0x311c\nmovk x2, #0x3b, lsl #16\nmov x1, x22\n"
+    for off in ("0x228", "0x238"):
+        src = build + f"ldr x4, [x26, #{off}]\nbr x4\n"
+        assert lift(src, allocs=_site_359()) == ["return new Matrix4();"], off
+        # Another word in x2, and no owner, are the call to the stub.
+        got = lift(src, allocs=_site_359(tags=_TAGS_359 + 0x1000))
+        assert got[-1].startswith("return Allocate") and "Matrix4" not in got[-1]
+        assert lift(src)[-1].startswith("return Allocate"), lift(src)
+    # A row that is not one of the stub's own, and the slot of another stub.
+    got = lift(build + "mov x5, x1\nldr x4, [x26, #0x238]\nbr x4\n",
+               allocs=_site_359())
+    assert "return new Matrix4();" not in got, got
+    got = lift(build + "ldr x4, [x26, #0x280]\nbr x4\n", allocs=_site_359())
+    assert got[-1] == "return SlowTypeTest(...);", got
+
+
+def test_a_tail_call_in_a_loop_writes_no_loop_name_back():
+    """A tail call leaves the function as a return does, so the names a loop carries
+    are not written back in front of it: nothing past the return reads them (#425,
+    #588). The goto it was wrote them back, as a break does."""
+    got = _lift_485("""
+        mov x1, #0
+        L1:
+        add x1, x1, #1
+        cmp x1, x2
+        b.eq L2
+        cmp x1, #8
+        b.lt L1
+        ret
+        L2:
+        mov x0, x1
+        b CALL
+    """)
+    at = next(i for i, ln in enumerate(got) if ln.startswith("return foo("))
+    assert "goto" not in " ".join(got), got
+    assert got[at - 1] == "} else {", got
+
+
+def test_guard_an_async_return_and_an_allocation_stub_print_as_before():
+    """What #588 leaves as it was: an async function's jump to its return stub is the
+    return of its value (#462), a class's allocation stub ending in a `b` is the class
+    (#359), and a jump to an address the walk cannot resolve, or past the cut, is the
+    goto it was."""
+    assert _async_lift([("mov", "x0, x22"), ("b", "#0x400", _RETURN_ASYNC)]) == [
+        "return NULL;"]
+    rows = _BUILD_359 + (("b", "#0x9000", _ALLOC_359),)
+    assert _lift_noted(rows, allocs=_site_359()) == ["return new Matrix4();"]
+    # A branch out under a condition is no call the rows set up, and stays a goto.
+    got = _lift_noted([("mov", "x1, #2"), ("cbz", "x0, #0x9000"), ("ret", "")])
+    assert "goto sub_0x9000;" in got, got
 
 
 if __name__ == "__main__":

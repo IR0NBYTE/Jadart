@@ -77,6 +77,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A tail call prints as the call it is, returning its result, not as `goto Name;`.**
+  A jump out of the function read like a jump to a label and dropped the call's
+  arguments. A type-testing stub now ends in `return SlowTypeTest(...);`, a monomorphic
+  entry in `return SwitchableCallMiss(...);` and `_resume` in `return Resume(...);`,
+  and a jump to a function lists the arguments a `bl` there would. A class's allocation
+  stub that jumps through a Thread slot prints `return new C();`. This changes 12,196
+  functions across the nine binaries the tests export, each only in that line (#588).
+
 - **A call no longer reads a pushed word that a narrower store wrote part of.**
   `str x2, [SP]; str w9, [SP]; bl foo` printed `foo(x1, x9)`, where the word's top half
   is x2's and not x9's. A `w`, `h`, `b` or `s` store over a word of the outgoing area
