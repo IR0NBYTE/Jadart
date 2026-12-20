@@ -77,6 +77,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A loop that keeps a value in a frame slot prints the stores it reads.** Tier 3 forgets
+  at a loop's head a slot the loop stores a new value to (#109), so the reload prints as
+  the memory it is, `(FP - 8).field_0x0`. But a store to a frame slot is a spill and
+  printed nothing, so no line wrote that cell, and a counter kept in a slot read as a
+  loop that never ends. The slot's value on the way in is now written before the loop,
+  and from there on each store to its bytes prints. A loop counting a slot down from 3
+  now returns 21, as the CPU does. Spills no loop forgets still print nothing; the
+  fixtures do not change, and 19 functions over the seven apps of the sweep do (#582).
+
 - **A type test the walk strips no longer leaves its class id behind.** Where the walk
   drops a type test, the load that fed it stayed: `var t0 = 60;` and an `if` that sets
   `t0` from the `tags` field, read by nothing, because taking the dead name would have

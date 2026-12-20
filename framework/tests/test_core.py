@@ -902,8 +902,9 @@ def test_a_concurrent_modification_guard_is_not_rendered_as_a_tautology():
 def _then_forget(rows):
     """`rows`, then a loop that calls and stores over half of [x29, #-0x10], after which
     the walk forgets that slot, then a reload of it to return. A name given to a spill
-    in `rows` is then read only by what `rows` print. The reload is from the register
-    file the slot was stored from, as one from the other is no reload of it (#165)."""
+    in `rows` is then read by what `rows` print and by the write-back the loop's header
+    prints for the slot (#582). The reload is from the register file the slot was
+    stored from, as one from the other is no reload of it (#165)."""
     h = len(rows) + 1
     r = "d0" if any(op[:1] == "d" for _m, op in rows if "[x29, #-0x10]" in op) else "x0"
     return rows + [("mov", "x6, #0"), ("bl", "#0x100"), ("stur", "x6, [x29, #-0xc]"),
@@ -1014,7 +1015,11 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
             # again, where a bare x6 read as the value the function came in with (#176).
             # The spill is still not named, which is what this case is for, so that is
             # what the second assertion says; the numbers move with whoever mints first.
-            assert "x20.field_0xc" not in body, (why, body)
+            # The field is read once, by the write-back the loop's header prints before
+            # the loop stores over half the slot (#582), and no call comes before that.
+            assert "var t" not in body.split("(FP - 16).field_0x0 = x20.field_0xc;")[0], (
+                why, body)
+            assert body.count("x20.field_0xc") == 1, (why, body)
             assert body.count("var ") == 2 and re.search(r"var t\d+;", body), (why, body)
         else:
             assert "var " not in body, (why, body)
@@ -1023,17 +1028,22 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
         # Not named at all, rather than named and then found unread; and the other way
         # round where the loop stores over the slot (#157).
         assert named(ann) == ("prints as" in why), why
-    # A name read only by the declaration of another that nothing reads goes with it:
-    # the second spill is of a field of the first, and the loop stores over its slot.
+    # The second spill is of a field of the first, and the loop stores over its slot.
+    # A name read only by the declaration of another that nothing reads went with it;
+    # now the loop's header writes the slot back (#582), which reads the first name
+    # after the call, so it stays, declared before the call that may change the field.
     body = _lift_asm([("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"),
                       ("bl", "#0x100"), ("ldur", "x2, [x29, #-0x10]"),
                       ("ldur", "w5, [x2, #0xb]"), ("stur", "x5, [x29, #-0x18]"),
                       ("mov", "x6, #0"), ("bl", "#0x100"), ("stur", "x6, [x29, #-0x14]"),
                       ("add", "x6, x6, #1"), ("cmp", "x6, #3"), ("b.lt", "#0x1c"),
                       ("ldur", "x0, [x29, #-0x18]"), ("ret", "")])
-    # Neither spill is named, and the reload at the end says the read it is rather than
-    # keeping x0, which read as the value the function came in with (#198).
-    assert "x20.field_0xc" not in body and "x2.field_0xc" not in body, body
+    # The reload at the end says the read it is rather than keeping x0, which read as
+    # the value the function came in with (#198).
+    lines = [ln.strip() for ln in body.splitlines()]
+    assert lines[:3] == ["var t0 = x20.field_0xc;", "sub_0x100(...);",
+                         "(FP - 24).field_0x0 = t0.field_0xc;"], body
+    assert "x2.field_0xc" not in body, body
     m = re.search(r"var (t\d+) = \(FP - 24\)\.field_0x0;", body)
     assert m and f"return {m.group(1)};" in body, body
     assert named([("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"),
@@ -1089,40 +1099,39 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
     assert "var t0 = x20.field_0xc;" in body, body
     assert re.search(r"var t\d+ = t0\.field_0xc;", body), body
     # A name whose one printed use is the statement right after the store says no more
-    # than the field did, and folds back into it like a call's result does.
-    body = _lift_asm([("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"),
-                      ("cbz", "x4, #0x10"), ("bl", "#0x200"), ("mov", "x6, #0"),
-                      ("bl", "#0x100"), ("stur", "x6, [x29, #-0xc]"),
-                      ("add", "x6, x6, #1"), ("cmp", "x6, #3"), ("b.lt", "#0x14"),
-                      ("ldur", "x0, [x29, #-0x10]"), ("ret", "")])
+    # than the field did, and folds back into it like a call's result does. The arm that
+    # calls stores over half the slot, so the join forgets it; a loop doing that now has
+    # its header write the slot back (#582), which would be a second use.
+    rows = [("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"),
+            ("cbz", "x4, #0x18"), ("bl", "#0x200"), ("mov", "x6, #0"),
+            ("stur", "x6, [x29, #-0xc]"), ("bl", "#0x100"),
+            ("ldur", "x0, [x29, #-0x10]"), ("ret", "")]
+    body = _lift_asm(rows)
     # The guard still folds the field back into the condition. The one name is the
-    # reload after the loop, which says the read it is rather than keeping x0 (#198).
+    # reload at the end, which says the read it is rather than keeping x0 (#198).
     assert "if (x20.field_0xc != 0) {" in body, body
-    # Two now: the call in the loop declares what it left in x6, which the loop reads
-    # again (#176). The spill is still not named, which is what this case is for; the
-    # field itself is in the body, folded back into the condition above.
-    assert not re.search(r"var t\d+ = x20\.field_0xc;", body), body
-    assert body.count("var ") == 2 and re.search(r"var t\d+;", body), body
+    assert body.count("var ") == 1, body
     assert re.search(r"var (t\d+) = \(FP - 16\)\.field_0x0;\n\s*return \1;", body), body
-    assert named([("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"),
-                  ("cbz", "x4, #0x10"), ("bl", "#0x200"), ("mov", "x6, #0"),
-                  ("bl", "#0x100"), ("stur", "x6, [x29, #-0xc]"),
-                  ("add", "x6, x6, #1"), ("cmp", "x6, #3"), ("b.lt", "#0x14"),
-                  ("ldur", "x0, [x29, #-0x10]"), ("ret", "")])
+    assert named(rows)
     # In brackets where it is more than one term, whatever the operator: `t0 * x6` is not
     # `a + 1 * x6`, and the precedence table holds no `/` or `>>>` to ask; see the CPU
     # check of these below.
     for rows, want in _FOLDS:
+        body = _lift_asm(rows + [("bl", "#0x100"), ("ret", "")])
+        # Nothing reads the slot again, so the fold is not named.
+        assert want in body and "var " not in body, (want, body)
+        # `_then_forget` names it at the store, as a reload after the call can see it.
+        # The loop's header now writes the slot back before the loop stores over half of
+        # it (#582), and that reads the name, so it stays: printing the fold twice would
+        # read the field again after a store that may have changed it.
         body = _lift_asm(_then_forget(rows))
-        # The fold is not named. The one name is the reload `_then_forget` puts after the
-        # loop, which says the read it is rather than keeping x0 (#198).
-        assert want in body, (want, body)
-        # Two names: the loop's call declares what it left in x6, which the loop reads
-        # again (#176). The fold is still not named, which is what this case is for.
-        assert body.count("var ") == 2 and re.search(r"var t\d+;", body), (want, body)
+        m = re.search(r"var (t\d+) = [^;]+;", body)
+        assert m and f"(FP - 16).field_0x0 = {m[1]};" in body, (want, body)
+        assert body.index(m[0]) < body.index("(FP - 16).field_0x0 =") < body.index(
+            "while (true)"), (want, body)
         assert re.search(r"var (t\d+) = \(FP - 16\)\.field_0x0;\n\s*return \1;",
                          body), (want, body)
-        assert named(_then_forget(rows)), want              # named, then found unread
+        assert named(_then_forget(rows)), want
     # ...and a value that reads no memory cannot be changed by the callee.
     body = _lift_asm([("add", "x4, x19, #1"), ("stur", "x4, [x29, #-0x10]"),
                       ("bl", "#0x100"), ("ldur", "x0, [x29, #-0x10]"), ("ret", "")])
@@ -1615,7 +1624,8 @@ def test_a_folded_slot_name_keeps_its_brackets_against_the_cpu():
         mu.reg_write(a64.UC_ARM64_REG_CPACR_EL1, 0x300000)      # FP on
         mu.emu_start(irfuzz.BASE, irfuzz.BASE + len(code))
         cpu = _struct.unpack(fmt, mu.mem_read(0x300000 + out, 8))[0]
-        ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(_then_forget(rows))]
+        ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(
+            rows + [("bl", "#0x100"), ("ret", "")])]
         line = next(ln for ln in lift_function(ann) if f"field_{out:#x} =" in ln)
         rhs = line.split(" = ", 1)[1].rstrip(";").replace(">>>", ">>")
         rhs = re.sub(r"x20\.field_0x([0-9a-f]+)", lambda m: f"f{int(m[1], 16)}", rhs)
@@ -1635,8 +1645,10 @@ def test_a_loop_that_stores_to_a_slot_does_not_read_its_pre_loop_value():
     """The walk of a loop starts from the state before it, so a slot the body stores a
     new value to kept its pre-loop text at the top of every trip (#109). The counter
     above printed as `(1 + 1) >= 0xa`, a loop that never ends, where the CPU counts the
-    slot to 10 and returns. Checked against the CPU: the printed body is run, and it
-    may decline to say (a register it does not know) but not claim to loop forever."""
+    slot to 10 and returns. Checked against the CPU: the printed body is run with the
+    frame's memory, so the forgotten slot's reload reads what the text wrote there, and
+    it has to return what the CPU does. Run without that memory, a reload was a value
+    the run could not decide, and a body that never wrote the cell passed (#582)."""
     if not _unicorn_available() or not _capstone_available():
         _skip("  SKIP test_a_loop_that_stores_to_a_slot_does_not_read_its_pre_loop_value")
     import struct as _struct
@@ -1661,14 +1673,174 @@ def test_a_loop_that_stores_to_a_slot_does_not_read_its_pre_loop_value():
     lines = lift_function(ann)
     body = "\n".join(lines)
     assert "(1 + 1)" not in body, body
+    assert _run_582(lines) == 10, body
+
+
+def _run_582(lines, calls=()):
+    """What the printed body returns, run with the frame's memory (`irfuzz._run_body`).
+    Each line that is nothing but a call to one of `calls` is dropped: the tests give
+    those callees a bare `ret`, which changes nothing the body reads."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz
+    lines = [ln for ln in lines if not any(ln.strip() == f"{c}(...);" for c in calls)]
     env = {f"x{i}": 0 for i in range(31)}
     env["xzr"] = 0
-    try:
-        _run, _wrote, ret = irfuzz._run_body(irfuzz._parse_body(lines)[0], env, 512)
-    except irfuzz._Undecidable as exc:
-        assert "budget" not in str(exc), f"the printed loop never ends:\n{body}"
-    else:
-        assert ret == 10, body
+    prog = irfuzz._parse_body([ln.strip() for ln in lines], frame=True)[0]
+    _run, _wrote, ret = irfuzz._run_body(prog, env, 512, frame={})
+    return ret
+
+
+#: #582's loop, a counter kept in a frame slot: three trips adding 7 each, 21. And the
+#: same with a call in the loop, which keeps the sum in a slot too, as nothing else
+#: survives a call; `bl CALL` is to the `ret` after the function. As `as -arch arm64`
+#: encodes them, a word a row.
+_COUNT_582 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x0, #0
+mov x2, #3
+stur x2, [x29, #-8]
+L1:
+ldur x2, [x29, #-8]
+cbz x2, L2
+sub x2, x2, #1
+stur x2, [x29, #-8]
+add x0, x0, #7
+b L1
+L2:
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_COUNT_582_WORDS = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF, 0xD2800000, 0xD2800062,
+                    0xF81F83A2, 0xF85F83A2, 0xB40000A2, 0xD1000442, 0xF81F83A2,
+                    0x91001C00, 0x17FFFFFB, 0xAA1D03EF, 0xA8C179FD, 0xD65F03C0)
+_CALL_582 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x0, #0
+stur x0, [x29, #-16]
+mov x2, #3
+stur x2, [x29, #-8]
+L1:
+ldur x2, [x29, #-8]
+cbz x2, L2
+sub x2, x2, #1
+stur x2, [x29, #-8]
+bl CALL
+ldur x0, [x29, #-16]
+add x0, x0, #7
+stur x0, [x29, #-16]
+b L1
+L2:
+ldur x0, [x29, #-16]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_CALL_582_WORDS = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF, 0xD2800000, 0xF81F03A0,
+                   0xD2800062, 0xF81F83A2, 0xF85F83A2, 0xB4000102, 0xD1000442,
+                   0xF81F83A2, 0x94000009, 0xF85F03A0, 0x91001C00, 0xF81F03A0,
+                   0x17FFFFF8, 0xF85F03A0, 0xAA1D03EF, 0xA8C179FD, 0xD65F03C0,
+                   0xD65F03C0)
+
+
+def test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads():
+    """A loop that keeps its counter in a frame slot printed as one that never ends:
+    the header forgets the slot (#109), so the reload prints the memory it reads,
+    `(FP - 8).field_0x0`, while both stores to it were spills and printed nothing. The
+    text read a cell it never wrote, and the CPU returns 21 (#582). The slot's value on
+    the way in is now written back before the loop, and its stores print from there,
+    so the printed body, run with the frame's memory, returns what the CPU does. With
+    a call in the loop too, whose sum lives in a second slot."""
+    import struct as _struct
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz
+    progs = ((_COUNT_582, _COUNT_582_WORDS, 1), (_CALL_582, _CALL_582_WORDS, 2))
+    for src, _words, _stop in progs:
+        lines = _lift_485(src)
+        assert _run_582(lines, ("foo",)) == 21, " ".join(lines)
+    # The CPU half: the words are the source above, and the machine returns 21 too.
+    if not _unicorn_available():
+        _skip("  SKIP test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads,"
+              " CPU half")
+    for src, words, stop in progs:
+        code = b"".join(_struct.pack("<I", w) for w in words)
+        if _capstone_available():
+            import capstone
+            md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+            mns = [i.mnemonic for i in md.disasm(code, 0)]
+            assert mns == [ln.split()[0] for ln in src.split("\n")
+                           if ln and not ln.endswith(":")] + ["ret"] * (stop - 1)
+        unicorn, Uc, ARCH, MODE, a64 = irfuzz._unicorn()
+        mu = Uc(ARCH, MODE)
+        mu.mem_map(irfuzz.BASE, 0x1000)
+        mu.mem_write(irfuzz.BASE, code)
+        mu.mem_map(0x200000, 0x1000)
+        mu.reg_write(a64.UC_ARM64_REG_X15, 0x200800)
+        mu.emu_start(irfuzz.BASE, irfuzz.BASE + len(code) - 4 * stop)
+        assert mu.reg_read(a64.UC_ARM64_REG_X0) == 21
+
+
+#: A store to the frame as the lifter prints one it does not keep as a spill (#582).
+_CELL_STORE_582 = re.compile(r"FP\b[^=;]*\.field\w* [-+*&|^]?= ")
+
+
+def test_guard_an_invariant_spill_in_a_loop_prints_no_store():
+    """#582 prints the stores of a slot a loop forgets, and only those. `this` saved
+    before a loop and saved again around the call in it never changes: the loop keeps
+    the slot (#109), its reload reads `this`, and neither save prints a line."""
+    from jadart.expr import lift_function
+    rows = [("mov", "x20, x1"), ("stur", "x20, [x29, #-8]"), ("bl", "#0x100"),
+            ("ldur", "x2, [x29, #-8]"), ("ldur", "x0, [x2, #7]"),
+            ("stur", "x20, [x29, #-8]"), ("cbnz", "x0, #0x8"), ("ret", "")]
+    ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
+    body = "\n".join(lift_function(ann, receiver={"x1": "this"}))
+    assert "while (true) {" in body and "this.field_0x8" in body, body
+    assert not _CELL_STORE_582.search(body), body
+
+
+def test_guard_a_slot_no_loop_forgets_prints_no_store():
+    """A spill no loop forgets stays a spill, even beside one that is forgotten: a slot
+    stored and reloaded in a straight line, one the loop only reads, and one each trip
+    stores before it reads it, none of which a trip comes round to holding something
+    new. Only the counter's slot, which the loop forgets, may print its stores (#582)."""
+    from jadart.expr import lift_function
+    straight = [("stur", "x1, [x29, #-8]"), ("bl", "#0x100"),
+                ("ldur", "x0, [x29, #-8]"), ("ret", "")]
+    body = "\n".join(lift_function([(i * 4, mn, op, "")
+                                    for i, (mn, op) in enumerate(straight)]))
+    assert not _CELL_STORE_582.search(body), body
+    body = " ".join(_lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #32
+        mov x0, #0
+        mov x3, #5
+        stur x3, [x29, #-16]
+        mov x2, #3
+        stur x2, [x29, #-8]
+        L1:
+        ldur x2, [x29, #-8]
+        cbz x2, L2
+        sub x2, x2, #1
+        stur x2, [x29, #-8]
+        ldur x3, [x29, #-16]
+        add x0, x0, x3
+        stur x0, [x29, #-24]
+        ldur x4, [x29, #-24]
+        add x0, x4, #1
+        b L1
+        L2:
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+    """))
+    stores = _CELL_STORE_582.findall(body)
+    assert all(m.startswith("FP - 8)") for m in stores), body
+    assert "(FP - 16).field_0x0 =" not in body and "(FP - 24)" not in body, body
 
 
 def test_a_loop_keeps_a_slot_it_only_writes_back():
@@ -16139,8 +16311,10 @@ def test_a_frame_slot_past_the_displacement_is_its_own_slot():
         got = lift([("stur", "x2, [x29, #-8]"), ("ldur", "x0, [x29, #-8]"),
                     ("stur", "x0, [x1, #7]"), ("str", f"x3, [{base}, x4]"),
                     ("cbnz", "x5, #4")])
-        # (t1, after `var t0 = x0;`: the x0 the code past the loop returns, #468)
-        assert ["var t1 = (FP - 8).field_0x0;", "x1.field_0x8 = t1;"] == got[2:4], got
+        # (t1, after `var t0 = x0;`: the x0 the code past the loop returns, #468). The
+        # header first writes back the x2 the reload no longer sees (#582).
+        assert got[0] == "(FP - 8).field_0x0 = x2;", got
+        assert ["var t1 = (FP - 8).field_0x0;", "x1.field_0x8 = t1;"] == got[3:5], got
     # Only an offset set in the same block counts: x17 here is -0x158 or -0x160.
     assert lift([("mov", "x17, #-0x158"), ("cbz", "x5, #0xc"), ("mov", "x17, #-0x160"),
                  ("str", "x1, [x29, x17]"), ("mov", "x17, #-0x158"),
@@ -18539,8 +18713,10 @@ def test_a_slot_the_loop_does_not_store_to_survives_it():
     # The store moves sixteen bytes and says so (#209). Where the loop dropped the slot
     # the reload now names the read as well, rather than keeping q1, which the printed
     # body never assigns; where the slot survives, q0 IS what it holds, the register the
-    # function came in with, and that reads right.
-    assert ["var t1 = (FP - 32).field16_0x0;", "x2.field16_0x10 = t1;"] == [
+    # function came in with, and that reads right. The read it names is of the q0 the
+    # header writes back before the loop, all sixteen bytes of it (#582).
+    assert ["(FP - 32).field16_0x0 = q0;", "var t1 = (FP - 32).field16_0x0;",
+            "x2.field16_0x10 = t1;"] == [
         l for l in wide(("stur", "x5, [x29, #-0x18]")) if "field16" in l]
     assert "x2.field16_0x10 = q0;" in wide(("stur", "x5, [x29, #-0x10]"))
     assert "x2.field16_0x10 = q0;" in wide(("stur", "x5, [x29, #-0x28]"))
