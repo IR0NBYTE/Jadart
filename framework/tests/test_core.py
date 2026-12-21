@@ -14162,6 +14162,93 @@ def test_export_gives_every_library_a_file_of_its_own(tmp_path, monkeypatch):
     assert doc["error"].startswith(f"{tmp_path / 'full'}: "), doc
 
 
+def test_a_second_export_into_one_directory_is_refused_unless_it_replaces(tmp_path):
+    """The writers only add files, so a second export into one directory kept the
+    first one's beside its own: 304 files of the clean build next to the obfuscated
+    tree, readable names included, and nothing to say which run wrote which (#595).
+    Such a directory is now refused before the binary is read, and `--replace` takes
+    the earlier export away, what an export writes and nothing else the directory
+    holds, so it ends up as a fresh one would."""
+    _needs_capstone()
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+
+    def run(out, *more):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["export", CLEAN, "-t", "1", "-q", "-o", str(out), "-j", *more])
+        return rc, json.loads(buf.getvalue())
+
+    def tree(d):
+        return sorted(os.path.relpath(os.path.join(r, f), d)
+                      for r, _, fs in os.walk(d) for f in fs)
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "notes.md").write_text("mine")              # the user's, not the export's
+    assert run(out)[0] == 0
+    first = tree(out)
+    # what an earlier build left that this one would not write, a range by address
+    stale = out / "sources" / "_ranges" / "0x1.dart"
+    stale.write_text("// the first build")
+
+    rc, doc = run(out)
+    assert rc == 2 and doc["type"] == "InputError", doc
+    assert doc["error"].startswith(f"{out}: already holds an export"), doc
+    assert "--replace" in doc["error"], doc
+    assert stale.exists() and tree(out) == sorted(first + [os.path.relpath(stale, out)])
+
+    # an input that cannot be read costs nothing, even with --replace
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = cli.main(["export", str(out / "notes.md"), "-t", "1", "-q", "-o", str(out),
+                       "--replace"])
+    assert rc != 0 and stale.exists()
+    # nor does one read after the binary: a signature file that is not one
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = cli.main(["export", CLEAN, "-t", "1", "-q", "-o", str(out), "--replace",
+                       "--sigs", str(out / "notes.md")])
+    assert rc != 0 and stale.exists() and tree(out) == sorted(
+        first + [os.path.relpath(stale, out)])
+
+    rc, doc = run(out, "--replace")
+    assert rc == 0, doc
+    assert not stale.exists() and (out / "notes.md").read_text() == "mine"
+    assert tree(out) == first
+
+
+def test_a_directory_holding_what_no_export_wrote_is_refused_even_to_replace(tmp_path):
+    """`--replace` removes what an earlier export wrote (#595), and an export is known by
+    the summary.txt it writes. A directory that holds `assets/` or a summary.txt of its
+    own, a Flutter project say, is someone else's: it is refused with and without
+    `--replace`, before the binary is read, and nothing in it is touched."""
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+    out = tmp_path / "app"
+    (out / "assets").mkdir(parents=True)
+    (out / "assets" / "logo.png").write_bytes(b"png")
+    (out / "summary.txt").write_text("what this app does\n")
+
+    def tree():
+        return sorted((p.relative_to(out).as_posix(), p.is_file() and p.read_bytes())
+                      for p in out.rglob("*"))
+
+    before = tree()
+    for more in ((), ("--replace",)):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["export", CLEAN, "-t", "1", "-q", "-o", str(out), "-j", *more])
+        doc = json.loads(buf.getvalue())
+        assert rc == 2 and doc["type"] == "InputError", (more, doc)
+        assert doc["error"] == (f"{out}: holds assets, summary.txt but no summary.txt of "
+                                "an export, so jadart cannot tell they are its own; give "
+                                "another directory with -o"), doc
+        assert tree() == before, more
+
+
 def test_a_branch_out_from_inside_a_loop_or_an_if_is_read_as_leaving():
     # Two readings of a branch out of the function (or past the instruction cut) from
     # inside a structured region (#86). cfgcheck skipped it, so an arm that leaves read
@@ -42287,7 +42374,7 @@ def test_export_prints_a_range_as_lift_does_and_says_what_it_is(tmp_path, capsys
         keep = {at - va_of(image, 0) for at in pcs}
         with mock.patch.object(expr, "lift_function", lambda ann, *a, **kw: real(
                 ann, *a, **kw) if ann[0][0] in keep else []):
-            export(so, str(out), tier=3)
+            export(so, str(out), tier=3, replace=True)
         _bodies, _empty, texts = _exported(out)
         for at in pcs:
             assert cli.main(["lift", so, hex(at)]) == 0

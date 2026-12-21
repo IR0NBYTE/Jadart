@@ -27,6 +27,13 @@ out/
   summary.txt     what was recovered, and what was not
 ```
 
+A directory that already holds an export is refused rather than written over, since the
+files of two builds side by side cannot be told apart. `--replace` takes the earlier
+export away first: only the names above (and `constants.txt`), never anything else the
+directory holds. An export is known by the `summary.txt` it writes, so a directory that
+holds one of those names without it, a Flutter project's `assets/` say, is refused even
+with `--replace`: jadart cannot tell they are its own.
+
 Each library goes where its url says, as Blutter lays it out, unless that file is already
 another library's on a disk that ignores case, or a directory another library needs. Then
 it takes `~2` (or the next free number) before `.dart`, the same on every platform, and
