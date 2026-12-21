@@ -162,6 +162,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   one too, and one that only closes prints as `} verbatim("...");`, so the braces
   pair and `unspell` still gives the printed line back. The printer writes no such
   line today, so neither fixture's export changes (#601).
+- **`summary.txt` of an `export --dart` says how much of the tree is kept as text.** A
+  line the spelling cannot express is kept as `verbatim("...")` and an instruction the
+  lifter does not model as `asm("...")`, and both only showed to a grep of every file
+  (#602). Two lines under `spelling` now count each, and the bodies that hold any:
+  322 `asm` lines in 221 bodies and no `verbatim` line on the clean fixture and on the
+  obfuscated one, the same with any `--jobs`. `export -j` carries the same counts as
+  `kept`, with `--dart` only.
 
 - **A second export into one directory no longer leaves the first one's files.** The
   writers only add files, so exporting the clean fixture and then the obfuscated one into
