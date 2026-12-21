@@ -17994,8 +17994,9 @@ _TMP_RE = re.compile(r"\bt\d+\b")
 _BODY_WORDS = frozenset({"var", "if", "else", "while", "break", "continue", "goto",
                          "return", "new"})
 #: The prefixes of the names this file mints by offset or address: a pool slot, a pool
-#: base, a call target, a selector, a label. A field is `_FIELD_ANY` without its dot.
-_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x")
+#: base, a call target, a selector, a label, a runtime entry by its Thread slot
+#: (`Lifter._runtime_call`). A field is `_FIELD_ANY` without its dot.
+_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x", "runtime_0x")
 
 
 def _own_words():
