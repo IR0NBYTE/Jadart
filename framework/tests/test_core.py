@@ -14205,6 +14205,12 @@ def test_a_second_export_into_one_directory_is_refused_unless_it_replaces(tmp_pa
         rc = cli.main(["export", str(out / "notes.md"), "-t", "1", "-q", "-o", str(out),
                        "--replace"])
     assert rc != 0 and stale.exists()
+    # nor does one read after the binary: a signature file that is not one
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = cli.main(["export", CLEAN, "-t", "1", "-q", "-o", str(out), "--replace",
+                       "--sigs", str(out / "notes.md")])
+    assert rc != 0 and stale.exists() and tree(out) == sorted(
+        first + [os.path.relpath(stale, out)])
 
     rc, doc = run(out, "--replace")
     assert rc == 0, doc

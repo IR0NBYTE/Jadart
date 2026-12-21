@@ -295,8 +295,8 @@ def _check_outdir(outdir: str, replace: bool = False) -> list:
     A directory that already holds an export is refused too, unless `replace` says to
     write over it (#595), and only when its summary.txt says an export wrote it: the
     names alone may be the user's (`_wrote_summary`). Returns what the earlier export
-    left, for the caller to take away once the binary has been read, so a bad input never
-    costs the old tree."""
+    left, for the caller to take away just before it writes the first file, so a bad
+    input never costs the old tree."""
     if os.path.lexists(outdir) and not os.path.isdir(outdir):
         raise InputError(f"{outdir}: is not a directory, so jadart cannot export into it")
     old = _previous_export(outdir)
@@ -451,8 +451,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     wants, so they are unpacked too. See container.py for the layout.
 
     An `outdir` that already holds an export is refused, unless `replace` is given: then
-    what the earlier export wrote (EXPORT_NAMES) is removed once the binary has been
-    read, so the directory holds what this one writes and nothing of the last (#595)."""
+    what the earlier export wrote (EXPORT_NAMES) is removed just before the first file
+    is written, so the directory holds what this one writes and nothing of the last
+    (#595)."""
     from .branches import exits, row_kinds
     from .vmstubs import thread_jumps
     from .disasm import (load_instructions, disassemble_range, build_pool_map,
@@ -474,7 +475,6 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
     require_tier(image, tier)                   # x86_64 reads tier 1 (#448)
-    _remove_previous(outdir, old)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
@@ -669,6 +669,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             lost.get(cr.owner_ref) or stub_note(cr.owner_ref)))
     nowhere = sum(c.cr is None for c in homeless)
 
+    # The earlier export goes only now, before the first file is written and after every
+    # input (`--sigs` too) has been read and the program recovered, so neither a bad input
+    # nor a failure on the way costs the old tree (#595).
+    _remove_previous(outdir, old)
     src = os.path.join(outdir, "sources")
     _makedirs(outdir, src)
 
