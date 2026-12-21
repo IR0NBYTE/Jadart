@@ -266,7 +266,8 @@ def cmd_export(args) -> int:
                        label=getattr(args, "container", None) or str(args.libapp),
                        container=getattr(args, "container", None),
                        sigs=getattr(args, "sigs", None), jobs=args.jobs,
-                       dart=getattr(args, "dart", False))
+                       dart=getattr(args, "dart", False),
+                       replace=getattr(args, "replace", False))
     except JadartError as e:
         if not quiet:
             print()
@@ -2253,6 +2254,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = _add(sub, common, "export", "decompile the whole binary to a source tree")
     p.add_argument("-o", "--out", default="jadart-out", metavar="DIR",
                    help="output directory (default jadart-out)")
+    p.add_argument("--replace", action="store_true",
+                   help="write over an earlier export in DIR; only the files an export "
+                        "writes are removed")
     p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3)
     p.add_argument("-a", "--app", action="store_true",
                    help="only the app's own libraries, skipping dart: and package:flutter")
