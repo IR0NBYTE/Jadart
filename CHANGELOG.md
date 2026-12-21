@@ -77,6 +77,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A zero extension of a value already that narrow is left off.** A 32-bit copy of a
+  4-byte load printed `.toUnsigned(32)`, and `uxtb`, `uxth`, `uxtw` and `ubfx` at bit 0
+  of a value proved under their width printed a mask that changes no bit, as in
+  `t5 = ... & 0x7fffffff & 0xffffffff;`. They now print the value. Across the nine
+  binaries the tests export this removes 9,773 such masks from 2,265 functions. In 17
+  of them an expression now under the 200-character naming limit prints in full at
+  each use instead of under a name, so those grow (#586).
+
 - **A tail call prints as the call it is, returning its result, not as `goto Name;`.**
   A jump out of the function read like a jump to a label and dropped the call's
   arguments. A type-testing stub now ends in `return SlowTypeTest(...);`, a monomorphic
