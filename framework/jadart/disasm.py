@@ -635,6 +635,12 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
     # appears (#74), and a long one is cut (#94), so that spelling is the one that reads
     # back.
     from .fill import NAME_CUT, visible
+    # The names `functions` prints for ranges neither source above names: the VM stubs
+    # (`_iso_stub_InitAsyncStub`), named from the object store and the stub table. Read
+    # from callgraph.range_names, the same table the address path uses, so every name
+    # `functions` lists reads back here as its address already does (#585).
+    from .callgraph import range_names
+    listed = range_names(image, fr)
 
     def collect(pred):
         for ref, nr, ow, kt in fr.functions:
@@ -647,6 +653,10 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
         for pc, nm in (image.symbol_names or {}).items():
             nm = visible(nm, limit=NAME_CUT)
             if pred(nm) and pc not in seen_pc and pc in by_pc:
+                seen_pc.add(pc)
+                out.append((nm, by_pc[pc]))
+        for pc, (nm, _origin) in sorted(listed.items()):
+            if nm and pred(nm) and pc not in seen_pc and pc in by_pc:
                 seen_pc.add(pc)
                 out.append((nm, by_pc[pc]))
 
