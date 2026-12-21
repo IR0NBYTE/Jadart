@@ -854,11 +854,13 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                      "program, and dartspell.unspell gives the default text back\n")
             # What of it a Dart tool cannot read, so a change to the printer that sends
             # lines through the fallback shows here and not only to a grep (#602).
-            for w, what in (("asm", "instructions the lifter does not model"),
-                            ("verbatim", "lines with no spelling, kept as printed")):
-                n = stats["kept"][w]
-                where = f" in {n['bodies']} bodies" if n["lines"] else ""
-                fh.write(f"            {w}(...) {n['lines']} lines{where}: {what}\n")
+            what = {"asm": "instructions the lifter does not model",
+                    "verbatim": "lines with no spelling, kept as printed"}
+            for w in KEPT:                  # a helper with no line here is a KeyError
+                n, b = stats["kept"][w]["lines"], stats["kept"][w]["bodies"]
+                where = f" in {b} bod{'y' if b == 1 else 'ies'}" if n else ""
+                fh.write(f"            {w}(...) {n} line{'' if n == 1 else 's'}{where}: "
+                         f"{what[w]}\n")
         fh.write(f"libraries   {stats['libraries']}\n")
         fh.write(f"classes     {stats['classes']} written\n")
         fh.write(f"            {stats['classes_total']} in the snapshot: "
