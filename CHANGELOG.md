@@ -52,6 +52,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **`bench/plant.py replay` plants each program at the host its row records.** It
+  worked the hosts out again, every named code range of 400 bytes or more and then
+  every Nth, and stopped on an assert when they were not the recorded ones, so a
+  loader change that added or dropped one range anywhere left no recorded seed to
+  score. Each row is now checked instead: a range of its size and name still starts at
+  its pc, and its callee at its own. The first row that does not hold, or is malformed,
+  is named and nothing is written. Both seeds plant the same bytes as before (#598).
+
 - **`export` into a directory that already holds an export needs `--replace`.** It used
   to write over it, and now exits 2 with an InputError that names what it found and the
   two ways on, before the binary is read. Re-running `export` into the default
