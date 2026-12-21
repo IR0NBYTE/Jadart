@@ -49,8 +49,7 @@ from framework/ on the release commit:
     python3 tools/bench.py --baseline --file ../flubench/bench/release.json
 
 with the same limits, so the growth a whole release adds is what the limit bounds. That
-check covers the workloads that run in one process (RELEASE_GUARDED: `export` spreads
-over every core and is too noisy for a number taken once), and is made only on the
+check judges what the baseline does, the time of SPREAD aside, and is made only on the
 machine and Python the release file names, skipped with a line saying so elsewhere,
 because a ratio across machines is no verdict.
 """
@@ -87,10 +86,10 @@ GUARDED = ("info", "classes", "strings", "functions", "xrefs", "export", "export
 #: taken once at a quiet moment that is a coin toss at 1.5x. Their time is measured and
 #: printed, since the README's table is how long a user waits, but no check judges it:
 #: the work they spread is `lift`'s, which runs in one process and is held to both
-#: files. Their peak RSS is the one process's own and is judged like any other.
+#: files, and that it is spread at all is held by a test. Their peak RSS is that of the
+#: largest of their processes, which load does not move, and is judged like any other,
+#: against both files too.
 SPREAD = ("export", "exportobf")
-#: The workloads the last release holds a run to, in time and in memory.
-RELEASE_GUARDED = tuple(n for n in GUARDED if n not in SPREAD)
 
 TIME_TOLERANCE = 1.5     # a median may grow to this multiple of its baseline
 RSS_TOLERANCE = 1.25     # peak RSS likewise
@@ -349,7 +348,7 @@ def compare_release(release: dict, measured: dict, here: dict, python: str) -> t
         return [], (f"  {tag}: taken on {release['machine'].get('cpu', '?')}, Python "
                     f"{release['python']}, so not checked on this machine")
     sub = {"workloads": {n: w for n, w in release["workloads"].items()
-                         if n in measured and n in RELEASE_GUARDED}}
+                         if n in measured and n in GUARDED}}
     _rows, failures = compare(sub, measured, against=tag)
     return failures, None
 

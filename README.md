@@ -2,7 +2,7 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1232](https://img.shields.io/badge/tests-1232-brightgreen.svg)](#tests)
+[![tests: 1235](https://img.shields.io/badge/tests-1235-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
@@ -278,7 +278,8 @@ Max, Python 3.14.7, jadart 1.5.0, taken 2026-12-15 with `tools/bench.py --baseli
 `./check.sh --full` reruns these against the same file and fails when a median grows past
 1.5x its baseline or peak RSS past 1.25x, so the table cannot go stale quietly. The medians
 of `export` and `exportobf` are the exception: they run one process per core and follow the
-machine's load, so `lift`, which does the same work in one process, is what holds them.
+machine's load, so `lift`, which does the same work in one process, stands for them, with a
+test that the work is still spread.
 <!-- bench:end -->
 
 ## How it compares
@@ -543,7 +544,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1232 tests
+cd framework && python3 -m pytest tests -q     # 1235 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -551,7 +552,7 @@ cd framework && python3 -m pytest tests -q     # 1232 tests
 Some tests need something this repository does not ship: a multi-version corpus, an
 `--obfuscate` build of another app, `unicorn` for the differential oracles. Those skip
 with the reason named, and pytest reports them as skips rather than passes. On a fresh
-clone with capstone installed, expect about 1188 of the 1232 to run and the other 44 to
+clone with capstone installed, expect about 1191 of the 1235 to run and the other 44 to
 skip for one of those reasons.
 
 The arm64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh clone runs

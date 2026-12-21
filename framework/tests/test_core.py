@@ -10152,8 +10152,6 @@ def test_bench_check_does_not_judge_the_time_of_a_workload_spread_over_every_cor
     import bench
     assert set(bench.SPREAD) == {"export", "exportobf"} <= set(bench.GUARDED)
     assert "lift" in bench.GUARDED and "lift" not in bench.SPREAD
-    assert bench.RELEASE_GUARDED == tuple(n for n in bench.GUARDED
-                                          if n not in bench.SPREAD)
     base = {"workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
                           "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0},
                           "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}}
@@ -44125,6 +44123,59 @@ def test_guard_586_a_cut_of_a_value_that_may_be_wider_stays():
     got = _lift_485("cbz x3, A\nand x5, x2, #0xff\nb B\nA:\nmov x5, x4\nB:\n"
                     "stur x6, [x1, #7]\nmov w0, w5\nret\n")
     assert got[-1] == "return t0.toUnsigned(32);", got
+
+
+_EXPORT_SPREAD = r"""import os, sys
+from jadart import expr
+from jadart.export import export
+so, out = sys.argv[1:]
+lift, here = expr.lift_function, []
+
+def noting(ann, *a, **kw):
+    here.append(ann[0][0])
+    return lift(ann, *a, **kw)
+
+expr.lift_function = noting
+export(so, out, max_methods=1, jobs=3)
+lifted = 0
+for d, _dirs, files in os.walk(os.path.join(out, "sources")):
+    for f in files:
+        with open(os.path.join(d, f)) as fh:
+            lifted += fh.read().count("\n")
+assert lifted > 10000, lifted
+assert here == [], len(here)
+print("ok")
+"""
+
+
+def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
+    # bench --check no longer judges the time of `export` (#603), and `lift` holds
+    # the work it spreads only body by body. What is left is the spreading: a worker
+    # that answers nothing hands its piece back to the parent, which lifts it alone,
+    # writes the same tree and is only slower. So the parent here lifts no body.
+    if not _capstone_available():
+        _skip("  SKIP test_guard_a_parallel_export_... (no capstone)")
+    _run_forking(_EXPORT_SPREAD, CLEAN, str(tmp_path / "out"))
+
+
+def test_bench_the_release_holds_the_memory_of_a_workload_spread_over_every_core():
+    # Load moves the time of `export` and not its peak RSS, so the release file holds
+    # that as it holds lift's: growth that adds up across a release fails there too.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    here = {"cpu": "Test CPU", "arch": "arm64", "system": "x"}
+    release = {"jadart": "1.5.0", "python": "3.14.7", "machine": dict(here),
+               "workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
+                             "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0}}}
+    loaded = {"export": {"median_s": 14.6, "peak_rss_mb": 80.0},
+              "exportobf": {"median_s": 10.2, "peak_rss_mb": 67.0}}
+    assert bench.compare_release(release, loaded, here, "3.14.7") == ([], None)
+    bigger = dict(loaded, exportobf={"median_s": 4.25, "peak_rss_mb": 90.0})
+    failures, note = bench.compare_release(release, bigger, here, "3.14.7")
+    assert note is None and len(failures) == 1, failures
+    assert failures[0].startswith("bench: exportobf peak RSS"), failures
+    assert "release 1.5.0" in failures[0], failures
+
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so

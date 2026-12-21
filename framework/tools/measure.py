@@ -135,7 +135,8 @@ def perf_block(baseline_path: str = None) -> str:
         f"grows past {TIME_TOLERANCE}x its baseline or peak RSS past {RSS_TOLERANCE}x, so "
         f"the table cannot go stale quietly. The medians of {spread} are the exception: "
         f"they run one process per core and follow the machine's load, so `lift`, which "
-        f"does the same work in one process, is what holds them.", 92)]
+        f"does the same work in one process, stands for them, with a test that the work "
+        f"is still spread.", 92)]
     return "\n".join(rows)
 
 
