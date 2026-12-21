@@ -4,7 +4,8 @@ clean fixture, so that every decompiler reads them and the truth is exact.
   plant.py gen SEED N OUTDIR      N non-throwing programs from gen.py, seed SEED (needs
                                   a clang that assembles arm64 Mach-O, so macOS)
   plant.py replay PROGRAMS OUTDIR the programs of programs/seed_*.json.gz, already
-                                  assembled, planted over the same hosts (any host)
+                                  assembled, planted at the hosts their rows record
+                                  (no clang, so any machine)
   plant.py calib OUTDIR           the calibration plants (calibrate.py reads them)
 
 OUTDIR gets libapp.so (the planted copy) and planted.json: one row per body with the
@@ -83,6 +84,7 @@ def _put(data, base, code, pc, size, callee):
 
 
 def _write(outdir, data, planted):
+    os.makedirs(outdir, exist_ok=True)    # a replay that stops makes no folder
     lib = os.path.join(outdir, "libapp.so")
     open(lib, "wb").write(data)
     json.dump(planted, open(os.path.join(outdir, "planted.json"), "w"), indent=0)
@@ -138,8 +140,19 @@ def replay(rows, outdir):
         return "the range there is " + ", ".join(f"{nm!r}, {sz} bytes"
                                                  for sz, nm in sorted(there))
 
-    for r in rows:
+    if not rows:
+        raise ReplayError("no rows to plant")
+    keys = ("id", "name", "pc", "size", "code", "callee", "callee_name",
+            "text_file_offset")
+    planted = {}                     # pc -> id of the row planted there
+    for i, r in enumerate(rows):
+        lost = [k for k in keys if k not in r]
+        if lost:
+            raise ReplayError(f"row {i} of the file has no {', '.join(lost)}")
         where = f"row {r['id']}: {r['name']!r} at {r['pc']:#x}, {r['size']} bytes"
+        if r["pc"] in planted:
+            raise ReplayError(f"{where}: row {planted[r['pc']]} is planted there too")
+        planted[r["pc"]] = r["id"]
         if r["text_file_offset"] != base:
             raise ReplayError(f"{where}: text recorded at file offset "
                               f"{r['text_file_offset']:#x}, this fixture has it at "
@@ -151,7 +164,12 @@ def replay(rows, outdir):
         if why:
             raise ReplayError(f"{where}: callee {r['callee_name']!r} at "
                               f"{r['callee']:#x}: {why}")
-        code = bytes.fromhex(r["code"])
+        try:
+            code = bytes.fromhex(r["code"])
+        except ValueError:
+            raise ReplayError(f"{where}: its code is not hex") from None
+        if len(code) % 4:
+            raise ReplayError(f"{where}: {len(code)} bytes of code are not whole words")
         if len(code) + 4 > r["size"]:
             raise ReplayError(f"{where}: {len(code)} bytes of code do not fit")
         _put(data, base, code, r["pc"], r["size"], r["callee"])
@@ -165,7 +183,6 @@ def main():
     if mode == "replay":
         rows = json.load(gzip.open(sys.argv[2], "rt"))
         out = sys.argv[3]
-        os.makedirs(out, exist_ok=True)
         try:
             replay(rows, out)
         except ReplayError as e:

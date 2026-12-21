@@ -43184,6 +43184,21 @@ def test_a_replay_plants_each_recorded_row_at_its_own_host(tmp_path, monkeypatch
         plant.replay(bad, str(out))
     assert str(e.value).startswith("row 7: ") and "callee" in str(e.value)
 
+    # A malformed file is named too, and makes no folder: a row planted twice, code that
+    # is not whole words, a row without a field, no rows at all.
+    out = tmp_path / "malformed"
+    twice = rows + [dict(rows[5], id=len(rows))]
+    part = [dict(r) for r in rows]
+    part[2]["code"] = part[2]["code"][:-2]
+    lost = [dict(r) for r in rows]
+    del lost[4]["callee"]
+    for bad, said in ((twice, f"row {len(rows)}: "), (part, "row 2: "),
+                      (lost, "row 4 of the file has no callee"), ([], "no rows")):
+        with pytest.raises(plant.ReplayError) as e:
+            plant.replay(bad, str(out))
+        assert str(e.value).startswith(said), str(e.value)
+        assert not out.exists()
+
 
 def test_the_benchmark_scores_jadart_on_its_planted_programs(tmp_path):
     score, rows, cache = _bench()

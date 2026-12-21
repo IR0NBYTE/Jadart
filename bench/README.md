@@ -98,6 +98,7 @@ seeds.txt lists them: 20261215 (the main tables) and 777 (the second seed table)
 `plant.py gen SEED 500 DIR` regenerates a seed from scratch on macOS (it assembles with
 the host clang); its planted.json equals the recorded programs/seed_SEED.json.gz.
 `plant.py replay programs/seed_SEED.json.gz DIR` plants the recorded programs again on any
-host, each at the pc, size and callee its row records. It checks that a range of that
-size and name still starts there, names the first row where none does, and writes the
-recorded rows as planted.json, so a loader change elsewhere in the image does not move it.
+machine, each at the pc, size and callee its row records. It checks that a range of that
+size and name still starts there, names the first row where none does or that is
+malformed, and writes the recorded rows as planted.json, so a loader change elsewhere in
+the image does not move it.
