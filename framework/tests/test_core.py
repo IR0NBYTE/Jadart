@@ -14162,6 +14162,56 @@ def test_export_gives_every_library_a_file_of_its_own(tmp_path, monkeypatch):
     assert doc["error"].startswith(f"{tmp_path / 'full'}: "), doc
 
 
+def test_a_second_export_into_one_directory_is_refused_unless_it_replaces(tmp_path):
+    """The writers only add files, so a second export into one directory kept the
+    first one's beside its own: 304 files of the clean build next to the obfuscated
+    tree, readable names included, and nothing to say which run wrote which (#595).
+    Such a directory is now refused before the binary is read, and `--replace` takes
+    the earlier export away, what an export writes and nothing else the directory
+    holds, so it ends up as a fresh one would."""
+    _needs_capstone()
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+
+    def run(out, *more):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["export", CLEAN, "-t", "1", "-q", "-o", str(out), "-j", *more])
+        return rc, json.loads(buf.getvalue())
+
+    def tree(d):
+        return sorted(os.path.relpath(os.path.join(r, f), d)
+                      for r, _, fs in os.walk(d) for f in fs)
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "notes.md").write_text("mine")              # the user's, not the export's
+    assert run(out)[0] == 0
+    first = tree(out)
+    # what an earlier build left that this one would not write, a range by address
+    stale = out / "sources" / "_ranges" / "0x1.dart"
+    stale.write_text("// the first build")
+
+    rc, doc = run(out)
+    assert rc == 2 and doc["type"] == "InputError", doc
+    assert doc["error"].startswith(f"{out}: already holds an export"), doc
+    assert "--replace" in doc["error"], doc
+    assert stale.exists() and tree(out) == sorted(first + [os.path.relpath(stale, out)])
+
+    # an input that cannot be read costs nothing, even with --replace
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = cli.main(["export", str(out / "notes.md"), "-t", "1", "-q", "-o", str(out),
+                       "--replace"])
+    assert rc != 0 and stale.exists()
+
+    rc, doc = run(out, "--replace")
+    assert rc == 0, doc
+    assert not stale.exists() and (out / "notes.md").read_text() == "mine"
+    assert tree(out) == first
+
+
 def test_a_branch_out_from_inside_a_loop_or_an_if_is_read_as_leaving():
     # Two readings of a branch out of the function (or past the instruction cut) from
     # inside a structured region (#86). cfgcheck skipped it, so an arm that leaves read

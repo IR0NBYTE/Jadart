@@ -239,15 +239,54 @@ def unique_each(rels, reserved=()) -> list:
     return out
 
 
-def _check_outdir(outdir: str) -> None:
+#: Every name an export writes at the top of its directory (the layout above, and
+#: container.py's assets). The writers only ever add files, so a second export into one
+#: directory kept the first one's files beside its own, readable names of a clean build
+#: next to an obfuscated tree, with nothing saying which run wrote which (#595).
+EXPORT_NAMES = ("sources", "assets", "assets.txt", "container.txt", "strings.txt",
+                "pool.txt", "constants.txt", "selectors.txt", "summary.txt")
+
+
+def _previous_export(outdir: str) -> list:
+    """The names of EXPORT_NAMES that `outdir` already holds, in that order."""
+    if not os.path.isdir(outdir):
+        return []
+    return [n for n in EXPORT_NAMES if os.path.lexists(os.path.join(outdir, n))]
+
+
+def _remove_previous(outdir: str, names: list) -> None:
+    """Take away what an earlier export wrote, and only that. Anything else the
+    directory holds is the user's and stays."""
+    import shutil
+    for n in names:
+        p = os.path.join(outdir, n)
+        try:
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            else:
+                os.remove(p)
+        except OSError as exc:
+            raise InputError(f"{outdir}: cannot replace the export there: "
+                             f"{exc.strerror or exc}: {exc.filename or p}") from exc
+
+
+def _check_outdir(outdir: str, replace: bool = False) -> list:
     """Refuse an output directory that cannot be one, before anything is recovered.
 
     It is user input, and a file in its place, or under it, raised the OSError from
     os.makedirs only once the binary had been read, which the CLI calls a bug in jadart
     (#96). Anything this cannot see, a directory it may not write say, is caught where
-    the files are written and is the same InputError."""
+    the files are written and is the same InputError.
+
+    A directory that already holds an export is refused too, unless `replace` says to
+    write over it (#595). Returns what the earlier export left, for the caller to take
+    away once the binary has been read, so a bad input never costs the old tree."""
     if os.path.lexists(outdir) and not os.path.isdir(outdir):
         raise InputError(f"{outdir}: is not a directory, so jadart cannot export into it")
+    old = _previous_export(outdir)
+    if old and not replace:
+        raise InputError(f"{outdir}: already holds an export ({', '.join(old)}); give "
+                         "--replace to write over it, or another directory with -o")
     up = os.path.dirname(os.path.abspath(outdir))
     while not os.path.lexists(up):
         parent = os.path.dirname(up)
@@ -257,6 +296,7 @@ def _check_outdir(outdir: str) -> None:
         up = parent
     if not os.path.isdir(up):
         raise InputError(f"{outdir}: cannot export there: {up} is not a directory")
+    return old
 
 
 @contextlib.contextmanager
@@ -370,7 +410,7 @@ def _rendered(render_piece, ks: list, size, jobs):
 def export(path, outdir: str, tier: int = 3, app_only: bool = False,
            max_methods: int = None, progress=None, label: str = None,
            container: str = None, sigs: str = None, jobs: int = 1,
-           dart: bool = False) -> dict:
+           dart: bool = False, replace: bool = False) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
 
     Every code range of the binary is printed once. A function its class does not list,
@@ -388,7 +428,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     `container` is the apk/ipa the snapshot came out of, when there was one. The Dart is
     one file out of a hundred in a shipped app, and the assets beside it, pinned
     certificates, backend config, bundled models, are usually the next thing anyone
-    wants, so they are unpacked too. See container.py for the layout."""
+    wants, so they are unpacked too. See container.py for the layout.
+
+    An `outdir` that already holds an export is refused, unless `replace` is given: then
+    what the earlier export wrote (EXPORT_NAMES) is removed once the binary has been
+    read, so the directory holds what this one writes and nothing of the last (#595)."""
     from .branches import exits, row_kinds
     from .vmstubs import thread_jumps
     from .disasm import (load_instructions, disassemble_range, build_pool_map,
@@ -406,10 +450,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     if dart:
         from .dartspell import PREAMBLE, spell
-    _check_outdir(outdir)
+    old = _check_outdir(outdir, replace)
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
     require_tier(image, tier)                   # x86_64 reads tier 1 (#448)
+    _remove_previous(outdir, old)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
