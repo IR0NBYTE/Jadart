@@ -77,6 +77,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **`disasm` and `lift` find a VM stub by the name `functions` prints.** `functions`
+  lists the stubs of a build by name, as `_iso_stub_InitAsyncStub`, but `disasm` and
+  `lift` refused that name and took the stub only by its address. A name is now also
+  looked up in the table the address path reads (#406), so every name `functions` prints
+  reads back: all 85 stubs of the clean fixture resolve by name, each to its own range
+  (#585).
+
 - **A zero extension of a value already that narrow is left off.** A 32-bit copy of a
   4-byte load printed `.toUnsigned(32)`, and `uxtb`, `uxth`, `uxtw` and `ubfx` at bit 0
   of a value proved under their width printed a mask that changes no bit, as in
