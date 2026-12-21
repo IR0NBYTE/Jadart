@@ -52,6 +52,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **`export` into a directory that already holds an export needs `--replace`.** It used
+  to write over it, and now exits 2 with an InputError that names what it found and the
+  two ways on, before the binary is read. Re-running `export` into the default
+  `jadart-out` is the common case. `jadart.export()` takes `replace=True` for the same,
+  and `tools/bench.py` passes it, since it exports into one folder several times.
+
 - The benchmark now remembers the last release. `tools/bench.py --check` held each
   change to 1.5 times the baseline before it, and since every change that moves a number
   retakes that baseline, a run of small steps could add up to anything: lifting every
@@ -76,6 +82,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   name.
 
 ### Fixed
+
+- **A second export into one directory no longer leaves the first one's files.** The
+  writers only add files, so exporting the clean fixture and then the obfuscated one into
+  one folder left 304 files of the clean build beside the obfuscated tree, readable names
+  included, and nothing said which run wrote which (#595). Such a directory is now
+  refused, and `--replace` takes the earlier export away first: only the names an export
+  writes, and only once the new input has been read, so a bad input costs nothing. An
+  export is known by the `summary.txt` it writes, so a directory that holds `assets/` or
+  `sources/` without one, a Flutter project say, is refused even with `--replace`, and
+  nothing in it is removed.
 
 - **`disasm` and `lift` find a VM stub by the name `functions` prints.** `functions`
   lists the stubs of a build by name, as `_iso_stub_InitAsyncStub`, but `disasm` and

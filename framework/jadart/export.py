@@ -254,6 +254,20 @@ def _previous_export(outdir: str) -> list:
     return [n for n in EXPORT_NAMES if os.path.lexists(os.path.join(outdir, n))]
 
 
+def _wrote_summary(outdir: str) -> bool:
+    """Whether `outdir` holds the summary.txt an export writes: its first line names the
+    source and its second the epoch, as `export` writes them. Only that proves the names
+    beside it are an export's. A directory holding `assets/` or `sources/` without one is
+    someone else's, a Flutter project say, and `--replace` must not remove them."""
+    try:
+        with open(os.path.join(outdir, "summary.txt"), encoding="utf-8",
+                  errors="replace") as fh:
+            head = [fh.readline() for _ in range(2)]
+    except OSError:
+        return False
+    return head[0].startswith("source ") and head[1].startswith("epoch ")
+
+
 def _remove_previous(outdir: str, names: list) -> None:
     """Take away what an earlier export wrote, and only that. Anything else the
     directory holds is the user's and stays."""
@@ -279,11 +293,17 @@ def _check_outdir(outdir: str, replace: bool = False) -> list:
     the files are written and is the same InputError.
 
     A directory that already holds an export is refused too, unless `replace` says to
-    write over it (#595). Returns what the earlier export left, for the caller to take
-    away once the binary has been read, so a bad input never costs the old tree."""
+    write over it (#595), and only when its summary.txt says an export wrote it: the
+    names alone may be the user's (`_wrote_summary`). Returns what the earlier export
+    left, for the caller to take away once the binary has been read, so a bad input never
+    costs the old tree."""
     if os.path.lexists(outdir) and not os.path.isdir(outdir):
         raise InputError(f"{outdir}: is not a directory, so jadart cannot export into it")
     old = _previous_export(outdir)
+    if old and not _wrote_summary(outdir):
+        raise InputError(f"{outdir}: holds {', '.join(old)} but no summary.txt of an "
+                         "export, so jadart cannot tell they are its own; give another "
+                         "directory with -o")
     if old and not replace:
         raise InputError(f"{outdir}: already holds an export ({', '.join(old)}); give "
                          "--replace to write over it, or another directory with -o")

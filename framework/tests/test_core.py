@@ -14212,6 +14212,37 @@ def test_a_second_export_into_one_directory_is_refused_unless_it_replaces(tmp_pa
     assert tree(out) == first
 
 
+def test_a_directory_holding_what_no_export_wrote_is_refused_even_to_replace(tmp_path):
+    """`--replace` removes what an earlier export wrote (#595), and an export is known by
+    the summary.txt it writes. A directory that holds `assets/` or a summary.txt of its
+    own, a Flutter project say, is someone else's: it is refused with and without
+    `--replace`, before the binary is read, and nothing in it is touched."""
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+    out = tmp_path / "app"
+    (out / "assets").mkdir(parents=True)
+    (out / "assets" / "logo.png").write_bytes(b"png")
+    (out / "summary.txt").write_text("what this app does\n")
+
+    def tree():
+        return sorted((p.relative_to(out).as_posix(), p.is_file() and p.read_bytes())
+                      for p in out.rglob("*"))
+
+    before = tree()
+    for more in ((), ("--replace",)):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["export", CLEAN, "-t", "1", "-q", "-o", str(out), "-j", *more])
+        doc = json.loads(buf.getvalue())
+        assert rc == 2 and doc["type"] == "InputError", (more, doc)
+        assert doc["error"] == (f"{out}: holds assets, summary.txt but no summary.txt of "
+                                "an export, so jadart cannot tell they are its own; give "
+                                "another directory with -o"), doc
+        assert tree() == before, more
+
+
 def test_a_branch_out_from_inside_a_loop_or_an_if_is_read_as_leaving():
     # Two readings of a branch out of the function (or past the instruction cut) from
     # inside a structured region (#86). cfgcheck skipped it, so an arm that leaves read
@@ -42337,7 +42368,7 @@ def test_export_prints_a_range_as_lift_does_and_says_what_it_is(tmp_path, capsys
         keep = {at - va_of(image, 0) for at in pcs}
         with mock.patch.object(expr, "lift_function", lambda ann, *a, **kw: real(
                 ann, *a, **kw) if ann[0][0] in keep else []):
-            export(so, str(out), tier=3)
+            export(so, str(out), tier=3, replace=True)
         _bodies, _empty, texts = _exported(out)
         for at in pcs:
             assert cli.main(["lift", so, hex(at)]) == 0
