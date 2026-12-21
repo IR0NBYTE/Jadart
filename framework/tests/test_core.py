@@ -32957,14 +32957,15 @@ def test_the_thread_offsets_go_from_the_image_to_the_strip():
 
 
 def _offsets_509(so, comp, n):
-    """Made-up rows of runtime_offsets_extracted.h: the eight constants gen_thread_slots
+    """Made-up rows of runtime_offsets_extracted.h: the nine constants gen_thread_slots
     reads, from `so`, for `comp` "1" or "0", and `n` rows of a slot it does not."""
     names = ("stack_overflow_shared_without_fpu_regs_entry_point", "end",
              "stack_overflow_shared_with_fpu_regs_entry_point", "stack_limit", "top",
-             "field_table_values", "object_null", "write_barrier_entry_point")
+             "field_table_values", "object_null", "write_barrier_entry_point",
+             "call_to_runtime_entry_point")
     less = 8 * (comp == "0")
     vals = (so, 0x68 - less, so + 8, 0x48, 0x60 - less, 0x78 - less, 0x88 - less,
-            0x200 - less)
+            0x200 - less, 0x210 - less)
     rows = [f"static constexpr dart::word AOT_Thread_{a}_offset = {v:#x};"
             for a, v in zip(names, vals)]
     rows.insert(2, "static constexpr dart::word AOT_Thread_isolate_offset =\n    0x10;")
@@ -32979,8 +32980,8 @@ def test_the_thread_slot_tool_reads_both_layouts_of_the_offsets_header():
     targets, of the non-PRODUCT build and of the JIT stand beside them (#509)."""
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     import gen_thread_slots as g
-    want = {True: (0x240, 0x248, 0x48, 0x60, 0x68, 0x78, 0x88, 0x200),
-            False: (0x238, 0x240, 0x48, 0x58, 0x60, 0x70, 0x80, 0x1f8)}
+    want = {True: (0x240, 0x248, 0x48, 0x60, 0x68, 0x78, 0x88, 0x200, 0x210),
+            False: (0x238, 0x240, 0x48, 0x58, 0x60, 0x70, 0x80, 0x1f8, 0x208)}
     old = "\n".join([
         "#if !defined(PRODUCT)",
         "#if defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS)",
@@ -33013,8 +33014,8 @@ def test_the_thread_slot_tool_reads_both_layouts_of_the_offsets_header():
         g.parse(old + "\n" + old.replace("0x240;", "0x250;"))
     line = g.row("3.12.2", want)
     assert " ".join(line.split()) == (
-        "'3.12.2': ((0x240, 0x248, 0x48, 0x60, 0x68, 0x78, 0x88, 0x200), "
-        "(0x238, 0x240, 0x48, 0x58, 0x60, 0x70, 0x80, 0x1f8)),"), line
+        "'3.12.2': ((0x240, 0x248, 0x48, 0x60, 0x68, 0x78, 0x88, 0x200, 0x210), "
+        "(0x238, 0x240, 0x48, 0x58, 0x60, 0x70, 0x80, 0x1f8, 0x208)),"), line
     # What it prints is what the table holds, for the release the tool was run on.
     from jadart.vmstubs import THREAD_SLOTS
     assert THREAD_SLOTS["3.12.2"] == (want[True], want[False])
