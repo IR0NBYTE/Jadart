@@ -43379,12 +43379,30 @@ def _dart_trees(tmp_path, so, **how):
     return trees, stats, tmp_path
 
 
+def test_a_kept_line_is_told_by_its_tokens_from_one_that_only_reads_like_it():
+    """summary.txt counts the lines of a --dart export that call `asm` or `verbatim`
+    (#602). A string that holds the text of a call, or a name of the binary spelled
+    like a helper, is not one."""
+    from jadart import dartspell
+    assert dartspell.kept('    asm("ldr x0, [x1]");') == "asm"
+    assert dartspell.kept('  verbatim("x = [...a];");  // why') == "verbatim"
+    assert dartspell.kept('  if (verbatim("x0 == [...a] ")) {') == "verbatim"
+    assert dartspell.kept('  } verbatim(" x = [...a];");') == "verbatim"
+    for line in ('  x0 = "asm(";', '  return asm$n$(x0);', '  x0.verbatim$n$ (x1);',
+                 "  // asm(", "  t0 = a1.sel_m0x628(unknownArgs);", ""):
+        assert dartspell.kept(line) is None, line
+    assert dartspell.kept(dartspell.spell_body(["  x = [...a];"])[0]) == "verbatim"
+    assert dartspell.kept(dartspell.spell_body(["  ldr x0, [x1]"])[0]) == "asm"
+    assert dartspell.kept(dartspell.spell_body(["  return x0;"])[0]) is None
+
+
 def test_export_with_dart_is_the_default_tree_respelled(tmp_path):
     _needs_capstone()
     from jadart import dartspell
     (default, dart), (s0, s1), top = _dart_trees(tmp_path, CLEAN, app_only=True)
     assert default.keys() == dart.keys() and len(dart) > 1
-    assert s0 == s1
+    held = s1.pop("kept")                     # what only --dart has (#602)
+    assert "kept" not in s0 and s0 == s1
     pre = list(dartspell.PREAMBLE)
     for rel, lines in dart.items():
         n = lines.index(pre[0])
@@ -43404,6 +43422,15 @@ def test_export_with_dart_is_the_default_tree_respelled(tmp_path):
     assert "every body parses" not in said      # nothing an export did not check
     assert "render as (unknownArgs)" in said
     assert "--dart" not in (top / "default" / "summary.txt").read_text()
+    # and how much of it is kept as text, which is what a grep of the tree finds (#602)
+    for w in dartspell.KEPT:
+        found = [ln for t in dart.values() for ln in t
+                 if ln not in pre and dartspell.kept(ln) == w]
+        assert held[w]["lines"] == len(found), (w, held[w], len(found))
+        assert held[w]["lines"] == sum(f'{w}("' in ln for t in dart.values() for ln in t)
+        where = f" in {held[w]['bodies']} bodies" if found else ""
+        assert f"            {w}(...) {len(found)} lines{where}: " in said, w
+    assert held["verbatim"] == {"lines": 0, "bodies": 0}
 
 
 def test_the_dart_spelling_reads_back_for_every_body_of_the_fixtures(tmp_path):

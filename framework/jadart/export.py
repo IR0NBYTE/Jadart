@@ -400,6 +400,24 @@ def _stub_notes(fr):
     return note
 
 
+def _kept(lines, spans) -> dict:
+    """{helper: {"lines", "bodies"}} for each of dartspell.KEPT: the lines of the bodies
+    at `spans` (start, end) of `lines` that call it, and how many bodies hold any. Per
+    piece, and added up in order, so the counts are the same whatever `jobs` is."""
+    from .dartspell import KEPT, kept
+    out = {w: {"lines": 0, "bodies": 0} for w in KEPT}
+    for a, b in spans:
+        seen = set()
+        for ln in lines[a:b]:
+            w = kept(ln)
+            if w:
+                out[w]["lines"] += 1
+                seen.add(w)
+        for w in seen:
+            out[w]["bodies"] += 1
+    return out
+
+
 def _rendered(render_piece, ks: list, size, jobs):
     """Yield for each item of `ks`, in order, what a worker process rendered of it, and
     None where it is the caller's to render: every one where a single process is asked
@@ -470,7 +488,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     from .serve import headroom
 
     if dart:
-        from .dartspell import PREAMBLE, spell
+        from .dartspell import KEPT, PREAMBLE, spell
     old = _check_outdir(outdir, replace)
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
@@ -500,7 +518,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             methods.setdefault(ow, []).append((nm, ref, kt))
 
     def render(k) -> tuple:
-        """(text, bodies in it, bytes of code they print) for a class or a _Code."""
+        """(text, bodies in it, bytes of code they print, what of it is kept as text)
+        for a class or a _Code. The last is _kept's count with `dart`, else None."""
         if isinstance(k, _Code):
             out, rows = [f"// {k.note}"] if k.note else [], [k]
             # Nothing else prints this code, so it is not cut at MAX_INSNS.
@@ -509,6 +528,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             out, rows = class_head(k), class_rows(k)
             pad, depth, most = "  ", 2, MAX_INSNS
         bodies = printed = 0
+        spans = []                       # where each body's lines are in `out`
         for disp, ref, cr, _note in rows:
             dis = disassemble_range(image, cr, most) if cr is not None else None
             if not dis:
@@ -537,6 +557,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             params = entry.params(cr, body) if entry is not None else ""
             out.append(f"{pad}{disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
                        f"{cr.size} bytes{note}")
+            at = len(out)
             if body is not None:
                 out.extend(body)
             elif tier == 2:
@@ -548,6 +569,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 out.extend(render_body(dis, pc_to_name, pool_map, indent=pad + "    ",
                                        kinds=row_kinds(image, dis),
                                        show=rebaser(image)))
+            spans.append((at, len(out)))
             out.append(pad + "}")
         if not isinstance(k, _Code):
             left = len(methods.get(k.ref, [])) - len(rows)
@@ -555,9 +577,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 out.append(f"  // {left} more methods left out: max_methods is "
                            f"{max_methods}")
             out.append("}")
+        held = None
         if dart:
-            out = spell(out)
-        return "\n".join(out), bodies, printed
+            out = spell(out)            # line for line, so `spans` still holds
+            held = _kept(out, spans)
+        return "\n".join(out), bodies, printed, held
 
     def class_rows(k) -> list:
         out = []
@@ -737,6 +761,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
              "ranges": 0, "bodies": 0, "bytes_printed": 0,
              "bytes_total": sum(cr.size for cr in image.all_ranges), "files": [],
              "renamed": {r: w for r, w in written.items() if r != w}}
+    if dart:
+        stats["kept"] = {w: {"lines": 0, "bodies": 0} for w in KEPT}
     with contextlib.closing(ready):
         for i, (rel, entries, heads, ks) in enumerate(todo):
             dest = os.path.join(src, rel)
@@ -744,8 +770,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}",
                     *heads, *(PREAMBLE if dart else ()), ""]
             for k in ks:
-                text, bodies, printed = next(ready) or render(k)
+                text, bodies, printed, held = next(ready) or render(k)
                 body += (text, "")
+                for w, n in (held or {}).items():
+                    for what in ("lines", "bodies"):
+                        stats["kept"][w][what] += n[what]
                 stats["bodies"] += bodies
                 stats["bytes_printed"] += printed
                 rows = 1
@@ -823,6 +852,13 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         if dart:
             fh.write("spelling    --dart: spelled to parse as Dart; it is not a "
                      "program, and dartspell.unspell gives the default text back\n")
+            # What of it a Dart tool cannot read, so a change to the printer that sends
+            # lines through the fallback shows here and not only to a grep (#602).
+            for w, what in (("asm", "instructions the lifter does not model"),
+                            ("verbatim", "lines with no spelling, kept as printed")):
+                n = stats["kept"][w]
+                where = f" in {n['bodies']} bodies" if n["lines"] else ""
+                fh.write(f"            {w}(...) {n['lines']} lines{where}: {what}\n")
         fh.write(f"libraries   {stats['libraries']}\n")
         fh.write(f"classes     {stats['classes']} written\n")
         fh.write(f"            {stats['classes_total']} in the snapshot: "

@@ -136,6 +136,9 @@ What the text means is the same in both spellings:
   neither fixture has one. A brace that opens or closes a block stays outside the
   string, `if (verbatim("...")) {` and `} verbatim("...");`, so the braces still pair.
   Anything that reads the default text keeps doing so through it.
+- `summary.txt` says how much of the tree is kept as text rather than spelled: the
+  lines that call `asm(...)` and `verbatim(...)`, and how many bodies hold any, under
+  `spelling`. The numbers are the same whatever `--jobs` is.
 
 Without `--dart` the tree is the same bytes as before. The flag is for tier 3.
 
