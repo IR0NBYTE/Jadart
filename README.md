@@ -276,7 +276,9 @@ Median of 7 fresh processes on the FluBench fixtures (clean 3.1 MB, obf 2.6 MB),
 Max, Python 3.14.7, jadart 1.5.0, taken 2026-12-15 with `tools/bench.py --baseline`.
 
 `./check.sh --full` reruns these against the same file and fails when a median grows past
-1.5x its baseline or peak RSS past 1.25x, so the table cannot go stale quietly.
+1.5x its baseline or peak RSS past 1.25x, so the table cannot go stale quietly. The medians
+of `export` and `exportobf` are the exception: they run one process per core and follow the
+machine's load, so `lift`, which does the same work in one process, is what holds them.
 <!-- bench:end -->
 
 ## How it compares

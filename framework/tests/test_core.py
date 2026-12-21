@@ -10143,6 +10143,35 @@ def test_bench_compare_fails_only_past_the_tolerance_and_the_floor():
     assert failures == [] and rows[1][3] == ["skip"]
 
 
+def test_bench_check_does_not_judge_the_time_of_a_workload_spread_over_every_core():
+    # `export` and `exportobf` run one process per core, so their time follows whatever
+    # else the machine runs: a change to README.md alone failed --check at 2.4x and 3.1x
+    # while test loops ran beside it (#603). Their time is no verdict now, their memory
+    # still is, and `lift`, which does the same work in one process, is still held.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    assert set(bench.SPREAD) == {"export", "exportobf"} <= set(bench.GUARDED)
+    assert "lift" in bench.GUARDED and "lift" not in bench.SPREAD
+    assert bench.RELEASE_GUARDED == tuple(n for n in bench.GUARDED
+                                          if n not in bench.SPREAD)
+    base = {"workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
+                          "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0},
+                          "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}}
+    loaded = {"export": {"median_s": 4.72 * 3.1, "peak_rss_mb": 80.0},
+              "exportobf": {"median_s": 4.25 * 2.4, "peak_rss_mb": 67.0},
+              "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}
+    rows, failures = bench.compare(base, loaded)
+    assert failures == [] and [t for _n, _b, _g, t in rows] == [["ok"]] * 3
+    # memory is the one process's own, and load does not move it
+    bigger = dict(loaded, export={"median_s": 4.72, "peak_rss_mb": 120.0})
+    _rows, failures = bench.compare(base, bigger)
+    assert len(failures) == 1 and "export peak RSS" in failures[0], failures
+    # and work that got slower still fails, through lift
+    slower = dict(loaded, lift={"median_s": 23.73 * 1.6, "peak_rss_mb": 113.0})
+    _rows, failures = bench.compare(base, slower)
+    assert len(failures) == 1 and failures[0].startswith("bench: lift median"), failures
+
+
 def test_guard_bench_holds_a_run_to_the_last_release():
     # The per change baseline is retaken by every change that moves a number, so ten
     # steps of 1.3x each pass it and `lift` went 6.1 s to 18.4 s between two releases.

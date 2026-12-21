@@ -26,10 +26,12 @@ checkouts can be compared for output equivalence and not just for speed.
 The baseline is the guarded workloads measured on one machine, and the file names that
 machine so a reader knows what the numbers mean. `--check` reruns them and fails when a
 median is over 1.5x its baseline or peak RSS over 1.25x. Each has a small absolute floor
-as well, so a 40 ms workload cannot fail on scheduler noise. `info` must also finish
-inside 200 ms outright: that is the cold start an agent pays on every call. The README's
-"How fast" table is generated from the same file by tools/measure.py, so the claim and
-the guard are one set of numbers.
+as well, so a 40 ms workload cannot fail on scheduler noise. `export` and `exportobf`
+spread over every core, so their time follows the machine's load more than the code: it
+is printed and not judged, and `lift`, which does their work in one process, holds it
+(SPREAD). `info` must also finish inside 200 ms outright: that is the cold start an
+agent pays on every call. The README's "How fast" table is generated from the same file
+by tools/measure.py, so the claim and the guard are one set of numbers.
 
 Timings only compare on the machine that took them. On another machine, take a baseline
 on main first, then check the branch against it:
@@ -78,12 +80,17 @@ RELEASE = os.path.join(ROOT, "flubench", "bench", "release.json")
 #: it needs corpus binaries the checkout may not have, and `import` because 15 ms is
 #: below what a fresh process can measure repeatably.
 GUARDED = ("info", "classes", "strings", "functions", "xrefs", "export", "exportobf", "lift")
-#: The workloads the last release holds a run to. `export` and `exportobf` spread over one
-#: process per core, so their time follows whatever else the machine is doing: on one day
-#: the same code measured 0.77x to 1.33x its own baseline taken minutes before. Against a
-#: number taken once at a quiet moment that is a coin toss at 1.5x. The work they spread
-#: is `lift`'s, which runs in one process and is held here.
-RELEASE_GUARDED = ("info", "classes", "strings", "functions", "xrefs", "lift")
+#: The workloads that spread over one process per core, so their time follows whatever
+#: else the machine is doing: on one day the same code measured 0.77x to 1.33x its own
+#: baseline taken minutes before, and 0.77x to 3.1x across the gate runs of another,
+#: where a change to README.md alone failed at 2.4x and 3.1x (#603). Against a number
+#: taken once at a quiet moment that is a coin toss at 1.5x. Their time is measured and
+#: printed, since the README's table is how long a user waits, but no check judges it:
+#: the work they spread is `lift`'s, which runs in one process and is held to both
+#: files. Their peak RSS is the one process's own and is judged like any other.
+SPREAD = ("export", "exportobf")
+#: The workloads the last release holds a run to, in time and in memory.
+RELEASE_GUARDED = tuple(n for n in GUARDED if n not in SPREAD)
 
 TIME_TOLERANCE = 1.5     # a median may grow to this multiple of its baseline
 RSS_TOLERANCE = 1.25     # peak RSS likewise
@@ -294,7 +301,8 @@ def compare(baseline: dict, measured: dict, against: str = "the baseline") -> tu
 
     rows are (name, base, got, tags) for the report; failures are the lines that explain
     an exit of 1, each naming the workload, the baseline and what was measured. Pure, so
-    the tolerances are testable without running anything.
+    the tolerances are testable without running anything. The time of a workload in
+    SPREAD is not judged, only its memory.
     """
     rows, failures = [], []
     for name, base in baseline["workloads"].items():
@@ -305,7 +313,9 @@ def compare(baseline: dict, measured: dict, against: str = "the baseline") -> tu
         tags = []
         bt, gt = base["median_s"], got["median_s"]
         bm, gm = base["peak_rss_mb"], got["peak_rss_mb"]
-        if gt > bt * TIME_TOLERANCE and gt - bt > TIME_FLOOR_S:
+        if name in SPREAD:
+            pass                         # machine load, not code: see SPREAD (#603)
+        elif gt > bt * TIME_TOLERANCE and gt - bt > TIME_FLOOR_S:
             tags.append("SLOWER")
             failures.append(f"bench: {name} median {gt:.3f}s is {gt / bt:.2f}x {against} "
                             f"{bt:.3f}s (limit {TIME_TOLERANCE}x)")
@@ -436,6 +446,8 @@ def main() -> int:
             print(f"  {name:11s} median {r['median_s']:7.3f}s vs {base['median_s']:7.3f}s "
                   f"({r['median_s'] / base['median_s']:4.2f}x)   peakRSS {r['peak_rss_mb']:6.1f}MB "
                   f"vs {base['peak_rss_mb']:6.1f}MB ({r['peak_rss_mb'] / base['peak_rss_mb']:4.2f}x)")
+            if name in SPREAD:
+                print(f"  {'':11s} time not judged: one process per core, lift holds it")
         sub = {"workloads": {n: baseline["workloads"][n] for n in names}}
         _rows, failures = compare(sub, measured)
         release = a.release
