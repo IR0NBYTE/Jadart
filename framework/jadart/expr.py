@@ -906,14 +906,15 @@ def _signed32(v: V) -> V:
     return v if _sext32(v) else _to_signed(v, 32)
 
 
-def _extend(v: V, kind: str, narrow: bool) -> V:
+def _extend(v: V, kind: str, narrow: bool, bound: int = 64) -> V:
     """`v` as an extended register operand reads it, before the shift: `add x0, x5, w6,
     sxtw` adds the low 32 bits of x6 sign-extended, and printed `x5 + x6` (#369). The
     low 8, 16 or 32 bits, zero-extended for `uxt*` and sign-extended for `sxt*`, and all
     64 for `uxtx` and `sxtx`. In a 32-bit instruction (`narrow`) the result keeps its
     low 32 bits alone, so a 32-bit extend there changes none of them. Spelled as the
     width conversion it is, and left off where the value's own bounds prove it the
-    identity. `v` is the operand as `_leaf` reads it, untruncated."""
+    identity, or `bound`, the bits the lifter proved it in (`Lifter._ubits`, #586).
+    `v` is the operand as `_leaf` reads it, untruncated."""
     bits = {"b": 8, "h": 16, "w": 32, "x": 64}[kind[3]]
     if bits == 64 or (narrow and bits == 32):
         return v
@@ -927,6 +928,8 @@ def _extend(v: V, kind: str, narrow: bool) -> V:
         n = int(v.text, 0) & ((1 << bits) - 1)
         return _num(n - (1 << bits) if kind[0] == "s" and n >> (bits - 1) else n)
     if kind[0] == "u":
+        if bound <= bits:
+            return v
         if bits == 32:
             return _narrow(v)
         if v.bits <= bits or _fits(v, bits):
@@ -8057,7 +8060,7 @@ class Lifter:
         if kind in _EXTENDS:
             # The extend reads part of the register, and the amount after it is a left
             # shift of what it read (#369).
-            v = _extend(v, kind, ops[0].strip()[:1] == "w")
+            v = _extend(v, kind, ops[0].strip()[:1] == "w", self._ubits(v))
             return _bin(v, "<<", _num(amt), P_SHIFT) if amt else v
         return None
 
@@ -8406,8 +8409,8 @@ class Lifter:
         a 32-bit comparison may use of `v` kept by the name's identity, as `_low32` is.
         A name is an atom and has no bounds of its own, so `var t3 = ((a0.tags >> 12) &
         0xfffff) << 1;` compared by `cmp w5, #0xbc` printed `t3.toUnsigned(32) == 0xbc`,
-        where t3 is under 2**21 and its upper half is zero (#417). Only the compare reads
-        them (`_fitted`): every other line that reads the name prints as before."""
+        where t3 is under 2**21 and its upper half is zero (#417). The compare reads
+        them (`_fitted`), and so does each zero-extension of the name (`_ubits`, #586)."""
         name = _named(tmp, v)
         if self._low32.get(id(v)) is v:
             self._low32[id(name)] = name
@@ -8433,6 +8436,17 @@ class Lifter:
         if self._low32.get(id(v)) is v:
             return min(v.bits, 32), v.sext
         return (v.bits, v.sext) if min(v.bits, v.sext) <= 32 else None
+
+    def _ubits(self, v: V | None) -> int:
+        """The bits `v` is proved under, unsigned, where `_bound32` holds it in 32, or 64.
+        A zero-extension of that many bits or more is `v` itself, and printing one said
+        the register held more than it does: `ldur w2, [x1, #7]; mov w0, w2` printed
+        `x1.field_0x8.toUnsigned(32)` for a field the load had zero-extended already, and
+        `ldrb w2; uxtb w0, w2` printed `x1.field1_0x8 & 0xff` (#586). Read by each place
+        that spells one: a 32-bit destination, an extended operand, `uxt*` and `ubfx` at
+        bit 0, and a reload from a frame slot."""
+        got = self._bound32(v)
+        return 64 if got is None else got[0]
 
     def _fitted(self, v: V) -> V:
         """`v` as a 32-bit comparison reads it: a name with the bounds of the value it
@@ -8631,14 +8645,15 @@ class Lifter:
 
         def loaded(v: V) -> V:
             """`v` as the load extends it, the slot's value and a record's alike."""
+            if kind == "x" and width <= 4 and not signed and self._ubits(v) <= 8 * width:
+                return v                        # already under 2**(8 * width) (#586)
             if kind == "x" and (width < 4 or width < 8 and signed):
                 v = _extended(v, 8 * width, signed)
                 if signed and reg.strip()[:1] == "w":
                     v = _narrow(v)              # extended to 32 bits, not to 64 (#374)
-            elif (kind == "x" and width == 4 and not signed
-                  and self._low32.get(id(v)) is not v):
-                # A w destination, as `mov w2, w1` (#498), save a value a load of 4
-                # bytes or fewer zero-extended, whose top half is clear (`_known32`).
+            elif kind == "x" and width == 4 and not signed:
+                # A w destination, as `mov w2, w1` (#498), save a value proved under
+                # 2**32, as a load of 4 bytes or fewer zero-extends one (`_ubits`).
                 v = _narrow(v)
             return v
 
@@ -11139,7 +11154,7 @@ class Lifter:
         if mn in _NARROW32 and ops and ops[0].strip()[:1] == "w":
             dst = canon(ops[0])
             v = st.reg.get(dst)
-            if v is not None and not _fits32(v):
+            if v is not None and not _fits32(v) and self._ubits(v) > 32:
                 st.set(dst, _narrow(v))
         return flagged + out if flagged else out
 
@@ -12073,7 +12088,7 @@ class Lifter:
                      and self._object_index(idx_v, st))
             if sh in _EXTENDS:
                 # The index is what the extend reads of the register (#369).
-                idx_v = _extend(idx_v, sh, ops[0].strip()[:1] == "w")
+                idx_v = _extend(idx_v, sh, ops[0].strip()[:1] == "w", self._ubits(idx_v))
             if sh in ("asr", "lsr"):
                 amt = _imm(ops[3].split("#")[-1]) if "#" in ops[3] else 0
                 if idx_v.smi and sh == "asr" and amt == 1:
@@ -12229,6 +12244,8 @@ class Lifter:
                 # below: a shift pair, exact because `>>` is arithmetic here.
                 if width >= 64:
                     st.set(dst, src)
+                elif mn == "ubfx" and self._ubits(held) <= width:
+                    st.set(dst, held)           # already under 2**width (#586)
                 elif mn == "ubfx":
                     st.set(dst, _bin(src, "&", V(hex((1 << width) - 1), P_ATOM, bits=width), P_AND))
                 else:
@@ -12316,7 +12333,9 @@ class Lifter:
                 # said nothing more (#403).
                 st.set(dst, src)
                 return []
-            if mn.startswith("u"):
+            if mn.startswith("u") and self._ubits(g(ops[1])) <= width:
+                st.set(dst, g(ops[1]))          # already under 2**width (#586)
+            elif mn.startswith("u"):
                 st.set(dst, _bin(src, "&", V(hex((1 << width) - 1), P_ATOM, bits=width), P_AND))
             else:
                 pad = 64 - width

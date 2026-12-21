@@ -43782,6 +43782,68 @@ def test_guard_an_async_return_and_an_allocation_stub_print_as_before():
     assert "goto sub_0x9000;" in got, got
 
 
+
+def test_a_w_copy_of_a_four_byte_load_prints_the_load():
+    """A 4-byte load zero-extends what it reads, so `mov w0, w2` of it changes no bit,
+    and printed `x1.field_0x8.toUnsigned(32)` where `ldur w0` alone printed the field.
+    The same for a byte load, a name given to one, and a name a mask bounded (#586)."""
+    assert _lift_485("ldur w2, [x1, #7]\nmov w0, w2\nret\n") == [
+        "return x1.field_0x8;"]
+    assert _lift_485("ldrb w2, [x1, #7]\nmov w0, w2\nret\n") == [
+        "return x1.field1_0x8;"]
+    got = _lift_485("ldurb w5, [x1, #7]\nstur x6, [x1, #7]\nmov w0, w5\nret\n")
+    assert got == ["var t0 = x1.field1_0x8;", "x1.field_0x8 = x6;", "return t0;"], got
+    got = _lift_485("ldur x2, [x1, #7]\nand x5, x2, #0xff\nstur x6, [x1, #7]\n"
+                    "mov w0, w5\nret\n")
+    assert got == ["var t0 = x1.field_0x8 & 255;", "x1.field_0x8 = x6;",
+                   "return t0;"], got
+
+
+def test_a_zero_extend_of_a_value_already_that_narrow_prints_the_value():
+    """`uxtb`, `uxth`, `uxtw` and `ubfx` at bit 0, and an extended operand, of a value
+    proved under 2**width printed a mask or a cut that changes nothing: `ldrb w2; uxtb
+    w0, w2` printed `x1.field1_0x8 & 0xff`, and `and x2, x1, #0xf; uxtb w0, w2` printed
+    `x1 & 15 & 0xff` (#586)."""
+    for head, tail, want in (
+            ("ldrb w2, [x1, #7]", "uxtb w0, w2", "x1.field1_0x8"),
+            ("ldurh w2, [x1, #7]", "uxth w0, w2", "x1.field2_0x8"),
+            ("ldur w2, [x1, #7]", "uxtw x0, w2", "x1.field_0x8"),
+            ("ldrb w2, [x1, #7]", "ubfx x0, x2, #0, #8", "x1.field1_0x8"),
+            ("ldur w2, [x1, #7]", "ubfx x0, x2, #0, #32", "x1.field_0x8"),
+            ("and x2, x1, #0xf", "uxtb w0, w2", "x1 & 15"),
+            ("and x2, x1, #0xf", "ubfx x0, x2, #0, #8", "x1 & 15"),
+            ("ldur w2, [x1, #7]", "add x0, x3, w2, uxtw", "x3 + x1.field_0x8"),
+            ("ldrb w2, [x1, #7]", "add x0, x3, w2, uxtb", "x3 + x1.field1_0x8")):
+        got = _lift_485(f"{head}\n{tail}\nret\n")
+        assert got == [f"return {want};"], (tail, got)
+
+
+def test_a_byte_reload_of_a_byte_load_prints_the_load():
+    """`ldrb w2; strb w2, [x29, #-8]; ldrb w0, [x29, #-8]` reads back the byte the slot
+    holds, already under 2**8, and printed `x1.field1_0x8 & 0xff` (#586)."""
+    got = _lift_485("ldrb w2, [x1, #7]\nstrb w2, [x29, #-8]\nldrb w0, [x29, #-8]\nret\n")
+    assert got == ["return x1.field1_0x8;"], got
+
+
+def test_guard_586_a_cut_of_a_value_that_may_be_wider_stays():
+    """What #586 leaves cut: a w copy of an argument or of an 8-byte load, a 32-bit sum
+    of a 4-byte load, an extend narrower than the load, a reload of a w save of an
+    argument, and a name one way into a join leaves unbounded."""
+    for head, tail, want in (
+            ("nop", "mov w0, w1", "x1.toUnsigned(32)"),
+            ("ldur x2, [x1, #7]", "mov w0, w2", "x1.field_0x8.toUnsigned(32)"),
+            ("ldur w2, [x1, #7]", "add w0, w2, #1", "(x1.field_0x8 + 1).toUnsigned(32)"),
+            ("ldurh w2, [x1, #7]", "uxtb w0, w2", "x1.field2_0x8 & 0xff"),
+            ("ldur w2, [x1, #7]", "uxth w0, w2", "x1.field_0x8 & 0xffff"),
+            ("ldur x2, [x1, #7]", "add x0, x3, w2, uxtw",
+             "x3 + x1.field_0x8.toUnsigned(32)"),
+            ("stur w1, [x29, #-8]", "ldur w0, [x29, #-8]", "x1.toUnsigned(32)")):
+        got = _lift_485(f"{head}\n{tail}\nret\n")
+        assert got[-1] == f"return {want};", (tail, got)
+    got = _lift_485("cbz x3, A\nand x5, x2, #0xff\nb B\nA:\nmov x5, x4\nB:\n"
+                    "stur x6, [x1, #7]\nmov w0, w5\nret\n")
+    assert got[-1] == "return t0.toUnsigned(32);", got
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
