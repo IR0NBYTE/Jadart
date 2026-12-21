@@ -10573,7 +10573,6 @@ def test_a_stub_functions_lists_is_found_by_its_name():
     and the stub table, which are neither snapshot function names nor ELF symbols.
     `disasm` and `lift` took such a name back only as its address (#585). Every stub
     `functions` lists now reads back by name, to its own range and to no other."""
-    _needs_capstone()
     import io
     import contextlib
     from jadart import cli
@@ -10587,7 +10586,9 @@ def test_a_stub_functions_lists_is_found_by_its_name():
         got = [cr.pc_offset for _nm, cr in named_ranges(image, fr, nm)]
         assert got == [pc], f"{nm!r} reads back as {got}, not [0x{pc:x}]"
 
-    # and through the commands the issue names, by name as by address
+    # and through the commands the issue names, by name as by address. Only this
+    # part decodes instructions, so the lookup above runs without capstone too.
+    _needs_capstone()
     for cmd in ("disasm", "lift"):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
