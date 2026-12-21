@@ -83,6 +83,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **`--dart` keeps the brace of a block as code when it keeps a line whole.** A line
+  with no Dart spelling is kept as `verbatim("...")`, and a kept line that opened a
+  block took its `{` into the string while the matching `}` stayed outside, so the
+  braces no longer paired and `dart format` refused the whole file. A kept line that
+  opens a block now prints as `if (verbatim("...")) {`, after a `} ` when it closes
+  one too, and one that only closes prints as `} verbatim("...");`, so the braces
+  pair and `unspell` still gives the printed line back. The printer writes no such
+  line today, so neither fixture's export changes (#601).
+
 - **A second export into one directory no longer leaves the first one's files.** The
   writers only add files, so exporting the clean fixture and then the obfuscated one into
   one folder left 304 files of the clean build beside the obfuscated tree, readable names
