@@ -10568,6 +10568,33 @@ def test_a_printed_address_reads_back_as_the_thing_it_named():
     assert _parse_addr("0x2414", image) == 0x2414
 
 
+def test_a_stub_functions_lists_is_found_by_its_name():
+    """`functions` names the VM stubs (`_iso_stub_InitAsyncStub`) from the object store
+    and the stub table, which are neither snapshot function names nor ELF symbols.
+    `disasm` and `lift` took such a name back only as its address (#585). Every stub
+    `functions` lists now reads back by name, to its own range and to no other."""
+    _needs_capstone()
+    import io
+    import contextlib
+    from jadart import cli
+    from jadart.callgraph import range_names
+    from jadart.disasm import load_instructions, named_ranges
+    image, fr, _hdr = load_instructions(CLEAN)
+
+    stubs = {pc: nm for pc, (nm, _o) in range_names(image, fr).items() if "Stub" in nm}
+    assert len(stubs) >= 80, len(stubs)                 # 85 on the clean fixture
+    for pc, nm in stubs.items():
+        got = [cr.pc_offset for _nm, cr in named_ranges(image, fr, nm)]
+        assert got == [pc], f"{nm!r} reads back as {got}, not [0x{pc:x}]"
+
+    # and through the commands the issue names, by name as by address
+    for cmd in ("disasm", "lift"):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main([cmd, CLEAN, "_iso_stub_InitAsyncStub"])
+        assert "_iso_stub_InitAsyncStub" in buf.getvalue().splitlines()[0], cmd
+
+
 def test_info_exposes_the_anchor_so_a_caller_can_do_the_arithmetic():
     """`info -j` carries the anchor symbol, its address and the rule, so a consumer that
     only has a pc_offset can work out the address itself."""
