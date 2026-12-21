@@ -32333,6 +32333,52 @@ def test_a_call_through_the_thread_is_cut_only_at_a_stack_overflow_entry():
         assert "var t1 = THR.field_0x240(...);" in got, (dart, got)
 
 
+#: A call into the runtime as Assembler::CallRuntime emits it at 3.12.2: the entry off
+#: the thread into x5, the argument count into x4, and the call through the CallToRuntime
+#: stub's entry, THR + 0x210 on a compressed build. The first is `_indexSizeToHashMask`'s
+#: (0x145cb4 of the clean fixture), which never comes back.
+_RUNTIME_578 = ("stp x1, x3, [x15, #-0x10]!\nldr x5, [x26, #0x470]\nmov x4, #%d\n"
+                "ldr x30, [x26, #0x210]\nblr x30\n")
+
+
+def test_a_call_into_the_runtime_is_named_by_the_entry_it_calls():
+    """Every call into the VM runtime printed `THR.field_0x210(...)`, the slot of the
+    stub all of them go through, so the 98 such calls of the clean fixture read the
+    same whichever of their 35 entries they called. One is named by the Thread slot x5
+    was read from, `runtime_0x470()`, with `(...)` where x4 says there are arguments,
+    and only where the call goes through the CallToRuntime entry at the offset the
+    release has it, x5 is a word of the thread and x4 a count the body set (#578)."""
+    from jadart.vmstubs import THREAD_SLOT_NAMES, THREAD_SLOTS
+    got = _lift_485(_RUNTIME_578 % 0 + "brk #0\n")
+    assert "throw runtime_0x470();" in got and not any("0x210" in ln for ln in got), got
+    got = _lift_485(_RUNTIME_578.replace("0x470", "0x4a8") % 2 + "ret\n")
+    assert any("runtime_0x4a8(...)" in ln for ln in got), got
+    assert not any("THR.field_0x210" in ln for ln in got), got
+
+    def stays(src, **how):
+        got = _lift_485(src, **how)
+        assert any("THR.field_0x210(" in ln for ln in got), (src, how, got)
+        assert not any("runtime_0x" in ln for ln in got), (src, how, got)
+    # x4 a value the body did not set to a count, or x5 not a word of the thread
+    stays(_RUNTIME_578.replace("mov x4, #%d", "mov x4, x2") + "brk #0\n")
+    stays(_RUNTIME_578.replace("ldr x5, [x26, #0x470]", "mov x5, x2") % 1 + "brk #0\n")
+    # a release whose CallToRuntime entry sits elsewhere (3.3.4: 0x1f8), or one with no
+    # table at all, does not read 0x210 as it
+    stays(_RUNTIME_578 % 0 + "brk #0\n", dart="3.3.4")
+    stays(_RUNTIME_578 % 0 + "brk #0\n", dart=None)
+    got = _lift_485((_RUNTIME_578 % 0).replace("0x210", "0x1f8") + "brk #0\n",
+                    dart="3.3.4")
+    assert "throw runtime_0x470();" in got, got
+
+    # The column is runtime_offsets_extracted.h's
+    # AOT_Thread_call_to_runtime_entry_point_offset, compressed then not.
+    assert THREAD_SLOT_NAMES[-1] == "call_to_runtime"
+    assert all(len(r) == len(THREAD_SLOT_NAMES) for v in THREAD_SLOTS.values() for r in v)
+    for dart, want in (("2.19.6", (0x258, 0x258)), ("3.3.4", (0x1f8, 0x1f0)),
+                       ("3.12.2", (0x210, 0x208)), ("3.13.0", (0x210, 0x208))):
+        assert tuple(r[-1] for r in THREAD_SLOTS[dart]) == want, dart
+
+
 def test_guard_the_stack_checks_compiled_code_has_are_still_cut():
     """A guard (#509). The slow paths the nine binaries hold are cut as before: `bl`
     to either stack overflow stub and `b` to the row after the check, and the same
