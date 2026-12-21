@@ -623,7 +623,8 @@ def _kept_whole(code: str, rest: str) -> str:
     block stays code outside the string: quoted with the rest of the line, the `{` of
     `if (x0 == [...a]) {` left its `}` with nothing to pair with, and the Dart parser
     refused the whole file (#601). `if (...)` around the call opens a block whatever
-    the line opened, and `} if` is two statements, so `} else {` parses as well."""
+    the line opened, and `} if` is two statements, so a kept `} else if (...) {`
+    parses as well."""
     pad = code[:len(code) - len(code.lstrip())]
     text = code[len(pad):]
     closes, opens = text.startswith("}"), text.endswith("{")
