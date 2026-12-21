@@ -596,10 +596,43 @@ def _awaits(line: str) -> bool:
     return any(t == ["name", "await"] for t in _tokens(_split(line)[0], _DART))
 
 
+def _escaped(text: str) -> str:
+    """`text` as the inside of a Dart string literal; `_unescaped` reverses it."""
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+
+
+def _unescaped(text: str) -> str:
+    return re.sub(r"\\(.)", r"\1", text)
+
+
 def _quoted(pad: str, word: str, code: str, rest: str) -> str:
     """A line kept whole: its text as the one argument of `word`."""
-    text = code[len(pad):].replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
-    return f'{pad}{word}("{text}");{rest}'
+    return f'{pad}{word}("{_escaped(code[len(pad):])}");{rest}'
+
+
+#: A kept line that opens a block, `if (verbatim("...")) {`, after the `}` of the
+#: block before it when it closes one too (`} else ... {`), and one that only closes,
+#: `} verbatim("...");`. The string holds the line between the braces exactly, spaces
+#: included, so it reads back byte for byte.
+_KEPT_OPEN = re.compile(r'^(\s*)(\} )?if \(verbatim\("((?:[^"\\]|\\.)*)"\)\) \{$')
+_KEPT_CLOSE = re.compile(r'^(\s*)\} verbatim\("((?:[^"\\]|\\.)*)"\);$')
+
+
+def _kept_whole(code: str, rest: str) -> str:
+    """`code` with no spelling, as `verbatim("...")`. A brace that opens or closes a
+    block stays code outside the string: quoted with the rest of the line, the `{` of
+    `if (x0 == [...a]) {` left its `}` with nothing to pair with, and the Dart parser
+    refused the whole file (#601). `if (...)` around the call opens a block whatever
+    the line opened, and `} if` is two statements, so `} else {` parses as well."""
+    pad = code[:len(code) - len(code.lstrip())]
+    text = code[len(pad):]
+    closes, opens = text.startswith("}"), text.endswith("{")
+    if opens:
+        inner = _escaped(text[1 if closes else 0:-1])
+        return pad + ("} " if closes else "") + f'if (verbatim("{inner}")) ' + "{" + rest
+    if closes:
+        return pad + "} " + f'verbatim("{_escaped(text[1:])}");' + rest
+    return _quoted(pad, "verbatim", code, rest)
 
 
 def _spell_line(line: str) -> str:
@@ -609,8 +642,7 @@ def _spell_line(line: str) -> str:
     dart = _respelled(line)
     if _unspell_line(dart) == line:
         return dart
-    code, rest = _split(line)
-    return _quoted(code[:len(code) - len(code.lstrip())], "verbatim", code, rest)
+    return _kept_whole(*_split(line))
 
 
 def _respelled(line: str) -> str:
@@ -642,8 +674,14 @@ def _unspell_line(line: str) -> str:
         return f"{m.group(1)}goto {decode(to) if m.group(2) else to};{rest}"
     m = _ASM.match(code)
     if m:
-        text = re.sub(r"\\(.)", r"\1", m.group(3))
-        return f"{m.group(1)}{text}{rest}"
+        return f"{m.group(1)}{_unescaped(m.group(3))}{rest}"
+    m = _KEPT_OPEN.match(code)
+    if m:
+        closes = "}" if m.group(2) else ""
+        return m.group(1) + closes + _unescaped(m.group(3)) + "{" + rest
+    m = _KEPT_CLOSE.match(code)
+    if m:
+        return m.group(1) + "}" + _unescaped(m.group(2)) + rest
     m = re.match(r"^(\s*)([A-Za-z_$][A-Za-z0-9_$]*):;$", code)
     if m:
         return f"{m.group(1)}{decode(m.group(2))}:{rest}"
