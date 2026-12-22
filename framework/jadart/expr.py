@@ -6220,6 +6220,7 @@ class Lifter:
         #: Per header and per block, what nested loops ask again for each loop around
         #: them; see _loop_nodes, _written, _accesses and _reload_step (#162).
         self._loops: dict = {}
+        self._apart = None               # `_joined_loop`'s blocks no entry reaches (#593)
         #: per block, what `_exit_slots` asks of every block that can reach it; see
         #: _near_written. And per block, which strongly connected piece of the graph it
         #: is in; see _pieces.
@@ -15315,6 +15316,13 @@ class Lifter:
         # strongly connected set whose every entering edge reaches the header, and
         # Ghidra's `LoopBody` marks the same one off the back edges.
         nodes = self._back_loop(header)
+        # Not a block no path from an entry reaches that jumps into the body past its
+        # head. It may be a handler, so `_back_loop` keeps it for what a trip may do to
+        # the frame, but it is placed apart, and its jump says the names past the label it
+        # leads to were worked out for the ways in above it. Counted here, a register it
+        # alone writes was forgotten at the loop's exit, and the `return` past the loop
+        # read x0 bare where the loop never wrote it (#593).
+        nodes = self._joined_loop(header, nodes)
         carried = self.carried.get(header)
         if carried is None:
             carried = (self._loop_live_in(header, nodes)
@@ -15735,6 +15743,28 @@ class Lifter:
         # a loop now, not once per loop (#129).
         got = self._backloops[header] = nest.closure(header, latches)
         return got
+
+    def _joined_loop(self, header, nodes) -> frozenset:
+        """`nodes`, the body of the loop at `header`, without the blocks no entry reaches
+        (`_dom_tree`) that come into it past its head alone. One that jumps to the head is
+        a way round the loop, as `_back_loop` has it, and stays with what leads to it
+        (#278). So does a stack check's slow path: it is cut from the text, and nothing
+        there says what its stub left behind (#593)."""
+        if self._apart is None:
+            if self._idom is None:
+                self._dom_tree()
+            self._apart = frozenset(b for b in self.blocks if b not in self._idom
+                                    and b not in self.slow_paths)
+        if not self._apart or self._apart.isdisjoint(nodes):
+            return nodes
+        odd = self._apart & nodes
+        kept, stack = set(), [header]
+        while stack:
+            for p in self._preds.get(stack.pop(), ()):
+                if p in odd and p not in kept:
+                    kept.add(p)
+                    stack.append(p)
+        return nodes - (odd - kept)
 
     def _go_nested(self) -> None:
         """Turn on the nest of loops for this function: from here `_back_loop` and

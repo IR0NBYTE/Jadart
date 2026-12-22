@@ -23434,6 +23434,18 @@ def test_nested_loop_bodies_and_what_they_hold_answer_what_the_walks_did():
             folded = getattr(self, "_loop_live_in", None)       # #332's, not on main
             if folded is not None:
                 assert folded(header, self._back_loop(header)) == live, header
+            # What the loop carries leaves out a block no entry reaches that comes in
+            # past the head: one no walk back from the head finds through others (#593).
+            lone = {b for b in nodes if b not in self._idom and b not in self.slow_paths}
+            round_ = {header}
+            while more := {p for b in round_ for p in self._preds.get(b, ())
+                           if p in lone} - round_:
+                round_ |= more
+            if lone - round_:
+                nodes = nodes - (lone - round_)
+                live = expr._live_in_header(self.blocks, nodes, header, self._preds,
+                                            self._printed_liveness()[0])
+                seen["lone"] = seen.get("lone", 0) + 1
             want = ((live & written(self, nodes)) - special) | self.carry_more.get(
                 header, frozenset())
             assert self.carried[header] == want, (header, self.carried[header], want)
@@ -23482,6 +23494,7 @@ def test_nested_loop_bodies_and_what_they_hold_answer_what_the_walks_did():
             setattr(L, name, fn)
     assert seen["bodies"] > 2000 and seen["nested"] > 500 and seen["trips"] > 1000, seen
     assert seen["live"] > 500 and seen["slots"] > 300 and seen["reloads"] > 300, seen
+    assert seen["lone"] > 20, seen
 
 
 def test_nested_loops_cost_the_same_per_instruction_at_any_depth():
@@ -44317,6 +44330,34 @@ def test_whether_a_printed_block_always_leaves():
                  "if (a) {\n  break;\n} else {\n}",
                  "if (a) {\n  break;\n} else {\n  break;\n}\nif (b) {\n  break;\n}"):
         assert not leaves(text), text
+
+
+def test_a_block_nothing_reaches_that_jumps_into_a_loop_is_no_part_of_it():
+    """A block no edge leads to was counted in the loop it jumps into, and a register it
+    writes forgotten at that loop's exit: `return x0;` past a loop that never writes x0,
+    where the code before it had set `t0 = 8`. It is printed apart, and its jump says the
+    names were not worked out for it, so the loop's own are kept (#593)."""
+    rows = ("cbz x5, L9\nL4:\nb L5\n%sL5:\ntbz x6, #1, L4\nret\n"
+            "L9:\nmov x0, #8\nb L4\n")
+    clean = _lift_485(rows % "")
+    assert clean[:4] == ["var t0 = x0;", "if (x5 == 0) {", "t0 = 8;", "}"], clean
+    assert clean[-1] == "return t0;", clean
+    for apart in ("mov x0, x7\n", "mov x0, x7\nadd x0, x0, #1\n"):
+        got = _lift_485(rows % apart)
+        assert got[:4] == clean[:4] and "return t0;" in got, got
+        assert "return x0;" not in got, got
+        # Printed still, under its note, and its jump still says what it leaves unsaid.
+        assert any(ln.startswith("// reached by no edge") for ln in got), got
+        assert any(ln.startswith("goto L_") and "not checked for this one" in ln
+                   for ln in got), got
+    # One that jumps to the head is a way round the loop, and counts (#278).
+    got = _lift_485("mov x0, #8\nb L1\nmov x0, x7\nb L1\nL1:\nsub x9, x9, #1\n"
+                    "cbnz x9, L1\nret\n")
+    assert "return 8;" not in got, got
+    # A register the loop itself writes is still the loop's, whatever else writes it.
+    got = _lift_485("mov x9, #3\nL1:\nadd x0, x0, #1\nb L2\nmov x0, x7\nL2:\n"
+                    "sub x9, x9, #1\ncbnz x9, L1\nret\n")
+    assert "t0 += 1;" in got and "return t0;" in got, got
 
 
 if __name__ == "__main__":
