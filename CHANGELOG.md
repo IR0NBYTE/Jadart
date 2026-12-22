@@ -101,6 +101,18 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A read through SP is a slot only where a row says where SP is.** `add x15, x15, x2`
+  and then `ldr x0, [x15]` printed `var t0 = SP.field_0x0;`, as a read before the `add`
+  does. The move prints now, `x15 = SP + x2;`, and what goes through x15 after it is off
+  `x15`: `var t0 = x15.field_0x1;`. So do a load into x15, a copy of another register and
+  a write-back by a register. A push there prints as the store it is, a call that takes
+  its arguments off SP prints `(...)`, and a store through that SP drops the slots off FP
+  it may write. SP is known again from FP, in a frame that starts at it, and from the
+  copy a leaf FFI call keeps in x19. A frame size loaded into x17 is the constant it is,
+  so a slot is found across it. A move nothing reads SP after prints nothing. On both
+  fixtures one body changes, the stub that resumes a suspended function, which now says
+  where the frame it copies goes: `x15 = SP - t0.field_0x8;` (#581).
+
 - **A slot both arms of an `if` fill reads as one name after it.** A value or its default
   stored to a frame slot on the two arms of an `if` was dropped at the join, so the arms
   printed nothing that said what they stored and the read after printed the memory:

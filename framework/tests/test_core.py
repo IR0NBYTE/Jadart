@@ -15403,12 +15403,12 @@ def test_a_value_spelled_with_a_register_a_raw_line_writes_is_named_first():
     assert lift([("add", "x2, x1, #1"), ("add", "x5, x1, #2"),
                  ("ldp", "x1, x2, [x1], #0x10"), ("str", "x5, [x4, #7]"),
                  ("str", "x2, [x4, #0xf]"), ("ret", "")])[0] == "var t0 = x1 + 2;"
-    # A role register stays a role where the line only moves it, and is forgotten,
-    # as before, where it is what the line loads.
-    assert lift([("str", "x0, [x15], x1"), ("add", "x5, x15, #8"),
-                 ("str", "x5, [x4, #7]"), ("ret", "")])[1] == "x4.field_0x8 = SP + 8;"
-    assert lift([("ldr", "x15, [x15, #8]!"), ("add", "x5, x15, #8"),
-                 ("str", "x5, [x4, #7]"), ("ret", "")])[1] == "x4.field_0x8 = x15 + 8;"
+    # SP is SP no more where the line moves it by a register, or loads it: x15 by its
+    # own name, which a line in front of the raw one gives the SP it had (#581).
+    for raw in ("str x0, [x15], x1", "ldr x15, [x15, #8]!"):
+        assert lift([tuple(raw.split(" ", 1)), ("add", "x5, x15, #8"),
+                     ("str", "x5, [x4, #7]"), ("ret", "")]) == [
+            "x15 = SP;", raw, "x4.field_0x8 = x15 + 8;", "return x0;"]
     # A store-release reads the register it names and writes none: x0 keeps its value.
     assert lift([("add", "x0, x1, #1"), ("add", "x17, x2, #27"), ("stlr", "x0, [x17]"),
                  ("str", "x0, [x3, #7]"), ("ret", "")])[1] == "x3.field_0x8 = x1 + 1;"
@@ -20903,10 +20903,10 @@ def test_a_frame_written_out_of_sight_or_read_back_extended_reads_as_it_is():
                        (("add", "x15, x15, #8"), "(FP - 16).field_0x0"),
                        (("and", "x15, x15, #0xfffffffffffffff0"), "SP.field_0x8")):
         assert lift(frame(0x20, push, move, top, *keep))[:2] == gone_at(want), move
-    # A load INTO SP is a declined reload of its own, and its name goes unread, so
-    # `_drop_unread` takes that line and the slot read keeps the number after it.
+    # A load INTO SP is a reload of its own, and what is read off it is no slot (#581).
     got = lift(frame(0x20, push, ("ldr", "x15, [x15]"), top, *keep))
-    assert lost(got) and not any("SP.field_0x0;" in l for l in got), got
+    assert got[:4] == ["var t0 = (FP - 32).field_0x0;", "x15 = t0;",
+                       "var t1 = x15.field_0x9;", "x2.field_0x8 = t1;"], got
     # The pushed slot's own address, which SP - 8 plus 0x10 comes back to (#207). The
     # walk moves the slot with SP, and the reload reads what was pushed, as the stores
     # filed under the key it had before say it may (#488).
@@ -24382,14 +24382,20 @@ def test_x29_and_x30_read_as_their_role_again_where_the_frame_chain_gives_it_bac
             [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)])]
     lose = ("ldr", "x29, [x0, #8]")
     for back in ([("mov", "x29, x15")], [("add", "x29, x15, #0")],
-                 [("ldp", "x29, x30, [x15], #0x10")],
-                 [("mov", "x15, x29"), ("ldr", "x29, [x15], #8")]):  # its load is its own
+                 [("ldp", "x29, x30, [x15], #0x10")]):
         want = lift([*back, ("mov", "x0, x29"), ("ret", "")])
         assert lift([lose, *back, ("mov", "x0, x29"), ("ret", "")]) == want, back
         want = lift([*back, ("ldur", "x0, [x29, #-8]"), ("ret", "")])
         assert lift([lose, *back, ("ldur", "x0, [x29, #-8]"), ("ret", "")]) == want, back
     assert lift([lose, ("mov", "x29, x15"), ("mov", "x0, x29"), ("ret", "")]) == [
         "return FP;"]
+    # The pop of an FFI frame gives it back too, but `mov x15, x29` took SP from what was
+    # loaded, so the word popped is off that and not off SP (#581).
+    pop = [lose, ("mov", "x15, x29"), ("ldr", "x29, [x15], #8")]
+    popped = ["x15 = x0.field_0x9;", "var t0 = x15.field_0x1;", "x15 += 8;"]
+    assert lift([*pop, ("mov", "x0, x29"), ("ret", "")]) == popped + ["return t0;"]
+    assert lift([*pop, ("ldur", "x0, [x29, #-8]"), ("ret", "")]) == popped + [
+        "var t1 = (FP - 8).field_0x0;", "return t1;"]
     # A move that is not the chain keeps the value, as #307 prints it.
     assert lift([lose, ("mov", "x29, x1"), ("mov", "x0, x29"), ("ret", "")]) == [
         "return x1;"]
@@ -25941,11 +25947,14 @@ def test_a_value_naming_sp_is_named_before_a_move_it_cannot_follow():
     # the same way, in a register or in a slot.
     lost = ("mrs", "x15, nzcv")
     for rows in ([("add", "x0, x15, #8"), move],
-                 [("add", "x0, x15, #8"), ("str", "x2, [x15, #-8]!")],
                  [("add", "x0, x15, #8"), ("and", "x15, x15, #0xfffffffffffffff0")],
                  [("add", "x1, x15, #8"), ("stur", "x1, [x29, #-8]"), move,
                   ("ldur", "x0, [x29, #-8]")]):
         assert _lift_340([lost] + rows) == ["mrs x15, nzcv"] + named("x15 + 8"), rows
+    # A push off it is a line of its own, as no row says where it goes (#581).
+    assert _lift_340([lost, ("add", "x0, x15, #8"), ("str", "x2, [x15, #-8]!")]) == [
+        "mrs x15, nzcv", "var t0 = x15 + 8;", "(x15 - 8).field_0x1 = x2;", "x15 -= 8;",
+        "return t0;"]
     # ...and x15 stays the bare register after the row, as it was before #340.
     assert _lift_340([lost, ("add", "x0, x15, #8")]) == ["mrs x15, nzcv",
                                                          "return x15 + 8;"]
@@ -46570,6 +46579,175 @@ def test_x64_rows_stepped_over_write_what_capstone_says_they_write():
                 assert mem or not stores, what
                 strings += i.op_str.count("[") > 1
     assert seen == _X64_KEEPS_FLAGS and strings, _X64_KEEPS_FLAGS - seen
+
+
+#: A frame of 0x20 and its epilogue, for the tests that move SP in between (#581).
+_FRAME_581 = "stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nsub x15, x15, #0x20\n"
+_LEAVE_581 = "mov x15, x29\nldp x29, x30, [x15], #0x10\nret\n"
+
+
+def test_a_read_past_an_sp_no_row_places_is_not_a_slot_of_the_old_sp():
+    """#581, the SP half: `add x15, x15, x2; ldr x0, [x15]` printed `var t0 =
+    SP.field_0x0;`, as a read at the SP before the `add` does. The move is a line and the
+    read is off x15, whatever wrote it: a register, one shifted or extended, a load, a
+    copy of another register, the native `sp`, 32 bits of a sum, a write-back by a
+    register or a row printed as it is."""
+    for row, said in (
+            ("add x15, x15, x2", ["x15 = SP + x2;"]),
+            ("sub x15, x15, x2", ["x15 = SP - x2;"]),
+            ("sub x15, x15, x2, lsl #3", ["x15 = SP - (x2 << 3);"]),
+            ("add x15, x15, w2, sxtw #2", ["x15 = SP + (x2.toSigned(32) << 2);"]),
+            ("mov x15, x2", ["x15 = x2;"]),
+            ("ldr x15, [x1, #7]", ["x15 = x1.field_0x8;"]),
+            ("mov x15, sp", ["mov x15, sp"]),
+            ("add w15, w15, #8", ["x15 = (SP + 8).toUnsigned(32);"]),
+            ("ld1 {v0.16b}, [x15], x2", ["x15 = SP;", "ld1 {v0.16b}, [x15], x2"]),
+            ("bfi x15, x1, #0, #4", ["x15 = SP;", "bfi x15, x1, #0, #4"])):
+        got = _lift_485(row + "\nldr x0, [x15]\nret")
+        assert got == said + ["var t0 = x15.field_0x1;", "return t0;"], (row, got)
+        # Nothing reads SP after it: no line, as before.
+        assert _lift_485(row + "\nmov x0, x1\nret")[-1] == "return x1;", row
+    assert _lift_485("add x15, x15, x2\nmov x0, x1\nret") == ["return x1;"]
+    # An x29 that holds no frame pointer gives no place in the frame either.
+    assert _lift_485("mov x29, x2\nmov x15, x29\nldr x0, [x15]\nret") == [
+        "x15 = x2;", "var t0 = x15.field_0x1;", "return t0;"]
+
+
+def test_what_is_pushed_past_an_sp_no_row_places_prints_and_is_no_argument():
+    """Past such a move a push is the store it is, a pop the load, and each move of x15
+    a line, so `x15` says where every one of them goes. A call that takes its arguments
+    off SP prints `(...)`, and a value stored at the old SP is not what is read (#581)."""
+    assert _lift_485("sub x15, x15, x2\nstr x1, [x15, #-8]!\nldr x0, [x15], #8\n"
+                     "sub x15, x15, #0x10\nldr x3, [x15]\nadd x0, x0, x3\nret") == [
+        "x15 = SP - x2;", "(x15 - 8).field_0x1 = x1;", "x15 -= 8;",
+        "var t0 = x15.field_0x1;", "x15 += 8;", "x15 -= 16;",
+        "var t1 = x15.field_0x1;", "return t0 + t1;"]
+    pool, run = _pool_358(*_POOL_358), _SWITCH_RUN_581
+    push = [("stp", "x2, x1, [x15, #-0x10]!")]
+    lost = [("add", "x15, x15, x3")]
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        assert _lift_358(push + run, pool, ar) == ["return pool_0x18(x1, x2);"]
+        assert _lift_358(lost + push + run, pool, ar)[-1] == "return pool_0x18(...);"
+        got = _lift_358(push + lost + run, pool, ar)
+        assert got == ["x15 = SP + x3;", "return pool_0x18(...);"], got
+    # A callee that takes all it has on the stack: not `f()` either.
+    one = _callee_358(1, convention="stack")
+    got = _lift_358([("str", "x1, [x15, #-8]!"), ("add", "x15, x15, x3"),
+                     ("bl", "#0x900")], None, one)
+    assert got[-1] == "return sub_0x900(...);", got
+    # What was stored at the old SP is not read back at the new one.
+    got = _lift_485(_FRAME_581 + "str x1, [x15]\nadd x15, x15, x2\nldr x0, [x15]\n"
+                    + _LEAVE_581)
+    assert got == ["x15 = SP + x2;", "var t0 = x15.field_0x1;", "return t0;"], got
+
+
+#: A switchable call of two arguments, from `mov x4, #0` on (#581, #579).
+_SWITCH_RUN_581 = [("mov", "x4, #0"), ("ldr", "x0, [x15, #8]"),
+                   ("ldp", "x5, x30, [x27, #0x10]"), ("blr", "x30")]
+
+
+def test_a_slot_off_fp_outlives_a_lost_sp_until_a_store_through_it():
+    """The slots off FP are where they were when SP is anywhere, and a store through
+    that SP may be to any of them. And a word read through it may be a slot's, so it has
+    a name before a store to a slot, which prints no line, can change it (#581)."""
+    head = _FRAME_581 + "stur x1, [x29, #-8]\nadd x15, x15, x2\n"
+    tail = "ldur x0, [x29, #-8]\n" + _LEAVE_581
+    assert _lift_485(head + "ldr x3, [x15]\n" + tail)[-1] == "return x1;"
+    for store in ("str x3, [x15]", "str x3, [x15, #-8]!", "stp x3, x4, [x15, #8]",
+                  "st1 {v0.16b}, [x15]", "str w3, [x15]"):
+        got = _lift_485(head + store + "\n" + tail)
+        assert got[-2:] == ["var t0 = (FP - 8).field_0x0;", "return t0;"], (store, got)
+    got = _lift_485(_FRAME_581 + "add x15, x15, x2\nldr x4, [x15]\n"
+                    "stur x0, [x29, #-0x18]\nadd x0, x3, x4\n" + _LEAVE_581)
+    assert got == ["x15 = SP + x2;", "var t0 = x15.field_0x1;", "return x3 + t0;"], got
+
+
+def test_an_sp_lost_on_one_way_in_is_lost_at_the_join():
+    """Not known on one way in is not known, and the way that knows says so, before a
+    join as before a loop. SP is known again from FP, and in a frame that starts at it;
+    where that frame ends SP is back at the place nobody knew (#581)."""
+    assert _lift_485("cbz x1, J\nadd x15, x15, x2\nJ:\nldr x0, [x15]\nret") == [
+        "x15 = SP;", "if (x1 != 0) {", "x15 = SP + x2;", "}", "var t0 = x15.field_0x1;",
+        "return t0;"]
+    got = _lift_485(_FRAME_581 + "L:\nsub x15, x15, x2\nsub x1, x1, #1\ncbnz x1, L\n"
+                    "ldr x0, [x15]\n" + _LEAVE_581)
+    assert "x15 = SP;" in got[:2] and "x15 -= x2;" in got, got
+    assert got[-2:] == ["var t1 = x15.field_0x1;", "return t1;"], got
+    got = _lift_485(_FRAME_581 + "sub x15, x15, x2\nldr x1, [x15]\nsub x15, x29, #0x20\n"
+                    "ldr x0, [x15]\nadd x0, x0, x1\n" + _LEAVE_581)
+    assert got == ["x15 = SP - x2;", "var t0 = x15.field_0x1;",
+                   "var t1 = SP.field_0x0;", "return t1 + t0;"], got
+    # Code the entry does not reach says nothing of what it does.
+    assert _lift_485("J:\nldr x0, [x15]\nret\nmov x15, x2\nb J")[:2] == [
+        "var t0 = SP.field_0x0;", "return t0;"]
+    inner = ("sub x15, x15, x2\nstp x29, x30, [x15, #-0x10]!\nmov x29, x15\n"
+             "ldr x1, [x15, #0x10]\nmov x15, x29\nldp x29, x30, [x15], #0x10\n")
+    got = _lift_485(inner + "ldr x0, [x15]\nadd x0, x0, x1\nret")
+    assert got == ["var t0 = FP.field_0x10;", "x15 = SP;", "var t1 = x15.field_0x1;",
+                   "return t1 + t0;"], got
+
+
+def test_guard_sp_moved_by_a_constant_reads_as_it_did():
+    """The guards for #581. A frame size no immediate holds is loaded into x17 and
+    subtracted (AddImmediate), or is whole pages; and an inner frame's pop, an argument
+    drop, a catch entry and the alignment before an FFI call move SP in the middle of a
+    body. None is a line, and a slot is found across a constant one, in a register or
+    not."""
+    size = "mov x17, #0x5010\n"
+    for move, at in (("sub x15, x15, #0x5010", 0x5018),
+                     (size + "sub x15, x15, x17", 0x5018),
+                     (size + "sub x15, x15, x17\nadd x15, x15, x17", 8),
+                     ("mov x17, #0x10\nmovk x17, #1, lsl #16\nsub x15, x15, x17",
+                      0x10018), ("sub x15, x15, #5, lsl #12", 0x5008)):
+        got = _lift_485(_FRAME_581 + f"str x1, [x15, #8]\n{move}\n"
+                        f"ldr x0, [x15, #{at:#x}]\n" + _LEAVE_581)
+        assert got == ["return x1;"], (move, got)
+    # Not a constant on every way in, or not past a call, which may change x17.
+    got = _lift_485("mov x17, #8\ncbz x1, J\nmov x17, #16\nJ:\nsub x15, x15, x17\n"
+                    "ldr x0, [x15]\nret")
+    assert "x15 = SP - t0;" in got, got
+    got = _lift_485("mov x17, #8\nbl #0x9000\nsub x15, x15, x17\nldr x0, [x15]\nret")
+    assert "x15 = SP - x17_unknown;" in got, got
+    align = "and x15, x15, #0xfffffffffffffff0\n"
+    for rows, want in (
+            ("str x1, [x15, #-8]!\nbl #0x9000\nadd x15, x15, #8\nldr x0, [x15, #8]\n",
+             "(FP - 24).field_0x0"),
+            ("str x29, [x15, #-8]!\nmov x29, x15\n" + align + "blr x9\nmov x15, x29\n"
+             "ldr x29, [x15], #8\nldr x0, [x15]\n", "(FP - 32).field_0x0"),
+            ("sub x15, x29, #0x20\nldr x0, [x15]\n", "SP.field_0x0"),
+            (align + "ldr x0, [x15]\n", "SP.field_0x0")):
+        got = _lift_485(_FRAME_581 + rows + _LEAVE_581)
+        assert got[-2:] == [f"var t0 = {want};", "return t0;"], (rows, got)
+        assert not any("x15" in ln for ln in got), got
+
+
+def test_sp_put_back_from_its_copy_after_a_call_to_c_is_known():
+    """A leaf FFI call keeps SP in x19 and puts it back after, `mov x15, sp` first. x19
+    is one AAPCS64 has a C function keep, and a call with the native `sp` at the aligned
+    SP is one to C. Where nothing says that, or something wrote the copy, it is any
+    register (#581)."""
+    leaf = ("mov x19, x15\nand x15, x15, #0xfffffffffffffff0\nmov x25, sp\nmov sp, x15\n"
+            "blr x9\nmov x15, sp\nmov sp, x25\nmov x15, x19\nldr x0, [x15, #8]\nret\n")
+    assert _lift_485(leaf) == ["(dynamic call)(...);", "var t2 = SP.field_0x8;",
+                               "return t2;"]
+    back = "mov x15, x19\n"
+    for rows in (leaf.replace("mov sp, x15\n", ""), leaf.replace("x19", "x9"),
+                 leaf.replace("and x15, x15, #0xfffffffffffffff0\n", ""),
+                 leaf.replace(back, "ldr x19, [x1]\n" + back)):
+        got = _lift_485(rows)
+        assert got[-2].endswith(" = x15.field_0x9;"), (rows, got)
+
+
+def test_the_resume_stub_says_where_sp_went():
+    """#581 on real code: the stub that resumes a suspended function makes room for its
+    frame with `sub x15, x15, x1`, x1 the size, and copies the frame there. The body
+    said `var t3 = SP;`, with nothing to tell that SP had moved. The one body on either
+    fixture that reads SP past a move no row says the size of."""
+    _needs_capstone()
+    body = [ln.strip() for ln in jadart.decompile(CLEAN, "_iso_stub_ResumeStub")[0][
+        "body"]]
+    assert "x15 = SP - t0.field_0x8;" in body and "var t3 = x15;" in body, body
+    assert not any(ln.endswith("= SP;") for ln in body), body
 
 
 if __name__ == "__main__":
