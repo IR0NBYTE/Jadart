@@ -6098,6 +6098,9 @@ class Lifter:
         self.bool_joins: dict = {}
         #: Names _verbatim gave, which _drop_unread leaves out where nothing reads them.
         self.raw_names: set = set()
+        # {name: register} for each name of what a call or a cut stub may have left in a
+        # register, which `_name_unknown` spells by it once the lines are final (#587).
+        self.left_in: dict = {}
         #: The names `_mint` gave a value the lifter does not know: declared and never
         #: assigned. An argument list that reads one is not printed (`_exact`).
         self.unknown: set = set()
@@ -6644,6 +6647,7 @@ class Lifter:
             # So the pass that drops what nothing reads can take it: liveness says the
             # register is read again, and a later pass can still take that reader away.
             self.raw_names.add(name)
+            self.left_in[name] = r
             st.reg[r] = V(name, P_ATOM)
             st.lost.discard(r)
         return out
@@ -6679,6 +6683,7 @@ class Lifter:
             name, _decl = self._mint(st)
             self.hoisted.add(name)
             self.raw_names.add(name)
+            self.left_in[name] = r
             st.reg[r] = V(name, P_ATOM)
             st.lost.discard(r)
 
@@ -18440,7 +18445,8 @@ def _own_words():
     """Every identifier this lifter spells as itself, as one matcher of a whole word,
     made from its own tables and patterns: the registers (`_ANY_REG` and the register
     names the targets' roles and aliases use), the temporaries (`_TMP_RE`), the
-    parameters EntryNames gives (`a0`), the roles and constants of every target, the
+    parameters EntryNames gives (`a0`), a register nobody knows the value
+    of (`_name_unknown`), the roles and constants of every target, the
     receiver, what it mints by offset, and a class it knows by its class id only,
     `cid62` (`Lifter._cid_class`)."""
     words = {_RECEIVER, *_NORETURN, *_BODY_WORDS}
@@ -18453,7 +18459,8 @@ def _own_words():
         words.update(t.aliases)
         letters.update(re.match(r"[a-z]*", r).group() for r in t.roles)
     pats = [_ANY_REG.pattern.replace(r"\b", ""), _TMP_RE.pattern.replace(r"\b", ""),
-            r"a\d+", r"cid\d+", rf"(?:{'|'.join(sorted(x for x in letters if x))})\d+",
+            r"a\d+", r"cid\d+", r"[a-z]+\d+_unknown\w*",
+            rf"(?:{'|'.join(sorted(x for x in letters if x))})\d+",
             _FIELD_ANY.pattern[2:] + r"\w*",
             *(re.escape(p) + r"\w*" for p in _MINTED_PREFIXES),
             *(re.escape(w) for w in sorted(words) if w)]
@@ -18483,6 +18490,45 @@ def _spells_own(text: str) -> bool:
     return any(_OWN_WORD.fullmatch(w) for w in _WORD_RE.findall(text))
 
 
+def _name_unknown(lines: list, left_in: dict) -> list:
+    """`lines` with each name for what a call left in a register spelled by it.
+
+    A call destroys x4 and says nothing of what it leaves there, so a read of x4 past it
+    is of a value nobody knows. It printed `var t0;` and `return t0;`, a declared name
+    no line sets, which reads as a lifting fault, and at a join `t1 = t0;`, which reads
+    as a value. `x4_unknown` says which register it is and that no line knows what is
+    in it. Another call leaves something else there, so its name is `x4_unknown_2`
+    (#587). Not where the value comes from: past a check whose rows are cut the
+    register holds what it held, what those rows put there or what their stub did.
+
+    Done last, on the lines that ship: the passes before it, and the walk, read the
+    temporaries back out of the text by their one spelling (`_TMP_RE`). A name a line
+    sets after all holds what that line says and keeps its own."""
+    if not left_in:
+        return lines
+    out, new, seen = [], {}, {}
+    set_here = {m.group(1) for ln in lines for m in [_SETS_TMP_RE.match(ln)] if m}
+
+    def spell(m):
+        name = m.group()
+        reg = left_in.get(name)
+        if reg is None or name in set_here:
+            return name
+        if name not in new:
+            n = seen[reg] = seen.get(reg, 0) + 1
+            new[name] = f"{reg}_unknown" if n == 1 else f"{reg}_unknown_{n}"
+        return new[name]
+    for ln in lines:
+        parts, at = [], 0
+        for q in _QUOTED_RE.finditer(ln):
+            parts += [_TMP_RE.sub(spell, ln[at:q.start()]), q.group()]
+            at = q.end()
+        out.append("".join(parts) + _TMP_RE.sub(spell, ln[at:]))
+    return out
+
+
+#: A line that gives a temporary a value, in a declaration or not: `t1 = 3;`, `t1 += 8;`.
+_SETS_TMP_RE = re.compile(r"\s*(?:var )?(t\d+) [-+*/%&|^~<>?]*= ")
 _BARE_VAR_RE = re.compile(r"\s*var t\d+;$")
 # What a value does that can be seen: a call, `f(` or `.m(`, a load, `.field` or `[i]`.
 _EFFECT_RE = re.compile(r"[\w)\]]\s*\(|\.[A-Za-z_]|\[")
@@ -20797,6 +20843,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     if missing:
         pad = indent * depth
         out = [f"{pad}var {n};" for n in sorted(missing, key=lambda n: int(n[1:]))] + out
+    out = _name_unknown(out, lifter.left_in)
     if rec is not None:
         rec["lifter"] = lifter
     return out
