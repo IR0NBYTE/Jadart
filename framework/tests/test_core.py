@@ -1058,7 +1058,8 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
     # names are read by nothing. Where a name is all its arm holds it stays, not leaving
     # the arm empty; lifting again without the names instead printed the field read again
     # after the call, `x20.field_0x48 = x20.field_0x10`, where the machine stores the
-    # value from before it.
+    # value from before it. Without the frame address in x9 the join names the slot, and
+    # each arm sets that name to its own (#572).
     for rows, sole in (
             ([("cbz", "x1, #0x1c"), ("ldur", "w4, [x23, #0xb]"),
               ("stur", "x4, [x29, #-0x10]"), ("str", "x5, [x24, #7]"), ("b", "#0x24"),
@@ -1068,9 +1069,12 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
               ("stur", "x4, [x29, #-0x10]"), ("b", "#0x28"), ("nop", ""),
               ("ldur", "w4, [x23, #0xf]"), ("stur", "x4, [x29, #-0x10]"),
               ("str", "x5, [x24, #7]")], "var t0 = x23.field_0xc;")):
-        body = _lift_asm([("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]")]
-                         + rows + [("bl", "#0x100"), ("ldur", "x0, [x29, #-0x10]"),
-                                   ("ret", "")])
+        rows = [("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"), *rows,
+                ("bl", "#0x100"), ("ldur", "x0, [x29, #-0x10]")]
+        body = _lift_asm(rows + [("ret", "")])
+        assert "t2 = t0;" in body and "t2 = t1;" in body and "return t2;" in body, body
+        assert "var t0 = x23.field_0xc;" in body and sole in body, body
+        body = _lift_asm(rows + [("sub", "x9, x29, #0x20"), ("ret", "")])
         assert not re.search(r"\{\n\s*\}", body), body
         # The join forgot the slot, so the reload says the read rather than keeping x0,
         # which read as the value the function came in with (#198).
@@ -1079,13 +1083,16 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
         # Two names: the arm's, and the reload after the call, which says the read it
         # is rather than keeping x0 (#198).
         assert body.count("var ") == 2 and sole in body, body
-    body = _lift_asm([("ldur", "x2, [x20, #0xf]"), ("stur", "x2, [x29, #-0x18]"),
-                      ("ldur", "x5, [x20, #0x17]"), ("cbz", "x5, #0x1c"),
-                      ("ldur", "x2, [x20, #7]"), ("bl", "#0x100"), ("b", "#0x24"),
-                      ("ldur", "x3, [x20, #0xf]"), ("stur", "x3, [x29, #-0x18]"),
-                      ("ldur", "x24, [x29, #-0x18]"), ("bl", "#0x100"),
-                      ("ldur", "x3, [x29, #-0x18]"), ("stur", "x3, [x20, #0x47]"),
-                      ("ret", "")])
+    rows = [("ldur", "x2, [x20, #0xf]"), ("stur", "x2, [x29, #-0x18]"),
+            ("ldur", "x5, [x20, #0x17]"), ("cbz", "x5, #0x1c"),
+            ("ldur", "x2, [x20, #7]"), ("bl", "#0x100"), ("b", "#0x24"),
+            ("ldur", "x3, [x20, #0xf]"), ("stur", "x3, [x29, #-0x18]"),
+            ("ldur", "x24, [x29, #-0x18]"), ("bl", "#0x100"),
+            ("ldur", "x3, [x29, #-0x18]"), ("stur", "x3, [x20, #0x47]")]
+    body = _lift_asm(rows + [("ret", "")])
+    assert "t2 = t0;" in body and "t2 = t1;" in body, body
+    assert "x20.field_0x48 = t2;" in body, body
+    body = _lift_asm(rows + [("sub", "x9, x29, #0x20"), ("ret", "")])
     assert _reads_frame(body.splitlines(), "x20.field_0x48"), body
     # ...and what a declaration that stays reads stays with it.
     body = _lift_asm([("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x10]"),
@@ -1361,12 +1368,19 @@ def test_guard_a_save_named_in_one_arm_does_not_leave_the_slot_an_older_value():
     field and the reload. The first save was dropped when the second filled the slot,
     and a drop leaves a record a reload may spell; the name the arm gives the second
     save is a fill too, so it ends that record. Spelled, the reload read `x4`, the
-    value the slot held before either save (#481)."""
-    body = _lift_asm([("stur", "x4, [x29, #-8]"), ("ldur", "x4, [x20, #0x17]"),
-                      ("stur", "x4, [x29, #-8]"), ("cbnz", "x0, #0x18"),
-                      ("ldur", "x2, [x20, #0x17]"), ("stur", "x2, [x29, #-8]"),
-                      ("stur", "x10, [x20, #0x17]"), ("ldur", "x7, [x29, #-8]"),
-                      ("stur", "x7, [x23, #7]"), ("ret", "")])
+    value the slot held before either save (#481). A frame address in x9 keeps the join
+    from naming the slot; without it the reload is the name both ways in set (#572)."""
+    rows = [("stur", "x4, [x29, #-8]"), ("ldur", "x4, [x20, #0x17]"),
+            ("stur", "x4, [x29, #-8]"), ("cbnz", "x0, #0x18"),
+            ("ldur", "x2, [x20, #0x17]"), ("stur", "x2, [x29, #-8]"),
+            ("stur", "x10, [x20, #0x17]"), ("ldur", "x7, [x29, #-8]"),
+            ("stur", "x7, [x23, #7]")]
+    body = _lift_asm(rows + [("ret", "")])
+    assert [ln.strip() for ln in body.splitlines()] == [
+        "var t0 = x20.field_0x18;", "var t2;", "if (x0 == 0) {",
+        "var t1 = x20.field_0x18;", "t2 = t1;", "} else {", "t2 = t0;", "}",
+        "x20.field_0x18 = x10;", "x23.field_0x8 = t2;", "return x0;"], body
+    body = _lift_asm(rows + [("sub", "x9, x29, #0x20"), ("ret", "")])
     got = re.search(r"x23\.field_0x8 = (\w+);", body)
     assert got and got.group(1) != "x4", body
     assert f"var {got.group(1)} = (FP - 8).field_0x0;" in body, body
@@ -1909,6 +1923,105 @@ def test_a_slot_a_loop_leaves_is_not_the_name_a_break_left_behind():
     assert not any("FP - 32" in ln for ln in lines), lines
     lines, _made = _slot_572(body=wide.replace("{q}", "q"))
     assert any("= (FP - 32).field16_0x0;" in ln for ln in lines), lines
+
+
+#: The two arms of an `if` and the join after them, for `_slot_572`: #572's other half.
+_ARMS_572 = """cbz x1, L1
+{a}
+b L2
+L1:
+{b}
+L2:
+"""
+
+
+def _arms_572(a, b, before="", after=""):
+    """What `_slot_572` lifts of an `if` whose arms run `a` and `b`, returning the slot,
+    with rows `before` and `after` it."""
+    return _slot_572(body=before + _ARMS_572.format(a=a, b=b) + after)[0]
+
+
+def test_a_slot_the_arms_of_an_if_fill_reads_as_the_name_both_set():
+    """`ColorScheme.copyWith` stores a field or its default to a frame slot on the two
+    arms of an `if` and reads the slot after it. The arms printed nothing that said what
+    they stored, and the read printed the memory, `(FP - 160).field_0x0`. Each arm sets
+    one name and the read is that name: past a call, which takes the registers, with a
+    value one arm leaves from before the `if`, and with no second name where the
+    registers the arms stored from meet in one (#572)."""
+    store = "stur x3, [x29, #-8]"
+    load = "ldur x6, [x2, #7]\nstur x6, [x29, #-8]"
+    assert _arms_572(store, load + "\nmov x6, #0") == [
+        "var t0;", "if (x1 != 0) {", "t0 = x3;", "} else {", "t0 = x2.field_0x8;", "}",
+        "return t0;"]
+    lines = _arms_572(store, load, after="bl CALL\n")
+    assert lines[0] == "var t1;" and lines[-1] == "return t1;", lines
+    assert "t1 = x3;" in lines and "t1 = t0;" in lines, lines
+    assert _arms_572("stur x4, [x29, #-8]", "stur x5, [x20, #7]", store + "\n") == [
+        "var t0;", "if (x1 != 0) {", "t0 = x4;", "} else {", "x20.field_0x8 = x5;",
+        "t0 = x3;", "}", "return t0;"]
+    assert _arms_572("mov x6, x3\nstur x6, [x29, #-8]", load,
+                     after="stur x6, [x20, #7]\n") == [
+        "var t0;", "if (x1 != 0) {", "t0 = x3;", "} else {", "t0 = x2.field_0x8;", "}",
+        "x20.field_0x8 = t0;", "return t0;"]
+    # A Smi's tag is no part of the text of a value: the name is the word stored.
+    lines = _arms_572(store, "sbfiz x6, x4, #1, #0x1f\nstur x6, [x29, #-8]",
+                      after="ldur x0, [x29, #-8]\nadd x0, x0, #2\nstur x0, [x8, #7]\n")
+    assert "t0 = x4.toSigned(31) << 1;" in lines, lines
+    assert "x8.field_0x8 = t0 + 2;" in lines, lines
+
+
+def test_guard_a_slot_an_arm_of_an_if_does_not_surely_fill_reads_as_the_memory():
+    """A guard for #572: no name where one arm leaves the slot unknown, fills 4 bytes of
+    it, writes over part of it, fills it from the other register file or moves FP, or
+    where a frame address is in a register, through which a call may write the slot. Nor
+    where an arm stores a value nobody knows, what a call left in a register or one
+    worked out from a register a loop dropped, whose bare name reads as its value on
+    entry."""
+    store, other = "stur x3, [x29, #-8]", "stur x4, [x29, #-8]"
+    loop = """mov x9, #3
+    L3:
+    ldur x6, [x5, #7]
+    sub x9, x9, #1
+    cbnz x9, L3
+    add x7, x6, #1
+    stur x7, [x29, #-8]"""
+    for b, before, after in (
+            ("stur x4, [x20, #7]", "", ""),
+            ("stur w4, [x29, #-8]", "", ""),
+            (other + "\nstur x5, [x29, #-4]", "", ""),
+            ("stur d1, [x29, #-8]", "", ""),
+            (other + "\nsub x29, x29, #8", "", ""),
+            (other, "sub x2, x29, #8\n", "mov x1, x2\nbl CALL\n"),
+            (other, "sub x9, x29, #8\n", "stur x5, [x9]\n"),
+            (other, "bl CALL\n", ""),
+            (loop, "", "")):
+        lines = _arms_572(store, b, before, after)
+        assert "FP - 8" in lines[-2] and lines[-1].startswith("return t"), (b, lines)
+        assert not any(re.match(r"t\d+ = x[34]\b", ln) for ln in lines), (b, lines)
+        # Nor is a number spent on a name the reload cannot read (`_reload`).
+        assert "w4" not in b and "d1" not in b or "var t0 = " in lines[-2], (b, lines)
+    # The top half of a q register is no value the walk can name.
+    lines = _arms_572("stur q1, [x29, #-16]", "stur d2, [x29, #-8]",
+                      after="ldur d0, [x29, #-8]\nstur d0, [x20, #7]\n")
+    assert "var t0 = (FP - 8).field_0x0;" in lines, lines
+    # What a loop reads at its head it reads of either arm of the trip before.
+    lines = _slot_572(body="""stur x5, [x29, #-8]
+    L3:
+    ldur x5, [x29, #-8]
+    cbz x5, L4
+    cbz x1, L1
+    ldur x3, [x5, #7]
+    stur x3, [x29, #-8]
+    b L3
+    L1:
+    ldur x4, [x5, #15]
+    stur x4, [x29, #-8]
+    b L3
+    L4:
+    """)[0]
+    assert "(FP - 8).field_0x0 = t0.field_0x8;" in lines, lines
+    assert "(FP - 8).field_0x0 = t0.field_0x10;" in lines, lines
+    assert not any(re.match(r"t\d+ = t0\.", ln) for ln in lines), lines
 
 
 #: A store to the frame as the lifter prints one it does not keep as a spill (#582).
@@ -19937,9 +20050,12 @@ def test_no_frame_slot_record_outlives_the_path_that_made_it():
         f"{got['sole']} blocks hold nothing but a declaration nothing reads, up from "
         f"1528; see the guard in `_drop_unread` (#210)")
 
-    # Put the bug back, twice, on a subset for speed. #197 was both of these at once.
+    # Put the bug back, twice, on a subset for speed. #197 was both of these at once. The
+    # one slot of the fixture that shows the first is `copyWith`'s at 0x17b1c4, which the
+    # join names since #572, a fill that says what the slot holds: here it is not named.
     real_note, real_copy, real_merge = (expr.State.note_slot, expr.State.copy,
                                         expr._merge)
+    real_phi = expr.Lifter._phi_slots
 
     def no_supersede(self, key, v):
         kept = self.dropped.get(key)
@@ -19964,11 +20080,13 @@ def test_no_frame_slot_record_outlives_the_path_that_made_it():
         setattr(expr.State, name, fn)
         if name == "copy":
             expr._merge = no_intersect
+        else:
+            expr.Lifter._phi_slots = lambda self, *a: {}
         try:
             bad = pbfuzz.census(CLEAN, limit=3000)
         finally:
             expr.State.note_slot, expr.State.copy = real_note, real_copy
-            expr._merge = real_merge
+            expr._merge, expr.Lifter._phi_slots = real_merge, real_phi
         assert bad["stale"] > 0, (
             f"with {what} the census still reported 0 stale records, so it is not "
             f"measuring what it claims")
