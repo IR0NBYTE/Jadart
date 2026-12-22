@@ -2560,6 +2560,204 @@ def _fp_lost_at(blocks, raw) -> frozenset:
     return frozenset(out)
 
 
+#: How a row leaves SP for `_sp_lost_at`: somewhere nothing says, a constant from FP, FP
+#: put at a constant from it, and FP written any other way.
+_SP_GONE, _SP_FROM_FP, _FP_FROM_SP, _FP_OTHER = 1, 2, 3, 4
+
+
+def _sp_effect(mn: str, op: str):
+    """What the row does to where SP is (`_SP_GONE` and the ones after it), None where SP
+    keeps its place or moves by a constant the row says, a write-back, an immediate or
+    the alignment in front of an FFI call. The native stack pointer, which `canon` reads
+    as Dart's, says nothing of x15, and neither does arithmetic on 32 bits (#581)."""
+    sp, fp = _frame_regs()
+    defs = _def_use(mn, op)[0]
+    if sp not in defs and fp not in defs:
+        return None
+    ops = [o.strip() for o in _split_ops(op)]
+    got = _addr(ops) if "[" in op else None
+    if "[" in op:
+        if sp in defs:
+            if got is None or got[1] is _BAD_POST or got[0][2] is not None:
+                return _SP_GONE
+            n = 2 if mn in ("ldp", "ldpsw") else 1
+            if got[0][0] != sp or mn in _LOADS and sp in _regs(ops[:n]):
+                return _SP_GONE
+        moved = got is not None and got[0][0] == fp and not (
+            mn in _LOADS and fp in _regs(ops[:2 if mn in ("ldp", "ldpsw") else 1]))
+        return _FP_OTHER if fp in defs and not moved else None
+    k = 0 if mn == "mov" and len(ops) == 2 else (
+        _imm(ops[2]) if mn in ("add", "sub", "and") and len(ops) == 3 else None)
+    src = ops[1] if len(ops) > 1 and k is not None else ""
+    if fp in defs:
+        plain = ops[0] == fp and mn != "and"
+        return (_FP_FROM_SP if plain and src == sp else
+                None if plain and src == fp else _FP_OTHER)
+    if ops[0] == sp and src == sp:
+        align = (1 << 64) - k if mn == "and" else 1
+        return None if 0 < align <= _MAX_SLACK + 1 and not align & (align - 1) else (
+            _SP_GONE)
+    return _SP_FROM_FP if ops[0] == sp and src == fp and mn != "and" else _SP_GONE
+
+
+#: `_sp_effect`'s answer per instruction text, of arm64 rows alone.
+_SP_EFFECT: dict = {}
+#: The registers a C function gives back as it found them (AAPCS64), less FP and LR.
+_C_KEEPS = frozenset(f"x{i}" for i in range(19, 29))
+
+
+def _sp_lost_at(blocks, entry, raw, fp_lost):
+    """(the rows before which SP may be somewhere no row says, the rows after which it
+    may, the ones of those to print, the blocks to print `x15 = SP;` at the end of), #581.
+
+    `SP` in a text is SP at that line, a place in the frame. `add x15, x15, x2` puts it
+    a distance from the frame nothing printed says, and `ldr x0, [x15]` after it printed
+    `SP.field_0x0` as the read before it did, so the walk reads x15 as any register from
+    there: the write is a line, `x15 = SP + x2;`, where a printed row reads x15 after
+    it, and an access through x15 is off `x15`. Not known on one way in is not known,
+    as with FP (`_fp_lost_at`), and a way in that does know says `x15 = SP;`.
+
+    SP is known again where a row takes it from FP, and in a frame that starts at it,
+    `mov x29, x15`: `FP` is the frame in force there, wherever that is. Where that frame
+    ends and FP is popped, SP is back at the place nobody knew, which `under` holds from
+    the frame's start on, as no row says the word popped is the frame before.
+
+    And where it comes back from a register it was copied to while it was known, as a
+    leaf FFI call does: `mov x19, x15; and x15, x15, #-16; mov sp, x15; blr x9; mov x15,
+    sp; mov x15, x19`. A call ends a copy, as Dart keeps no register across one, but not
+    one made with the native `sp` at the aligned SP: that is a call to C, and AAPCS64
+    has it keep x19 to x28.
+
+    By what rows do and not where they stand: an inner frame's pop, an argument drop and
+    a catch entry's `sub x15, x29, #N` all move SP by a constant. Of the rows of either
+    fixture that do not, SP is read before it is known again past one, the resume stub's
+    `sub x15, x15, x1`. A constant held in a register is an immediate by now
+    (`_fold_held_frame_addresses`)."""
+    none = (frozenset(),) * 4
+    sp, fp = _frame_regs()
+    if (sp, fp) != ("x15", "x29"):
+        return none                 # `_def_use` names arm64's registers only
+    acts, gone = {}, bool(fp_lost)
+    for b, blk in blocks.items():
+        for (a, mn, op, _n) in blk.insns:
+            blank = mn == "nop"
+            if blank:
+                if a not in raw:
+                    continue
+                mn, op = raw[a]
+            if "15" not in op and "29" not in op:
+                continue
+            what = _SP_EFFECT.get((mn, op), 0)
+            if what == 0:                   # no call for a row seen before (#346)
+                if len(_SP_EFFECT) >= _SPLIT_CACHE_MAX:
+                    _SP_EFFECT.clear()
+                what = _SP_EFFECT[mn, op] = _sp_effect(mn, op)
+            gone = gone or what == _SP_GONE
+            acts.setdefault(b, []).append((a, mn, op, blank, what))
+    if not gone:
+        return none
+
+    def step(d, t):
+        """What the row `t` leaves of `d`: (lost, under, the registers holding a copy of
+        a known SP, whether the native `sp` is at SP as an alignment left it, None for
+        not even aligned)."""
+        lost, under, copies, native = d
+        a, mn, op = t[0], *(raw.get(t[0], t[1:3]) if t[1] == "nop" else t[1:3])
+        if mn in _CALLS:
+            return lost, under, copies & _C_KEEPS if (
+                native and mn == "blr") else frozenset(), native
+        if mn == "mov" and op == f"sp, {sp}":
+            return lost, under, copies, None if native is None else True
+        if op[:3] == "sp,":
+            return lost, under, copies, None if native is None else False
+        defs = _def_use(mn, op)[0]
+        if copies:
+            back = mn == "mov" and op[:5] == f"{sp}, " and op[5:] in copies
+            copies = copies - defs
+            if back:
+                return False, under, copies, None
+        what = whats.get(a)
+        if mn == "mov" and op[-5:] == f", {sp}" and not (lost or under) and (
+                op[:1] == "x" and fp not in defs and sp not in defs):
+            copies = copies | defs
+        if sp in defs:
+            native = False if mn == "and" and what is None else None
+        if what == _SP_GONE:
+            lost = True
+        elif what == _SP_FROM_FP:
+            lost = a in fp_lost
+        elif what == _FP_FROM_SP:
+            lost, under = False, under or lost
+        elif what == _FP_OTHER:
+            lost = lost or under
+        return lost, under, copies, native
+    whats = {r[0]: r[4] for rows in acts.values() for r in rows}
+    preds = {b: [] for b in blocks}
+    for b, blk in blocks.items():
+        for t in blk.succ:
+            if t in preds:
+                preds[t].append(b)
+    # In from the entry, then from every block no edge leads to, then what is still
+    # unseen. A block the entry does not reach says nothing of one it does.
+    into, start, reached = {}, (False, False, frozenset(), None), frozenset()
+    for some in ([entry], [b for b in blocks if not preds[b]], sorted(blocks)):
+        for root in some:
+            if root in into:
+                continue
+            into[root], work = start, [root]
+            while work:
+                b = work.pop()
+                d = into[b]
+                for t in blocks[b].insns:
+                    d = step(d, t)
+                for t in blocks[b].succ:
+                    if t not in blocks or t in reached:
+                        continue
+                    was = into.get(t)
+                    got = d if was is None else (
+                        was[0] or d[0], was[1] or d[1], was[2] & d[2],
+                        was[3] if was[3] == d[3] else None)
+                    if got != was:
+                        into[t] = got
+                        work.append(t)
+        reached = reached or frozenset(into)
+    lost, left, outs = set(), set(), {}
+    for b, blk in blocks.items():
+        d = into[b]
+        for t in blk.insns:
+            if d[0]:
+                lost.add(t[0])
+            d = step(d, t)
+            if d[0]:
+                left.add(t[0])
+        outs[b] = d[0]
+    if not left:
+        return none
+    # Where a row the walk prints reads x15 before SP is known again, backward. A row
+    # that only moves SP is no read: it is a line where one after it is.
+    ahead = {b: False for b in blocks}
+    show, work = set(), list(blocks)
+    while work:
+        b = work.pop()
+        live = any(ahead.get(t) and into[t][0] for t in blocks[b].succ)
+        for (a, mn, op, blank, what) in reversed(acts.get(b, ())):
+            defs, uses = _def_use(mn, op)
+            if live and a in left and (sp in defs or what == _FP_OTHER):
+                show.add(a)
+            if what in (_SP_FROM_FP, _FP_FROM_SP):
+                live = False
+            elif sp in defs and "[" not in op:
+                live = live and sp in uses
+            elif sp in uses and not blank and not op.startswith("sp,"):
+                live = True
+        if live and not ahead[b]:
+            ahead[b] = True
+            work.extend(preds[b])
+    enters = {b for b, blk in blocks.items() if not outs[b] and any(
+        t in into and into[t][0] and ahead[t] for t in blk.succ)}
+    return frozenset(lost), frozenset(left), frozenset(show), frozenset(enters)
+
+
 #: The pair forms, each of which reaches a second word one register's width past the
 #: first. The exclusive store's first operand is its status register, not data.
 _PAIR_MEM = frozenset({"ldp", "ldpsw", "stp", "ldnp", "stnp", "ldxp", "ldaxp",
@@ -5600,8 +5798,9 @@ def _frame_moves(blocks, raw, wrote=None) -> dict:
                     delta = disp if wb else post
                 if seen and (mn in _STORES or mn in _LOADS and base not in loaded):
                     moved = moved - {base}
-            elif mn in ("add", "sub") and len(ops) == 3 and {canon(ops[0]),
-                                                            canon(ops[1])} == {sp}:
+            elif (mn in ("add", "sub") and len(ops) == 3 and {canon(ops[0]), canon(
+                    ops[1])} == {sp} and not (sp == "x15" and ("sp" in op or "w" in op))):
+                # Not arm64's native `sp`, which `canon` reads as Dart's, nor 32 bits.
                 imm = _imm(ops[2])
                 delta = None if imm is None else imm if mn == "add" else -imm
             if wrote is not None:
@@ -5661,7 +5860,8 @@ def _sp_step(state, here, mn: str, op: str):
         return ((None if d is None else d - k), slack,
                 tuple((p - k, v - k) for p, v in saved), frame, f + k)
 
-    if mn in ("mov", "add", "sub", "and") and 2 <= len(ops) <= 3:
+    if mn in ("mov", "add", "sub", "and") and 2 <= len(ops) <= 3 and not (
+            sp == "x15" and ("sp" in op or "w" in op)):     # as in _frame_moves (#581)
         dst, src = canon(ops[0]), canon(ops[1])
         imm = 0 if len(ops) == 2 else _imm(ops[2])
         if mn == "and" and dst == src == sp and imm is not None and d is not None:
@@ -6069,11 +6269,26 @@ def _held_step(const, held, k, insn, frame, out=None, raw=None):
     if raw and a in raw:
         rmn, rop = raw[a]
         rdefs = set(_def_use(rmn, rop)[0])
+        if out is not None and rmn in ("add", "sub") and rdefs & frame:
+            # A frame size no immediate holds, `mov x17, #0x5010; sub x15, x15, x17`
+            # (AddImmediate), or one of whole pages, `#5, lsl #12`: the constant it is,
+            # for all that follow SP (#581).
+            ops = [o.strip() for o in _split_ops(rop)]
+            sh = 0 if len(ops) == 3 else (
+                _imm(ops[3][3:]) if len(ops) == 4 and ops[3][:3] == "lsl" else None)
+            by = _imm(ops[2]) if len(ops) > 2 and ops[2][:1] == "#" else (
+                const.get(ops[2]) if len(ops) > 2 else None)
+            if (by is not None and sh is not None and ops[0] in frame
+                    and ops[1] in frame and (len(ops) == 4 or ops[2][:1] != "#")):
+                by = (by << sh) * (1 if rmn == "add" else -1)
+                raw[a] = ("add" if by >= 0 else "sub",
+                          f"{ops[0]}, {ops[1]}, #{abs(by):#x}")
         if rmn in _LOADS or rmn in _STORES:
             rdefs.add(_writeback_base(_split_ops(rop)))
-        if rmn in _CALLS or rdefs & frame:
+        if rmn in _CALLS:
             const.clear()
-            held.clear()
+        if rmn in _CALLS or rdefs & frame:
+            held.clear()        # and no constant: moving SP leaves x17 as it was
         for r in rdefs:
             const.pop(r, None)
             held.pop(r, None)
@@ -6177,7 +6392,10 @@ def _fold_held_frame_addresses(blocks, frame, entry=None, raw=None) -> None:
             continue
         break
     else:
-        return
+        # Nor a blanked move of SP or FP by a register, or by an immediate shifted.
+        if not any((mn == "add" or mn == "sub") and ("#" not in op or "lsl" in op)
+                   for mn, op in (raw or {}).values()):
+            return
     preds = {b: [] for b in blocks}
     for b, blk in blocks.items():
         for t in blk.succ:
@@ -6210,7 +6428,7 @@ def _fold_held_frame_addresses(blocks, frame, entry=None, raw=None) -> None:
                     queued.add(t)
                     work.append(t)
     for b, (c, h) in into.items():
-        if not (c or h) and not any(mn in ("add", "sub") for (_a, mn, _o, _n)
+        if not (c or h) and not any(mn in ("add", "sub", "nop") for (_a, mn, _o, _n)
                                     in blocks[b].insns):
             continue
         c, h = dict(c), dict(h)
@@ -6297,6 +6515,9 @@ class Lifter:
     #: The joined tests whose rows printed a line in a walk before this one, and which
     #: `_carries` now leaves out of the fold; see `_Uncarried` (#425).
     refused = frozenset()
+    #: Whether SP may be somewhere no row says before the row being stepped; see
+    #: `_sp_lost_at` (#581).
+    _sp_gone = False
 
     def __init__(self, blocks, pool_map=None, receiver=None, arity=None, dispatch=None,
                  selectors=None, entry=None, fields=None, allocs=None, casts=None):
@@ -6589,6 +6810,8 @@ class Lifter:
         #: the first time an access goes through FP, and the row being stepped.
         self._fp_lost_set = None
         self._here = None
+        #: `_sp_lost_at`'s four sets, which _lift_function works out.
+        self.sp_lost = (frozenset(),) * 4
         #: What the block being walked hands on live, for `_second_read` (#502).
         self._block_out = 0
         #: {temp number: the block its declaration stands in}, and the block lifted last,
@@ -9835,6 +10058,50 @@ class Lifter:
         elif self.frame_moves.get(a, (False,))[0] and _names_role(st.reg[fp], "FP"):
             st.restore(fp)
 
+    def _name_off_sp(self, st: State, op: str) -> list:
+        """A name for each word the load of `op` read off x15 where no row says where SP
+        is (`_sp_lost_at`), as a frame read has one: the word may be a frame slot's, and
+        a store to a slot prints no line for the read to be named in front of (#581)."""
+        out = []
+        for r in map(canon, _split_ops(op)[:2]):
+            v = st.reg.get(r)
+            if (v is None or r == self._sp_reg or not self._live_after & _reg_mask((r,))
+                    or not _names_role(v, self._sp_reg)):
+                continue
+            tmp, decl = self._mint(st, v.text)
+            self.blind_named.add(tmp)
+            out.append(decl)
+            st.reg[r] = self._name_of(tmp, v)
+        return out
+
+    def _sp_wrote(self, st: State, a, mn: str, op: str, lines: list, ahead: int):
+        """After the row at `a`, whose lines start at `ahead`, wrote SP or FP in a body
+        that loses SP (`_sp_lost_at`): x15 reads by its own name from there where SP may
+        be anywhere, and as SP again where a row said where it is. A row of those to
+        print is the line `x15 = SP + x2;`, of what the step left x15; one that moved it
+        by its write-back has its line (`_bump`), or SP is what it left; and a row
+        printed raw works on the x15 a line in front of it sets (#581)."""
+        sp, was = self._sp_reg, self._sp_gone
+        _lost, left, shown, _enters = self.sp_lost
+        self._sp_gone = a in left
+        if not self._sp_gone:
+            st.restore(sp)
+            return
+        if a in shown:
+            v = st.reg.get(sp)
+            lines.extend(st.spill)      # what a long value was named, before it is read
+            st.spill.clear()
+            if "sp" in op.replace("[", " ").replace(",", " ").split():
+                lines[ahead:] = self._verbatim(st, mn, op, op, sp)
+            elif v is not None and v.text != sp:
+                lines.append(self._assign(V(sp, P_ATOM), v))
+            elif not was and self.shift_rows[a][1] is not None:
+                lines.append(f"{sp} = SP;")
+            elif not was and sp in _def_use(mn, op)[1]:
+                lines.insert(ahead, f"{sp} = SP;")
+            self._printed_regs.add(sp)
+        st.forget(sp)
+
     def _bump(self, st: State, base: str, delta: int) -> list:
         """The base-register update half of a writeback addressing mode.
 
@@ -10614,16 +10881,19 @@ class Lifter:
     def _frame_base(self, base: str) -> bool:
         """Whether an access off `base` is one off the frame: SP, and FP while it holds
         the frame pointer. Past a write that put anything else there, FP is a register
-        like any other and the access reads the value it holds (#307)."""
+        like any other and the access reads the value it holds (#307). SP the same, past
+        a write that says nothing of where it is (`_sp_lost_at`, #581)."""
         role = _T.roles.get(base)
-        return role == "SP" or role == "FP" and not self._fp_lost()
+        return (role == "SP" and not self._sp_gone
+                or role == "FP" and not self._fp_lost())
 
     def _untagged(self, reg: str, v: V) -> bool:
         """Whether `reg`, holding `v`, holds an untagged address before the row being
         stepped: a role register that does (`_UNTAGGED`), FP only while it holds the frame
-        pointer (#307), a copy of the thread (#273), and LR where it holds a return
-        address and nowhere else (#280)."""
-        if reg in _UNTAGGED and not (ROLE.get(reg) == "FP" and self._fp_lost()):
+        pointer (#307) and SP while a row says where it is (#581), a copy of the thread
+        (#273), and LR where it holds a return address and nowhere else (#280)."""
+        if reg in _UNTAGGED and not (ROLE.get(reg) == "FP" and self._fp_lost()
+                                     or self._sp_gone and ROLE.get(reg) == "SP"):
             return True
         # A copy of SP or FP, or one plus a constant by its own record, holds a frame
         # address and is read as the frame register is (#407).
@@ -11536,8 +11806,9 @@ class Lifter:
                 return got, None, 0
             # nothing read off the outgoing area: nothing in it, or a run with a hole
             sp = _sp_reg()
-            held = any(k == _LOST or (k.startswith(sp) and (_imm(k[len(sp):]) or 0) >= 0)
-                       for k in st.slot)
+            held = self._sp_gone or any(
+                k == _LOST or (k.startswith(sp) and (_imm(k[len(sp):]) or 0) >= 0)
+                for k in st.slot)
             return None if held else ([], None, 0)
         if how == "fpu":
             regs = [st.reg.get(r) for r in ARG_REGS[:n] + FPU_ARG_REGS[:d]]
@@ -11864,8 +12135,9 @@ class Lifter:
         reaches the top half of a q register (_UPPER) is registers saved round the call,
         not its arguments, and says nothing (#162). Nor does one with a slot off a
         word's start in it: a store of fewer bytes wrote part of that word, and the
-        rest is what was there before (#580)."""
-        if whole and _LOST in st.slot:
+        rest is what was there before (#580). Nor where SP may be somewhere no row
+        says: what was pushed there is printed as the stores it is (#581)."""
+        if self._sp_gone or whole and _LOST in st.slot:
             return None                 # a push dropped part of it; see _frame_moved
         slots = {}
         part, word = None, _T.word      # the lowest slot off a word's start
@@ -12417,8 +12689,10 @@ class Lifter:
                     for k in [disp] + ([pair[1]] if pair else []):
                         st.slot[f"{base}{k + 8:+d}"] = _UPPER
                 return out
-            if self._through_frame(at, mn, op):
-                _forget_frame(st)        # it may be a slot: `sub x16, x29, #8` (#165)
+            if self._through_frame(at, mn, op) or _T.roles.get(base) == "SP":
+                # It may be a slot: `sub x16, x29, #8` (#165), or SP past a write no
+                # row says the place of (#581).
+                _forget_frame(st)
             # The high half of a split 64-bit field store. The value was already written
             # out by the store of the low half (one 64-bit assignment) so emitting this
             # one would print the same value twice under two different offsets, the second
@@ -14447,6 +14721,13 @@ class Lifter:
         if addr in self.frame_joins:
             _forget_frame(st)       # paths meet here from frames apart (_frame_plan)
             self._role_stale(st, "FP", None)
+        sp_lost, sp_left, sp_shown, sp_enters = self.sp_lost
+        self._sp_gone = bool(sp_left) and bool(insns) and insns[0][0] in sp_lost
+        if self._sp_gone:
+            st.forget(self._sp_reg)
+            self._frame_moved(st, self._sp_reg, -1)     # a way in holds slots off it
+        elif sp_left:
+            st.restore(self._sp_reg)
         for k, (a, mn, op, note) in enumerate(insns):
             self._at = k
             self._live_after = after[k] if after is not _NO_LIVE else 0
@@ -14505,6 +14786,7 @@ class Lifter:
                                                 for s in uses):
                         continue
                     lines.extend(self._name_stale_reg(st, q, plive, mn not in _LOADS))
+            ahead = len(lines)
             if (a not in raw) if mn == "nop" else (
                     a not in fp_lost or "29" not in op and "30" not in op):
                 # No row that gives a role back (`_chain_gives`): not one that was
@@ -14514,9 +14796,13 @@ class Lifter:
                 lines.extend(self._step_row(st, a, mn, op, note))
             else:
                 lines.extend(self._step(st, a, mn, op, note))
+            if self._sp_gone and mn in _LOADS:
+                lines.extend(self._name_off_sp(st, op))
             if shift:
                 if a in self.frame_moves:
                     self._moved_unseen(st, *self.frame_moves[a])
+                if sp_left:
+                    self._sp_wrote(st, a, mn, op, lines, ahead)
                 self._frame_reads(st, a, mn)
             if st.slot_by_reg and mn not in _CALLS:
                 # A slot whose text names a register this instruction reassigns now reads
@@ -14540,6 +14826,9 @@ class Lifter:
                 # at the point the value was produced, and only later instructions read it.
                 lines.extend(st.spill)
                 st.spill.clear()
+        if addr in sp_enters:
+            lines.append(f"{self._sp_reg} = SP;")
+            self._printed_regs.add(self._sp_reg)
         if insns and insns[-1][1] in _CONDB:
             self._flags = None              # cbz and tbz test a register, not the flags
         self._anchor.update(dict.fromkeys(range(first, st.tmpc[0]), addr))
@@ -21119,6 +21408,13 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                         if old in dispatch)
         save_wrapped |= {new for new, old in g.origin.items() if old in save_wrapped}
     fp_lost = _fp_lost_at(blocks, raw)
+    sp_lost = _sp_lost_at(blocks, entry, raw, fp_lost)
+    if sp_lost[2]:
+        # Blanked, a row reads nothing and leaves nothing: these are lines (#581).
+        for blk in blocks.values():
+            blk.insns[:] = [(t[0], *raw.pop(t[0]), t[3])
+                            if t[1] == "nop" and t[0] in sp_lost[2] else t
+                            for t in blk.insns]
     meets, moves, joins, cross, spat, fpat, wrote = _frame_plan(blocks, entry, raw,
                                                                 fp_lost)
     if stack and (fp_lost or not _args_kept(blocks, raw, stack)):
@@ -21315,6 +21611,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter._fp_leaf = None if fpat is None else lifter._fp_reg
         lifter.raw = raw
         lifter._fp_lost_set = fp_lost
+        lifter.sp_lost = sp_lost
         lifter.fp_moves = frozenset(a for a, (fp, _d) in moves.items() if fp)
         if returns is not None:
             lifter.returns = lambda: returns(ann[0][0])
