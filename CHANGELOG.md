@@ -92,6 +92,17 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **An allocation stub's header store names the object it makes.** The stubs and string
+  intrinsics that allocate an object of a size they work out built its header from that
+  size, and printed a raw `csel` and `(t1 + 1).tags = x2 | 0x5e09c;`. The store is
+  `var t3 = new OneByteString(t0 << 32 >> 32 >> 1);` now, and what follows is stored in
+  `t3`. The class is that of the constant, where the register is shown to add nothing but
+  the size tag and the size is the one the rows reserved. The length prints where the
+  size is the class's for it and the rows store it as the object's length, in 20
+  of the 26 bodies on each fixture; a record and a suspend state, whose size is of no
+  length, print `new Record(...)` and `new SuspendState(...)`. The barrier is a row of
+  the stub and still prints. No `.tags =` line is left on either fixture (#577).
+
 - **Tier 3 takes 6 to 8% less CPU, and prints the same.** It read the same things over
   and over: each range was decoded when it was lifted, again for what a call to it reads,
   and again after each call in it, 1.46 million rows on the clean fixture for 457,622
