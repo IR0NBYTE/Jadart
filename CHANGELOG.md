@@ -99,8 +99,7 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   returns the word it popped. `Assembler::LeaveFrame` moves SP to FP right before its
   pop, and a pop is now the chain only with that move in front of it, blanked or not, as
   an FFI frame's already was. Past any other, x29 reads as the register and nothing off
-  it is a frame slot (#581). A write to SP by an amount the rows do not spell is still
-  read past as before.
+  it is a frame slot (#581).
 
 - **An object allocated in line is its own `new` through a spill of its pointer.** Where
   the pointer was stored to a frame slot and read back into another register, a header

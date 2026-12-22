@@ -24175,8 +24175,19 @@ def test_a_pop_of_fp_that_is_not_the_epilogue_leaves_fp_unknown():
     assert got == ["return x29;"], got
     got = lift(pop + [("ldur", "x0, [x29, #-8]"), ("ret", "")])
     assert got and not any("FP" in ln for ln in got), got
-    epilogue = pop[:1] + [("mov", "x15, x29")] + pop[1:]
-    assert lift(epilogue + [("mov", "x0, x29"), ("ret", "")]) == ["return FP;"]
+    got = lift(pop + [("stur", "x1, [x29, #-8]"), ("ret", "")])
+    assert any("x29" in ln and ln.endswith("= x1;") for ln in got), got
+    assert not any("FP" in ln for ln in got), got
+    # On one way in only: what FP holds past the join is not known either.
+    join = [("cbz", "x1, #0x10")] + pop + [("mov", "x0, x29"), ("ret", "")]
+    assert lift(join) == ["return x29;"], lift(join)
+    # The epilogue's pop reads as before, and so does a frame made after the other pop.
+    end = [("mov", "x15, x29")] + pop[1:]
+    assert lift(pop[:1] + end + [("mov", "x0, x29"), ("ret", "")]) == ["return FP;"]
+    frame = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15")]
+    got = lift(pop + frame + [("ldur", "x1, [x29, #-8]")] + end
+               + [("mov", "x0, x1"), ("ret", "")])
+    assert any("(FP - 8)" in ln for ln in got) and not any("x29" in ln for ln in got), got
 
 
 def test_an_element_access_off_the_data_offset_prints_the_address_it_reads():

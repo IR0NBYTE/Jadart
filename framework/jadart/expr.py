@@ -2486,9 +2486,9 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
         if prev is None:
             return True
         pmn, pop = raw.get(prev[0], prev[1:3]) if prev[1] == "nop" else prev[1:3]
-        pops = _split_ops(pop)
-        return not (pmn == "mov" and len(pops) == 2 and canon(pops[0]) == sp
-                    and canon(pops[1]) == fp)
+        # Every epilogue asks, so the move as it is spelled is read without a call.
+        return not (pmn == "mov" and (pop == f"{sp}, {fp}" or [
+            canon(o) for o in _split_ops(pop)] == [sp, fp]))
     src = canon(ops[1]) if len(ops) >= 2 else ""
     if mn in ("mov", "add", "sub") and src == sp:
         return False
@@ -9148,13 +9148,21 @@ class Lifter:
         printed raw or a load with a write-back into it: that stays the bare register,
         which says no more than the row does. FP likewise where the row starts a frame
         of its own and left it a value that names the frame before, and past a `mov
-        x29, x15` strip_boilerplate blanked, which the walk did not step (#340)."""
+        x29, x15` strip_boilerplate blanked, which the walk did not step (#340). A
+        blanked pop that is not the epilogue's put a word some row pushed in FP, which
+        is the bare register from there: `mov x0, x29` past one printed `return FP;`
+        (#581). Where FP is lost nowhere, as in all compiled Dart, no row is asked."""
         sp, fp = self._sp_reg, self._fp_reg
         if sp in st.reg and st.reg[sp].text != sp:
             st.restore(sp)
+        blanked = mn == "nop" and self.shift_rows[a][0]
+        if blanked and self._fp_lost_set and _fp_write(
+                a, mn, "", self.raw, self._insns[self._at - 1] if self._at else None):
+            st.forget(fp)
+            return
         if fp not in st.reg:
             return
-        if mn == "nop" and self.shift_rows[a][0]:
+        if blanked:
             st.restore(fp)
         elif self.frame_moves.get(a, (False,))[0] and _names_role(st.reg[fp], "FP"):
             st.restore(fp)
@@ -11252,22 +11260,7 @@ class Lifter:
         out = self._step_row(st, addr, mn, op, note)
         for r in gave:
             st.restore(r)
-        if mn == "nop" and self._fp_taken(addr, mn, op):
-            st.forget(_frame_regs()[1])
         return out
-
-    def _fp_taken(self, addr, mn: str, op: str) -> bool:
-        """Whether the blanked row being stepped put in FP something other than the
-        frame pointer (`_fp_write` True): a pop of the pair that is not the epilogue's.
-        The walk steps no blanked row, so FP would still read as the frame pointer the
-        function came in with, `return FP;` for a word the pop took off the stack. It
-        is forgotten instead and reads as the register, as a value nothing printed set
-        does (#581)."""
-        got = self.raw.get(addr)
-        if got is None or _frame_regs()[1] not in _def_use(*got)[0]:
-            return False
-        prev = self._insns[self._at - 1] if self._at else None
-        return _fp_write(addr, mn, op, self.raw, prev) is True
 
     def _chain_gives(self, addr, mn: str, op: str) -> tuple:
         """The registers the frame chain row being stepped gives back their role: FP
