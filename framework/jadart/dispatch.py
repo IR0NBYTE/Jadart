@@ -173,16 +173,15 @@ class Selectors(dict):
     in d0 (recover_selectors). `families` has (offset, name) for each of those
     functions that _one_selector shows to share one selector with the others of that
     name there, and `entries` the entry pcs of each family, smallest first, for
-    peers(). `alone` has the offsets, named or not, where a call with no arguments
-    descriptor hands over its receiver and nothing else, if none of the functions whose
-    entry pcs it lists there can be what it calls (_receiver_only). A plain dict to
-    every reader that does not ask."""
+    peers(). `reach` has, for each offset, named or not, the functions a call through it
+    may run, by the selector they implement (_reachable), and is empty where the
+    snapshot does not say. A plain dict to every reader that does not ask."""
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.impls: dict = {}
         self.doubles: frozenset = frozenset()
-        self.alone: dict = {}
+        self.reach: dict = {}
         self.families: dict = {}
         self.entries: dict = {}
         self._under = None
@@ -273,21 +272,16 @@ def _heirs(cid, nm, defines, kids, concrete) -> list:
     return heirs
 
 
-def _receiver_only(entries, fr, rows, class_cid, concrete) -> dict:
-    """The selector offsets where some function the table may place takes its receiver
-    and nothing else -> the instructions slots of the others it may place there (#571).
+def _reachable(entries, fr, rows, class_cid, concrete) -> dict:
+    """{selector offset: the functions the table may place there, as a tuple of
+    selectors, each a tuple of (function ref, instructions slot)} (#571).
 
-    The first kind is a getter, which the snapshot says each function is or is not, and
-    a method whose kept signature says so (_bare). Where the others are none, or are all
-    seen to read an arguments descriptor, a call through the offset that loads no
-    descriptor hands over the object it is made on and no argument: the compiler loads
-    one for every call of a selector that has a function reading it
-    (DispatchTableCallInstr::EmitNativeCode, `requires_args_descriptor`). Reading their
-    code is for whoever asks (expr.Lifter._sent). Every function at the offset counts,
-    for selectors whose classes never meet share one: the busiest offset of the clean
-    build has `moveNext`, `contains` and some thirty more.
+    What a call through an offset hands over is what the function it reaches takes, and
+    the call does not say which that is: selectors whose classes never meet share an
+    offset, and the busiest one of the clean build has `moveNext`, `contains` and some
+    thirty more. So every function that may be there counts.
 
-    Which functions may be at an offset is what _placements says, over the slot each
+    Which ones may be at an offset is what _placements says, over the slot each
     Function's own code_index names and not only the one its Code names back: two
     functions with the same code share a slot, and the Code keeps one of them. One that
     fits no offset has a class below it whose own definition the snapshot dropped, for
@@ -296,9 +290,20 @@ def _receiver_only(entries, fr, rows, class_cid, concrete) -> dict:
     own. A function every class that inherits it was dropped with is at none: no object
     of a class the snapshot does not have can be the receiver.
 
+    Two functions of one name at one offset, one's class a supertype of the other's, are
+    one selector: table_selector_assigner.dart gives a class one selector for a name,
+    and the one each of its supertypes has for that name is the same. All the functions
+    of a selector are handed the same registers, since unboxing_info.dart decides that
+    for the selector, so what one of them says of the call the others say too.
+
+    A selector is missing where the snapshot dropped every function of it, as it does
+    with one whose code is another's: getters of one field offset, or methods that
+    return a constant. Nothing in the table tells their cells from the rest
+    (expr.Lifter._sent allows for it).
+
     A build that drops its Functions, an obfuscated one, leaves slots in the table with
     no Function at all, 2,511 of 2,563 on the fixture. Nothing says what those take or
-    where they are, so no offset is given there."""
+    where they are, so nothing is given there."""
     from .program import _CLOSURE_KINDS, static_function_refs
     code = getattr(fr, "func_code_index", None) or {}
     patched = getattr(fr, "patch_class", None) or {}
@@ -315,44 +320,66 @@ def _receiver_only(entries, fr, rows, class_cid, concrete) -> dict:
         known.add(slot)
         if ref not in static and (kind & 0x1F) not in _CLOSURE_KINDS:
             slots[ref] = slot
-            owned[ref] = (nm, cid, _bare(fr, ref, kind))
+            owned[ref] = (nm, cid)
     if not known.issuperset(rows):
         return {}
     placed, maybe, parent, defines = _placements(fr, rows, slots, {}, class_cid)
-    alone, others, homes = set(), defaultdict(set), set()
+    at, homes = defaultdict(dict), set()
     for where in (placed, maybe):
         for off, fs in where.items():
-            for _nm, _cid, slot, ref in fs:
+            for _nm, _cid, _slot, ref in fs:
                 homes.add(ref)
-                if owned[ref][2]:
-                    alone.add(off)
-                else:
-                    others[off].add(slot)
+                at[off][ref] = None
     kids = defaultdict(list)
     for c, p in parent.items():
         kids[p].append(c)
-    for ref, (nm, cid, bare) in owned.items():
-        if bare or ref in homes:
+    for ref, (nm, cid) in owned.items():
+        if ref in homes:
             continue
         heirs = _heirs(cid, nm, defines, kids, concrete)
         for off in range(-min(heirs), len(entries) - max(heirs)) if heirs else ():
             if all(entries[off + h] is not None for h in heirs) and any(
                     entries[off + h] == slots[ref] + 1 for h in heirs):
-                others[off].add(slots[ref])
-    return {off: tuple(sorted(others.get(off, ()))) for off in alone}
+                at[off][ref] = None
+    faces, arrays = getattr(fr, "class_interfaces", None) or {}, getattr(
+        fr, "arrays", None) or {}
+    ups = {c: [p] for c, p in parent.items()}   # class id -> the ones it is under
+    for ref, _n, cid, _s in fr.classes:
+        for t in arrays.get(faces.get(ref)) or ():
+            if t in fr.types:
+                ups.setdefault(cid & 0xFFFFFFFF, []).append(fr.types[t] & 0xFFFFFFFF)
+    over: dict = {}                             # class id -> it and those above it
 
+    def above(cid):
+        if cid not in over:
+            up, todo = set(), [cid]
+            while todo:
+                c = todo.pop()
+                if c not in up:
+                    up.add(c)
+                    todo += ups.get(c, ())
+            over[cid] = up
+        return over[cid]
 
-def _bare(fr, ref, kind) -> bool:
-    """Whether the instance method `ref` is handed its receiver and nothing else: a
-    getter, or one whose kept signature counts one fixed parameter, the implicit one, no
-    optional one and no type parameter (the bits EntryNames.stack describes)."""
-    from .program import _GETTER_KINDS
-    if (kind & 0x1F) in _GETTER_KINDS:
-        return True
-    sig = (getattr(fr, "func_signature", None) or {}).get(ref)
-    counts = (getattr(fr, "ftype_counts", None) or {}).get(sig)
-    return (counts is not None and not counts[1]
-            and counts[0] & 1 == 1 and counts[0] >> 2 == 1)
+    out = {}
+    for off, refs in at.items():
+        named = defaultdict(list)
+        for ref in refs:
+            named[owned[ref][0]].append(ref)
+        got = []
+        for same in named.values():
+            sets: list = []                     # [class ids, refs] of one selector each
+            for ref in same:
+                cid = owned[ref][1]
+                mine = [{cid}, [ref]]
+                for o in [o for o in sets if any(
+                        cid in above(c) or c in above(cid) for c in o[0])]:
+                    sets.remove(o)
+                    mine = [mine[0] | o[0], mine[1] + o[1]]
+                sets.append(mine)
+            got += [tuple((r, slots[r]) for r in sorted(o[1])) for o in sets]
+        out[off] = tuple(got)
+    return out
 
 
 def build_selector_map(entries: list, fr, image,
@@ -480,7 +507,7 @@ def build_selector_map(entries: list, fr, image,
             if len(fs) > 1 and _one_selector(fs, off, entries, parent, kids, concrete,
                                              budget):
                 out.families.update((f[3], (off, name)) for f in fs)
-    out.alone = _receiver_only(entries, fr, rows, class_cid, concrete)
+    out.reach = _reachable(entries, fr, rows, class_cid, concrete)
     LAST_AMBIGUOUS = ambiguous
     return out
 
@@ -568,8 +595,9 @@ def recover_selectors(image, fr, hdr, origin: int = ORIGIN_ELEMENT_ARM64) -> dic
     sel = build_selector_map(entries, fr, image)
     out = Selectors({off - origin: nm for off, nm in sel.items()})
     out.doubles = frozenset(off - origin for off in _doubles(image, sel.impls))
-    out.alone = {off - origin: tuple(image.pcs[k] for k in slots)
-                 for off, slots in sel.alone.items()}
+    out.reach = {off - origin: tuple(tuple((r, image.pcs[k]) for r, k in one)
+                                     for one in fns)
+                 for off, fns in sel.reach.items()}
     out.families = {f: (off - origin, nm) for f, (off, nm) in sel.families.items()}
     groups = defaultdict(list)
     for f, key in out.families.items():

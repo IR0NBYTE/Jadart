@@ -101,6 +101,27 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **More calls through the dispatch table list their arguments.** Of the 1,575 calls to an
+  unnamed selector on the clean fixture 746 print `(...)` where 889 did, and 1,543 of
+  2,721 on the obfuscated one where 1,676 did. What a function is handed when it is
+  entered counts now: a getter its receiver, a closure nothing in a register, and any
+  other no more than each direct call to it leaves a value in, so the first call of
+  `evaluate` prints `a1.sel_m0xfec()`. The stubs that are calls to the allocator destroy
+  every register, so the closure made for a call is its argument:
+  `removeListener(new Closure(_updateTicker, this))`. A copy the call leaves nowhere else,
+  and a move right before it, are written for it. x4 is no arguments descriptor where the
+  body left a value of its own in it. Where the offset has a name the functions there say
+  how many arguments a call has: `_fastSetRange(t9, t10 - t9, t11, t12)`.
+
+  Two writes no longer count as an argument. A try starts a block with no label, where
+  the register allocator reads values back that no call takes, and `mov v1.16b, v0.16b`
+  is one of its moves and was taken for an instruction. In two published apps they made
+  a third argument for `get:iterator` and for `childForSlot`. In a function that catches,
+  only a value an instruction made counts, and five lists of the fixtures are `(...)`
+  again for it. An offset with no name keeps `(...)` where only the functions there say
+  that a call has arguments: the snapshot drops a getter whose code another function has,
+  and it may be the one that is called (#571).
+
 - **A label a goto reaches reads no value from one way in for all of them.** A field loaded
   above a split was given a name on the one way to the label that stored to memory. The
   name was dropped at the label, as the other way never sets it, and the register printed
