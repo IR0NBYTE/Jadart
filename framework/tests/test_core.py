@@ -10,6 +10,7 @@ import os
 import random
 import re
 import sys
+import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -36389,6 +36390,93 @@ def test_the_new_object_is_one_value_however_the_body_reads_it():
     assert body[body.index("THR.field_0x60 += 16;") + 1] == "new double();", body
     body = _inline_360(mid="dmb ishst\n    mov x0, x2\n    ret")
     assert body[body.index("THR.field_0x60 += 16;") + 1] == "return new double();", body
+
+
+def test_a_header_stored_through_a_reloaded_spill_is_the_new():
+    """The pointer of an object allocated in line, stored to a frame slot and read
+    back into another register, is the object as a copy made by `mov` is. Its first
+    header store, through the reloaded copy, printed raw, `(t0 - 15).tags =
+    0x3e19c;`, and the second, through the pointer itself, as the `new`. The first
+    is now the `new` and the second a store to it. Where anything may have written
+    the slot between, a store over any of it, a store off a copy of FP or one at an
+    index, a call or a write of FP, the reload is not the object, and the store
+    through the pointer is the `new` as before (#576)."""
+    spill = _BUMPS_360[0] + "\n    stur x2, [x29, #-8]\n    ldur x3, [x29, #-8]"
+    both = "stur x4, [x3, #-1]\n    stur x4, [x2, #-1]"
+    body = _inline_360(bump=spill, store=both)
+    at = body.index("THR.field_0x60 += 16;") + 1
+    made = re.fullmatch(r"var (t\d+) = new double\(\);", body[at])
+    assert made and body[at + 1] == f"{made.group(1)}.tags = 0x3e19c;", body
+    assert not [ln for ln in body if re.search(r"\(t\d+ - 15\)\.tags", ln)], body
+    for between in ("stur x5, [x29, #-8]", "stur w5, [x29, #-4]",
+                    "stp x5, x6, [x29, #-0x10]", "mov x6, x29\n    stur x5, [x6, #-8]",
+                    "str x5, [x29, x6]", "mov x29, x15", "bl SOVF"):
+        bump = spill.replace("ldur x3", between + "\n    ldur x3")
+        body = _inline_360(bump=bump, store=both)
+        raw = [i for i, ln in enumerate(body) if ln.endswith(".tags = 0x3e19c;")]
+        assert len(raw) == 1 and re.fullmatch(r"var t\d+ = new double\(\);",
+                                              body[raw[0] + 1]), (between, body)
+    bump = spill.replace("ldur x3, [x29, #-8]", "ldur x3, [x29, #-16]")
+    body = _inline_360(bump=bump, store="stur x4, [x3, #-1]")
+    assert sum("new double()" in ln for ln in body) == 1, body
+
+
+def test_a_slot_holding_a_new_object_reads_as_the_object():
+    """A slot the pointer was spilled to before the header was stored kept the text of
+    the pointer's arithmetic, so the object read back from it was one nothing made,
+    `new double(); return t0 - 15;`, and the `new` one nothing used. The slot is the
+    object from the header on, whichever register that is stored through, until
+    something writes it (#576)."""
+    bump = _BUMPS_360[0] + "\n    stur x2, [x29, #-8]"
+    back = "dmb ishst\n    ldur x0, [x29, #-8]\n    ret"
+    for more, store in (("", "stur x4, [x2, #-1]"),
+                        ("\n    ldur x3, [x29, #-8]", "stur x4, [x3, #-1]")):
+        body = _inline_360(bump=bump + more, store=store, mid=back)
+        assert "return new double();" in body and "- 15" not in "".join(body), body
+    over = back.replace("ldur", "stur x5, [x29, #-8]\n    ldur")
+    body = _inline_360(bump=bump, mid=over)
+    at = body.index("new double();")
+    assert body[at + 1] == "return x5;", body
+    # Once it is made, a reload is the object and no longer the pointer the rows made,
+    # wherever the spill was: `(t1 + 8 - 8).field_0x8` where that was kept.
+    read = ("    ldur x3, [x29, #-8]\n    add x5, x3, #8\n    sub x6, x5, #8\n"
+            "    ldur d3, [x6, #7]\n    stur d3, [x7, #0xf]")
+    for body in (_inline_360(mid="dmb ishst\n    stur x2, [x29, #-8]\n" + read),
+                 _inline_360(bump=bump, mid="dmb ishst\n" + read)):
+        assert re.search(r"x7\.field_0x10 = t\d+\.field_0x8;", "\n".join(body)), body
+
+
+def test_slots_shifted_round_a_loop_do_not_walk_it_once_a_slot():
+    """A loop that moves each of n frame slots down by one drops one more slot's fact a
+    trip, and `_addr_facts` walked its rows n times. A slot's fact is for the header
+    still to come, and none past an edge back is a birth, so none is carried round
+    (#576)."""
+    from jadart import expr
+
+    def block(at, rows, succ):
+        return types.SimpleNamespace(succ=succ, insns=[
+            (at + 4 * i, mn, op, "") for i, (mn, op) in enumerate(rows)])
+    n = 40
+    top = [("ldr", "x2, [x26, #0x60]"), ("add", "x4, x2, #0x10"),
+           ("str", "x4, [x26, #0x60]"), ("add", "x2, x2, #1")]
+    top += [("str", f"x2, [x29, #{8 * i}]") for i in range(n)]
+    loop = []
+    for i in range(n - 1):
+        loop += [("ldr", f"x3, [x29, #{8 * i + 8}]"), ("str", f"x3, [x29, #{8 * i}]")]
+    loop += [("str", f"x9, [x29, #{8 * n - 8}]"), ("cbnz", "x8, #0x8000")]
+    meets, real = [0], expr._af_meet
+
+    def counted(*a):
+        meets[0] += 1
+        return real(*a)
+    expr._af_meet = counted
+    try:
+        expr._addr_facts({0: block(0x1000, top, [1]), 1: block(0x8000, loop, [1, 2]),
+                          2: block(0x80000, [("ret", "")], [])},
+                         {1: [0, 1], 2: [1]}, (0,), {})
+    finally:
+        expr._af_meet = real
+    assert meets[0] <= 6, meets
 
 
 def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():
