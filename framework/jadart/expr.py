@@ -11262,6 +11262,28 @@ class Lifter:
             out.append(_lr())
         return tuple(out)
 
+    def _runtime_call(self, st: State, tgt) -> tuple | None:
+        """(`runtime_0x<slot>`, argument count) for a call into the VM runtime, else None.
+
+        Assembler::CallRuntime loads the entry it calls into x5 off the thread, the
+        argument count into x4, and calls through the CallToRuntime stub's entry
+        (assembler_arm64.cc:1805-1808 at 3.12.2). Every such call printed
+        `THR.field_0x210(...)`, the same text whichever entry it called; on the clean
+        fixture that is 98 calls in 88 functions, with 35 different entries (#578).
+        Only where the call goes through that slot at the offset the snapshot's
+        release has it (vmstubs.THREAD_SLOTS), x5 holds a word read whole off the
+        thread, and x4 a count the body set. The entry is named by its slot, as the
+        slot is all the binary says of it."""
+        at = getattr(self.heap_slots, "call_to_runtime", None)
+        if at is None or tgt is None or tgt.text != f"{_THR}.field_0x{at:x}":
+            return None
+        entry, argc = st.reg.get("x5"), st.reg.get("x4")
+        m = _THR_SLOT.fullmatch(entry.text) if entry is not None else None
+        if m is None or argc is None or not _INT_LITERAL.match(argc.text):
+            return None
+        n = int(argc.text, 0)
+        return (f"runtime_0x{m.group(1)}", n) if n >= 0 else None
+
     def _before_brk(self) -> bool:
         """Whether the row being stepped has one row after it in its block, a `brk`."""
         insns, k = self._insns, self._at
@@ -11528,6 +11550,11 @@ class Lifter:
                                                       callee=eq)]
             # indirect call through an object field / closure: show what we call through
             shown = stack_args if stack_args is not None else "..."
+            runtime = self._runtime_call(st, tgt_val)
+            if runtime is not None:
+                # Named by the entry x5 was read from; `(...)` where x4 counts arguments,
+                # since which of the words pushed before are them is not read (#578).
+                tgt_val, shown = V(runtime[0], P_ATOM), "" if not runtime[1] else "..."
             # `tgt_val` was read off the state before this point, so the callee register is
             # still spelled as the thing being called and not as its post-call garbage.
             # A subtype test cache stub answers in its own register, not x0 (#490).
@@ -11554,7 +11581,7 @@ class Lifter:
             ends = self._before_brk()
             if tgt_val and tgt_val.prec >= P_POST and "DISPATCH" not in tgt_val.text:
                 callee = _wrap(tgt_val, P_POST)
-                self.called.append((callee, "indirect", None))
+                self.called.append((callee, "runtime" if runtime else "indirect", None))
                 if ends:
                     return pins + [f"throw {callee}({shown});"]
                 return pins + self._result(st, f"{callee}({shown})", reg=res, two=two)
@@ -18179,8 +18206,9 @@ _TMP_RE = re.compile(r"\bt\d+\b")
 _BODY_WORDS = frozenset({"var", "if", "else", "while", "break", "continue", "goto",
                          "return", "new"})
 #: The prefixes of the names this file mints by offset or address: a pool slot, a pool
-#: base, a call target, a selector, a label. A field is `_FIELD_ANY` without its dot.
-_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x")
+#: base, a call target, a selector, a label, a runtime entry by its Thread slot
+#: (`Lifter._runtime_call`). A field is `_FIELD_ANY` without its dot.
+_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x", "runtime_0x")
 
 
 def _own_words():

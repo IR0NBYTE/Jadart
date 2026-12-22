@@ -60,6 +60,10 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   its pc, and its callee at its own. The first row that does not hold, or is malformed,
   is named and nothing is written. Both seeds plant the same bytes as before (#598).
 
+- A call into the runtime prints as `runtime_0x470(...)`, named by its entry's Thread
+  slot, where it printed `THR.field_0x210(...)`, and `lift -j` lists it under a new
+  kind, `runtime`, where it was `indirect` (#578).
+
 - **`export` into a directory that already holds an export needs `--replace`.** It used
   to write over it, and now exits 2 with an InputError that names what it found and the
   two ways on, before the binary is read. Re-running `export` into the default
@@ -96,6 +100,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   store to it. Only a word stored and reloaded off FP is carried, and nothing that may
   have written the slot or FP may stand between (#576).
 
+- **The benchmark's readers of rival output are tested on every run.** `bench/` reads
+  what AOTopsy, dae and flutterdec print with one adapter each, and nothing in the suite
+  ran them: the benchmark's tests need unicorn, which CI does not have, and score only
+  Jadart's text. A change that broke an adapter would have moved a rival's row in
+  `RESULTS.md` and passed. `bench/samples/` now holds a few bodies of each tool's
+  recorded output, cut from the scored run, with what the CPU did for each, and a test
+  per tool checks which programs are found, where a body ends and the label of every
+  site, with no rival binary, no unicorn and no capstone. Each regular expression in the
+  adapters was broken in turn, and every break fails a test. The adapters and the scores
+  are unchanged. (#597)
 - **A call lists the arguments its caller passes on untouched.** A function that hands a
   parameter to a call in the register it came in sets no register for it, and the whole
   list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,
@@ -184,6 +198,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   by both files, the release now included, and the spreading itself by a test that
   fails when a parallel export lifts its bodies in the parent, which is how a worker
   that answers nothing would make it slower with nothing else to show.
+
+- **A call into the runtime is named by the entry it calls.** Every such call reads the
+  entry into x5 off the thread, the argument count into x4, and goes through the one
+  CallToRuntime slot, so tier 3 printed all of them as `THR.field_0x210(...)` whatever
+  they called: 98 calls in 88 functions on the clean fixture, to 35 different entries.
+  Each now prints as the Thread slot its entry is read from, `throw runtime_0x470();` in
+  `_indexSizeToHashMask`, with `()` where x4 is 0 and `(...)` where it counts arguments.
+  The slot of the stub comes from each release's own offsets header, so a release with
+  no row, or a call of any other shape, prints as before (#578).
 
 - **A second export into one directory no longer leaves the first one's files.** The
   writers only add files, so exporting the clean fixture and then the obfuscated one into
