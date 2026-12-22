@@ -25818,9 +25818,10 @@ def test_a_store_finds_the_spellings_it_covers_as_its_pattern_did():
 #: its block that name x1 say. #417 adds 160: a 32-bit compare asks what bounds its
 #: operands' names keep, and a loop-carried register is checked once per loop. #418
 #: adds 56: a shift left by one asks whether it tags a value proved small. 58,312 until
-#: a register's spelling came to be folded to its bit once, and 53,744 until what a row
-#: reads and writes came to be kept with its masks (#596).
-_CALLS_346 = 52064
+#: a register's spelling came to be folded to its bit once, 53,744 until what a row
+#: reads and writes came to be kept with its masks, and 52,064 until a text worked out
+#: before came to be looked up without a call (#596).
+_CALLS_346 = 33202
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
@@ -46339,6 +46340,74 @@ def test_a_row_s_registers_and_its_masks_say_the_same():
             assert named == sorted(set(expr._def_use(mn, op)[0])
                                    - (expr._SPECIAL - {expr._lr()})), (mn, op)
     check()
+
+
+def test_what_a_function_reads_first_is_what_is_live_at_its_entry():
+    """What a call to a function hands it was read off the liveness of its whole graph.
+    The registers that can be arguments are followed from the entry instead, to the
+    first row on each path that reads or writes them, and the answer is the same on any
+    graph: loops, joins, blocks nothing reaches (#596)."""
+    from jadart import expr
+    from jadart.cfg import build_cfg
+    rng = random.Random(596)
+    regs = ["x1", "x2", "x3", "x5", "x4", "d0", "d1", "x9"]
+    want = (*expr.ARG_REGS, "x4", *expr.FPU_ARG_REGS)
+    some = 0
+    for _ in range(400):
+        n = rng.randrange(4, 24)
+        rows = []
+        for i in range(n):
+            to, a, b = f"#{rng.randrange(n) * 4:#x}", *rng.sample(regs[:5], 2)
+            mn, op = rng.choice([
+                ("mov", f"{a}, {b}"), ("add", f"x9, {a}, {b}"), ("mov", "x9, #1"),
+                ("fadd", "d1, d0, d1"), ("fmov", "d0, #1.0"), ("mov", f"{a}, #2"),
+                ("cbz", f"{a}, {to}"), ("b.eq", to), ("b", to), ("ret", ""),
+                ("str", f"{a}, [{b}, #8]"), ("bl", "#0x4000")])
+            note = rng.choice(["", "  ; -> _iso_stub_AllocateContextStub"]
+                              ) if mn == "bl" else ""
+            rows.append((i * 4, mn, op, note))
+        blocks, entry = build_cfg(rows, conds=False)
+        live = expr._live_in_header(blocks, set(blocks), entry, None) & set(want)
+        got = expr._mask_regs(expr._read_first(blocks, entry, expr._reg_mask(want)))
+        assert got == live, rows
+        some += bool(live)
+        full, first = build_cfg(rows)           # the graph is the same without them
+        assert first == entry and list(full) == list(blocks)
+        for at, blk in full.items():
+            blk.cond = blocks[at].cond
+            blk.cexit = blocks[at].cexit
+            assert blk == blocks[at], rows
+    assert some > 100, some
+
+
+def test_what_is_kept_by_text_is_the_target_s_own():
+    """`canon`, `_mem` and `_def_use` look a text up in what was worked out before, and
+    `use_target` empties what depends on the target's registers and puts it back. The
+    registers a call forgets are kept by the target's own, and a token too long for a
+    register is not kept (#596)."""
+    from jadart import expr
+
+    def said():
+        return (expr.canon("sp"), expr._mem("[sp, #8]"), expr._def_use("mov", "sp, x1"),
+                expr._def_use("mov", "x15, x1").frame, expr._call_forgets("blr", ""),
+                expr._call_forgets("bl", "-> _iso_stub_AllocateArrayStub"))
+
+    arm64 = said()
+    assert arm64[0] == "x15" and arm64[1][0] == "x15" and arm64[3]
+    assert expr._def_use("blr", "x0")[0] == expr._CALL_CLOBBERS
+    with expr.use_target(expr.ARM32):
+        arm32 = said()
+        assert arm32[0] == "r13" and arm32[1][0] == "r13" and not arm32[3]
+        assert arm32[4] == expr._CALL_CLOBBERS | {"r0"} and arm32[4] != arm64[4]
+        assert expr._def_use("blr", "x0")[0] == expr._CALL_CLOBBERS
+        assert arm32 == said()
+    assert said() == arm64
+    size = len(expr._CANON_CACHE)
+    assert expr.canon("#0x12345") == "#0x12345" and len(expr._CANON_CACHE) == size
+    assert expr._imm(None) is None and expr._imm("#0x10") == 16
+    for regs in ((), ("x0",), ("d0", "x1", "x30")):
+        assert expr._mask_regs(expr._reg_mask(regs)) == frozenset(regs)
+    assert expr._mask_regs(-1) == frozenset(expr._BIT_REG)
 
 
 def test_the_temporaries_of_a_line_are_kept_for_so_many_lines():

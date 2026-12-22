@@ -18,6 +18,7 @@ points), both via the Cooper-Harvey-Kennedy iterative algorithm.
 from __future__ import annotations
 
 import bisect
+import functools
 import itertools
 import re
 from collections import Counter
@@ -59,6 +60,7 @@ def _bare(mn: str) -> str:
     return mn[mn.rfind(" ") + 1:]
 
 
+@functools.cache                    # mnemonics are few, and every pass asks (#596)
 def cond_of(mn: str) -> str:
     """The condition code a conditional branch carries, or "" if it is not one."""
     if mn in _X64_CC:
@@ -70,6 +72,7 @@ def cond_of(mn: str) -> str:
     return ""
 
 
+@functools.cache
 def _is_cond(mn: str) -> bool:
     return bool(cond_of(mn)) or mn in _COND_TERMS or mn in _X64_COUNT
 
@@ -91,6 +94,7 @@ _LEAVES = frozenset({"ret", "br", "bx", "retf", "retfq", "iret", "iretd", "iretq
                      "sysret", "sysretq", "sysexit", "sysexitq", "ljmp"})
 
 
+@functools.cache
 def _is_term(mn: str) -> bool:
     # `bx` is arm32's return (`bx lr`) and also its indirect branch, which is the same
     # pair of roles arm64 splits between `ret` and `br`. x86_64's `jmp` is both `b` and
@@ -772,7 +776,7 @@ def _shifted(parts):
 
 
 def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
-              ends=frozenset(), tier2=False) -> tuple[dict, int]:
+              ends=frozenset(), tier2=False, conds=True) -> tuple[dict, int]:
     """Return ({addr: Block}, entry_addr) for a function's disasm
     (list of (addr, mn, op, note)).
 
@@ -796,7 +800,8 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
     function, in code not decoded, and so is the fallthrough of the last instruction
     (Block.past_cut, Block.cut_next).
 
-    `tier2` spells the conditions to be printed as they are (`_cond_text`)."""
+    `tier2` spells the conditions to be printed as they are (`_cond_text`), and `conds`
+    is False for a caller that reads the graph alone and none of them (#596)."""
     if not dis:
         return {}, 0
     exits = exits or {}
@@ -867,7 +872,8 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
             elif _is_cond(mn):
                 t = _target(op)
                 ft = end if end < hi else None
-                blk.cond = _cond_for(insns[:-1], mn, op, tier2, a in ecx)
+                if conds:
+                    blk.cond = _cond_for(insns[:-1], mn, op, tier2, a in ecx)
                 blk.succ = []
                 if t is not None and lo <= t < hi:
                     blk.succ.append(t)      # taken
@@ -892,7 +898,8 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
                         or blk.exit)):
                 blk.cut_next = hi
         blocks[la] = blk
-    _conditions_from_the_block_before(blocks, tier2=tier2, step=step, ecx=ecx)
+    if conds:
+        _conditions_from_the_block_before(blocks, tier2=tier2, step=step, ecx=ecx)
     return blocks, lo
 
 
