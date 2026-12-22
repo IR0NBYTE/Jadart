@@ -1786,6 +1786,131 @@ def test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads():
         assert mu.reg_read(a64.UC_ARM64_REG_X0) == 21
 
 
+#: #572's shape: a loop counts in x3 and stores it to a frame slot at the top of each
+#: trip, and the code after it returns the slot. `{top}` runs at the top of the trip.
+_SLOT_572 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x3, #0
+L1:
+{top}
+ldur x1, [x1, #0xf]
+cbz x1, L2
+add x3, x3, #1
+b L1
+L2:
+ldur x0, [x29, #-8]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+
+
+def _slot_572(top="", body=None):
+    """The lines of `_SLOT_572` with `top` at the head of its loop, or of `body` in the
+    same frame, and the names its lines start at 0."""
+    src = _SLOT_572 if body is None else _SLOT_572[:_SLOT_572.index("mov x3")] + (
+        body + _SLOT_572[_SLOT_572.index("ldur x0"):])
+    lines = _lift_485(src.replace("{top}", top))
+    return lines, [m.group(1) for m in map(
+        re.compile(r"var (t\d+) = 0;").fullmatch, lines) if m]
+
+
+def test_a_slot_a_loop_leaves_holding_its_counter_reads_as_the_counter():
+    """A loop that counts in a register and stores it to a frame slot each trip leaves
+    the slot holding the count, and the code after it returns the slot. The loop
+    drops every slot it stores to, so the return printed the memory, `(FP -
+    8).field_0x0`, where the counter has a name, and the body never said what it
+    returned. It reads as the name where every way out leaves the slot holding it: also
+    past a call that takes the register, as in `get:length`, and where the register
+    moves on after the store and nothing reads it past the loop. Not where one way round
+    the trip does not store it (#572)."""
+    store = "stur x3, [x29, #-8]"
+    for top in (store, store + "\nadd x3, x3, #2",
+                store + "\nbl CALL\nldur x3, [x29, #-8]"):
+        lines, made = _slot_572(top)
+        assert len(made) == 1 and lines[-1] == f"return {made[0]};", (top, lines)
+    lines, _made = _slot_572("cbz x2, L3\nstur x3, [x29, #-8]\nL3:")
+    assert "FP - 8" in lines[-2], lines
+
+
+def test_a_slot_a_loop_leaves_is_not_the_name_a_break_left_behind():
+    """A loop that adds one, stores and tests ends with its counter one past the name a
+    `break` leaves it, as the name is written back there only where the register is
+    read again. The CPU returns 5 from the slot, and the name is 4. The slot is the name
+    where the `break` writes it. A way out that stores another register, and one that
+    leaves an inner loop for the end of the outer one, do not leave it the counter
+    (#572)."""
+    count = """mov x3, #0
+    L1:
+    add x3, x3, #1
+    stur x3, [x29, #-8]
+    cmp x3, #5
+    b.ne L1
+    """
+    lines, made = _slot_572(body=count)
+    assert len(made) == 1 and lines[-1] != f"return {made[0]};", lines
+    assert "FP - 8" in lines[-2], lines
+    lines, made = _slot_572(body=count + "stur x3, [x1, #7]\n")
+    assert f"{made[0]} += 1;" in lines and lines[-1] == f"return {made[0]};", lines
+    # Stored, then moved on, and read past the loop: the `break` moves the name on too.
+    lines, made = _slot_572(body="""mov x3, #0
+    L1:
+    stur x3, [x29, #-8]
+    add x3, x3, #1
+    cbz x2, L2
+    sub x2, x2, #1
+    b L1
+    L2:
+    stur x3, [x8, #7]
+    """)
+    assert f"{made[0]} += 1;" in lines and lines[-1] != f"return {made[0]};", lines
+    # What comes after the loop is long enough to be printed once, with a goto to it.
+    loop = """mov x3, #0
+    L1:
+    stur x3, [x29, #-8]
+    cbz x1, L2
+    ldur x1, [x1, #0xf]
+    {body}
+    add x3, x3, #1
+    b L1
+    L2:
+    """ + "".join(f"add x7, x7, x{r}\nstur x7, [x8, #{8 * r + 7}]\n"
+                  for r in range(9, 15))
+    other = "cbz x2, L3\nstur x4, [x29, #-8]\ncbz x5, L2\nL3:"
+    inner = ("L3:\ncbz x2, L4\nstur x4, [x29, #-8]\ncbz x5, L2\nsub x2, x2, #1\nb L3\n"
+             "L4:")
+    for body in (other, inner):
+        lines, made = _slot_572(body=loop.replace("{body}", body))
+        assert made and lines[-1] not in [f"return {n};" for n in made], lines
+        assert "FP - 8" in lines[-2], lines
+    assert any(ln.startswith("goto ") for ln in lines), lines
+    # A tagged word is not the number its name prints, and the untag after the loop
+    # gives the number back only where the slot is known to be tagged.
+    tagged = loop.replace("stur x3", "sbfiz x4, x3, #1, #0x1f\n    stur x4").replace(
+        "{body}", "") + "ldur x0, [x29, #-8]\nadd x0, x0, #2\nstur x0, [x8, #7]\n"
+    lines, made = _slot_572(body=tagged)
+    assert f"x8.field_0x8 = {made[0]} + 2;" not in lines, lines
+    # A double's name is its slot's, and no name is what 16 bytes hold.
+    wide = """movi v1.2d, #0
+    L1:
+    stur {q}1, [x29, #-32]
+    cbz x4, L2
+    sub x4, x4, #1
+    fadd d1, d1, d2
+    b L1
+    L2:
+    ldur {q}3, [x29, #-32]
+    stur {q}3, [x8, #7]
+    """
+    lines, _made = _slot_572(body=wide.replace("{q}", "d"))
+    assert any(re.fullmatch(r"x8\.field_0x8 = t\d+;", ln) for ln in lines), lines
+    assert not any("FP - 32" in ln for ln in lines), lines
+    lines, _made = _slot_572(body=wide.replace("{q}", "q"))
+    assert any("= (FP - 32).field16_0x0;" in ln for ln in lines), lines
+
+
 #: A store to the frame as the lifter prints one it does not keep as a spill (#582).
 _CELL_STORE_582 = re.compile(r"FP\b[^=;]*\.field\w* [-+*&|^]?= ")
 
@@ -40342,16 +40467,29 @@ def test_the_class_checks_at_isolate_0x88_print_as_one_condition():
 
 
 def test_guard_a_joined_test_whose_rows_print_a_line_is_lifted_unjoined():
-    """A guard for #425: the test at 0x8c34 of isolate+0x8858 on the clean fixture
-    reloads two stack slots before it compares them, and the walk names one, `var t26 =
-    (FP - 56).field_0x0;`. A condition has no place for that line: carried, it was
-    dropped and t26 read undeclared, so the function is lifted again with that test
-    nested, and the line prints where it ran."""
-    _needs_capstone()
-    body = [ln.strip() for f in jadart.decompile(CLEAN, "isolate+0x8858")
-            for ln in f["body"]]
-    named = re.compile(r"var t\d+ = \(FP - 56\)\.field_0x0;")
-    assert any(named.fullmatch(ln) for ln in body), body
+    """A guard for #425: the second of two tests that would join reloads a stack slot
+    before it compares it, and the walk names it, `var t0 = (FP - 56).field_0x0;`. A
+    condition has no place for that line: carried, it was dropped and t0 read with
+    nothing in it, so the function is lifted again with that test nested, and the line
+    prints where it ran. The test at 0x8c34 of isolate+0x8858 on the clean fixture was
+    one, until its slot read as the name a loop leaves in it (#572)."""
+    lines = _lift_485("""stp x29, x30, [x15, #-16]!
+    mov x29, x15
+    sub x15, x15, #64
+    cbz x1, L2
+    ldur x4, [x29, #-56]
+    cmp x4, x2
+    b.ne L2
+    stur x4, [x3, #7]
+    stur x4, [x3, #0xf]
+    L2:
+    mov x0, x3
+    mov x15, x29
+    ldp x29, x30, [x15], #16
+    ret
+    """)
+    assert lines[:3] == ["if (x1 != 0) {", "var t0 = (FP - 56).field_0x0;",
+                         "if (t0 == x2) {"], lines
 
 
 def test_guard_a_thousand_tests_a_fold_joins_keep_the_rows_before_them_structured():

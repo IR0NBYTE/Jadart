@@ -6826,6 +6826,9 @@ class Lifter:
         self._dead_carried: dict = {}
         #: {loop header: the block printed after its loop, where a `break` goes} (#504).
         self._loop_exit: dict = {}
+        #: {loop header: {frame slot: the loop's names it holds on every way out printed
+        #: so far}}, for the code after the loop; see _leave_slots.
+        self._slot_left: dict = {}
         #: Input to the second walk, as `carry_more` is: join addr -> registers to phi.
         self.join_phi: dict = {}
         #: (join addr, register) -> the name its phi is bound to, minted once and written
@@ -13410,6 +13413,8 @@ class Lifter:
                     keep = _mask_regs(self._livein.get(after, 0))
                     spelled = {names[r]: r for r, _v in here if r not in keep}
                     here = [(r, v) for r, v in here if r in keep]
+        if leaving and (brk or target is not None):
+            self._leave_slots(st, here, brk, target)
         pins = ([] if target is None else
                 self._arrive(target, st, {names[r]: r for r, _v in here}, pad,
                              spelled))
@@ -16300,6 +16305,7 @@ class Lifter:
             if dead:
                 self._dead_carried[header] = dead
         dead = dead or frozenset()
+        self._slot_left.pop(header, None)
         self._carrying.append((header, names, set()))
         try:
             blines, _f = self.walk(body, loop_st, indent, depth + 1, header)
@@ -16499,7 +16505,45 @@ class Lifter:
         # removal fires for it (#199).
         st.dropped.clear()
         self._exit_slots(st, header)
+        # A frame slot the loop stored to that holds one of its names on every way out
+        # (`_leave_slots`) reads as that name: `get:length` keeps its count in a register
+        # and in a slot, a call takes the register, and the reload after the loop printed
+        # the memory, `var t5 = (FP - 8).field_0x0; return t5;` (#572).
+        left, kept = self._slot_left.pop(header, None), set(names.values())
+        for k in sorted(left or ()):
+            said = left[k] & kept
+            if said and k not in st.slot:
+                st.slot[k] = V(min(said, key=lambda n: (len(n), n)), P_ATOM)
         return out
+
+    def _leave_slots(self, st: State, here, brk: bool, target) -> None:
+        """Note, for the code after a loop, the names of it each frame slot holds on the
+        way out being printed, where `_carry_out` writes the values `here` to theirs.
+
+        A slot is known by what the walk holds for it, as a reload on this way out would
+        print it: the text of a name this way leaves alone, or the value one is given
+        here. What every way out agrees on is what the slot holds after the loop. A
+        name `_carry_out` leaves behind the register, as nothing after reads the
+        register, is not what a slot stored from that register holds: a loop that adds
+        one, stores and tests returned the count of the trip before (#572). A goto out
+        of an inner loop to where an outer one ends sets none of the outer's names, so
+        the outer loop is told nothing."""
+        fp, inner = self._fp_reg, self._carrying[-1]
+        for frame in (inner,) if brk else self._carrying:
+            header, names, _copied = frame
+            if not brk and target != self._loop_exit.get(header):
+                continue
+            left: dict = {}
+            if frame is inner:
+                wrote = {names[r] for r, _v in here}
+                said = {n: {n} for n in names.values() if n not in wrote}
+                for r, v in here:
+                    said.setdefault(v.text, set()).add(names[r])
+                left = {k: said[v.text] for k, v in st.slot.items()
+                        if v.text in said and not v.smi and k.startswith(fp)}
+            was = self._slot_left.get(header)
+            self._slot_left[header] = left if was is None else {
+                k: n & was[k] for k, n in left.items() if k in was}
 
     def _sp_balanced(self, header, trip) -> bool:
         """Whether every path round the loop at `header`, through `trip`, its blocks,
@@ -20099,10 +20143,11 @@ class _Uncarried(Exception):
 
     Either a row of the test printed a line (`Lifter._joined`). Which loads the walk
     names, a reload of a stack slot or a value it keeps from a later store, only the walk
-    knows, and the clean fixture holds two such tests, `var t28 = (FP - 56).field_0x0;`
-    at 0x8c34 and a string's byte at 0xd618; dropped, the names they declare were read
-    undeclared. Or the rows write a register the body reads past the way out the test
-    shares (`Lifter._seen_past`), which takes what each call there prints (#592)."""
+    knows, and the clean fixture holds 64 such tests, a string's byte at 0xd618 among
+    them, and held two more, slots a loop leaves at 0x8c34 and 0x1aa6b8 (#572); dropped,
+    the names they declare were read with nothing in them. Or the rows write a register
+    the body reads past the way out the test shares (`Lifter._seen_past`), which takes
+    what each call there prints (#592)."""
 
     def __init__(self, *ats):
         super().__init__("joined tests that do not join at "
