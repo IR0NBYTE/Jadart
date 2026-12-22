@@ -91,6 +91,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A value handed down a long chain of loops is carried through all of them.** Loops
+  that each copy what the loop before them set take one more walk per loop to carry,
+  and four was the most a function got. The sixth loop of such a chain read the bare
+  register the first one wrote, `t1 = x2;`, the x2 the function came in with, and the
+  first loop's copy was gone from the text. The walk is asked once for each loop of the
+  function now, and still stops at the first one that carries nothing more, so a body
+  with five or fewer prints as it did. Nothing changes on either fixture (#584).
+
 - **A call's result made in a loop is carried out of the loop.** A loop that called
   out left the last call's result in x0, and the code after it read x0 bare: `return
   x0;`, the value the function came in with, where the machine returns what the last

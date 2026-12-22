@@ -44220,6 +44220,38 @@ def test_guard_574_a_copy_of_a_call_result_and_one_nothing_reads_print_as_before
     assert got == ["var t0 = 3;", "while (true) {", "if (t0 != 0) {", "foo(...);",
                    "} else {", "break;", "}", "t0 -= 1;", "}", "return NULL;"], got
 
+
+def _chain_584(n, row="mov x%d, x%d"):
+    """`n` loops of two trips, each setting its own register from the one before it by
+    `row`, the first from x0, and x0 set after them to the last one plus 1."""
+    regs = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 19, 20]
+    return "mov x1, x0\n" + "".join(
+        f"mov x9, #2\nL{i}:\n{row % (regs[i + 1], regs[i])}\nsub x9, x9, #1\n"
+        f"cbnz x9, L{i}\n" for i in range(n)) + f"add x0, x{regs[n]}, #1\nret\n"
+
+
+def test_a_chain_of_loops_hands_a_value_down_however_long_it_is():
+    """Each loop of a chain that copies what the one before it set takes one more walk
+    to carry it, and four was the most: the sixth loop read the register the first one
+    wrote as it came in, `t1 = x2;`, and `x2 = x1` in the first loop was gone. The walk
+    is asked once a loop now. Each name is followed back from the `return` to x0, and
+    no line spells a register but that one (#584)."""
+    for n in (5, 6, 7, 10, 14):
+        for row, value in (("mov x%d, x%d", r"(\w+)"),
+                           ("add x%d, x%d, #3", r"(\w+) \+ 3")):
+            got = _lift_485(_chain_584(n, row))
+            at = re.fullmatch(r"return (t\d+) \+ 1;", got[-1])
+            assert at, (n, got)
+            name, loops = at.group(1), 0
+            while name != "x0":
+                sets = [m.group(1) for ln in got
+                        if (m := re.fullmatch(rf"{name} = {value};", ln))]
+                assert len(sets) == 1, (n, name, got)
+                name, loops = sets[0], loops + 1
+            assert loops == n, (n, loops, got)
+            assert {r for ln in got for r in re.findall(r"\bx\d+\b", ln)} == {"x0"}, got
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
