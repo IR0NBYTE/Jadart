@@ -160,3 +160,53 @@ table says *trade-off* or *tie*. Every column is printed whichever tool leads it
     function's own closing brace, and its body jumps to labels of the enclosing function,
     so a literal run cannot follow it. Found in the redone hand check (program 291, which
     had been scored wrong from the call stub's return value). Three bodies use it.
+
+# Track B: real functions of real apps
+
+Track B scores the same tools, by the same counts and with the same interpreter, on
+functions taken out of released apps. Nothing is planted. This part of the file was
+written in two steps, each committed before what it governs: how the apps and functions
+are chosen, before any app was picked or any tool was run on one; how a real body is run,
+before any tool's text for a drawn function was read.
+
+## Which apps
+
+`track_b/pool.py` lists every package of F-Droid whose newest arm64-v8a file is a Flutter
+app, from F-Droid's index (index-v2.json, timestamp 1797797630992, sha256 in
+`track_b/pool.json.gz`) and the first bytes of each libapp.so. The pool holds the package,
+version, licence, sizes, sha256 and snapshot header of 556 apps. `track_b/choose.py` takes
+from it, by machine:
+
+1. The licence is one of a list of open source licences written in choose.py.
+2. The snapshot's hash is in the table of releases that each of the four tools ships. That
+   leaves 13 hashes, Dart 2.19.6 to 3.12.2. The newest release a tool lists does not help
+   it when another does not list it: 3.13 and 3.14 are out, though Jadart reads both.
+3. It is a release build with compressed pointers whose names are in the snapshot. A build
+   with `--obfuscate` or `--split-debug-info` is out: which code is the app's own, and
+   whom a call names, are read off names. A build is taken as obfuscated when its
+   libapp.so does not hold the string `package:flutter/src/widgets/framework.dart`.
+4. libapp.so is 2 to 20 MB unpacked.
+5. The apps are put in the order of sha256("track-b-1:" + package) and taken from the top.
+   An app is passed over when two apps of its Dart release, or one app of its author (host
+   and owner of its source URL), are already in. The first 12 are the sample.
+
+No APK is committed. apps.json records the 12 with the sha256 of the APK and of its
+libapp.so, and `choose.py fetch DIR` downloads them again.
+
+## Which functions
+
+1. The functions of an app are the entries of its instructions table whose Code belongs to
+   a Function, each address once. Stubs (allocation, type tests, the VM's own) are not
+   functions. The list is read by Jadart's loader, as track A's hosts are; the starts are
+   checked against the raw instructions table of the snapshot, parsed apart from it.
+2. Out: a function of a library named `dart:...` or `package:flutter/...`. What is left is
+   the app's own code and the packages it uses, the code somebody opens an app to read.
+   The SDK's and the framework's functions would otherwise be most of every app, and the
+   same ones in each.
+3. The size, up to the next entry of the table, is 48 to 1024 bytes. Below that a function
+   is a getter or a constant; above it a body can no longer be checked by hand.
+4. From those, in address order, `random.Random("track-b-1:" + package)` draws 50 per app:
+   600 functions.
+
+No app and no function is dropped once a score has been seen. A drawn function that the
+CPU cannot run by the rules below stays in the table of drawn functions, with its reason.
