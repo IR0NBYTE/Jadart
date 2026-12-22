@@ -101,6 +101,21 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **The names no line sets are gone from nearly all code.** `_computeSizes`, as #575
+  reports it, was right since #631. A check of every name declared ahead and set on no
+  way in found six more causes. A `switch` arm behind a jump table, which no edge
+  reaches, lost a call's double: `get:textScaleFactor(...)` on its own line and then
+  `t10 != t11`. A write barrier a deferred unit calls through the thread was a call that
+  destroys the list being filled, `x2_unknown` after each store in tsdm_client's `pm`.
+  A double constant nothing reads was proof that a function returns one, `return
+  d0_unknown;` in `set:gridDelegate` for `return NULL;`. `add v2.4s, v0.4s, v1.4s` and
+  `eor` on vectors printed no line, and the store past them stored a name no line sets:
+  they print raw, as `fadd v2.4s` does. And a slot read past a loop could spell a name
+  the loop had given up: it reads as the value the name stood for, or as the slot where
+  that is not known. A block a `goto` alone reaches took the marks of the loop printed
+  before it, `t67.field_0x20 = NULL;` for a field of `t5` in jsdict's `visitSelector`:
+  what is lost there is what that `goto` had lost (#575).
+
 - **More calls through the dispatch table list their arguments.** Of the 1,575 calls to an
   unnamed selector on the clean fixture 746 print `(...)` where 889 did, and 1,543 of
   2,721 on the obfuscated one where 1,676 did. What a function is handed when it is

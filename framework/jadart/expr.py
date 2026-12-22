@@ -3790,14 +3790,21 @@ def _barrier_rows(ann: list, i: int) -> int:
     LR before the call and its pop after it (816 of the 74,785 in the nine binaries).
     The stub is the one the note names, or the call lands inside the wrappers stub,
     which has an entry for each register and a name at the first alone, on the start
-    of an entry (`disasm.Annotated.barrier`). Any conditional branch to anywhere, two
+    of an entry (`disasm.Annotated.barrier`). In a deferred unit the stub's entry is
+    loaded from the thread, as a stack check's is (`_check_writes`), here off one of the
+    two barrier entries of the snapshot's release. The walk took that for a call, which
+    destroys x2, and the list in x2 read as `x2_unknown` past it, in the two functions
+    of tsdm_client that have it (#575). Any conditional branch to anywhere, two
     stores of anything, a `bl` to anything and a load off SP were blanked before: a
     call, a store, and the rest of the function where the branch went elsewhere
     (#509)."""
-    n = len(ann)
+    n, slots = len(ann), getattr(ann, "thread_slots", None)
     s = int(i + 4 < n and ann[i + 2][1] == "str" and _row_op(ann[i + 2], True, _lr())
             and _row_op(ann[i + 4], False, _lr()))
     j, rows = i + 2 + s, 3 + 2 * s
+    if (slots is not None and (m := _THREAD_CALL.match(_row_text(ann[i + 2:i + 4])))
+            and _imm(m.group(1)) in slots.barriers and ann[i + 1][1] == "b.eq"):
+        return 4 * (_target(ann[i + 1][2]) == ann[i][0] + 16)
     ok = (j < n and ann[i + 1][1] == "b.eq" and ann[j][1] == "bl"
           and _target(ann[i + 1][2]) == ann[i][0] + 4 * rows
           and ("WriteBarrier" in _stub_base(ann[j][3])
@@ -3984,9 +3991,9 @@ def strip_boilerplate(ann: list, slow: set = None, writes: dict = None) -> list:
             for k in range(i, i + rows):
                 nop(k)
             if rows and writes is not None:
-                # LR is the `bl`'s, but for where it is pushed and popped around it.
-                writes[ann[i + rows - 1][0]] = (_STUB_SCRATCH | {_lr()} if rows == 3
-                                                else _STUB_SCRATCH)
+                # LR is the call's, but for where it is pushed and popped around it.
+                writes[ann[i + rows - 1][0]] = (_STUB_SCRATCH if rows == 5
+                                                else _STUB_SCRATCH | {_lr()})
         # Smi box-or-tag: sbfiz XD, XS, #1, #w; cmp XS, XD, asr #1; b.eq skip; <box as Mint>.
         # The value is the same integer either way, so take the fast path unconditionally and
         # let the Mint slow path fall out as unreachable.
@@ -5145,7 +5152,10 @@ def _return_registers(blocks, entry, evidence=None, named=None, table=None) -> d
         x0 still holds what it held on entry there, and no Dart function returns that.
       * a write to d0 that reaches a `ret` and that nothing else reads. The optimizing
         compiler does not emit a write nothing reads, so the `ret` is its reader. A slow
-        path's restore (_rv_pop) is the exception, and does not count.
+        path's restore (_rv_pop) is the exception, and does not count. Nor does any of
+        them where x0 says as much at every `ret` (_x0_for_ret): it does leave a double
+        constant nothing reads, and `set:gridDelegate`, which ends each way in `mov x0,
+        x22`, printed `return d0_unknown;` for one (#575).
 
     Without any of those, x0 when what d0 holds at a `ret` was only ever stored, a value
     on its way into memory. When something else reads it too (a double summed in a loop
@@ -5175,6 +5185,8 @@ def _return_registers(blocks, entry, evidence=None, named=None, table=None) -> d
         return out if said == "d0" else {}
     at_ret, proven, read, calls = facts
     said = evidence() if evidence is not None else None
+    if proven and said is None and _x0_for_ret(blocks, entry):
+        said = "x0"
     reg = said or ("d0" if proven else None if read else "x0")
     if reg is None:
         return {}
@@ -5317,6 +5329,46 @@ def _d0_result_reads(blocks, entry, returned, named, roots=()) -> frozenset:
                 read.add(a)
             live = False
     return frozenset(a for a in read if named(*insn[a]))       # asked only of these
+
+
+def _x0_for_ret(blocks, entry) -> bool:
+    """Whether at every `ret` the CPU can reach, x0 holds what a row of the function
+    wrote there and nothing but a `ret` reads, whichever way it came.
+
+    Such a write to x0 is for the `ret`, as an unread write to d0 is
+    (_return_registers), so where both are there one of them is dead. It is the
+    double's: a constant is put in d0 ahead of a branch whose arms do not read it, and
+    nothing puts a value in x0 on each way out of a function that hands back d0. Two
+    functions of the nine binaries have both and return x0, and none of the 1,251 whose
+    callers read d0 after the call has a write to x0 like that at every `ret` (#575). So
+    has the FFI callback trampoline, which pops both off the C stack for native code to
+    read the one its signature says; no row says which, and it prints x0.
+
+    A call reads x0 and writes it, and what a slow path's restore puts there is not the
+    function's own, so after either, as on entry, the answer is no."""
+    ins, work = {entry: frozenset((None,))}, [entry]   # the rows that wrote x0 last
+    spent, at_ret = set(), []
+    while work:
+        b = work.pop()
+        last = ins[b]
+        for (a, mn, op, note) in blocks[b].insns:
+            call = _rv_call(mn, note)
+            if mn == "ret":
+                at_ret.append(last)
+            elif call:
+                spent |= last
+                last = frozenset((None,))
+            elif call is False:
+                defs, uses = _rv_def_use(mn, op)
+                if "x0" in uses:
+                    spent |= last
+                if "x0" in defs:
+                    last = frozenset((None if _rv_pop(mn, op) else a,))
+        for s in blocks[b].succ:
+            if s in blocks and not last <= ins.get(s, frozenset()):
+                ins[s] = ins.get(s, frozenset()) | last
+                work.append(s)
+    return bool(at_ret) and not any(None in w or w & spent for w in at_ret)
 
 
 def _return_facts(blocks, entry):
@@ -7073,6 +7125,10 @@ class Lifter:
         self._exit: dict = {}
         #: block -> the state the goto to it left, after its write-back; see _arrive.
         self._came: dict = {}
+        #: The names `_render_loop` took out of its lines again, name -> the value the
+        #: loop was entered with, or None where that may not be it past the loop. The
+        #: states in the two maps above still spell them; see `_untaken`.
+        self._gone: dict = {}
         #: For `_arrive`: block -> the names written back by the `break` it left a loop
         #: by, and loop header -> the blocks that broke out of it.
         self._broke: dict = {}
@@ -7169,8 +7225,6 @@ class Lifter:
         #: the ones of them an edge did reach lost, which is the walk agreeing.
         self.join_doubt: dict = {}
         self._join_would: set = set()
-        #: {a name a loop took back: what it stands for} (`_render_loop`, `_untaken`).
-        self._taken_back: dict = {}
         #: The blocks lifted, in order, and the labels whose ways in left the frame
         #: different, in order: `_take_arm` asks which of each an arm added. Then where
         #: in the first a slot was last refused its record.
@@ -8459,10 +8513,15 @@ class Lifter:
 
     def _d0_read(self, addr) -> bool:
         """Whether what the call at `addr` leaves in d0 is read, where it is a call to a
-        function that returns d0; see _d0_result_reads."""
+        function that returns d0; see _d0_result_reads.
+
+        Every block is a way in here, not the entry and the proven ones alone. The body
+        prints a block no edge reaches too, a `switch` arm behind a jump table or a catch
+        entry. A double spilled there past a reload of x0 was a call on its own line and
+        then a name no line sets: `get:textScaleFactor(t0);` and `t10 != t11` (#575)."""
         if self._d0_calls is None:
             self._d0_calls = _d0_result_reads(self.blocks, self.entry, self._returned(),
-                                              _d0_callee(self.callees), self.roots)
+                                              _d0_callee(self.callees), self.blocks)
         return addr in self._d0_calls
 
     def _ret_use(self, addr, us: int) -> int:
@@ -13334,6 +13393,12 @@ class Lifter:
 
         # data processing
         dst = canon(ops[0]) if ops else ""
+        # `add`, `eor` and `mov` name a lane-wise row too. Read as the integer one, `add
+        # v2.4s, v0.4s, v1.4s` printed no line and its value was kept under a spelling
+        # the store of q2 does not read, which stored a name no line sets. It prints raw,
+        # as `fadd v2.4s` does (#575).
+        if dst[:1] == "v" and "." in dst:
+            return self._verbatim(st, mn, op, op, dst)
 
         def w(r):
             # What arithmetic reads of a register: the word a tagged Smi is (`_word`).
@@ -14802,22 +14867,26 @@ class Lifter:
                         facts.setdefault((j, r), []).append(bare.get(r))
         return facts
 
-    def _untaken(self, v: V) -> V:
-        """`v` with each name a loop took back since read as what that name stood for.
+    def _untaken(self, v: V):
+        """`v` with each name a loop took back since read as what that name stood for, or
+        None where that may not be the value past the loop (#575).
 
-        A loop that never changed a register it was thought to carry prints without its
-        name (`_render_loop`), but the state a block of it left still spells the name,
-        and a label that takes a value from there read one that no line sets."""
-        text = v.text
-        while True:
-            now = _TMP_RE.sub(lambda m: self._taken_back.get(m.group(), m.group()), text)
-            if now == text:
+        A loop names what it carries before its body is walked, and one no trip changes
+        goes from the lines afterwards (`_render_loop`). The state a block of it left
+        still spells the name, and what takes a value from there, a label or the block
+        after a `break`, read one that no line sets: `var t13;` in `parseJson` of
+        lottie."""
+        for _ in self._gone:
+            n = next((n for n in _TMP_RE.findall(v.text) if n in self._gone), None)
+            if n is None:
                 break
-            text = now
+            was = self._gone[n]
+            if was is None:
+                return None
+            v = was if v.text == n else replace(
+                v, text=re.sub(rf"\b{n}\b", lambda m: was.text, v.text))
         wide = v.wide and self._untaken(v.wide)
-        if text == v.text and wide is v.wide:
-            return v
-        return replace(v, text=text, wide=wide)
+        return v if wide is v.wide else replace(v, wide=wide)
 
     def _take_arm(self, st: State, arm: State, head: int, at: int, met: int) -> None:
         """Go on past the `if` that block `head` decides, in `st`, as `arm`, the one arm
@@ -15300,9 +15369,6 @@ class Lifter:
         st.pair.clear()
         if carry is not None:
             st.reg = dict(carry.reg)
-            if self._taken_back:
-                for r, v in carry.reg.items():
-                    st.reg[r] = self._untaken(v)
             cs = carry.slot         # `_slots_of` without its call where it can (#346)
             st.slot = (_Slots(cs) if type(cs) is _Slots and not cs.unnamed and cs.ordered
                        else _slots_of(cs))
@@ -15312,9 +15378,16 @@ class Lifter:
             st.poolbase.update(carry.poolbase)
             st.pair.update(carry.pair)
             st.result = carry.result
+            # What is lost is what that way in had lost. A loop printed since marks what
+            # it writes as its exit does, and a way out of it from its head, which holds
+            # `t5` in that register still, stored to a name no line sets (#575).
+            st.opaque, st.stale = set(carry.opaque), set(carry.stale)
+            st.lost, st.lost_slot = set(carry.lost), dict(carry.lost_slot)
             st.views = {n: set(v) for n, v in carry.views.items()}
             st.fpview = dict(carry.fpview) if carry.fpview else None
             st.fppush = dict(carry.fppush) if carry.fppush else None
+            if self._gone:
+                self._ungone(st)
         else:
             # Dropping to symbolic has to be RECORDED for a register with an entry name,
             # the rule `_merge` states for a join: one left out of the map falls back to
@@ -15355,6 +15428,28 @@ class Lifter:
         # the one caller that needs the ARRIVING edge is handed it directly, because that
         # edge is what a goto-join's phi record is about (`_join_write`).
         st.src, st.via = (preds[0] if carry is not None else None), None
+
+    def _ungone(self, st: State) -> None:
+        """`_untaken` for all that `st` holds. Where the value a name stood for is not
+        known to be the one here, a slot reads as the memory it is and a register as one
+        whose value nobody knows."""
+        for r, v in list(st.reg.items()):
+            new = self._untaken(v)
+            if new is None:
+                st.forget(r)
+                st.opaque.add(r)
+            elif new is not v:
+                st.reg[r] = new
+        for k, v in list(st.slot.items()):
+            new = self._untaken(v)
+            if new is None:
+                del st.slot[k]
+            elif new is not v:
+                st.slot[k] = new
+        for held in (st.elem, st.dropped):         # each a tuple, its values first
+            for k in [k for k, got in held.items() if any(
+                    self._untaken(v) is not v for v in got[:2] if isinstance(v, V))]:
+                del held[k]
 
     def _flags_in(self, addr, st: State):
         """The comparison `addr` may read on arrival, or None.
@@ -16314,7 +16409,7 @@ class Lifter:
                         if left is not None:
                             for r in live - kill - _SPECIAL:
                                 v = left.reg.get(r)
-                                if v is not None and self._taken_back:
+                                if v is not None and self._gone:
                                     v = self._untaken(v)
                                 if v is not None and (r not in st.reg
                                                       or st.reg[r].text == r):
@@ -17141,8 +17236,17 @@ class Lifter:
             blines = [_no_self_holds(pat.sub(lambda m: sub[m.group(1)], ln))
                       for ln in blines]
             tail = [pat.sub(lambda m: sub[m.group(1)], ln) for ln in tail]
+            # A block that jumps into the body from where no edge reaches may write the
+            # register too, and what it came in with may be spelled with another one the
+            # loop writes, or with a name a loop around this one moves on.
+            apart = self._back_loop(header) - nodes
+            apart = self._written(apart) if apart else ()
+            moving = _mentions({n for _h, ns, _c in self._carrying for n in ns.values()})
             for r in drop:
-                self._taken_back[names.pop(r)] = init[r].text
+                text = init[r].text
+                regs = {canon(x) for x in _REG_RE.findall(text)} - {r}
+                kept = r not in apart and not moving(text) and not regs & written
+                self._gone[names.pop(r)] = init[r] if kept else None
                 loop_st.reg[r] = init[r]
             # The numbering is NOT compacted afterwards. `State.copy` shares the counter box
             # with the body's walk, so the body has already minted temps above these;

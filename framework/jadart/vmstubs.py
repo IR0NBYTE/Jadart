@@ -944,6 +944,8 @@ def thread_jumps(image) -> dict | None:
 #: first member is write_barrier_entry_point_, at every release here, and every
 #: constant the header places inside the block is object_null, bool_true, bool_false
 #: or a stub's Code. The sentinel a late static is tested against is one of them (#415).
+#: The slot past write_barrier_entry_point_ is array_write_barrier_entry_point_ in the
+#: header of every release here, for both pointer models (#575).
 #:
 #: The last column is call_to_runtime_entry_point_, the entry of the CallToRuntime stub.
 #: A call into the runtime loads the entry it calls into R5 off the thread, its argument
@@ -1022,13 +1024,15 @@ THREAD_SLOT_NAMES = ("so_nofpu", "so_fpu", "stack_limit", "top", "end", "field_t
 
 class ThreadSlots:
     """What `thread_slots` returns: the Thread offsets of THREAD_SLOTS for one release
-    and pointer model, by their column names, and `mint`, how a Mint's header word
-    says its class: the shift and width of the class id and Mint's id, or None where
-    the release's profile does not give them."""
+    and pointer model, by their column names, `barriers`, the entries of the write
+    barrier stub and of the array's, and `mint`, how a Mint's header word says its
+    class: the shift and width of the class id and Mint's id, or None where the
+    release's profile does not give them."""
 
     def __init__(self, row, mint=None):
         for name, off in zip(THREAD_SLOT_NAMES, row):
             setattr(self, name, off)
+        self.barriers = (self.objects_end, self.objects_end + 8)
         self.mint = mint
 
     def mint_header(self, word: int) -> bool:
