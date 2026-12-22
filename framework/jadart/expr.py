@@ -3985,6 +3985,11 @@ def _def_use_uncached(mn: str, op: str):
         return (_CALL_CLOBBERS if mn == "bl" else _NO_REGS), _NO_REGS
     if mn == "nop":
         return _NO_REGS, _NO_REGS
+    if mn == "eor" and _zeroes(op):
+        # The 0.0 of compiled code is 0 whatever the register held. Read as a use, it
+        # kept the register alive up to a loop's head, and the loop carried the value a
+        # call had clobbered, under names no line sets (#575).
+        return _regs(ops[:1]), _NO_REGS
     if any(o.lstrip().startswith("[") for o in ops):
         # The other memory instructions, by the registers they write (#118). An atomic
         # load-op or swap writes its second register, the old memory value, and a
@@ -6649,13 +6654,12 @@ class Lifter:
         The name is declared at the top of the body and gets no line here: the stub
         prints nothing, and a `var` that was all an arm held left it empty once hoisted,
         `if (x17 < x19) {` and `} else {`."""
-        # An FPU register liveness calls live here may be read by no row: the 0.0
-        # compiled code makes, `eor v0.16b, v0.16b, v0.16b`, counts as a read of the
-        # register it zeroes, 414 times on the clean fixture. Compiled code holds no
-        # FPU value across a stub that loses them, so every such register would take
-        # a name there and carry it to the next join in lines no line reads: 143
-        # ranges of the nine binaries. One that no row reads is left as it is, and
-        # nothing prints what it held (`_fpu_read_ahead`, #510).
+        # An FPU register liveness calls live here may be read by no row: a `ret` counts
+        # as a read of d0 and of x0 whichever it hands back. Compiled code holds no FPU
+        # value across a stub that loses them, so every such register would take a name
+        # there and carry it to the next join in lines no line reads. One that no row
+        # reads is left as it is, and nothing prints what it held (`_fpu_read_ahead`,
+        # #510).
         fpu = frozenset(r for r in gone
                         if r[0] == "d" and self._live_after & _reg_mask((r,)))
         if fpu:
@@ -6680,19 +6684,18 @@ class Lifter:
         """Of the FPU registers in the mask `want`, those a row past the one being
         walked reads before every path there writes them again.
 
-        What `_live_after` says, but for the one row that reads nothing and is counted
-        as a read: `eor` of a vector register with itself, which the walk prints as
-        `0.0`. A stub ahead writes what `_stub_kills` says and no more, so a read past
-        one that keeps the FPU registers is a read. A `ret` reads the register it
-        hands back and not both (`_ret_use`): past a zeroing on another path, d0 took a
-        name at the stub for a `ret` that hands back x0, in 19 ranges of the nine
-        binaries. A call prints no FPU register (`_call_reads` lists `ARG_REGS` only),
-        and a path that leaves the function prints none either, so neither is a read.
+        What `_live_after` says, but for two rows. A stub ahead writes what `_stub_kills`
+        says and no more, so a read past one that keeps the FPU registers is a read. A
+        `ret` reads the register it hands back and not both (`_ret_use`): past a zeroing
+        on another path, d0 took a name at the stub for a `ret` that hands back x0, in 19
+        ranges of the nine binaries. A call prints no FPU register (`_call_reads` lists
+        `ARG_REGS` only), and a path that leaves the function prints none either, so
+        neither is a read.
 
-        One backward pass over the function, made the first time a stub asks and kept
-        with each row's answer. Asked only where a stub loses an FPU register that
-        liveness calls live, which on compiled code is where the zeroing made it so;
-        walked afresh at each stub, a crafted function of 4,000 of them took 173 s."""
+        One backward pass over the function, made the first time a stub asks and kept with
+        each row's answer. Asked only where a stub loses an FPU register that liveness
+        calls live; walked afresh at each stub, a crafted function of 4,000 of them took
+        173 s."""
         if self._read_ahead is None:
             use, dfn, rows = {}, {}, {}
             for b, blk in self.blocks.items():
@@ -6700,9 +6703,7 @@ class Lifter:
                 row = rows[b] = []
                 for (a, mn, op, note) in blk.insns:
                     de, us = _def_use_masks(mn, op)
-                    if mn == "eor" and _zeroes(op):
-                        us = 0
-                    elif mn == "ret":
+                    if mn == "ret":
                         us = self._ret_use(a, us)
                     elif mn == "bl" and "_iso_stub_" in note:
                         de = _stub_kills(note, de)
@@ -6733,11 +6734,11 @@ class Lifter:
         """`live`, what `_livein` says is live into `join`, less each FPU register no
         row past it reads before every path there writes it again (`_fpu_read_ahead`).
 
-        A zeroing `eor v2.16b, v2.16b, v2.16b` on one path out of the join counts as a
-        read of d2, so d2 took a phi there that nothing prints a read of. Its arms then
-        read what each path left, and past a call that is the call's clobber, a name
-        declared and never set: `t11 = t7;` and `var t12 = t2;` for d2 and d4 in a
-        join of xeonjia, where the join used to be a label a goto reached."""
+        A `ret` that hands back x0 counts as a read of d0, so d0 would take a phi there
+        that nothing prints a read of. Its arms then read what each path left, and past a
+        call that is the call's clobber, a name declared and never set. A zeroing `eor`
+        did the same to d2 and d4 in a join of xeonjia, `t11 = t7;` and `var t12 = t2;`,
+        until it was no read (#575)."""
         fpu = live & _ALL_FPU
         self._fpu_read_ahead(0)
         return live & (~fpu | self._read_in.get(join, fpu))
