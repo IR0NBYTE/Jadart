@@ -37,7 +37,7 @@ holds a raw instruction line would still need one, and none of these does.
 The same for track B: eight functions of the repository's own fixture,
 `flubench/artifacts/clean/lib/arm64-v8a/libapp.so` (Dart 3.12.2), so nothing of the
 twelve apps is here. `rows.json` lists them as `functions.json` lists the 600. Each tool's
-folder holds its own text of these eight, whole lines cut around them: Jadart 7a63879,
+folder holds its own text of these eight, whole lines cut around them: Jadart 0908807,
 AOTopsy 1.6.0, dae 0.1.17 and flutterdec 0.1.0-alpha.4 with its internal backend.
 
 `cpu.json.gz` is what the CPU did in the entry states of each function. With it the

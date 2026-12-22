@@ -398,11 +398,11 @@ Level M:
 | dae 0.1.17 | 575 | 2851/68/137/141/193 | 0.916 [0.875,0.952] | 0.892 [0.862,0.921] | 445 |
 | flutterdec 0.1.0-alpha.4 | 119 | 265/36/204/2692/47 | 0.761 [0.594,0.938] | 0.083 [0.068,0.097] | 25 |
 
-7a63879 is the commit this work began on. 2f1bb69 is a later main with the fixes made
-since, none of them from these functions. It prints 14 of the 575 bodies in another way
-and no label differs. An interval of [1.000,1.000] means that no wrong event was found in
-3,155, not that there can be none: at that count a rate of one in a thousand would show
-none about one time in 23.
+7a63879 is the commit this work began on; main has the same code as 0908807. 2f1bb69 is a
+later main with the fixes made since, none of them from these functions. It prints 14 of
+the 575 bodies in another way and no label differs. An interval of [1.000,1.000] means
+that no wrong event was found in 3,155, not that there can be none: at that count a rate
+of one in a thousand would show none about one time in 23.
 
 Over functions the intervals are: Jadart recall [0.973,0.996]; AOTopsy precision
 [0.865,0.929], recall [0.765,0.839]; dae [0.890,0.941] and [0.866,0.916]; flutterdec
@@ -501,7 +501,7 @@ took is not scored.
 
 ## The first scores, and what changed
 
-| tool | first (c2985df) c/w/u/m/ph | P | R | final c/w/u/m/ph | P | R |
+| tool | first (a421e91) c/w/u/m/ph | P | R | final c/w/u/m/ph | P | R |
 |---|---|---|---|---|---|---|
 | Jadart 7a63879 | 3109/11/66/11/12 | 0.993 | 0.972 | 3155/0/42/0/0 | 1.000 | 0.987 |
 | AOTopsy | 2017/127/866/187/223 | 0.852 | 0.631 | 2569/105/359/164/182 | 0.900 | 0.804 |

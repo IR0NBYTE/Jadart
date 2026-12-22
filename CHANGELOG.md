@@ -13,6 +13,17 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **The open benchmark has a track B: real functions of real apps.** Track A plants
+  programs from the generator Jadart is fuzzed on, which favours it. Track B takes 12
+  Flutter apps of F-Droid and 50 functions of each by a rule fixed before any tool saw
+  one, steps the real code on an emulated CPU in made-up states, and holds each tool's
+  text to every store, call, return and throw. 575 of the 600 can be run. Of 3,197 events
+  Jadart shows 98.7% right, 42 unknown and none wrong; dae 89.2%, AOTopsy 80.4% and
+  flutterdec 8.3%. `bench/RESULTS.md` has the intervals, the first scores beside the final
+  ones, how often the reading of each rival was at fault in the events checked by hand,
+  what the track is biased towards and what Jadart loses: mostly a value read back from a
+  frame slot whose write the text never shows (#600).
+
 - **Tier 3 reads x86_64.** `lift`, `decompile`, `export` and `ffi` print pseudo code for
   an x86_64 build, `--dart` and `-j` included; they stopped at tier 2 and refused it by
   name. Each instruction is rewritten as the rows the arm64 lifter reads, so every rule
