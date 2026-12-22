@@ -76,7 +76,7 @@ _MEM_CACHE: dict = {}
 _DEFUSE_CACHE: dict = {}          # mnemonic -> operand string -> (defs, uses)
 _AF_ROW_CACHE: dict = {}          # mnemonic -> operand string -> `_af_row`'s answer
 _REGSET_INTERN: dict = {}         # frozenset -> the one copy of it
-_DEFUSE_INTERN: dict = {}         # (defs, uses) -> the one copy of it
+_DEFUSE_INTERN: dict = {}         # (defs, uses) -> the one _DefUse of it
 _USE_RE: dict = {}                # register name -> a word-boundary matcher for it
 
 
@@ -1197,6 +1197,19 @@ def _fits31(v: V) -> bool:
     if v.bits <= 30:
         return True
     return bool(_INT_LITERAL.match(v.text)) and -(1 << 30) <= int(v.text, 0) < (1 << 30)
+
+
+def _smi_untag(held: V) -> V:
+    """What `sbfx xD, xN, #1, #0x1f` leaves of the value `held`: the Smi whose word it
+    is. Why it is spelled so is said where the walk takes the row."""
+    u = held.wide if held.wide is not None else held
+    if u.smi:
+        # A Smi tag read back. The tag prints the value it tags, so the arithmetic below
+        # would divide it a second time: `sbfiz x1, x2, #1, #0x1f; sbfx x0, x1, #1,
+        # #0x1f` printed `x2.toSigned(32) >> 1`, where the CPU has bits 0 to 30 of x2
+        # sign-extended (#290).
+        return _smi_value(u)
+    return _bin(_signed32(u), ">>", _num(1), P_SHIFT)
 
 
 def _smi_value(v: V) -> V:
@@ -3799,6 +3812,388 @@ def strip_boilerplate(ann: list, slow: set = None, writes: dict = None) -> list:
     return out
 
 
+# ── the size tag of an object of a computed size ─────────────────────────────
+
+#: The largest size an object's header can say, 15 units of 16 bytes (raw_object.h,
+#: `SizeTag::kMaxSizeTag`): what a computed size tag is compared with, and past which
+#: the tag is 0. Every one of the 26 on each fixture compares with it (#577).
+_MAX_SIZE_TAG = 0xF0
+#: The rows further on than which no size tag's header store is looked for, and the rows
+#: ahead of the compare the size is worked out from. The longest of the 26 has 8 and 22.
+_TAG_ROWS, _SIZE_ROWS = 16, 64
+#: What an object with a length is laid out as under compressed pointers, by its name in
+#: the cid table: (the bytes before its first element, the bytes of an element, the
+#: offset of its length, whether that is a Smi). The first two are what
+#: `Target.data_offsets` cites, and the stubs of the fixtures that allocate one store its
+#: length and fill its elements at these offsets. A context's length is how many
+#: variables it holds, a plain 32-bit number. No fixture has uncompressed pointers, so
+#: no such layout is here (#577).
+_LENGTH_LAYOUT = {"Array": (16, 4, 12, True), "Context": (16, 4, 8, False),
+                  "OneByteString": (16, 1, 8, True), "TwoByteString": (16, 2, 8, True)}
+_LENGTH_LAYOUT.update({"TypedData" + n + "Array": (24, size, 20, True) for n, size in (
+    ("Int8", 1), ("Uint8", 1), ("Uint8Clamped", 1), ("Int16", 2), ("Uint16", 2),
+    ("Int32", 4), ("Uint32", 4), ("Int64", 8), ("Uint64", 8), ("Float32", 4),
+    ("Float64", 8), ("Float32x4", 16), ("Int32x4", 16), ("Float64x2", 16))})
+
+
+class _SizeTag(NamedTuple):
+    """A header word built from the size the rows reserved (`_fold_size_tags`)."""
+    word: int               # the constant half: the class id, and a size tag of 0
+    size: str               # the register that holds the size, and then the word
+    counts: tuple = ()      # what the size may be counted from (`_size_counts`)
+
+
+class _SizeTerms:
+    """What each register holds on one straight run of rows, as a term over what they
+    held at its start (#577): `("k", n)` a constant, `("+", t, n)`, `("s", t, u)` a sum,
+    `("<<", t, n)`, `("m", t)` the term with its low four bits cleared, `("lo", t)` its
+    low 32 bits and `("sx", t)` those sign-extended, `("u", t)` the Smi whose word is
+    `t` untagged. Anything else a row writes is a name of its own, so two registers
+    hold one term only where the rows made them equal.
+
+    `kept` is {the offset of a thread field: what the last load of it read}, for as
+    long as nothing may have written it, and `reserve` is (what the field held, the
+    bytes added to it) at the last store back to one."""
+
+    def __init__(self):
+        self.reg, self.kept, self.reserve = {}, {}, None
+        self.even, self.bound, self.cmp = set(), {}, None
+
+    @staticmethod
+    def lo(t):
+        if t[0] in ("lo", "sx"):
+            return ("lo", t[1])
+        return ("k", t[1] & 0xFFFFFFFF) if t[0] == "k" else ("lo", t)
+
+    @staticmethod
+    def add(a, b):
+        if a[0] == "k":
+            a, b = b, a
+        if b[0] != "k":
+            # In one order, so that the same two make the same term.
+            return ("s", *sorted((a, b), key=repr))
+        if a[0] == "k":
+            return ("k", a[1] + b[1])
+        k = b[1] + (a[2] if a[0] == "+" else 0)
+        a = a[1] if a[0] == "+" else a
+        return ("+", a, k) if k else a
+
+    def read(self, tok):
+        """The term of register operand `tok`, its low half for a `w` one."""
+        r = canon(tok)
+        t = ("k", 0) if r == _T.zero else self.reg.get(r, ("r", r))
+        return t if tok[:1] == "x" else self.lo(t)
+
+    def value(self, mn, ops):
+        """The term `mn ops` writes to its first operand, or None."""
+        if any(o[:1] not in "xw#" and not o.startswith("lsl #") for o in ops):
+            return None
+        n = _imm(ops[-1].split("#")[-1]) if "#" in ops[-1] else None
+        if len(ops) == 2:
+            if mn in ("mov", "movz"):
+                return ("k", n) if n is not None else self.read(ops[1])
+            t = self.read(ops[1])
+            return ("sx", t[1]) if mn == "sxtw" and t[0] == "lo" else None
+        if mn == "movk" and n is not None and ops[2][:1] == "l":
+            old, v = self.read(ops[0]), _imm(ops[1])
+            return (None if old[0] != "k" or v is None
+                    else ("k", old[1] & ~(0xFFFF << n) | v << n))
+        a = self.read(ops[1])
+        if len(ops) == 4 and ops[3][:1] == "l":
+            if mn != "add" or n is None or ops[2][:1] == "#":
+                return None
+            b = self.read(ops[2])
+            return self.add(a, ("<<", b, n) if b[0] != "k" else ("k", b[1] << n))
+        if mn == "sbfx" and len(ops) == 4 and ops[2] == "#1" and n == 31:
+            return ("u", self.lo(a))
+        if len(ops) != 3:
+            return None
+        if mn in ("add", "adds"):
+            return self.add(a, ("k", n) if n is not None else self.read(ops[2]))
+        if mn == "sub":
+            if n is not None:
+                return self.add(a, ("k", -n))
+            # The new top less the old one is what was added to it.
+            b = self.read(ops[2])
+            return a[2 if a[1] == b else 1] if a[0] == "s" and b in a[1:] else None
+        if mn == "and" and n is not None and n & 0xFFFFFFFFFFFFFFFF == (1 << 64) - 16:
+            return ("m", a)
+        return ("<<", a, n) if mn == "lsl" and n is not None else None
+
+    def step(self, row):
+        """Take one row, no call and no branch but one it falls through."""
+        a, mn, op, _note = row
+        ops = _split_ops(op)
+        if mn == "cmp" and len(ops) == 2:
+            self.cmp = (self.read(ops[0]), ("k", _imm(ops[1])) if ops[1][:1] == "#"
+                        else self.read(ops[1])) if ops[0][:1] in "xw" else None
+            return
+        if mn == "tbnz" and _imm(ops[1]) == 0:
+            self.even.add(self.lo(self.read(ops[0])))
+            return
+        if mn in ("b.hi", "b.hs") and self.cmp is not None:
+            left, right = self.cmp
+            if left[0] == "lo" and right[0] == "k":
+                self.bound[left] = right[1] - (mn == "b.hs")
+            return
+        if any("[" in o for o in ops):
+            self.memory(a, mn, op, ops)
+            return
+        t = self.value(mn, ops) if ops and ops[0][:1] in "xw" else None
+        if mn in _FLAG_SRC or mn in _FLAG_KILL:
+            self.cmp = None
+        for r in _def_use(mn, op)[0]:
+            self.reg[r] = ("o", a, r)
+        if t is not None:
+            self.reg[canon(ops[0])] = self.lo(t) if ops[0][:1] == "w" else t
+
+    def memory(self, a, mn, op, ops):
+        got, thr = _addr(ops), next(r for r, v in _T.roles.items() if v == _THR)
+        plain = (got is not None and got[1] == 0 and not got[0][4]
+                 and got[0][2] is None and ops[0][:1] == "x")
+        field = got[0][1] if plain and got[0][0] == thr else None
+        if mn in _LOADS:
+            for r in _def_use(mn, op)[0]:
+                self.reg[r] = ("o", a, r)
+            if field is not None and mn == "ldr":
+                self.kept[field] = self.reg.get(canon(ops[0]))
+            elif field is not None and mn == "ldp":
+                for k in (0, 1):
+                    self.kept[field + 8 * k] = self.reg.get(canon(ops[k]))
+            return
+        if field is not None and mn == "str":
+            top, was = self.read(ops[0]), self.kept.get(field)
+            self.reserve = None
+            if top[0] == "s" and was in top[1:]:
+                self.reserve = was, top[2 if top[1] == was else 1]
+        self.kept.clear()
+        for r in _def_use(mn, op)[0]:
+            self.reg[r] = ("o", a, r)
+
+
+def _tag_run(rows, i, end, size, above):
+    """(what register `size` holds at the store at `end`, the rows run) on one way out of
+    the compare at `i`, `above` for a size over it, or None where a row between is one no
+    size tag has. A value is `(whether the size shifted into the tag is in it, the
+    constant or'd with it)`, None for the size itself and "?" for any other (#577)."""
+    at = {rows[k][0]: k for k in range(i + 1, end + 1)}
+    reg, ran, k = {size: None}, [], i + 1
+    while k < end:
+        _a, mn, op, _n = rows[k]
+        ops = _split_ops(op)
+        ran.append(k)
+        k += 1
+        if mn in ("b", "b.hi", "b.ls"):
+            if mn == "b" or above == (mn == "b.hi"):
+                k = at.get(_target(op), 0)
+                if k <= ran[-1]:
+                    return None
+            continue
+        if not ops or ops[0][:1] != "x":
+            return None
+        dst = canon(ops[0])
+        last = _imm(ops[-1].split("#")[-1]) if "#" in ops[-1] else None
+
+        def val(tok):
+            r = canon(tok)
+            return (False, 0) if r == _T.zero else reg.get(r, "?")
+        if mn in ("mov", "movz") and len(ops) == 2:
+            got = (False, last) if last is not None else val(ops[1])
+        elif mn == "movk" and len(ops) == 3 and last is not None:
+            old, half = val(ops[0]), _imm(ops[1])
+            got = ("?" if old in (None, "?") or old[0] or half is None
+                   else (False, old[1] & ~(0xFFFF << last) | half << last))
+        elif mn == "lsl" and len(ops) == 3 and last == 4 and val(ops[1]) is None:
+            got = (True, 0)
+        elif mn == "csel" and len(ops) == 4 and ops[3] in ("hi", "ls"):
+            got = val(ops[1 if above == (ops[3] == "hi") else 2])
+        elif mn == "orr" and len(ops) == 3:
+            a, b = val(ops[1]), (False, last) if last is not None else val(ops[2])
+            got = ("?" if None in (a, b) or "?" in (a, b) or a[0] and b[0]
+                   else (a[0] or b[0], a[1] | b[1]))
+        else:
+            return None
+        reg[dst] = got
+    return reg.get(size, "?"), ran
+
+
+def _size_counts(terms: _SizeTerms, amount, made, rows) -> tuple:
+    """What the bytes `amount` may be counted from: `(the bytes before the elements, the
+    bytes of an element, whether the count is a Smi, a register holding it at the
+    header, the offsets it is stored at in the new object `made` by `rows`, which follow
+    the header)` for each reading (#577).
+
+    `Object::RoundedAllocationSize` of a header and `n` elements is `(header + n * size +
+    15) & ~15`, so the amount is that of a count only as a shift of one register's term,
+    plus the header and 15. A Smi's word shifted one less is the same product only where
+    the rows show its low bit clear and it below 2**31."""
+    inner = amount[1]
+    if inner[0] == "lo" and inner[1][0] == "+":
+        # Added at 32 bits, the array stub's way: the sum only where it cannot wrap.
+        part = inner[1][1]
+        part = part if part[0] == "<<" else ("<<", part, 0)
+        top = terms.bound.get(part[1])
+        if top is not None and 0 <= inner[1][2] + (top << part[2]) < 1 << 32:
+            inner = inner[1]
+    if inner[0] != "+" or inner[2] < 15:
+        return ()
+    head, part = inner[2] - 15, inner[1]
+    shift, part = (part[2], part[1]) if part[0] == "<<" else (0, part)
+    if shift > 4:
+        return ()
+    low, kinds = terms.lo(part), [(1 << shift, False, part)]
+    if part[0] == "u":
+        kinds.append((1 << shift, True, part[1]))
+    elif (part[0] in ("lo", "sx") and low in terms.even
+          and terms.bound.get(low, 1 << 31) < 1 << 31):
+        kinds.append((2 << shift, True, low))
+    held = dict(terms.reg)
+    stored = {}
+    for row in rows:
+        _a, mn, op, _n = row
+        ops = _split_ops(op)
+        if mn == "dmb":
+            continue
+        if mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret") or cond_of(mn):
+            break
+        if any("[" in o for o in ops) and mn not in _LOADS:
+            got = _addr(ops)
+            if mn not in ("str", "stur", "stp") or got is None or got[1] is _BAD_POST:
+                break
+            (base, disp, index, _s, wb), post = got
+            to = terms.read(base)
+            to = to if to[0] == "+" else ("+", to, 0)
+            if index is not None or to[1] != made:
+                break                               # it may be over a word stored here
+            off = to[2] + (0 if post else disp)
+            for tok in ops[:2 if mn == "stp" else 1]:
+                w = _access_width(mn, tok)
+                for k in [k for k in stored if off - 4 < k < off + w]:
+                    del stored[k]
+                if w == 4 and tok[:1] == "w":
+                    stored[off] = terms.read(tok)
+                off += w
+            if wb or post:
+                terms.reg[base] = terms.add(to, ("k", post or disp))
+            continue
+        terms.step(row)
+    out = []
+    for size, smi, key in kinds:
+        reg = next((r for r in sorted(held) if (
+            terms.lo(held[r]) if smi else held[r]) == key), None)
+        if reg is None and key[0] == "r":
+            reg = key[1] if key[1] not in held else None
+        if reg is None and key[0] == "lo" and key[1][0] == "r":
+            reg = key[1][1] if key[1][1] not in held else None
+        if reg is not None:
+            out.append((head, size, smi, reg, frozenset(
+                k for k, t in stored.items() if t == terms.lo(key))))
+    return tuple(out)
+
+
+def _fold_size_tags(ann: list, rows: list) -> dict:
+    """{the address of a header store: the `_SizeTag` it stores}, for each object `rows`
+    allocate with a size they work out, whose rows that build the size tag are made nops
+    here (#577). `ann` is the rows before strip_boilerplate, which are read, and a row it
+    changed among those is no part of a size tag.
+
+    The allocation stubs, and the string intrinsics, build the header word of an object
+    of a size only the run knows (stub_code_compiler_arm64.cc, asm_intrinsifier_arm64.cc):
+
+        cmp  xS, #0xf0              SizeTag::kMaxSizeTag
+        lsl  xS, xS, #4             the size's bits, moved to the tag's
+        csel xS, xzr, xS, hi        or two of them, or a branch over a `mov xS, #0`
+        mov  x16, #tags             the class id, and a size tag of 0
+        orr  xS, xS, x16
+        stur xS, [xD, #-1]
+
+    and printed as a raw `csel` and `(t1 + 1).tags = x2 | 0x5e09c;`. Both ways out of the
+    compare are run over the rows up to the store, and it is a header only where one
+    stores the constant or'd with the size shifted by four, and the other the constant.
+    The size is a multiple of 16, at most 0xf0 where it is shifted, so it is bits 8 to 11
+    and the class id is the constant's.
+
+    And only where the size is the one the object was given: the rows ahead of the
+    compare, back to the last call, branch or label, load a thread field, add xS to it,
+    store it back and make xD the loaded value plus the tag, with nothing between the
+    load and the store that may write the field. A label between the compare and the
+    store that something outside jumps to, a jump through a register, which may go
+    anywhere, or a register the rows write besides xS and the constant's, and all of it
+    prints as it did."""
+    out: dict = {}
+    if _T.word != 8:
+        return out
+    found = [i for i, r in enumerate(rows) if r[1] == "cmp" and r[2].endswith(" #0xf0")]
+    shown, rows = rows, ann
+    if not found or any(r[1] == "br" for r in rows):
+        return out
+    jumps: dict = {}
+    for k, r in enumerate(rows):
+        if r[1] == "b" or r[1] in _CONDB or cond_of(r[1]):
+            jumps.setdefault(_target(r[2]), []).append(k)
+    for i in found:
+        size = _split_ops(rows[i][2])[0]
+        end = next((k for k in range(i + 1, min(len(rows), i + _TAG_ROWS))
+                    if "[" in rows[k][2]), None)
+        if end is None or size[:1] != "x" or rows[end][1] not in ("str", "stur"):
+            continue
+        ops = _split_ops(rows[end][2])
+        mem = _addr(ops)
+        if ops[0] != size or mem is None or mem[1] or mem[0][1:3] != (-1, None) or (
+                mem[0][4] or mem[0][0] in _T.special):
+            continue
+        if any(not i < k < end for j in range(i + 1, end + 1)
+               for k in jumps.get(rows[j][0], ())):
+            continue
+        if any(shown[k] != rows[k] for k in range(i, end + 1)):
+            continue
+        ways = [_tag_run(rows, i, end, size, above) for above in (False, True)]
+        if None in ways:
+            continue
+        (low, ran), (high, ran2) = ways
+        if low in (None, "?") or high != (False, low[1]) or not low[0]:
+            continue
+        word = low[1]
+        if not 0 < word >> 12 <= 0xFFFFF or word & 0xF00:
+            continue
+        # The rows that make the constant stay: its register holds it after. Every
+        # other row goes, so what one wrote must not be there to read.
+        stay = [k for k in range(i + 1, end) if rows[k][1] in ("mov", "movz", "movk")
+                and "#" in rows[k][2] and canon(_split_ops(rows[k][2])[0]) != size]
+        gone = [k for k in range(i + 1, end) if k not in stay]
+        sets = {k: _def_use(*rows[k][1:3])[0] for k in range(i + 1, end)}
+        if mem[0][0] in frozenset().union(*sets.values()) or any(
+                k not in ran or k not in ran2 for k in stay) or any(
+                r != size and not any(k > g and r in sets[k] for k in stay)
+                for g in gone for r in sets[g]):
+            continue
+        start = i
+        while start > max(0, i - _SIZE_ROWS) and rows[start][0] not in jumps:
+            mn = rows[start - 1][1]
+            if mn in _CALLS or mn in ("b", "ret") or mn in TRAPS:
+                break
+            start -= 1
+        terms = _SizeTerms()
+        for row in rows[start:i]:
+            terms.step(row)
+        if terms.reserve is None or terms.reserve[1] != terms.read(size) or (
+                terms.reserve[1][0] != "m"
+                or terms.read(mem[0][0]) != ("+", terms.reserve[0], 1)):
+            continue
+        made, amount = terms.reserve
+        for r in frozenset().union(*sets.values()):
+            terms.reg[r] = ("o", rows[end][0], r)
+        rest = []
+        for row in rows[end + 1:end + 1 + _TAG_ROWS]:
+            if row[0] in jumps:
+                break
+            rest.append(row)
+        out[rows[end][0]] = _SizeTag(word, size, _size_counts(terms, amount, made, rest))
+        for k in gone:
+            shown[k] = (rows[k][0], "nop", "", rows[k][3])
+    return out
+
+
 # ── liveness (for loop-carried materialisation) ─────────────────────────────
 
 _LOADS = {"ldr", "ldur", "ldrb", "ldurb", "ldrh", "ldurh", "ldrsw", "ldursw", "ldrsb",
@@ -3928,6 +4323,21 @@ _NAMES_X1 = re.compile(r"\b[xw]1\b").search
 _NO_LIVE = object()
 
 
+class _DefUse(tuple):
+    """`_def_use`'s (defs, uses), and what is made of them for nearly every row there
+    is: `masks`, the two as bitmasks (`_def_use_masks`), and `named`, the registers of
+    defs `_lift_block` names a value ahead of, each with its bit, in order, and their
+    mask. Rows share one of these for each distinct pair, about 1,500 of them, so each
+    is worked out once and not once a row and a pass (#596)."""
+
+    def __new__(cls, pair):
+        self = tuple.__new__(cls, pair)
+        self.masks = (_reg_mask(pair[0]), _reg_mask(pair[1]))
+        regs = sorted(pair[0] - (_SPECIAL - {_lr()}))
+        self.named = tuple((r, _reg_mask((r,))) for r in regs), _reg_mask(regs)
+        return self
+
+
 def _def_use(mn: str, op: str):
     """(defs, uses) canonical register sets for one instruction (approximate but sound
     enough for loop liveness: a store defines no register, a compare defines none)."""
@@ -3938,8 +4348,11 @@ def _def_use(mn: str, op: str):
         hit = by_op.get(op)
         if hit is not None:
             return hit
-    out = _def_use_uncached(mn, op)
-    by_op[op] = out = _DEFUSE_INTERN.setdefault(out, out)
+    pair = _def_use_uncached(mn, op)
+    out = _DEFUSE_INTERN.get(pair)
+    if out is None:
+        out = _DEFUSE_INTERN[pair] = _DefUse(pair)
+    by_op[op] = out
     return out
 
 
@@ -4086,17 +4499,11 @@ def _mask_regs(m: int) -> frozenset:
     return frozenset(r for i, r in enumerate(_BIT_REG) if m >> i & 1)
 
 
-#: (defs, uses) -> the same thing as bitmasks. Keyed on the interned _def_use result, so
-#: this holds one entry per distinct pair (about 1,500), not one per instruction.
-_DEFUSE_MASKS: dict = {}
-
-
 def _def_use_masks(mn: str, op: str):
-    du = _def_use(mn, op)
-    hit = _DEFUSE_MASKS.get(du)
-    if hit is None:
-        _DEFUSE_MASKS[du] = hit = (_reg_mask(du[0]), _reg_mask(du[1]))
-    return hit
+    """`_def_use`'s two sets as bitmasks."""
+    by_op = _DEFUSE_CACHE.get(mn)
+    hit = by_op.get(op) if by_op is not None else None
+    return (hit if hit is not None else _def_use(mn, op)).masks
 
 
 def _liveness(blocks) -> tuple:
@@ -5961,6 +6368,9 @@ class Lifter:
         #: The address of the `dmb ishst` right after the header store of an object
         #: allocated in line, which publishes the object and prints nothing (#360).
         self._quiet_dmb = -1
+        #: The header stores of the objects of a size the rows work out, address ->
+        #: `_SizeTag` (`_fold_size_tags`, #577).
+        self.size_tags = {}
         #: pool byte offset -> (name, pc offset or None) of the Function in that slot
         #: (fields.closure_functions): what a closure allocation was handed.
         self.closures = getattr(allocs, "closures", None) or {}
@@ -6066,7 +6476,7 @@ class Lifter:
         #: (call reads, live in, live out) per block; see _printed_liveness.
         self._printed = None
         #: Row address -> what a row past it reads; see _fpu_read_ahead.
-        self._read_ahead = None
+        self._read_ahead = self._read_in = None
         #: {call address: _call_plan's answer}, filled a block at a time by _call_reads.
         self._plans: dict = {}
         #: `_handed_on`'s answer, worked out the first time a call asks (#573).
@@ -6196,6 +6606,9 @@ class Lifter:
         self._taint = None
         #: (address, slot) of the frame stores that name their value; see _slot_crossings.
         self._crossings = None
+        #: What `_slot_crossings` made it, `_slot_live` and `_slot_events` of, less
+        #: `slot_more`: the same for every walk of the graph.
+        self._slot_marks = None
         #: The stores a walk before this one found a store to memory overwrite the read
         #: of while their slot is still to be reloaded, which name their value too; the
         #: ones this walk found; {(slot, text): the stores that put the text there}; and
@@ -6478,6 +6891,19 @@ class Lifter:
         self.pair = None
         self._pair = False
         self._table_two: dict = {}      # callee -> `_tabled`'s answer
+
+    #: What a walk works out from the graph and the resolvers alone, and never from the
+    #: values it carries: the next walk of the same graph would work out the same, so it
+    #: is handed them (`_lift_function.walk_once`). 346 functions of the clean fixture
+    #: are walked more than once, the long ones among them, and 18% of the rows walked
+    #: are walked again (#596). Nothing writes to one of these once it is made, but to add
+    #: the answer for a block, a row or a callee not asked about before. `_crossings`
+    #: is not one, as it holds `slot_more`, which grows from walk to walk.
+    _SAME_EACH_WALK = (
+        "_printed", "_plans", "_rank", "_ret_regs", "_d0_calls", "_table_two",
+        "_read_ahead", "_read_in", "_xw", "_vw", "_xp", "_us", "_vo", "_idom", "_dnum",
+        "_root_of", "_escaped", "_taint", "_wide", "_ended", "_ridom", "_rnum",
+        "_spills", "_slot_marks", "_slot_rows", "_slot_after")
 
     def _pairs(self) -> bool:
         """Whether this function's `ret` hands back x1 beside x0 (#502). Asked at every
@@ -7433,6 +7859,15 @@ class Lifter:
         """
         if self._crossings is not None:
             return self._crossings
+        if self._slot_marks is None:
+            self._slot_marks = self._slot_flow()
+        found, self._slot_live, self._slot_events = self._slot_marks
+        self._crossings = found | self.slot_more
+        return self._crossings
+
+    def _slot_flow(self) -> tuple:
+        """`_slot_crossings`' dataflow: (the stores it finds, ({slot: bit}, {block: (live,
+        crossing) masks}), {block: its slot events})."""
         bit: dict = {}
         events = {}
         reads = live_out = None
@@ -7485,7 +7920,6 @@ class Lifter:
                     ev.append(("kill", a, 0))
             if ev:
                 events[b] = ev
-        self._slot_events = events
 
         def back(b, live, cross, hits=None):
             for e in reversed(events.get(b, ())):
@@ -7517,9 +7951,7 @@ class Lifter:
             self._backward(lambda b: back(b, *out_of(b)), live_in, (0, 0))
             for b in events:
                 back(b, *out_of(b), found)
-        self._crossings = frozenset(found) | self.slot_more
-        self._slot_live = (bit, live_in)
-        return self._crossings
+        return frozenset(found), (bit, live_in), events
 
     def _slot_live_after(self, key: str) -> bool:
         """Whether frame slot `key` is reloaded, and the register it fills read, on some
@@ -10774,7 +11206,7 @@ class Lifter:
             return None
         return site.fields.get(byte_off)
 
-    def _inline_new(self, st: State, held: V, v: V, width: int, at: int):
+    def _inline_new(self, st: State, held: V, v: V, width: int, at: int, made=None):
         """The line for the header store of an object these rows allocated in line, or
         None where the word stored does not read as that object's header (#360).
 
@@ -10800,21 +11232,35 @@ class Lifter:
         that holds it, so the code after and the join with the slow path read one value.
         So is it in a frame slot the pointer was spilled to before the header: reloaded
         after it, the slot read `return t0 - 15;` beside a `new` nothing used (#576).
-        The `dmb ishst` right after the store publishes the object and prints nothing."""
-        if width != _T.word or not _INT_LITERAL.match(v.text):
-            return None
-        tags = int(v.text, 0)
-        cid, size = (tags >> 12) & 0xFFFFF, (tags >> 8) & 0xF
-        if tags < 0 or not cid:
-            return None
-        got, holders = self._facts()[2].get(at, (0, ()))
-        if not got or (size * 2 * _T.word != got if size else got < 16 * 2 * _T.word):
-            return None
-        label, site = self._cid_class(cid)
-        text = f"new {label}()"
-        insns, at = self._insns, self._at + 1
-        if at < len(insns) and insns[at][1:3] == ("dmb", "ishst"):
-            self._quiet_dmb = insns[at][0]
+        The `dmb ishst` right after the store publishes the object and prints nothing.
+
+        `made` is the `_SizeTag` of a header built from a size the rows worked out, which
+        `_fold_size_tags` checked against what the bump reserved: its class is that of
+        the constant, and what the object was made with is `_made_with`'s to say. Such a
+        body is an allocation stub's or an intrinsic's own, so its barrier is a line of
+        it, and prints (#577)."""
+        born = self._facts()[2]
+        if made is not None:
+            if at not in born:
+                return None
+            label, site = self._cid_class(made.word >> 12)
+            text = f"new {label}({self._made_with(st, made)})"
+        else:
+            if width != _T.word or not _INT_LITERAL.match(v.text):
+                return None
+            tags = int(v.text, 0)
+            cid, size = (tags >> 12) & 0xFFFFF, (tags >> 8) & 0xF
+            if tags < 0 or not cid:
+                return None
+            got = born.get(at, (0, ()))[0]
+            if not got or (size * 2 * _T.word != got if size else got < 16 * 2 * _T.word):
+                return None
+            label, site = self._cid_class(cid)
+            text = f"new {label}()"
+            insns, k = self._insns, self._at + 1
+            if k < len(insns) and insns[k][1:3] == ("dmb", "ishst"):
+                self._quiet_dmb = insns[k][0]
+        holders = born[at][1]
         regs = list(holders)
         slots = [k for k, x in st.slot.items() if x.text == held.text and x.at == held.at]
         if not (self._live_after & _reg_mask(tuple(regs))
@@ -10832,6 +11278,26 @@ class Lifter:
         for k in slots:
             st.slot[k] = new
         return decl
+
+    def _made_with(self, st: State, made: _SizeTag) -> str:
+        """The length an object of a size the rows worked out was made with, or `...`
+        (#577).
+
+        Only where the size is that of the class the header names, for that length: the
+        rows add the bytes ahead of its first element and round up (`_LENGTH_LAYOUT`),
+        a length times the bytes of its element, and store that length where the class
+        keeps it. A record's shape and a suspend state's frame are no length, and a class
+        whose layout is not in the table has none that is known."""
+        table = getattr(self._alloc_layout, "cid_table", None)
+        name = table.names.get(made.word >> 12, "") if table is not None else ""
+        want = _LENGTH_LAYOUT.get(name.removesuffix("Cid")) if self.compressed else None
+        for head, size, smi, reg, kept in made.counts if want is not None else ():
+            if (head, size, smi) == want[:2] + want[3:] and want[2] in kept:
+                held = self._leaf(reg, st)
+                n = _smi_untag(held) if smi else _word(held)
+                if self._exact(st, [n]):
+                    return n.text
+        return "..."
 
     def _cid_class(self, cid: int) -> tuple:
         """(the name `new` prints, the AllocSite or None) of the class `cid` is: a class
@@ -12083,8 +12549,15 @@ class Lifter:
                                              keep, since, only))
                 finally:
                     self._live_after = live
+                made = self.size_tags.get(here)
+                if made is not None:
+                    # The rows that made the word are folded into this one (#577).
+                    size = _wrap(v, P_CMP + 1)
+                    v = _bin(V(f"{size} u<= 0xf0 ? {_wrap(v, P_SHIFT)} << 4 : 0", P_TERN,
+                               calc=True), "|", _num(made.word), P_OR)
+                    st.set(made.size, v)
                 if newobj:
-                    line = self._inline_new(st, held, v, w, at)
+                    line = self._inline_new(st, held, v, w, at, made)
                     if line is not None:
                         out.append(line)
                         continue
@@ -12709,15 +13182,7 @@ class Lifter:
                 # heap base after LoadCompressed: a negative Smi read as a large positive
                 # one (#285). Only the low half is read, so a value a 32-bit write
                 # truncated is read whole, as `_leaf` reads a w operand.
-                u = held.wide if held.wide is not None else held
-                if u.smi:
-                    # A Smi tag read back. The tag prints the value it tags, so the
-                    # arithmetic below would divide it a second time: `sbfiz x1, x2, #1,
-                    # #0x1f; sbfx x0, x1, #1, #0x1f` printed `x2.toSigned(32) >> 1`, where
-                    # the CPU has bits 0 to 30 of x2 sign-extended (#290).
-                    st.set(dst, _smi_value(u))
-                    return []
-                st.set(dst, _bin(_signed32(u), ">>", _num(1), P_SHIFT))
+                st.set(dst, _smi_untag(held))
             elif lsb + width >= 64:
                 # The field runs to the top bit: a plain shift, arithmetic for sbfx.
                 sym = ">>>" if mn == "ubfx" else ">>"
@@ -14015,9 +14480,9 @@ class Lifter:
                 # Not a conditional select either (`csel`, `cset`, ..): it reads the flags
                 # to render, and pinning before it would clear a comparison that names the
                 # register it sets, leaving the select itself with no flags and raw.
-                defs, uses = _def_use(mn, op)
-                wq = set(defs) - (_SPECIAL - {_lr()})
-                plive = self._live_after & ~_reg_mask(wq)
+                pair = _def_use(mn, op)
+                uses, (named, wmask) = pair[1], pair.named
+                plive = self._live_after & ~wmask
                 # A load reassigns to an unrelated value, pinned wherever the stale
                 # expression is still live. A move or a computed result is pinned too, but
                 # not where it would disturb a self-referential store, which is right on
@@ -14032,8 +14497,8 @@ class Lifter:
                 # expressions naming it (`x4 + 214 - x4`), which a pin breaks. A load's
                 # result is a fresh value, not a text of its operands, so none applies.
                 carried = 0 if mn in _LOADS else join_live
-                for q in sorted(wq):
-                    if _reg_mask((q,)) & carried:
+                for q, bit in named:
+                    if bit & carried:
                         continue
                     look = st.peek if st.fpview else st.get
                     if mn not in _LOADS and any(_use_re(q).search(look(s).text)
@@ -17066,8 +17531,7 @@ def _call_sites(insns) -> dict:
         # that calls, and a Python call for each is what #346 counts.
         hit = _DEFUSE_CACHE.get(mn)
         hit = hit.get(op) if hit is not None else None
-        hit = _DEFUSE_MASKS.get(hit) if hit is not None else None
-        de, us = hit or _def_use_masks(mn, op)
+        de, us = hit.masks if hit is not None else _def_use_masks(mn, op)
         unread &= ~us
         if mn in _CALLS:
             switch = None
@@ -17746,6 +18210,9 @@ def make_arity_resolver(image):
         return None
 
     handed: dict = {}
+    #: What each stub reads, whoever calls it: 186 of them were read 2,740 times over
+    #: on the clean fixture, once for every call to one `forwards` came to (#596).
+    operands: dict = {}
 
     def rows_of(pc):
         i = bisect.bisect_right(starts, pc) - 1
@@ -17764,8 +18231,11 @@ def make_arity_resolver(image):
         if e is None:
             return None
         if of.receiver(pc) is None:
-            rows = rows_of(pc)
-            return None if rows is None else _handed_on(rows, lambda t: (), stub=True)
+            if pc not in operands:
+                rows = rows_of(pc)
+                operands[pc] = (None if rows is None else
+                                _handed_on(rows, lambda t: (), stub=True))
+            return operands[pc]
         v = e[2] if e[2].__class__ is tuple else (FPU_ARG_REGS if e[2] else ())
         return tuple(e[0]) + tuple(v) + (forwards(pc, depth + 1) if depth < 3 else ())
 
@@ -18533,6 +19003,32 @@ def _hoist_lines(lines: list, names) -> list | None:
         out.append(ln)
     return None if left else out
 _TMP_RE = re.compile(r"\bt\d+\b")
+#: Line -> `_temps_in`'s answer. Emptied at _LINE_TEMPS_MAX lines: only the body in hand
+#: asks for a line again.
+_LINE_TEMPS: dict = {}
+_LINE_TEMPS_MAX = 4096
+
+
+def _temps_in(ln: str) -> tuple:
+    """The temporaries line `ln` spells, one entry a use. The passes over a printed body
+    each ask it of every line, and most lines go from one pass to the next as they are:
+    1.5 million times for 180,825 lines on the clean fixture (#596)."""
+    got = _LINE_TEMPS.get(ln)
+    if got is None:
+        if len(_LINE_TEMPS) >= _LINE_TEMPS_MAX:
+            _LINE_TEMPS.clear()
+        got = _LINE_TEMPS[ln] = tuple(_TMP_RE.findall(ln))
+    return got
+
+
+def _temp_counts(lines: list) -> dict:
+    """{temporary: how many times `lines` spell it}."""
+    counts: dict = {}
+    for ln in lines:
+        for n in _temps_in(ln):
+            counts[n] = counts.get(n, 0) + 1
+    return counts
+
 
 #: The words a body prints as its own syntax, beside the ones the targets' tables and
 #: `_NORETURN` already name: the statement heads cfg.py and this file print.
@@ -18703,10 +19199,7 @@ def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
     brackets unless it is one term: `t0 * 2` with `t0 = a + b` is `(a + b) * 2`."""
     if not names:
         return lines
-    counts: dict = {}
-    for ln in lines:
-        for m in _TMP_RE.finditer(ln):
-            counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    counts = _temp_counts(lines)
     out, skip = [], -1
     for i, ln in enumerate(lines):
         if i <= skip:
@@ -18952,7 +19445,8 @@ def _never_read(lines: list, names) -> set:
     read = set()
     for ln in lines:
         m = _SET_RE.match(ln)
-        read.update(n for n in _TMP_RE.findall(ln[m.end():] if m else ln) if n in names)
+        read.update(n for n in (_TMP_RE.findall(ln[m.end():]) if m else _temps_in(ln))
+                    if n in names)
     return set(names) - read
 
 
@@ -18965,10 +19459,7 @@ def _drop_unread(lines: list, names: set) -> list:
     (#118). Reading a field or a register has no side effect to keep."""
     if not names:
         return lines
-    counts: dict = {}
-    for ln in lines:
-        for m in _TMP_RE.finditer(ln):
-            counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    counts = _temp_counts(lines)
     drop = {}                              # {line index: the name it declares}
     for i, ln in enumerate(lines):
         m = _DECL_RE.match(ln) or _BARE_DECL_RE.match(ln)
@@ -19034,10 +19525,7 @@ def _unread(lines: list, names: set) -> set:
     one pass, where a pass per name would cost lines times names."""
     if not names:
         return set()
-    counts: dict = {}
-    for ln in lines:
-        for m in _TMP_RE.finditer(ln):
-            counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    counts = _temp_counts(lines)
     out = set()
     for ln in reversed(lines):
         m = _DECL_RE.match(ln)
@@ -19083,7 +19571,7 @@ def _out_of_scope(lines: list, hits=None) -> set:
 
     Linear in the lines, not in lines times live names: the live set is a count per name,
     decremented when its scope pops, because both the line count and the nesting come
-    from the input (CLAUDE.md puts resource exhaustion on hostile input first).
+    from the input, and hostile input must not be able to exhaust the reader.
     """
     live: dict = {}
     scopes: list = [[]]
@@ -19109,7 +19597,7 @@ def _out_of_scope(lines: list, hits=None) -> set:
         if m:
             scopes[-1].append(m.group(1))
             live[m.group(1)] = live.get(m.group(1), 0) + 1
-        for name in _TMP_RE.findall(t):
+        for name in _temps_in(ln) if cut < 0 else _TMP_RE.findall(t):
             if not (m and name == m.group(1)) and name not in live:
                 bad.add(name)
                 if hits is not None:
@@ -19127,7 +19615,8 @@ def _unbound(lines: list) -> set:
     counts and requires to be zero (#205). Bound is read the same way the census reads it,
     `_SET_RE`, a declaration or an assignment, so the two cannot drift apart."""
     bound = {m.group(1) for m in (_SET_RE.match(ln) for ln in lines) if m}
-    read = {n for ln in lines for n in _TMP_RE.findall(ln.split("   //")[0])}
+    read = {n for ln in lines for n in (
+        _TMP_RE.findall(ln.split("   //")[0]) if "   //" in ln else _temps_in(ln))}
     return read - bound
 
 
@@ -19183,7 +19672,7 @@ def _drop_dead_phis(lines: list, names: set) -> list:
     reads, lines_of, left = [], {}, {}
     for i, ln in enumerate(lines):
         m = _SET_RE.match(ln)
-        reads.append(_TMP_RE.findall(ln[m.end():] if m else ln))
+        reads.append(_TMP_RE.findall(ln[m.end():]) if m else _temps_in(ln))
         for n in reads[-1]:
             left[n] = left.get(n, 0) + 1
         if m and m.group(1) in names:
@@ -19588,6 +20077,7 @@ def use_target(tgt: Target):
     _CANON_CACHE.clear()
     _MEM_CACHE.clear()
     _DEFUSE_CACHE.clear()
+    _DEFUSE_INTERN.clear()              # `named` leaves out this target's own registers
     _AF_ROW_CACHE.clear()
     _SPELLED_BIT.clear()
     try:
@@ -19601,6 +20091,7 @@ def use_target(tgt: Target):
         _MEM_CACHE.update(mem)
         _DEFUSE_CACHE.clear()
         _DEFUSE_CACHE.update(defuse)
+        _DEFUSE_INTERN.clear()
         _AF_ROW_CACHE.clear()
         _AF_ROW_CACHE.update(af_rows)
         _SPELLED_BIT.clear()
@@ -19621,6 +20112,7 @@ class Tier3Graph(NamedTuple):
     trapped: frozenset = frozenset()    # the sections placed past a trap (cfg.past_trap)
     origin: dict = {}       # each row of a copied block: the row it copies (_copy_tails)
     asks: tuple = ()        # the folds only the lifter can answer for (_asks)
+    size_tags: dict = {}    # the headers built from a size (_fold_size_tags)
 
 
 #: How far past the monomorphic entry the normal entry is, on arm64:
@@ -19689,6 +20181,9 @@ def tier3_graph(ann, cut_end=None, mono=None, refuse=frozenset()):
 def _tier3_graph(ann, cut_end, mono, refuse=frozenset()):
     slow, writes = set(), {}
     stripped = strip_boilerplate(ann, slow, writes)
+    # A row blanked for a size tag is not in `raw`: its branch is no way out that was cut,
+    # and the register it wrote is the size, not the word, up to the header (#577).
+    plain, size_tags = list(stripped), _fold_size_tags(ann, stripped)
     # Tier 3 honours traps, the rule tier 2 took in #57: a block ends at a `brk`/`udf`
     # with no edge past it. The false edge used to drop a join that, by accident, kept a
     # frame slot from reading as the field it was loaded from; naming frame slots across
@@ -19708,7 +20203,7 @@ def _tier3_graph(ann, cut_end, mono, refuse=frozenset()):
     for at in slow:
         if at in blocks:
             blocks[at].idle = True
-    raw = {t[0]: t[1:3] for t, s in zip(ann, stripped) if s[1:3] != t[1:3]}
+    raw = {t[0]: t[1:3] for t, s in zip(ann, plain) if s[1:3] != t[1:3]}
     _fold_frame_offsets(blocks, entry, raw)
     # Every block, as tier 2 places them (#67): what no edge reaches goes after the body,
     # each section under a note. Placing only what the entry reaches dropped the body
@@ -19748,7 +20243,7 @@ def _tier3_graph(ann, cut_end, mono, refuse=frozenset()):
                              _closure(blocks, [entry, *roots], set(blocks)))
         if copied is not None:
             blocks, stmts, origin = copied
-            for facts in raw, writes:
+            for facts in raw, writes, size_tags:
                 facts.update((new, facts[old]) for new, old in origin.items()
                              if old in facts)
             # A copy belongs where the block that leads to it does.
@@ -19762,7 +20257,7 @@ def _tier3_graph(ann, cut_end, mono, refuse=frozenset()):
             stmts = _throws_in_place(blocks, stmts, stay)
     return Tier3Graph(stripped, frozenset(slow), writes, blocks, entry, raw, cut, stmts,
                       roots, second, trapped, origin,
-                      _asks(blocks, stmts) if asked else ())
+                      _asks(blocks, stmts) if asked else (), size_tags)
 
 
 #: What a test joined to the one before it may run in front of its compare, inside the
@@ -20703,6 +21198,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                     counted = was
         return lifter, lines
 
+    #: What the last walk worked out of the graph alone, for the next (#596).
+    same: dict = {}
     known_pair: list = []
 
     def pairs():
@@ -20727,6 +21224,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.slow_paths = frozenset(slow)
         lifter.idle_backs = idle_backs
         lifter.cut_writes = g.writes
+        lifter.size_tags = g.size_tags
         lifter.frame_meets = meets
         lifter.frame_moves = moves
         lifter.save_wrapped = save_wrapped
@@ -20786,7 +21284,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         st.hoist, st.spilled, st.hoisted = lifter.hoist, lifter.spilled, lifter.hoisted
         st.tmpc = t = _Temps(st.tmpc)
         t.lifter, t.nofp = weakref.ref(lifter), False
+        for name, got in same.items():
+            setattr(lifter, name, got)
         lines, _falls = lifter.walk(stmts, st, indent, depth)
+        same.update((name, getattr(lifter, name)) for name in Lifter._SAME_EACH_WALK)
         return lifter, lines
 
     lifter, lines = walk(None)
@@ -20808,10 +21309,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # once the body is printed. One nothing read still took a temporary's number, so
         # the walk runs again writing out only those that were read, and every other name
         # is numbered as it would have been without them.
-        counts: dict = {}
-        for ln in lines:
-            for m in _TMP_RE.finditer(ln):
-                counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+        counts = _temp_counts(lines)
         read = frozenset(at for n, at in lifter.pins.items() if counts.get(n, 0) > 1)
         if len(read) < len(lifter.pins):
             keep = read

@@ -6,8 +6,8 @@ adapters in `bench/adapters/` where there is no rival binary and no unicorn
 
 Nothing here is written by hand. Each file is the tool's own output with whole lines cut:
 the bodies kept are complete and unchanged, everything between them is gone. dae's
-`raw disassembly` blocks, which the adapter reads for the entry address alone, keep their
-first two instructions.
+`raw disassembly` blocks, and the `asm/` files of flutterdec_blutter/, which the adapters
+read for the entry address alone, keep their first two instructions.
 
 All of it comes from seed 20261215 (`bench/programs/seed_20261215.json.gz`), planted and
 decompiled with the commands in `bench/README.md`:
@@ -17,6 +17,7 @@ decompiled with the commands in `bench/README.md`:
 | aotopsy/ | AOTopsy 1.6.0 | 58, 65, 100, 291, 394 |
 | dae/ | dae 0.1.17 | 49, 100, 178, 217, 229 |
 | flutterdec/ | flutterdec 0.1.0-alpha.4, the scored row's options | 53, 88, 100, 146 |
+| flutterdec_blutter/ | flutterdec 0.1.0-alpha.4 with its Blutter backend | 94, 100, 217, 361 |
 | jadart/ | Jadart 1.5.0 | 94, 361 |
 | jadart_dart/ | Jadart at commit 830ab2a, `export --dart` | 361 |
 

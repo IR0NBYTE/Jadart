@@ -10,7 +10,8 @@ sub/stur) is Tier 3 and lives in expr.py. Irreducible regions fall back to `goto
 
 CFG terminators: b, b.<cond>, cbz/cbnz/tbz/tbnz, ret, br, bx, and on arm32 every other
 instruction that writes PC without being a call, read off its word (branches.exits).
-On x86_64: jmp, the conditional jumps (j<cc>) and ret. Calls (bl/blr/call) fall through.
+On x86_64: jmp, the conditional jumps (j<cc>, jrcxz and loop), ret and the far returns,
+each with or without a prefix (`bnd jmp`). Calls (bl/blr/call) fall through.
 Structuring uses forward dominators (loop back edges) + post-dominators (if merge
 points), both via the Cooper-Harvey-Kennedy iterative algorithm.
 """
@@ -44,6 +45,20 @@ _X64_CC = {"je": "eq", "jne": "ne", "jl": "lt", "jge": "ge", "jle": "le", "jg": 
            "jo": "vs", "jno": "vc", "jp": "p", "jnp": "np"}
 
 
+#: x86_64's jumps that test the count register, and the jump that names the flag two of
+#: them test beside it: `loope` goes on while rcx, lowered by one, is not 0 and ZF is
+#: set. The Dart compiler is not known to write any of them (#589).
+_X64_COUNT = {"jrcxz": "", "jecxz": "", "loop": "", "loope": "je", "loopne": "jne"}
+
+
+def _bare(mn: str) -> str:
+    """`mn` without the prefixes capstone prints in front of it: `jmp` for `bnd jmp` and
+    for `bnd notrack jmp`, `ret` for `repz ret`. None of them changes what the row does
+    to the flow, and read whole, `bnd jmp` was no jump and ran on into the code after it.
+    No arm mnemonic has a space in it (#589)."""
+    return mn[mn.rfind(" ") + 1:]
+
+
 def cond_of(mn: str) -> str:
     """The condition code a conditional branch carries, or "" if it is not one."""
     if mn in _X64_CC:
@@ -56,7 +71,7 @@ def cond_of(mn: str) -> str:
 
 
 def _is_cond(mn: str) -> bool:
-    return bool(cond_of(mn)) or mn in _COND_TERMS
+    return bool(cond_of(mn)) or mn in _COND_TERMS or mn in _X64_COUNT
 
 
 #: Instructions that trap and never continue at the next one: `brk`, `hlt` and `udf` on
@@ -64,15 +79,23 @@ def _is_cond(mn: str) -> bool:
 #: Dart emits `brk #0` (`bkpt #0` on arm32) after a call that does not return, so the
 #: code after one is reached, when at all, by a branch from somewhere else. None of them
 #: takes a condition, so the mnemonic is the whole test. x86_64's are `int3`, which Dart
-#: emits where arm64 emits `brk #0`, `ud2` and `hlt` (#448).
-TRAPS = frozenset({"brk", "hlt", "udf", "bkpt", "trap", "int3", "ud2"})
+#: emits where arm64 emits `brk #0`, `ud2` and `hlt` (#448), and `ud0` and `ud1`, which
+#: trap as `ud2` does (#589).
+TRAPS = frozenset({"brk", "hlt", "udf", "bkpt", "trap", "int3", "ud2", "ud0", "ud1"})
+
+#: Instructions that leave the function for an address they do not name: `ret`, arm's
+#: `br` and `bx`, and x86_64's far returns, returns from an interrupt or a system call,
+#: and far jump, `ljmp`. Only `ret` prints as `return`: the others put back more than
+#: the address, and stay as they are (#589).
+_LEAVES = frozenset({"ret", "br", "bx", "retf", "retfq", "iret", "iretd", "iretq",
+                     "sysret", "sysretq", "sysexit", "sysexitq", "ljmp"})
 
 
 def _is_term(mn: str) -> bool:
     # `bx` is arm32's return (`bx lr`) and also its indirect branch, which is the same
     # pair of roles arm64 splits between `ret` and `br`. x86_64's `jmp` is both `b` and
     # `br`, told apart by its operand (`_jumps`).
-    return mn in ("b", "ret", "br", "bx", "jmp") or _is_cond(mn)
+    return mn in _LEAVES or mn in ("b", "jmp") or _is_cond(mn)
 
 
 def _jumps(mn: str, op: str) -> bool:
@@ -300,14 +323,18 @@ _LOGICAL_FLAGS = ("tst", "ands", "bics")
 _Z_N_ONLY = frozenset({"eq", "ne", "mi", "pl"})
 
 
-def _cond_for(ctx, mn, op, tier2=False) -> str:
+def _cond_for(ctx, mn, op, tier2=False, ecx=False) -> str:
     """The condition of a branch, given the instructions before it on its one path.
 
     _cond_text reads the instruction right before the branch. On arm32 the compare is
     often a step further back, or is two compares (#70), and these are read here:
     `vcmp.f64; vmrs APSR_nzcv, fpscr` compares two doubles like `fcmp`, `cmp a, b;
     cmpeq c, d; beq` is `a == b && c == d` (and `bne` its negation), and `asrs rD, rS,
-    #n` leaves the bit it shifted out in C and the shifted value in N and Z."""
+    #n` leaves the bit it shifted out in C and the shifted value in N and Z.
+
+    `ecx` is whether an x86_64 `loop` or `jrcxz` reads ecx and not rcx (`_x64_count`)."""
+    if mn in _X64_COUNT:
+        return _x64_count(ctx, mn, "ecx" if ecx or mn == "jecxz" else "rcx")
     if mn in _X64_CC:
         return _x64_cond(ctx, mn)
     cc = cond_of(mn)
@@ -555,9 +582,50 @@ _X64_LOGICAL_REL = {"eq": "==", "ne": "!=", "mi": "<", "pl": ">=", "lt": "<",
 
 
 def _x64_regs(text: str) -> set:
-    """The registers `text` names, each as its 64-bit register; xmm registers as named."""
+    """The registers `text` names, each as its 64-bit register; xmm registers as named,
+    and fs and gs, which move the address `fs:[0x28]` names. The other segment registers
+    move none in 64-bit code."""
     return {_X64_FAMILY.get(t, t) for t in _X64_WORD.findall(text)
-            if t in _X64_FAMILY or t.startswith("xmm")}
+            if t in _X64_FAMILY or t.startswith("xmm") or t in ("fs", "gs")}
+
+
+def _x64_writes(m, o) -> tuple:
+    """(registers, whether memory) a row of _X64_KEEPS_FLAGS writes: what its first
+    operand names, and what its text does not show. Those were compared with the writes
+    capstone lists and with the ones a CPU emulator makes, over the encodings of each.
+
+    `push` and `pop` move rsp. `movsd` is two instructions: the SSE move, and with memory
+    on both sides the string move, which steps rdi and rsi past what it copied. Behind an
+    F2 it counts rcx down as well, and capstone prints it with no prefix, so rcx is taken
+    as written. A long `nop` has an operand and writes nothing."""
+    dst, _sep, src = o.partition(",")
+    if m == "nop":
+        return set(), False
+    if m in ("push", "pop"):
+        to = _x64_regs(dst) if m == "pop" and "[" not in dst else set()
+        return to | {"rsp"}, m == "push" or "[" in dst
+    if "[" not in dst:
+        return _x64_regs(dst), False
+    return {"rdi", "rsi", "rcx"} if "[" in src else set(), True
+
+
+def _x64_count(ctx, mn, reg) -> str:
+    """The condition of an x86_64 jump on the count register `reg` (#589).
+
+    `jrcxz` tests it as it is. `loop` takes one off it first, goes on while it is not 0,
+    and writes no flag, so it reads `--rcx != 0`: the row is not printed, and a condition
+    without the decrement would lose the write. `loope` and `loopne` ask for ZF as well,
+    which the last compare left: `--rcx != 0 && rax == rdx`. A compare that names rcx read
+    it before the decrement, and past the `--rcx` its name is the new value: `?`."""
+    if mn in ("jrcxz", "jecxz"):
+        return f"{reg} == 0"
+    left = f"--{reg} != 0"
+    if not _X64_COUNT[mn]:
+        return left
+    zf = _x64_cond(ctx, _X64_COUNT[mn])
+    if "rcx" in _x64_regs(zf):
+        zf = "?"
+    return f"{left} && {_side(zf, ' && ')}"
 
 
 def _x64_cond(ctx, mn) -> str:
@@ -569,13 +637,17 @@ def _x64_cond(ctx, mn) -> str:
     arm32 (`_conditions_from_the_block_before`). Past the fall through of a `jp` neither
     side of a `comisd` is NaN, which is how the compiler tests a double before `je`. A
     row stepped over that writes a register the compare names, or memory where it reads
-    memory, changed what the condition would name: `?`."""
+    memory, changed what the condition would name: `?`. A `loop` stepped over writes rcx
+    (#589)."""
     cc = _X64_CC[mn]
     ordered, regs, mem = False, set(), False
     for k in range(len(ctx) - 1, -1, -1):
         _a, m, o, _n = ctx[k]
-        if m in _X64_CC:
-            ordered = ordered or m == "jp"
+        jump = _bare(m)
+        if jump in _X64_CC or jump in _X64_COUNT:
+            ordered = ordered or jump == "jp"
+            if jump.startswith("loop"):
+                regs.add("rcx")
             continue
         if m not in _X64_KEEPS_FLAGS:
             if (mem and "[" in o) or (regs & _x64_regs(o)):
@@ -583,16 +655,9 @@ def _x64_cond(ctx, mn) -> str:
             if m in ("sar", "shr"):
                 return _x64_shifted_out(ctx[k - 1] if k else None, o, cc, regs)
             return _x64_flags_from(m, o, cc, ordered)
-        dst = o.split(",", 1)[0].strip()
-        if m in ("push", "pop"):
-            regs.add("rsp")
-            mem = mem or m == "push" or "[" in dst
-            if m == "pop" and "[" not in dst:
-                regs |= _x64_regs(dst)
-        elif "[" in dst:
-            mem = True
-        else:
-            regs |= _x64_regs(dst)
+        to, stores = _x64_writes(m, o)
+        regs |= to
+        mem = mem or stores
     return "?"
 
 
@@ -740,9 +805,12 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
     end_of_rows = getattr(dis, "end", None)
     lo, hi = addrs[0], addrs[-1] + 4 if end_of_rows is None else end_of_rows
     step = None if end_of_rows is None else dict(zip(addrs, addrs[1:] + [hi]))
+    ecx = getattr(dis, "ecx", frozenset())
     cut = cut_end if cut_end is not None and cut_end > hi else None
     leaders = {lo}
     for i, (a, mn, op, _n) in enumerate(dis):
+        if " " in mn:                       # not a call a row: arm has no prefix (#346)
+            mn = _bare(mn)
         if _is_term(mn) or mn in traps or a in exits or a in ends:
             if i + 1 < len(dis):
                 leaders.add(dis[i + 1][0])
@@ -761,7 +829,7 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
         blk = Block(addr=la, insns=insns, next_at=-1 if step is None else end)
         if insns:
             a, mn, op, _n = insns[-1]
-            blk.term = mn
+            blk.term = mn = _bare(mn) if " " in mn else mn
             ex = exits.get(a)
             if ex is not None:
                 cc, is_return = ex
@@ -775,7 +843,7 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
                     blk.succ = []
             # `bx` covers both of arm32's uses of it: `bx lr` returns and `bx rN` is
             # an indirect branch. Either way the successor is not in this function.
-            elif mn in ("ret", "br", "bx"):
+            elif mn in _LEAVES:
                 blk.succ = []
             elif mn in traps or a in ends:
                 # A trap ends its block with no successor. Falling through drew an edge
@@ -799,7 +867,7 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
             elif _is_cond(mn):
                 t = _target(op)
                 ft = end if end < hi else None
-                blk.cond = _cond_for(insns[:-1], mn, op, tier2)
+                blk.cond = _cond_for(insns[:-1], mn, op, tier2, a in ecx)
                 blk.succ = []
                 if t is not None and lo <= t < hi:
                     blk.succ.append(t)      # taken
@@ -820,16 +888,16 @@ def build_cfg(dis, exits=None, traps=TRAPS, cut_end=None,
             # nothing for it to fall into, inside the function or past the cut (#234).
             if cut is not None and end == hi and not blk.ends_path and (
                     _is_cond(mn) or blk.cexit or not (
-                        mn in ("b", "ret", "br", "bx", "jmp") or mn in TRAPS
+                        mn in _LEAVES or mn in ("b", "jmp") or mn in TRAPS
                         or blk.exit)):
                 blk.cut_next = hi
         blocks[la] = blk
-    _conditions_from_the_block_before(blocks, tier2=tier2, step=step)
+    _conditions_from_the_block_before(blocks, tier2=tier2, step=step, ecx=ecx)
     return blocks, lo
 
 
 def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False,
-                                      step=None) -> None:
+                                      step=None, ecx=frozenset()) -> None:
     """A branch alone in its block reads the flags its one predecessor left.
 
     `cmp r0, r1; blt X; bgt Y` is two branches on one compare, and the second starts a
@@ -843,7 +911,8 @@ def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False,
     `step` is each row's next address, given for x86_64, whose rows are of any length.
     There the rows before the jump in its own block may be ones that write no flag, and
     the jumps the path fell through are kept in the context: `_x64_cond` steps over them
-    and reads past a `jp` that neither side of a `comisd` is NaN (#448)."""
+    and reads past a `jp` that neither side of a `comisd` is NaN (#448). `ecx` is the
+    rows that count in ecx (Rows.ecx, #589)."""
     preds = {}
     for a, b in blocks.items():
         for s in b.succ:
@@ -877,8 +946,9 @@ def _conditions_from_the_block_before(blocks, stop=frozenset(), tier2=False,
                     break
             at = p[0]
         if ctx != list(head):
-            _a, mn, op, _n = blk.insns[-1]
-            cond = _cond_for(ctx, mn, op, tier2)
+            last, mn, op, _n = blk.insns[-1]
+            mn = _bare(mn) if " " in mn else mn
+            cond = _cond_for(ctx, mn, op, tier2, last in ecx)
             if "?" not in cond:
                 blk.cond = cond
 
@@ -1919,8 +1989,9 @@ def _asm_lines(blk, indent, show):
     branch (represented structurally) and rendering ret as `return`. `show` prints an
     operand; see render."""
     lines = []
-    for k, (a, mn, op, note) in enumerate(blk.insns):
+    for k, (a, raw, op, note) in enumerate(blk.insns):
         last = (k == len(blk.insns) - 1)
+        mn = _bare(raw) if " " in raw else raw
         if last and (_jumps(mn, op) or _is_cond(mn) or blk.cexit):
             continue                                   # branch is structural
         if mn == "ret" or (mn == "bx" and op.strip() == "lr") or (
@@ -1929,7 +2000,7 @@ def _asm_lines(blk, indent, show):
         elif mn in ("bl", "call") and note:
             lines.append(f"{indent}call{note.replace('  ; -> ', ' ')}();")
         else:
-            lines.append(f"{indent}{mn} {show(a, op) if show is not None else op}{note}")
+            lines.append(f"{indent}{raw} {show(a, op) if show is not None else op}{note}")
     return lines
 
 

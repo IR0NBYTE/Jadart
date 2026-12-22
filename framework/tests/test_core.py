@@ -25669,8 +25669,9 @@ def test_a_store_finds_the_spellings_it_covers_as_its_pattern_did():
 #: its block that name x1 say. #417 adds 160: a 32-bit compare asks what bounds its
 #: operands' names keep, and a loop-carried register is checked once per loop. #418
 #: adds 56: a shift left by one asks whether it tags a value proved small. 58,312 until
-#: a register's spelling came to be folded to its bit once.
-_CALLS_346 = 53632
+#: a register's spelling came to be folded to its bit once, and 53,744 until what a row
+#: reads and writes came to be kept with its masks (#596).
+_CALLS_346 = 52064
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
@@ -44966,6 +44967,20 @@ def test_the_benchmark_reads_flutterdecs_recorded_text():
             146: "ret missing, store/16 correct"}
 
 
+def test_the_benchmark_reads_flutterdecs_text_under_blutters_names():
+    """With its Blutter backend flutterdec names a file after the function, with no
+    address, and the callee is `clone`. The address is read from the disassembly beside
+    it: ids 94, 100, 217 and 361 are `closure_`, `_`, `_handlePointerDown` and
+    `dependOnInheritedElement` there (#599)."""
+    with _bench_without_a_cpu() as score:
+        _texts, sites = _read_a_sample(score, "flutterdec_blutter")
+        assert sites == {
+            94: "ret correct, store/24 correct, store/28 correct, store/32 correct",
+            100: "ret missing, store/12 correct, store/8 correct",
+            217: "ret unknown",
+            361: "call/36 correct, call/76 correct, ret correct"}
+
+
 def test_the_benchmark_reads_jadarts_recorded_text():
     """Jadart's own two spellings, read by the same extractor: the default one, a pair's
     second result as `.$1` (361), and `--dart`, where the header of a body that awaits
@@ -44982,6 +44997,57 @@ def test_the_benchmark_reads_jadarts_recorded_text():
         assert set(texts) == {361, "pop"}
         assert texts["pop"].startswith("  pop() async {")
         assert texts["pop"].endswith("\n    return NULL;\n  }")
+
+
+def test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network(tmp_path):
+    """bench/rivals/run.sh ran on macOS alone. On Linux it makes a network namespace, and
+    where it cannot, or `unshare` leaves the program in the network of the machine, or
+    the system is another one, it runs nothing and exits 126 (#599). `touch` stands in
+    for the rival's binary, and the file it would make says whether it ran."""
+    import shutil
+    import socket
+    import subprocess
+    if os.name == "nt" or not shutil.which("bash"):
+        _skip("  SKIP test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network "
+              "(run.sh needs bash)")
+    wrapper = os.path.join(_BENCH, "rivals", "run.sh")
+    tools, tmp, ran = tmp_path / "bin", tmp_path / "tmp", tmp_path / "ran"
+    tools.mkdir()
+    tmp.mkdir()
+
+    def run(*cmd, **fakes):
+        for name, body in fakes.items():
+            (tools / name).write_text("#!/bin/sh\n" + body + "\n")
+            (tools / name).chmod(0o755)
+        env = dict(os.environ, TMPDIR=str(tmp),
+                   PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        p = subprocess.run(["bash", wrapper, *cmd], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert os.listdir(tmp) == []            # its working folder is gone either way
+        return p
+
+    # `unshare` with its options dropped, as if it had made no namespace
+    in_place = 'while case $1 in -*) ;; *) false ;; esac; do shift; done; exec "$@"'
+    for uname, unshare in (("Linux", "exit 1"), ("Linux", in_place), ("Plan9", in_place)):
+        p = run("touch", str(ran), uname=f"echo {uname}", unshare=unshare)
+        assert p.returncode == 126 and "not running touch" in p.stderr, (uname, p)
+        assert not ran.exists(), (uname, unshare)
+
+    if not sys.platform.startswith("linux"):
+        return
+    for name in ("uname", "unshare"):
+        (tools / name).unlink()
+    probe = ("import socket, sys\n"
+             "try: socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)\n"
+             "except OSError: sys.exit(7)\n")
+    with socket.create_server(("127.0.0.1", 0)) as here:
+        port = str(here.getsockname()[1])
+        cmd = [sys.executable, "-c", probe, port]
+        assert subprocess.run(cmd, timeout=60).returncode == 0
+        p = run(*cmd)
+        # 126 where the machine lets nobody make a namespace, as some CI runners do
+        assert p.returncode in (7, 126), p
+        assert (p.returncode == 126) == ("not running" in p.stderr), p
 
 
 def test_the_benchmark_ends_a_body_at_its_own_brace(tmp_path):
@@ -45559,6 +45625,833 @@ def test_guard_only_a_name_no_line_sets_is_spelled_unknown():
         "if (x4_unknown == 3) {"]
     assert E._spells_own("x4_unknown") and E._spells_own("d3_unknown_2")
     assert not E._spells_own("x_unknown") and not E._spells_own("unknown")
+
+
+def _as_capstone_596(code, addr, limit):
+    """The rows capstone prints for `code` at `addr`, asked of capstone alone."""
+    from jadart.disasm import _decoder
+    return [(a, mn, op) for (a, _s, mn, op)
+            in _decoder("arm64").disasm_lite(code, addr, limit)]
+
+
+def test_an_arm64_word_is_decoded_once_however_often_its_range_is_read():
+    """Tier 3 reads a range when it lifts it, for what a call to it reads, and after
+    each call in it: 1.46 million rows on the clean fixture for 457,622 instructions.
+    Each word is handed to capstone the first time and put together from what it
+    printed after that, the target of a branch from the word (#596)."""
+    _needs_capstone()
+    from jadart import disasm
+    from jadart.disasm import CodeRange, disassemble_range
+    ret, nop = 0xD65F03C0, 0xD503201F
+    words = [0xAA0103E0, 0x94000002, 0xB4000040, 0x54FFFFC1, 0x37180041, nop,
+             0x17FFFFFA, ret]             # mov, bl, cbz, b.ne, tbnz, nop, b, ret
+    # the same words at another place, so every branch names another target
+    image, _all = _image_of(words + [nop] * 3 + words)
+    first, second = CodeRange(0, 32, -1), CodeRange(44, 32, -1)
+    asked = []
+    disasm._decoder("arm64")
+    real = disasm._MD["arm64"]
+
+    class Counted:
+        def disasm_lite(self, code, *rest):
+            asked.append(len(code))
+            return real.disasm_lite(code, *rest)
+
+    disasm._A64_TEXT.clear()
+    disasm._A64_BRANCH.clear()
+    disasm._MD["arm64"] = Counted()
+    try:
+        got = disassemble_range(image, first)
+        assert asked, "capstone was not asked for words it never saw"
+        del asked[:]
+        again, moved = disassemble_range(image, first), disassemble_range(image, second)
+        assert asked == []
+    finally:
+        disasm._MD["arm64"] = real
+    text = image.text
+    assert got == again == _as_capstone_596(text[:32], 0, 8)
+    assert moved == _as_capstone_596(text[44:76], 44, 8)
+    assert [r[2] for r in moved[1:3]] == ["#0x38", "x0, #0x3c"]
+    # Each answer is a list of its own: one a caller writes to is not the next one's.
+    again[0] = None
+    again.append(None)
+    assert disassemble_range(image, first) == got
+
+
+def test_rows_put_together_from_words_are_the_rows_capstone_prints():
+    """Every class of word that names an address by its own place, at places where
+    capstone spells the target in decimal, in hex and as a negative number, and words
+    drawn at random, junk among them: what is put together the second time is what
+    capstone prints, whatever `max_insns` and wherever the range starts (#596)."""
+    _needs_capstone()
+    from jadart import disasm
+    from jadart.disasm import CodeRange, disassemble_range
+    rng = random.Random(596)
+    near = [0x17FFFFFF, 0x97FFFFFE, 0x54FFFFE0, 0x54FFFFCE, 0xB4FFFFE1, 0x35FFFFA2,
+            0x36FFFFE3, 0xB7FFFF84, 0x14000001, 0x94000002, 0x5400002F, 0x34000025,
+            0x10000040, 0x90000001, 0x58000042, 0x18FFFFE3, 0x98000044, 0xD8000020]
+    pick = lambda: rng.choice(near) if rng.random() < 0.4 else (            # noqa: E731
+        rng.choice((0x91, 0xD2, 0xF9, 0xAA, 0x8B, 0x14, 0x97, 0x54, 0xB4, 0x36)) << 24
+        | rng.getrandbits(24)) if rng.random() < 0.95 else rng.getrandbits(32)
+    disasm._A64_TEXT.clear()
+    disasm._A64_BRANCH.clear()
+    junk = 0
+    for _ in range(300):
+        words = [pick() for _ in range(rng.randrange(1, 9))]
+        image, _all = _image_of([0] * 4 + words)
+        for start in (0, 16):
+            cr = CodeRange(start, 16 + 4 * len(words) - start, -1)
+            for most in (1, 3, 5000):
+                want, at = [], start
+                while at < len(image.text) and len(want) < most:
+                    want += _as_capstone_596(image.text[at:], at, most - len(want))
+                    at = start + 4 * len(want)
+                    if at < len(image.text) and len(want) < most:
+                        w = int.from_bytes(image.text[at:at + 4], "little")
+                        want.append((at, ".word", f"0x{w:08x}"))
+                        at, junk = at + 4, junk + 1
+                for _again in range(2):
+                    assert disassemble_range(image, cr, most) == want, words
+        kept = [w for w in words if w in disasm._A64_TEXT]
+        for w in kept:
+            for at in (0, 0x1234):
+                assert [disasm._A64_TEXT[w]] == [r[1:] for r in _as_capstone_596(
+                    w.to_bytes(4, "little"), at, 1)]
+    assert junk and disasm._A64_TEXT and len(disasm._A64_BRANCH) > 8
+    # `adr`, `adrp` and the literal loads print an address no rule here makes
+    assert not {0x10000040, 0x90000001, 0x58000042} & set(disasm._A64_TEXT)
+
+
+def test_the_words_kept_are_bounded():
+    _needs_capstone()
+    from jadart import disasm
+    from jadart.disasm import CodeRange, disassemble_range
+    was = disasm._A64_TEXT_MAX
+    disasm._A64_TEXT.clear()
+    disasm._A64_TEXT_MAX = 8
+    try:
+        for i in range(40):
+            image, _all = _image_of([0xD2800000 | (i * 4 + k) << 5 for k in range(4)])
+            for _again in range(2):
+                rows = disassemble_range(image, CodeRange(0, 16, -1))
+                assert rows == _as_capstone_596(image.text, 0, 4)
+            assert 0 < len(disasm._A64_TEXT) <= 8
+    finally:
+        disasm._A64_TEXT_MAX = was
+
+
+def test_what_a_stub_reads_is_worked_out_once_for_all_who_call_it():
+    """`forwards` asks what a callee reads, and for a stub it decoded the stub and built
+    its graph at every call it came to: 186 stubs 2,740 times on the clean fixture. It
+    is a property of the stub alone, so it is asked once (#596)."""
+    _needs_capstone()
+    from jadart import expr
+    from jadart.disasm import CodeRange
+    ret, mov = 0xD65F03C0, 0xAA0203E0                       # mov x0, x2
+    bl = lambda frm, to: 0x94000000 | (to - frm) // 4 & 0x3FFFFFF           # noqa: E731
+    words = [mov, ret]
+    for k in range(6):                                      # six callers of the stub
+        words += [bl(8 + 8 * k, 0), ret]
+    image, _all = _image_of(words)
+    image.all_ranges = [CodeRange(8 * k, 8, -1) for k in range(7)]
+    real, asked = expr._handed_on, []
+
+    def counted(rows, reads, stub=False):
+        asked.append((rows[0][0], stub))
+        return real(rows, reads, stub)
+
+    expr._handed_on = counted
+    try:
+        arity = expr.make_arity_resolver(image)
+        got = [arity.forwards(8 + 8 * k) for k in range(6)]
+    finally:
+        expr._handed_on = real
+    assert got == [("x2", "d0")] * 6            # a `ret` reads d0 as well as x0
+    assert [a for a in asked if a[1]] == [(0, True)], asked
+
+
+def _two_walks_596():
+    """A body walked twice: a read saved to a slot whose field is stored to before the
+    reload (#481), after a call that takes an argument and before a loop."""
+    rows = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15"),
+            ("sub", "x15, x15, #0x20"), ("mov", "x1, x2"), ("bl", "#0x9000"),
+            ("ldur", "x7, [x0, #7]"), ("stur", "x7, [x29, #-8]"),
+            ("stur", "x0, [x0, #7]"), ("cmp", "x0, #3"), ("b.eq", "#0x30"),
+            ("ldur", "x3, [x29, #-8]"), ("stur", "x3, [x0, #0xf]"),
+            ("add", "x0, x0, #1"), ("cmp", "x0, #9"), ("b.lt", "#0x30"),
+            ("mov", "x15, x29"), ("ldp", "x29, x30, [x15], #0x10"), ("ret", "")]
+    return [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
+
+
+def test_a_second_walk_asks_nothing_of_the_graph_again():
+    """What a walk works out from the graph alone, its liveness and what each call
+    lists, the slots read past a call, the dominators, is the same for the next walk of
+    it, and 346 functions of the clean fixture are walked again. It is worked out once
+    and handed on (`Lifter._SAME_EACH_WALK`, #596)."""
+    from jadart import expr
+    made = {"walks": 0}
+    names = ("_call_reads", "_slot_flow", "_dom_tree", "_postorder")
+    was = {n: getattr(expr.Lifter, n) for n in names + ("__init__",)}
+
+    def counting(name, key):
+        real = was[name]
+
+        def call(self, *args, **kw):
+            made[key] = made.get(key, 0) + 1
+            return real(self, *args, **kw)
+        return call
+
+    rows = _two_walks_596()
+    for n in names:
+        setattr(expr.Lifter, n, counting(n, n))
+    expr.Lifter.__init__ = counting("__init__", "walks")
+    try:
+        got = expr.lift_function(rows, arity=_callee_358(1, ("x1",)))
+    finally:
+        for n, fn in was.items():
+            setattr(expr.Lifter, n, fn)
+    assert made["walks"] == 2, made
+    blocks = len(expr.tier3_graph(rows).blocks)
+    assert made["_call_reads"] == blocks and made["_slot_flow"] == 1, made
+    assert made.get("_dom_tree", 0) <= 1 and made["_postorder"] == 1, made
+    assert "  var t1 = t0.field_0x8;" in got, got           # what the second walk names
+
+
+def test_no_walk_changes_what_the_next_is_handed():
+    """The other half of it: each fact a walk hands on is as it was when the walk made
+    it, whatever the walks after it did, and a walk that works them all out itself
+    prints the same lines. A dict may gain an answer for a row not asked about before
+    and loses or changes none (#596)."""
+    import copy
+    from jadart import expr
+    facts, real = expr.Lifter._SAME_EACH_WALK, expr.Lifter.walk
+    seen, deep = [], [0]
+
+    def walk(self, *args, **kw):
+        deep[0] += 1
+        try:
+            return real(self, *args, **kw)
+        finally:
+            deep[0] -= 1
+            if not deep[0]:
+                seen.append((self.blocks, {n: getattr(self, n) for n in facts},
+                             copy.deepcopy({n: getattr(self, n) for n in facts})))
+
+    def kept(was, now):
+        if isinstance(was, dict) and isinstance(now, dict):
+            return all(k in now and now[k] == v for k, v in was.items())
+        return was == now
+
+    def lift(body):
+        return _lift_485(body) if isinstance(body, str) else expr.lift_function(
+            body, arity=_callee_358(1, ("x1",)))
+
+    # Six walks and more for a chain of loops, each to carry one more register.
+    bodies = [_two_walks_596(), _chain_584(6, "mov x%d, x%d"),
+              _chain_584(5, "add x%d, x%d, #3"), _LEFT_590]
+    again = 0
+    expr.Lifter.walk = walk
+    try:
+        for rows in bodies:
+            del seen[:]
+            out = lift(rows)
+            for (blocks, live, was), (then, later, _w) in zip(seen, seen[1:]):
+                if blocks is not then:
+                    continue
+                again += 1
+                for n in facts:
+                    assert kept(was[n], live[n]), (n, was[n], live[n])
+                    assert was[n] is None or later[n] is live[n], n
+            expr.Lifter._SAME_EACH_WALK = ()
+            try:
+                assert lift(rows) == out
+            finally:
+                expr.Lifter._SAME_EACH_WALK = facts
+    finally:
+        expr.Lifter.walk = real
+    assert again >= 10, again
+
+
+def test_a_row_s_registers_and_its_masks_say_the_same():
+    """`_def_use` keeps the masks and the registers `_lift_block` names a value ahead
+    of beside each pair of sets, one for every row that reads and writes the same. They
+    are what the sets say, on arm64 and after a turn as arm32, whose own registers are
+    others (#596)."""
+    from jadart import expr
+    rows = {(mn, op) for i in range(20) for _a, mn, op, _n in _ordinary_346(i)}
+    rows |= {("bl", "#0x40"), ("ret", ""), ("ldr", "x1, [x2, x3, lsl #3]"),
+             ("mov", "x30, x15"), ("ldp", "q0, q1, [x15], #0x20"), ("nop", "")}
+
+    def check():
+        for mn, op in sorted(rows):
+            pair = expr._def_use(mn, op)
+            assert pair == expr._def_use_uncached(mn, op)
+            assert expr._def_use_masks(mn, op) == tuple(map(expr._reg_mask, pair))
+            named, mask = pair.named
+            regs = sorted(set(pair[0]) - (expr._SPECIAL - {expr._lr()}))
+            assert named == tuple((r, expr._reg_mask((r,))) for r in regs), (mn, op)
+            assert mask == expr._reg_mask(regs)
+
+    check()
+    with expr.use_target(expr.ARM32):
+        for mn, op in (("mov", "r0, r1"), ("ldr", "lr, [sp]"), ("mov", "r15, r1")):
+            named = [r for r, _b in expr._def_use(mn, op).named[0]]
+            assert named == sorted(set(expr._def_use(mn, op)[0])
+                                   - (expr._SPECIAL - {expr._lr()})), (mn, op)
+    check()
+
+
+def test_the_temporaries_of_a_line_are_kept_for_so_many_lines():
+    from jadart import expr
+    expr._LINE_TEMPS.clear()
+    for i in range(expr._LINE_TEMPS_MAX + 5):
+        assert expr._temps_in(f"t{i} = xt1 + t{i}.t2; // t3") == (
+            f"t{i}", f"t{i}", "t2", "t3")
+    assert 0 < len(expr._LINE_TEMPS) <= expr._LINE_TEMPS_MAX
+
+
+#: An allocation stub's body for an object of a size it works out (#577), as
+#: AllocateUint8ArrayStub is laid out: `{size}` leaves the bytes in x2, `{bump}`
+#: reserves them, `{tag}` is the compare and the rows that shift the size into the tag,
+#: `{lo}` and `{hi}` the constant's halves, `{store}` the header's store and `{fill}`
+#: what is stored after it.
+_SIZED_577 = """
+    {size}
+    {bump}
+    {tag}
+    mov x16, #{lo}
+    movk x16, #{hi}, lsl #16
+    orr x2, x2, x16
+    {store}
+    dmb ishst
+    {fill}
+    ret
+    SLOW:
+    mov x0, #0
+    ret
+"""
+_BUMP_577 = """ldr x0, [x26, #0x60]
+    adds x1, x0, x2
+    b.hs SLOW
+    ldr x6, [x26, #0x68]
+    cmp x1, x6
+    b.hs SLOW
+    str x1, [x26, #0x60]
+    add x0, x0, #1"""
+#: The four ways the 26 sites of each fixture make the size tag: the typed data stubs,
+#: the string intrinsics, the context and array stubs, and the record and suspend state
+#: ones.
+_TAGS_577 = ("cmp x2, #0xf0\nlsl x2, x2, #4\ncsel x2, xzr, x2, hi",
+             "cmp x2, #0xf0\nlsl x2, x2, #4\ncsel x2, x2, xzr, ls",
+             "cmp x2, #0xf0\nlsl x16, x2, #4\ncsel x2, x16, x2, ls\ncsel x2, xzr, x2, hi",
+             "cmp x2, #0xf0\nb.hi BIG\nlsl x2, x2, #4\nb TAG\nBIG:\nmov x2, #0\nTAG:")
+_SMI_577 = "mov x2, x4\ntbnz w2, #0, SLOW\nsbfx x2, x2, #1, #0x1f\n"
+_ROUND_577 = "add x2, x2, #0x{0:x}\nand x2, x2, #0xfffffffffffffff0"
+
+
+def _sized_577(size=_SMI_577 + _ROUND_577.format(39), bump=_BUMP_577, tag=_TAGS_577[0],
+               cid=116, store="stur x2, [x0, #-1]", fill="stur w4, [x0, #0x13]",
+               low=0x1c, compressed=True):
+    """Tier 3 of `_SIZED_577`, with the cid table of 3.12."""
+    from jadart.cidtables import ERA_3_9
+    from jadart.fields import AllocLayout
+    lay = AllocLayout()
+    lay.cid_table = ERA_3_9
+    word = cid << 12 | low
+    src = _SIZED_577.format(size=size, bump=bump, tag=tag, lo=hex(word & 0xFFFF),
+                            hi=hex(word >> 16), store=store, fill=fill)
+    arch = types.SimpleNamespace(name="arm64", compressed=compressed)
+    return _lift_noted(_rows_485(src), allocs=lay, arch=arch)
+
+
+def _raw_577(body):
+    """Whether `body` prints the header as a store and makes no object."""
+    return bool([ln for ln in body if ".tags = " in ln]) and "new " not in " ".join(body)
+
+
+def test_an_object_of_a_size_the_rows_work_out_is_the_new_its_header_names():
+    """An allocation stub's header is a class id or'd with a size tag it makes of the
+    size, 0 where that is over 0xf0, and printed as a raw `csel` and
+    `(t0 + 1).tags = x2 | 0x7401c;`. Whichever of the four ways makes the tag, the store
+    is the `new` of the class the constant names, with the length the size was worked
+    out from, the rows that made the tag print nothing, and what is stored after it is
+    off that object. The barrier is a row of the stub and stays (#577)."""
+    for tag in _TAGS_577:
+        body = _sized_577(tag=tag)
+        at = next(i for i, ln in enumerate(body) if "new " in ln)
+        made = re.fullmatch(r"var (t\d+) = new Uint8Array\(x4\.toSigned\(32\) >> 1\);",
+                            body[at])
+        assert made, (tag, body)
+        assert body[at + 1:at + 4] == ["dmb ishst", f"{made.group(1)}.field_0x14 = x4;",
+                                       f"return {made.group(1)};"], (tag, body)
+        assert "THR.field_0x60 += " in body[at - 1], (tag, body)
+        text = "\n".join(body)
+        assert not re.search(r"csel|\.tags|0xf0\b|<< 4", text), (tag, body)
+
+
+def test_the_length_of_a_new_object_is_the_one_its_size_and_its_field_agree_on():
+    """What prints is a length only where the size is the class's for it, the bytes
+    ahead of its first element and those of each element, rounded up, and the rows store
+    that length where the class keeps it (#577). A string's Smi is twice its length, so
+    a TwoByteString adds the Smi itself, and an array twice it at 32 bits, where the
+    rows check its low bit and its bound. A context counts variables, no Smi."""
+    chk = "mov x17, #0x3fff0\ncmp w2, w17\nb.hi SLOW\n"
+    string = "sxtw x2, w3\ntbnz w2, #0, SLOW\n" + chk + "mov x8, x2\n"
+    keep = "stur xzr, [x0, #7]\nstur w8, [x0, #7]"
+    array = ("mov w9, w3\ntbnz w9, #0, SLOW\nmov x17, #0x1fff8\ncmp w9, w17\nb.hi SLOW\n"
+             "mov x2, #0x1f\nadd w2, w2, w9, lsl #1\nand x2, x2, #0xfffffffffffffff0")
+    untag = r"\(?x3 << 32 >> 32\)? >> 1|x3\.toSigned\(32\) >> 1"
+    for kw, want in (
+            (dict(size=string + "sbfx x2, x2, #1, #0x1f\n" + _ROUND_577.format(31),
+                  cid=94, fill=keep, low=0x9c), rf"new OneByteString\(({untag})\)"),
+            (dict(size=string + _ROUND_577.format(31), cid=95, fill=keep, low=0x9c),
+             rf"new TwoByteString\(({untag})\)"),
+            (dict(size=array, cid=90, fill="stur w9, [x0, #0xb]"),
+             r"new List\(x3(\.toUnsigned\(32\))?\.toSigned\(32\) >> 1\)"),
+            (dict(size="mov x2, #0x1f\nadd x2, x2, x3, lsl #2\n"
+                  "and x2, x2, #0xfffffffffffffff0", cid=29, fill="stur w3, [x0, #7]"),
+             r"new Context\(x3\)"),
+            (dict(size=_SMI_577 + "lsl x2, x2, #4\n" + _ROUND_577.format(39), cid=164),
+             r"new Float64x2Array\(x4\.toSigned\(32\) >> 1\)")):
+        text = "\n".join(_sized_577(**kw))
+        assert re.search(want, text) and ".tags" not in text, (want, text)
+
+
+def test_a_length_the_size_does_not_prove_is_not_printed():
+    """The class is the constant's to say and the length is not (#577). Where the
+    bytes ahead of the elements or those of an element are another class's, the length
+    is stored nowhere, elsewhere, or is another value, a Smi's low bit or bound is not
+    checked, pointers are not compressed, or the class has no length, `...` prints."""
+    odd = ("sxtw x2, w3\nmov x17, #0x3fff0\ncmp w2, w17\nb.hi SLOW\nmov x8, x2\n"
+           + _ROUND_577.format(31))
+    wide = "sxtw x2, w3\ntbnz w2, #0, SLOW\nmov x8, x2\n" + _ROUND_577.format(31)
+    keep = "stur w8, [x0, #7]"
+    for kw, name in (
+            (dict(size=_SMI_577 + _ROUND_577.format(31)), "Uint8Array"),
+            (dict(size=_SMI_577 + "lsl x2, x2, #1\n" + _ROUND_577.format(39)),
+             "Uint8Array"),
+            (dict(cid=124), "Int16Array"),
+            (dict(fill="mov x7, #0"), "Uint8Array"),
+            (dict(fill="stur w4, [x0, #0xf]"), "Uint8Array"),
+            (dict(fill="stur w5, [x0, #0x13]"), "Uint8Array"),
+            (dict(fill="stur w4, [x0, #0x13]\nstr xzr, [x0, #0xf]"), "Uint8Array"),
+            (dict(size=odd, cid=95, fill=keep), "TwoByteString"),
+            (dict(size=wide, cid=95, fill=keep), "TwoByteString"),
+            (dict(compressed=False), "Uint8Array"),
+            (dict(cid=78), "SuspendState"), (dict(cid=67), "Record")):
+        text = "\n".join(_sized_577(**kw))
+        assert f"new {name}(...)" in text and ".tags" not in text, (kw, text)
+    assert "new cid800(...)" in "\n".join(_sized_577(cid=800))
+
+
+def test_guard_a_word_that_is_no_size_tag_over_a_constant_keeps_its_rows():
+    """A guard, which passes on main: the class id is the constant's only where the
+    register adds nothing to it (#577). Another limit, shift or way out of the compare,
+    a constant with a size tag of its own or with no class id, a row that keeps the size
+    or the tag in another register, and a header stored at 32 bits keep the store, and
+    the rows that made the word print as they did."""
+    good = _TAGS_577[0]
+    for kw in (dict(tag=good.replace("#0xf0", "#0x1f0")),
+               dict(tag=good.replace("#4", "#5")),
+               dict(tag=good.replace("xzr, x2, hi", "x2, xzr, hi")),
+               dict(tag=good.replace("hi", "ge")),
+               dict(tag=good.replace("xzr", "x7")),
+               dict(tag=good + "\nadd x2, x2, #1"),
+               dict(tag=good + "\nmov x5, x2", fill="stur x5, [x0, #0x17]"),
+               dict(tag=_TAGS_577[2].rsplit("\n", 1)[0]),
+               dict(tag=_TAGS_577[3].replace("mov x2, #0\n", "mov x2, #0x20\n")),
+               dict(low=0x11c), dict(cid=0), dict(store="stur w2, [x0, #-1]")):
+        body = _sized_577(**kw)
+        assert _raw_577(body), (kw, body)
+
+
+def test_guard_a_size_that_is_not_the_one_reserved_keeps_its_rows():
+    """A guard, which passes on main: the size in the tag has to be the bytes the bump
+    reserved (#577). Another register's, one changed since, one not rounded to 16, a
+    top something may have written before it went back, a pointer to somewhere else in
+    the object, a label another branch reaches and a jump through a register, which may
+    reach any row, keep the store."""
+    size = _SMI_577 + _ROUND_577.format(39)
+    for kw in (dict(bump=_BUMP_577.replace("x0, x2", "x0, x7")),
+               dict(bump=_BUMP_577 + "\n    add x2, x2, #0x10"),
+               dict(size=size.replace("fff0", "fff8")),
+               dict(bump=_BUMP_577.replace("ldr x6", "str x5, [x7]\n    ldr x6")),
+               dict(bump=_BUMP_577.replace("#0x60]\n    add x0", "#0x70]\n    add x0")),
+               dict(bump=_BUMP_577.replace("x0, x0, #1", "x0, x0, #0x11")),
+               dict(tag="cbz x9, IN\n" + _TAGS_577[0].replace("lsl", "IN:\nlsl")),
+               dict(tag="cbz x9, IN\nIN:\n" + _TAGS_577[0]),
+               dict(fill="stur w4, [x0, #0x13]\nbr x9")):
+        text = "\n".join(_sized_577(**kw))
+        assert "new " not in text and "csel x2, xzr, x2, hi" in text, (kw, text)
+
+
+def test_the_header_word_read_after_its_store_is_the_word():
+    """AllocateContextStub saves the register that held the header word round a barrier
+    the null it stores never takes. The rows that made the word print nothing, so what
+    reads it after the store reads all of it, and the constant's register still holds
+    the constant (#577)."""
+    body = _sized_577(fill="stur w4, [x0, #0x13]\nstr x2, [x8]\nstr x16, [x8, #8]")
+    text = "\n".join(body)
+    size = r"\(x4\.toSigned\(32\) >> 1\) \+ 39 & 0xfffffffffffffff0"
+    assert re.search(rf"= \(\(?{size}\)? u<= 0xf0 \? \(?{size}\)? << 4 : 0\) \| "
+                     r"0x7401c;", text), body
+    assert re.search(r"= 0x7401c;", text) and "new Uint8Array(x4" in text, body
+
+
+def test_a_header_no_birth_is_known_for_prints_its_whole_word():
+    """The `new` also takes `_addr_facts` having the store as the object's birth. Where
+    it does not, the store prints the word it stores, from the size, and not the
+    register the folded rows left the size in (#577)."""
+    from jadart import expr
+    real = expr._addr_facts
+    expr._addr_facts = lambda *a: real(*a)[:2] + ({},)
+    try:
+        body = _sized_577()
+    finally:
+        expr._addr_facts = real
+    line = next(ln for ln in body if ".tags = " in ln)
+    assert line.endswith(" << 4 : 0) | 0x7401c;") and " u<= 0xf0 ? " in line, body
+
+
+def test_the_stubs_that_allocate_name_what_they_make():
+    """Every header store the 26 stubs and intrinsics of each fixture printed as
+    `.tags = x2 | 0x5e09c;` is the `new` of its class: `allocateOneByteString` makes a
+    OneByteString of the length it was handed, with no raw `csel` (#577)."""
+    _needs_capstone()
+    for name, want in (("allocateOneByteString", r"OneByteString\(t0 .*>> 1\)"),
+                       ("allocateTwoByteString", r"TwoByteString\(t0 .*>> 1\)"),
+                       ("0x2d5564", r"List\(x2\.toSigned\(32\) >> 1\)"),
+                       ("0x2d4474", r"Context\(x1\)"),
+                       ("0x2d522c", r"Uint8Array\(x4\.toSigned\(32\) >> 1\)"),
+                       ("0x2d4278", r"Record\(\.\.\.\)"),
+                       ("0x157418", r"SuspendState\(\.\.\.\)")):
+        body = jadart.decompile(CLEAN, name)[0]["body"]
+        text = "\n".join(body)
+        assert re.search(rf"var t\d+ = new {want};", text), (name, body)
+        assert not re.search(r"\.tags = |\bcsel\b", text), (name, body)
+        assert "dmb ishst" in text, (name, body)
+
+
+def _x64_tier2_589(code):
+    """(rows, kinds, blocks, tier 2 lines) of `code`, hex, as `decompile -t 2` has it."""
+    from jadart.branches import row_kinds
+    from jadart.cfg import build_cfg, render_function
+    from jadart.disasm import CodeRange, annotate, disassemble_range
+    code = bytes.fromhex(code)
+    img = _x64_image(code)
+    dis = disassemble_range(img, CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+    kinds = row_kinds(img, dis)
+    ann = annotate(dis, {}, {}, kinds=kinds)
+    blocks, _entry = build_cfg(ann, tier2=True)
+    return dis, kinds, blocks, [ln.strip() for ln in render_function(ann, show=None)]
+
+
+def test_x64_a_branch_behind_a_prefix_is_read_as_the_branch_it_is():
+    """`bnd` (F2), the `repz` of `repz ret` (F3), `notrack` (3E) and the other segment
+    prefixes, `67` and a REX byte change neither what a branch is nor where it goes, and
+    `E0` to `E3` are jumps. Read as no branch, a `bnd call` was missing from the call
+    graph and its target printed as an offset into the image. `66` is refused as it was:
+    on some machines it cuts the displacement to 16 bits (#589)."""
+    from jadart.branches import x64_branch, indirect_call, CJUMP, CALL, JUMP, NONE
+    for code, want in (("f2e810000000", (CALL, 0x16)), ("f2e910000000", (JUMP, 0x16)),
+                       ("f2eb10", (JUMP, 0x13)), ("f27410", (CJUMP, 0x13)),
+                       ("f20f8410000000", (CJUMP, 0x17)), ("3ee910000000", (JUMP, 0x16)),
+                       ("f3eb10", (JUMP, 0x13)), ("3ef2eb10", (JUMP, 0x14)),
+                       ("e310", (CJUMP, 0x12)), ("67e310", (CJUMP, 0x13)),
+                       ("e2fe", (CJUMP, 0)), ("e110", (CJUMP, 0x12)),
+                       ("e010", (CJUMP, 0x12)), ("f248e210", (CJUMP, 0x14)),
+                       ("66e910000000", (NONE, None)), ("66e310", (NONE, None)),
+                       ("f266eb10", (NONE, None)), ("f3c3", (NONE, None)),
+                       # no instruction has 15 prefixes, and one needs an opcode
+                       ("2e" * 15 + "eb10", (NONE, None)), ("2e" * 8, (NONE, None))):
+        assert x64_branch(bytes.fromhex(code), 0) == want, code
+    assert x64_branch(b"\x2e" * 13 + b"\xeb\x10", 0) == (JUMP, 0x1f)
+    for code, want in (("f2ffd0", True), ("3effd0", True), ("3ef2ff10", True),
+                       ("f341ffd3", True), ("ff18", True), ("48ff18", True),
+                       ("f2ffe0", False), ("3effe0", False), ("ff28", False),
+                       ("ff", False), ("f2", False)):
+        assert indirect_call(_x64_image(bytes.fromhex(code)), 0) is want, code
+
+
+def test_x64_branches_behind_every_prefix_agree_with_capstone():
+    """Over every run of up to two prefixes in front of each branch opcode, the class and
+    target read off the bytes are the ones capstone decodes, and tier 2 ends the block at
+    each branch, return and trap, with an edge to the target and one past a conditional
+    (#589)."""
+    _needs_capstone()
+    import itertools
+    import capstone
+    from capstone import x86
+    from jadart.branches import x64_branch, indirect_call, CALL, CJUMP, JUMP, NONE
+    from jadart.cfg import build_cfg, _is_cond
+    from jadart.disasm import CodeRange, disassemble_range
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    md.detail = True
+    ops = [bytes([b, 2]) for b in (*range(0x70, 0x80), 0xE0, 0xE1, 0xE2, 0xE3, 0xEB)]
+    ops += [bytes.fromhex(h) for h in (
+        "e802000000 e902000000 0f8402000000 ffd0 ff10 ff18 ffe0 ff20 ff28 "
+        "c3 c20800 cb ca0800 cf cc f4 0f0b").split()]
+    pre, seen = [0xF2, 0xF3, 0x3E, 0x2E, 0x64, 0x67, 0x48, 0x41], set()
+    for n in range(3):
+        for ps, op in itertools.product(itertools.product(pre, repeat=n), ops):
+            code = bytes(ps) + op + b"\x90\x90\xc3"
+            i = next(md.disasm(code, 0))
+            seen.add(i.mnemonic)
+            size, far = len(code) - 3, len(code) - 1
+            assert i.size == size, code.hex()
+            call = i.group(capstone.CS_GRP_CALL)
+            near = i.group(capstone.CS_GRP_BRANCH_RELATIVE)
+            want = (NONE if not near else CALL if call else
+                    JUMP if i.id == x86.X86_INS_JMP else CJUMP)
+            assert x64_branch(code, 0) == (want, far if near else None), code.hex()
+            img = _x64_image(code)
+            assert indirect_call(img, 0) is (call and not near), code.hex()
+            dis = disassemble_range(img, CodeRange(pc_offset=0, size=len(code),
+                                                   owner_ref=-1))
+            rows = [(*r, "") for r in dis]
+            blk = build_cfg(type(dis)(rows, dis.end, ecx=dis.ecx), tier2=True)[0][0]
+            assert len(blk.insns) == (3 if call else 1) + bool(call), (i.mnemonic, blk)
+            succ = {CJUMP: [far, size], JUMP: [far]}.get(want, [])
+            assert blk.succ == succ and _is_cond(blk.term) == (want == CJUMP), blk
+    assert {"bnd jmp", "bnd je", "bnd call", "bnd ret", "notrack jmp", "notrack call",
+            "bnd notrack jmp", "repz ret", "bnd retf", "jrcxz", "jecxz", "bnd jrcxz",
+            "loop", "loope", "loopne", "ljmp", "retfq", "iretq", "iretd"} <= seen, seen
+
+
+def test_x64_jumps_on_the_count_register_say_what_they_test():
+    """`jrcxz` tests rcx. `loop` takes one off it, writing no flag, and goes on while it
+    is not 0, so the condition is `--rcx != 0`, the write in it: the row itself is not
+    printed. A `67` prefix makes it ecx, which capstone's text does not say of a `loop`,
+    nor of `jrcxz` with a `66` beside it. Checked against a CPU emulator (#589)."""
+    _needs_capstone()
+    for code, want in (("e300c3", "rcx == 0"), ("67e300c3", "ecx == 0"),
+                       ("6667e300c3", "ecx == 0"), ("f2e300c3", "rcx == 0"),
+                       ("66e300c3", "rcx == 0"), ("e200c3", "--rcx != 0"),
+                       ("67e200c3", "--ecx != 0"), ("f248e200c3", "--rcx != 0")):
+        assert _x64_tier2_589(code)[2][0].cond == want, code
+    # mov rax, rcx; L: inc rax; loop L; ret
+    assert _x64_tier2_589("4889c848ffc0e2fbc3")[3] == [
+        "mov rax, rcx", "while (true) {", "inc rax", "if (--rcx == 0) {", "break;", "}",
+        "}", "return;"]
+    # jrcxz L; mov rax, rcx; L: ret
+    assert _x64_tier2_589("e3034889c8c3")[3] == [
+        "if (rcx != 0) {", "mov rax, rcx", "}", "return;"]
+    # loop to the next row: nothing is left of it but the decrement, which stays
+    assert _x64_tier2_589("e200c3")[3] == ["if (--rcx == 0) {", "}", "return;"]
+
+
+def test_x64_loope_reads_the_compare_and_not_the_rcx_it_changed():
+    """`loope` and `loopne` also ask for ZF, which the compare before them left. One that
+    named rcx read it before the decrement, and so did a jump past a `loop` that reads
+    the same compare: named there, rcx would be the new value, and it is `?` (#589)."""
+    _needs_capstone()
+
+    def conds(code):
+        return [b.cond for _a, b in sorted(_x64_tier2_589(code)[2].items()) if b.cond]
+    assert conds("4839d0e100c3") == ["--rcx != 0 && rax == rdx"]      # cmp rax, rdx
+    assert conds("4839d0e000c3") == ["--rcx != 0 && rax != rdx"]
+    assert conds("e100c3") == ["--rcx != 0 && ?"]                     # no compare
+    assert conds("4839d1e100c3") == ["--rcx != 0 && ?"]               # cmp rcx, rdx
+    assert conds("80f905e000c3") == ["--rcx != 0 && ?"]               # cmp cl, 5
+    assert conds("483901e100c3") == ["--rcx != 0 && ?"]               # cmp [rcx], rax
+    # comisd xmm0, xmm1: an `||` inside is kept apart
+    assert conds("660f2fc1e100c3") == [
+        "--rcx != 0 && (xmm0 == xmm1 || isNaN(xmm0) || isNaN(xmm1))"]
+    # cmp; loop; je: `loop` wrote no flag, and rcx
+    assert conds("4839d0e2007400c3") == ["--rcx != 0", "?"]           # two ways in
+    assert conds("4839d0e2027400c3") == ["--rcx != 0", "rax == rdx"]
+    assert conds("4839d1e2027400c3") == ["--rcx != 0", "?"]
+    assert conds("4839d1e3027400c3") == ["rcx == 0", "rcx == rdx"]    # jrcxz writes none
+    # ...and past a `bnd jp` neither side is a NaN, as past a `jp`
+    assert conds("660f2fc1f27a027200c3")[1] == "xmm0 < xmm1"
+    assert _x64_tier2_589("4839d0e1034889c8c3")[3][1] == (
+        "if (--rcx == 0 || rax != rdx) {")
+
+
+def test_x64_rare_returns_and_traps_end_their_block():
+    """Nothing runs on past a far return, an `iretq`, a `sysret`, a far jump, `ud1` or a
+    return behind a prefix. Each printed the code after it as running next. Only a near
+    return reads `return;`: the others put back more than an address, and stay as
+    they are (#589)."""
+    _needs_capstone()
+    for code, line in (("f3c3", "return;"), ("f2c3", "return;"), ("f3c20800", "return;"),
+                       ("cb", "retf"), ("ca0800", "retf 8"), ("48cb", "retfq"),
+                       ("cf", "iretd"), ("48cf", "iretq"), ("0f07", "sysret"),
+                       ("480f35", "sysexitq"), ("48ff28", "ljmp [rax]"),
+                       ("ff28", "jmp ptr [rax]"), ("f2ffe0", "bnd jmp rax"),
+                       ("3effe0", "notrack jmp rax"), ("f3cc", "int3"), ("66f4", "hlt"),
+                       ("f30f0b", "ud2"), ("0fb9", "ud1"), ("0fff", "ud0")):
+        _dis, _k, blocks, lines = _x64_tier2_589(code + "90c3")
+        assert len(blocks[0].insns) == 1 and blocks[0].succ == [], code
+        assert lines[0] == line and lines[1].startswith("// reached by no edge"), lines
+    # a syscall and an `int` come back, and a call is no end behind a prefix either
+    for code in ("0f05", "cd80", "f2ffd0", "3effd0", "ff18", "f2e800000000"):
+        blocks = _x64_tier2_589(code + "90c3")[2]
+        assert list(blocks) == [0], code
+
+
+def test_x64_branch_names_are_no_arm_instruction():
+    """The names tier 2 ends an x86_64 block at are read off the mnemonic alone on every
+    machine, so none may be an instruction of arm64 or arm32 that goes on: past the ones
+    they share, `ret` and `hlt`, capstone has none of them there, and no arm mnemonic has
+    the space a prefix is read by (#589)."""
+    _needs_capstone()
+    import capstone
+    from jadart.cfg import _LEAVES, _X64_CC, _X64_COUNT, TRAPS
+    ours = (_LEAVES | TRAPS | set(_X64_CC) | set(_X64_COUNT) | {"jmp"}) - {
+        "ret", "br", "bx", "hlt", "brk", "udf", "bkpt", "trap"}
+    x64 = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    names = lambda md: {md.insn_name(i) for i in range(1, 4000)} - {None}
+    assert ours <= names(x64), ours - names(x64)
+    for arch in (capstone.CS_ARCH_ARM64, capstone.CS_ARCH_ARM):
+        arm = names(capstone.Cs(arch, capstone.CS_MODE_ARM))
+        assert len(arm) > 400 and not arm & ours, arm & ours
+        assert not [n for n in arm if " " in n]
+
+
+def test_x64_every_command_reads_a_prefixed_branch_alike(tmp_path):
+    """The flubench library with `benchWithdraw` written over by a `bnd call`, a
+    `notrack call`, a `bnd je`, a `repz ret`, a `loop` and a `bnd jmp` out: `disasm` and
+    its `-j` give each target as an address and name the callee, `xrefs` lists the call,
+    and the graph and tier 2 have the same blocks (#589)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    import json
+    import struct
+    from jadart import cli
+    from jadart.disasm import named_ranges, va_of
+    image, fr, _hdr = _x64_fixture()
+    (_n, me), = named_ranges(image, fr, "benchWithdraw")
+    (_n, to), = named_ranges(image, fr, "benchFirstOrDefault")
+
+    def rel(at):
+        return struct.pack("<i", to.pc_offset - (me.pc_offset + at))
+    code = (b"\xf2\xe8" + rel(6)                    # 0: bnd call benchFirstOrDefault
+            + b"\x3e\xff\xd0"                       # 6: notrack call rax
+            + b"\x48\x39\xd0\xf2\x74\x02"           # 9: cmp rax, rdx; 12: bnd je 17
+            + b"\xf3\xc3"                           # 15: repz ret
+            + b"\x48\xff\xc0\xe2\xfb"               # 17: inc rax; 20: loop 17
+            + b"\xf2\xe9" + rel(28))                # 22: bnd jmp benchFirstOrDefault
+    code += b"\xcc" * (me.size - len(code))
+    with open(CLEAN_X64, "rb") as f:
+        data = f.read()
+    at = data.index(image.text[me.pc_offset:me.pc_offset + me.size])
+    lib = str(tmp_path / "libapp.so")
+    with open(lib, "wb") as f:
+        f.write(data[:at] + code + data[at + me.size:])
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert cli.main(list(argv)) == 0, argv
+        return out.getvalue()
+    va, callee = va_of(image, me.pc_offset), va_of(image, to.pc_offset)
+    rows = {r["addr"] - me.pc_offset: r for r in json.loads(
+        run("-j", "disasm", lib, "benchWithdraw"))["functions"][0]["instructions"]}
+    assert {k: r["target_va"] for k, r in rows.items() if r["target_va"]} == {
+        0: callee, 12: va + 17, 20: va + 17, 22: callee}, rows
+    assert rows[0]["note"] == rows[22]["note"] == "-> benchFirstOrDefault", rows
+    text = run("disasm", lib, "benchWithdraw")
+    assert f"bnd call 0x{callee:x}  ; -> benchFirstOrDefault" in text, text
+    assert "benchWithdraw" in run("xrefs", lib, "function", "benchFirstOrDefault")
+    fn = json.loads(run("-j", "disasm", "--graph", lib, "benchWithdraw"))
+    fn = fn["functions"][0]
+    assert [(b["start"] - va, b["end"] - va) for b in fn["blocks"]][:4] == [
+        (0, 15), (15, 17), (17, 22), (22, 28)], fn
+    assert [(e["from"] - va, e["to"] - va, e["kind"]) for e in fn["edges"]][:4] == [
+        (0, 17, "taken"), (0, 15, "fall"), (17, 17, "taken"), (17, 22, "fall")], fn
+    out = [ln.strip() for ln in run("decompile", "-t", "2", lib, "BenchAccount")
+           .splitlines()]
+    k = next(i for i, ln in enumerate(out) if ln.startswith("benchWithdraw("))
+    assert out[k + 1:k + 14] == [
+        "call benchFirstOrDefault();", "notrack call rax", "cmp rax, rdx",
+        "if (rax != rdx) {", "return;", "} else {", "while (true) {", "inc rax",
+        "if (--rcx == 0) {", "break;", "}", "}",
+        "goto benchFirstOrDefault;"], out[k:k + 16]
+
+
+def test_x64_tier2_reads_no_compare_past_a_string_move_that_steps_its_registers():
+    """`movsd` is the SSE move and, with memory on both sides, the string move, which
+    steps rdi and rsi and says so nowhere in its text. `cmp rdi, rsi; movsd dword ptr
+    [rdi], dword ptr [rsi]; je` printed `rdi == rsi`, of the registers after the step.
+    Behind an F2 it counts rcx down too, and capstone prints no prefix for it. What it
+    does not write keeps its condition, and so does a compare past the SSE move."""
+    _needs_capstone()
+    for rows, want in (
+            (("4839f7", "a5", "74"), "?"),                     # cmp rdi, rsi; movsd
+            (("4839fa", "a5", "7c"), "?"),                     # cmp rdx, rdi
+            (("39ce", "a5", "74"), "?"),                       # cmp esi, ecx
+            (("4839f7", "67a5", "74"), "?"),                   # movsd [edi], [esi]
+            (("4839d1", "f2a5", "74"), "?"),                   # cmp rcx, rdx; F2 movsd
+            (("48395608", "a5", "74"), "?"),                   # cmp [rsi + 8], rdx
+            (("48395308", "a5", "74"), "?"),                   # cmp [rbx + 8], rdx
+            (("4839d0", "a5", "74"), "rax == rdx"),            # cmp rax, rdx
+            (("4839d0", "f2a5", "74"), "rax == rdx"),
+            (("4839f7", "f20f1007", "74"), "rdi == rsi"),      # movsd xmm0, [rdi]
+            (("4839f7", "f20f1107", "74"), "rdi == rsi")):     # movsd [rdi], xmm0
+        assert _x64_conds(*rows) == [want], rows
+    # ...past a jump, and beside the decrement of a `loope`
+    assert _x64_conds("4839f7", "7c", "a5", "74") == ["rdi < rsi", "?"]
+    assert _x64_conds("4839f7", "a5", "e100") == ["--rcx != 0 && ?"]
+
+
+def test_x64_tier2_steps_over_a_row_by_what_it_writes():
+    """A compare through fs names an address that a write to fs moves, and a long `nop`
+    has an operand and writes nothing. Every other row that writes a register its text
+    leaves out, or steps a string, is in no list of rows to step over, so past it the
+    condition is `?`, not the compare before it."""
+    _needs_capstone()
+    fs = "6448390425280000" "00"                    # cmp qword ptr fs:[0x28], rax
+    assert _x64_conds(fs, "74") == ["fs:[0x28] == rax"]
+    assert _x64_conds(fs, "8ee0", "74") == ["?"]                        # mov fs, eax
+    assert _x64_conds(fs, "0fa1", "74") == ["?"]                        # pop fs
+    assert _x64_conds(fs, "8ee8", "74") == ["fs:[0x28] == rax"]         # mov gs, eax
+    # cmp rsp, qword ptr [r14 + 0x48]; nop dword ptr [rax]; jbe
+    assert _x64_conds("493b6648", "0f1f00", "76") == ["rsp u<= [r14 + 0x48]"]
+    assert _x64_conds("4839d0", "0f1fc0", "74") == ["rax == rdx"]       # nop eax
+    for row in ("a4 66a5 48a5 a6 a7 48a7 aa ab 48ab ac ad 48ad ae af 48af "    # strings
+                "f3a4 f3a5 f348a5 f2a4 f3a6 f2a7 f3aa f348ab f3ac f2ae f3af "
+                "4887f7 4893 480fc1f7 99 4899 98 4898 48f7e2 48f7ea 48f7f1 "
+                "c9 c8100000 e800000000 0fa2 0f31 f20fc2c100 0fc8").split():
+        assert _x64_conds("4839f7", row, "74") == ["?"], row
+
+
+def test_x64_rows_stepped_over_write_what_capstone_says_they_write():
+    """`_x64_writes` against capstone's own list of the registers written, over the
+    encodings of every row the flag reader steps over: none writes a register it does not
+    count, or a flag, or memory it does not count. Left out are the registers no
+    condition can name: control, debug and MMX, and the segments that move no address in
+    64-bit code. capstone lists no memory write for a `movups` store, so what is counted
+    past its list is no failure."""
+    _needs_capstone()
+    import capstone
+    from jadart.cfg import _x64_writes, _X64_FAMILY, _X64_KEEPS_FLAGS
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    md.detail = True
+    unnamed = re.compile(r"(?:cr|dr|mm)\d+|[cdes]s")
+    seen, strings = set(), 0
+    for pre in (b"", b"\x66", b"\x67", b"\xf2", b"\xf3", b"\x64", b"\x48", b"\x4d",
+                b"\x66\x48", b"\xf2\x48", b"\xf3\x48", b"\x67\xf2"):
+        for op in [bytes([a]) for a in range(256)] + [b"\x0f" + bytes([a])
+                                                      for a in range(256)]:
+            for modrm in (0x00, 0x07, 0x44, 0xc1, 0xe0, 0xe8, 0xf7, 0xc4):
+                code = pre + op + bytes([modrm, 0x18, 0x10]) + b"\0" * 8
+                i = next(md.disasm(code, 0), None)
+                if i is None or i.mnemonic not in _X64_KEEPS_FLAGS:
+                    continue
+                seen.add(i.mnemonic)
+                regs, mem = _x64_writes(i.mnemonic, i.op_str)
+                wrote = {_X64_FAMILY.get(n, n) for n in
+                         map(i.reg_name, i.regs_access()[1])}
+                wrote = {n for n in wrote if not unnamed.fullmatch(n)}
+                what = (i.bytes.hex(), i.mnemonic, i.op_str, wrote, regs)
+                assert wrote <= regs, what
+                stores = any(o.type == capstone.CS_OP_MEM and
+                             o.access & capstone.CS_AC_WRITE for o in i.operands)
+                assert mem or not stores, what
+                strings += i.op_str.count("[") > 1
+    assert seen == _X64_KEEPS_FLAGS and strings, _X64_KEEPS_FLAGS - seen
 
 
 if __name__ == "__main__":

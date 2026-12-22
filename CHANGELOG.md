@@ -13,6 +13,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`bench/` has a second flutterdec row, fed by Blutter and an APK.** The first row used
+  the backend that recovers no names. With Blutter it prints 281 of the 500 planted
+  functions where it printed 156, and recall is 0.286 against 0.160 (0.286 against 0.138
+  on seed 777) at a precision that is not told apart. The 219 it misses are in `dart:`
+  libraries, which Blutter leaves out of the dump flutterdec reads. The rivals now run on
+  Linux too, in a network namespace, and `bench/rivals/run.sh` runs nothing where it
+  cannot deny the network. AOTopsy, dae and flutterdec built for Linux score exactly what
+  the macOS binaries did. (#599)
+
 - **`export --dart` and `lift --dart` print text that parses as Dart.** Tier 3 is
   pseudo-Dart, and `f(...)`, `name@123`, `a u< b`, `goto L;` and a label before a
   closing brace stop a Dart parser: `dart format` took 1,581 of the clean fixture's
@@ -91,6 +100,41 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   name.
 
 ### Fixed
+
+- **A string move is seen to change rdi and rsi.** On x86_64 tier 2 reads a condition past
+  the rows that write no flag, and `?` where one of them wrote what the compare named.
+  `movsd dword ptr [rdi], dword ptr [rsi]` shares its name with the SSE move and does not
+  say it steps both registers, so `cmp rdi, rsi`, that row and `je` printed `if (rdi ==
+  rsi)`, a test of the new values. It prints `?` now, as does a compare through `fs:` past
+  a write to fs. A long `nop` no longer costs a compare against memory its condition. The
+  flubench builds hold no such case and print as they did.
+
+- Tier 2 ends a block at the x86_64 branches Dart is not known to write as well.
+  `jrcxz`, `loop`, a jump behind `bnd` or `notrack`, `repz ret`, a far return and `iretq`
+  ran on into the code after them, and `functions` and `xrefs` did not count a `bnd call`.
+  `loop` takes one off rcx before it tests it, so it prints `if (--rcx == 0) {`. Nothing
+  changes in the flubench builds, which hold none of them. (#589)
+
+- **An allocation stub's header store names the object it makes.** The stubs and string
+  intrinsics that allocate an object of a size they work out built its header from that
+  size, and printed a raw `csel` and `(t1 + 1).tags = x2 | 0x5e09c;`. The store is
+  `var t3 = new OneByteString(t0 << 32 >> 32 >> 1);` now, and what follows is stored in
+  `t3`. The class is that of the constant, where the register is shown to add nothing but
+  the size tag and the size is the one the rows reserved. The length prints where the
+  size is the class's for it and the rows store it as the object's length, in 20
+  of the 26 bodies on each fixture; a record and a suspend state, whose size is of no
+  length, print `new Record(...)` and `new SuspendState(...)`. The barrier is a row of
+  the stub and still prints. No `.tags =` line is left on either fixture (#577).
+
+- **Tier 3 takes 6 to 8% less CPU, and prints the same.** It read the same things over
+  and over: each range was decoded when it was lifted, again for what a call to it reads,
+  and again after each call in it, 1.46 million rows on the clean fixture for 457,622
+  instructions; 186 stubs had what they read worked out 2,740 times; and a function
+  walked twice had its liveness, its calls' argument lists, its frame slots and its
+  dominators worked out for each walk. Each is done once now. Peak memory grows by 3 to
+  5 MB, and the exported sources of both fixtures are the same byte for byte. `lift` is
+  still about four times what it was on 1.1.0: the cost came a little at a time, most of
+  it over the 96 commits from 1.2.0 to 1.3.0, and is spread over what they added (#596).
 
 - **Two tests join over an argument register or an `fcmp`.** Tests with one way out print
   as one condition, but not where a row between them wrote an argument or FP register, nor
