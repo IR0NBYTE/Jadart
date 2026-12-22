@@ -2458,7 +2458,12 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
     move just before it (`prev`, the row before in the block), as blutter's leave-frame
     matcher takes it (CodeAnalyzer_arm64.cpp, tryConsumeLeaveFrameRestore): without it,
     a pop off SP puts whatever was pushed in FP. All 2,550 such pops in the clean
-    fixture and the seven app-sweep libraries have the move. A write-back through FP
+    fixture and the seven app-sweep libraries have the move. The epilogue's pair pop
+    is read the same way, blanked or not: `Assembler::LeaveFrame` (assembler_arm64.cc)
+    is `mov SP, FP` and then the pop, so a pop with no such move in front of it pops a
+    word some row pushed, not the caller's frame pointer. strip_boilerplate blanks it
+    by its shape alone, and read as the chain, a read of x29 past it printed `FP`, the
+    frame pointer the function came in with (#581). A write-back through FP
     moves it, which `_frame_plan` follows where FP holds the frame and `_bump` where it
     does not, so it is None too. `_def_use` names arm64 registers only, so on another
     target no row writes FP."""
@@ -2478,14 +2483,12 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
         got = _addr(ops)
         if got is None or got[0][0] != sp:
             return True
-        if blank:
-            return False
         if prev is None:
             return True
         pmn, pop = raw.get(prev[0], prev[1:3]) if prev[1] == "nop" else prev[1:3]
-        pops = _split_ops(pop)
-        return not (pmn == "mov" and len(pops) == 2 and canon(pops[0]) == sp
-                    and canon(pops[1]) == fp)
+        # Every epilogue asks, so the move as it is spelled is read without a call.
+        return not (pmn == "mov" and (pop == f"{sp}, {fp}" or [
+            canon(o) for o in _split_ops(pop)] == [sp, fp]))
     src = canon(ops[1]) if len(ops) >= 2 else ""
     if mn in ("mov", "add", "sub") and src == sp:
         return False
@@ -2617,6 +2620,9 @@ def _stub_kills(note: str, de: int) -> int:
 
 #: `_addr_facts`' fact for a register that may hold a value arithmetic made.
 _AF_CALC = ("c",)
+#: The first half of `_addr_facts`' key for a frame slot, `(_AF_SLOT, offset off FP)`,
+#: kept in the same map as the registers' (#576).
+_AF_SLOT = "slot"
 
 
 def _af_plain(f) -> bool:
@@ -2721,11 +2727,21 @@ def _af_row(mn: str, op: str, note: str):
                     elif mn == "ldp" and full(ops[1]):
                         gen = ((canon(ops[0]), ("t", disp, 0)),
                                (canon(ops[1]), ("t", disp + word, 0)))
-                return ("load", base, defs, gen, delta)
+                # One word reloaded whole, which may be a frame slot's (#576).
+                slot = ((canon(ops[0]), disp) if mn in ("ldr", "ldur") and index is None
+                        and delta == 0 and full(ops[0]) else None)
+                return ("load", base, defs, gen, delta, slot)
             if (base == thr and index is None and delta == 0 and mn in ("str", "stur")
                     and full(ops[0])):
                 return ("back", base, disp, canon(ops[0]))
-            return ("store", base, defs, delta, None if index is not None else disp)
+            # The register a store puts one word of, and the bytes it writes, for the
+            # frame slots (#576).
+            src = (canon(ops[0]) if mn in ("str", "stur") and full(ops[0])
+                   and canon(ops[0]) != zero else None)
+            k = next(n for n, o in enumerate(ops) if "[" in o)
+            span = sum(_access_width(mn, o) for o in ops[:k]) or word
+            return ("store", base, defs, delta, None if index is not None else disp,
+                    src, span)
         defs = _def_use(mn, op)[0]
         if not defs:
             return None
@@ -2815,11 +2831,24 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
     to a loop's head, and two ways in that name two reserves, or one way that names
     none, leave none. An object made once before a loop is not made on each trip.
 
+    The tagged pointer also goes through a frame slot: `stur x2, [x29, #-8]` then
+    `ldur x3, [x29, #-8]` leaves x3 the pointer as `mov x3, x2` does, so a header
+    stored through x3 is the birth and one stored through x2 after it is not. Before,
+    the reload knew nothing, the first header printed raw and the second as the `new`
+    (#576). Only a whole word stored and reloaded off FP is carried, only until the
+    header is stored, and only while nothing else may have written the slot: a store
+    over any of its bytes, a store off a register that is not FP or the thread, which
+    may be a copy of FP, a row whose address is not read, a call, and any write of FP
+    itself end it.
+
     One fact per register and block, raised at most four times (a fact, one of no
     store back, the same offset into a reserve of no one size, plain, computed), so a
     block is taken again a bounded number of times and the work is linear in rows plus
-    edges."""
+    edges. No header past an edge back is a birth, so a slot's fact is carried round no
+    loop, however many slots it moves."""
     thr, _zero, roles, _wch, word = _af_target()
+    fp = next((r for r, v in _T.roles.items() if v == "FP"), None)
+    fp_written = set()                      # the rows that write FP (#576)
     born = {}
     record = [None]                         # `born`, in the pass that reads the facts
 
@@ -2827,6 +2856,10 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
         if mn == "nop" and raw is not None and a in raw:
             (mn, op), note = raw[a], ""           # a blanked row, as the CPU runs it
         row = _af_row(mn, op, note)
+        if fp is not None and mn not in _CALLS and fp in _def_use(mn, op)[0]:
+            fp_written.add(a)
+            if row is None:
+                return (a, "fp")
         return None if row is None else (a, *row)
 
     def put(f, r, v):
@@ -2839,6 +2872,27 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
         for r, v in list(f.items()):
             if v[0] in "tx" and not (keep is not None and abs(v[1] - keep) >= word):
                 put(f, r, _af_stale(v))
+
+    def unslot(f, lo=None, hi=None):
+        # Drop the frame slots, or those with a byte in [lo, hi) (#576).
+        for r in [r for r in f if type(r) is tuple
+                  and (lo is None or r[1] < hi and lo < r[1] + word)]:
+            del f[r]
+
+    def spill(f, row):
+        # A store's effect on the frame slots: one off FP replaces what it writes
+        # over, and keeps the tagged pointer of an object whose header is still to
+        # come if it stores one whole word.
+        base, at, src, span = row[2], row[5], row[6], row[7]
+        if base != fp or at is None:
+            if base != thr:
+                unslot(f)
+            return
+        unslot(f, at, at + span)
+        got = f.get(src) if src is not None else None
+        if (span == word and got is not None and got[0] == "n" and got[1] == 1
+                and got[3] is not None):
+            f[(_AF_SLOT, at)] = got
 
     def step(f, row):
         kind = row[1]
@@ -2858,6 +2912,10 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
                 f[r] = fact
             if row[5] != 0:
                 bump(f, row[2], row[5])
+            if row[6] is not None and row[2] == fp:
+                got = f.get((_AF_SLOT, row[6][1]))
+                if got is not None:
+                    f[row[6][0]] = got
         elif kind == "back":
             # The store back. Everything read off the field's old value is now an
             # offset into the bytes reserved; off one of unknown size it is unknown.
@@ -2882,17 +2940,19 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
                 made = got[3]
                 if record[0] is not None:
                     record[0][row[0]] = (got[2], tuple(sorted(
-                        r for r, v in f.items()
-                        if v[0] == "n" and v[3] == made and v[1] == 1)))
+                        r for r, v in f.items() if type(r) is str
+                        and v[0] == "n" and v[3] == made and v[1] == 1)))
                 for r, v in list(f.items()):
                     if v[0] == "n" and v[3] == made:
                         f[r] = v[:3] + (None,)
             stale(f)
+            spill(f, row)
             for d in row[3]:
                 f.pop(d, None)
             if row[4] != 0:
                 bump(f, row[2], row[4])
         elif kind == "call":
+            unslot(f)
             # It may allocate, and move what was reserved before it.
             for r, v in list(f.items()):
                 if v[0] == "n" and v[1] != 1:
@@ -2902,6 +2962,7 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
                 f.pop(d, None)
         elif kind == "mem":
             stale(f)
+            unslot(f)
             for d in row[2]:
                 f.pop(d, None)
         elif kind == "plain":
@@ -2913,6 +2974,8 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
         elif kind == "csel":
             put(f, row[2], None if _af_plain(f.get(row[3])) and _af_plain(f.get(row[4]))
                 else _AF_CALC)
+        if row[0] in fp_written:
+            unslot(f)
 
     def bump(f, base, delta):
         if base == thr:
@@ -9085,13 +9148,21 @@ class Lifter:
         printed raw or a load with a write-back into it: that stays the bare register,
         which says no more than the row does. FP likewise where the row starts a frame
         of its own and left it a value that names the frame before, and past a `mov
-        x29, x15` strip_boilerplate blanked, which the walk did not step (#340)."""
+        x29, x15` strip_boilerplate blanked, which the walk did not step (#340). A
+        blanked pop that is not the epilogue's put a word some row pushed in FP, which
+        is the bare register from there: `mov x0, x29` past one printed `return FP;`
+        (#581). Where FP is lost nowhere, as in all compiled Dart, no row is asked."""
         sp, fp = self._sp_reg, self._fp_reg
         if sp in st.reg and st.reg[sp].text != sp:
             st.restore(sp)
+        blanked = mn == "nop" and self.shift_rows[a][0]
+        if blanked and self._fp_lost_set and _fp_write(
+                a, mn, "", self.raw, self._insns[self._at - 1] if self._at else None):
+            st.forget(fp)
+            return
         if fp not in st.reg:
             return
-        if mn == "nop" and self.shift_rows[a][0]:
+        if blanked:
             st.restore(fp)
         elif self.frame_moves.get(a, (False,))[0] and _names_role(st.reg[fp], "FP"):
             st.restore(fp)
@@ -10491,6 +10562,8 @@ class Lifter:
 
         The pointer the add made is then the object, a name of its own in every register
         that holds it, so the code after and the join with the slow path read one value.
+        So is it in a frame slot the pointer was spilled to before the header: reloaded
+        after it, the slot read `return t0 - 15;` beside a `new` nothing used (#576).
         The `dmb ishst` right after the store publishes the object and prints nothing."""
         if width != _T.word or not _INT_LITERAL.match(v.text):
             return None
@@ -10507,7 +10580,9 @@ class Lifter:
         if at < len(insns) and insns[at][1:3] == ("dmb", "ishst"):
             self._quiet_dmb = insns[at][0]
         regs = list(holders)
-        if not self._live_after & _reg_mask(tuple(regs)):
+        slots = [k for k, x in st.slot.items() if x.text == held.text and x.at == held.at]
+        if not (self._live_after & _reg_mask(tuple(regs))
+                or any(map(self._slot_live_after, slots))):
             return text + ";"
         name, decl = self._mint(st, text)
         self.results.add(name)
@@ -10518,6 +10593,8 @@ class Lifter:
         new = replace(held, text=name, prec=P_ATOM, at=(obj, 0, held.at[2], None))
         for r in regs:
             st.set(r, new)
+        for k in slots:
+            st.slot[k] = new
         return decl
 
     def _cid_class(self, cid: int) -> tuple:
@@ -11206,6 +11283,28 @@ class Lifter:
             out.append(_lr())
         return tuple(out)
 
+    def _runtime_call(self, st: State, tgt) -> tuple | None:
+        """(`runtime_0x<slot>`, argument count) for a call into the VM runtime, else None.
+
+        Assembler::CallRuntime loads the entry it calls into x5 off the thread, the
+        argument count into x4, and calls through the CallToRuntime stub's entry
+        (assembler_arm64.cc:1805-1808 at 3.12.2). Every such call printed
+        `THR.field_0x210(...)`, the same text whichever entry it called; on the clean
+        fixture that is 98 calls in 88 functions, with 35 different entries (#578).
+        Only where the call goes through that slot at the offset the snapshot's
+        release has it (vmstubs.THREAD_SLOTS), x5 holds a word read whole off the
+        thread, and x4 a count the body set. The entry is named by its slot, as the
+        slot is all the binary says of it."""
+        at = getattr(self.heap_slots, "call_to_runtime", None)
+        if at is None or tgt is None or tgt.text != f"{_THR}.field_0x{at:x}":
+            return None
+        entry, argc = st.reg.get("x5"), st.reg.get("x4")
+        m = _THR_SLOT.fullmatch(entry.text) if entry is not None else None
+        if m is None or argc is None or not _INT_LITERAL.match(argc.text):
+            return None
+        n = int(argc.text, 0)
+        return (f"runtime_0x{m.group(1)}", n) if n >= 0 else None
+
     def _before_brk(self) -> bool:
         """Whether the row being stepped has one row after it in its block, a `brk`."""
         insns, k = self._insns, self._at
@@ -11472,6 +11571,11 @@ class Lifter:
                                                       callee=eq)]
             # indirect call through an object field / closure: show what we call through
             shown = stack_args if stack_args is not None else "..."
+            runtime = self._runtime_call(st, tgt_val)
+            if runtime is not None:
+                # Named by the entry x5 was read from; `(...)` where x4 counts arguments,
+                # since which of the words pushed before are them is not read (#578).
+                tgt_val, shown = V(runtime[0], P_ATOM), "" if not runtime[1] else "..."
             # `tgt_val` was read off the state before this point, so the callee register is
             # still spelled as the thing being called and not as its post-call garbage.
             # A subtype test cache stub answers in its own register, not x0 (#490).
@@ -11498,7 +11602,7 @@ class Lifter:
             ends = self._before_brk()
             if tgt_val and tgt_val.prec >= P_POST and "DISPATCH" not in tgt_val.text:
                 callee = _wrap(tgt_val, P_POST)
-                self.called.append((callee, "indirect", None))
+                self.called.append((callee, "runtime" if runtime else "indirect", None))
                 if ends:
                     return pins + [f"throw {callee}({shown});"]
                 return pins + self._result(st, f"{callee}({shown})", reg=res, two=two)
@@ -18215,8 +18319,9 @@ _TMP_RE = re.compile(r"\bt\d+\b")
 _BODY_WORDS = frozenset({"var", "if", "else", "while", "break", "continue", "goto",
                          "return", "new"})
 #: The prefixes of the names this file mints by offset or address: a pool slot, a pool
-#: base, a call target, a selector, a label. A field is `_FIELD_ANY` without its dot.
-_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x")
+#: base, a call target, a selector, a label, a runtime entry by its Thread slot
+#: (`Lifter._runtime_call`). A field is `_FIELD_ANY` without its dot.
+_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x", "runtime_0x")
 
 
 def _own_words():
