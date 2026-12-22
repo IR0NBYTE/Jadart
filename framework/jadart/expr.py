@@ -22717,8 +22717,11 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         walked[0] = carry
         while True:
             phi = named(join_phi, carry, left)
-            lifter, lines = walk_once(keep, carry, phi, printed_prior, hoist, phi_shown,
-                                      doubt)
+            made = None
+            while made is None:         # a walk that found a slot of `head_fills`, again
+                made = walk_once(keep, carry, phi, printed_prior, hoist, phi_shown, doubt)
+            lifter, lines = made
+            made = None                 # not held while the next walk runs
             late = unbound(lifter)
             bad = set(lifter._join_lost) | late
             now = {(j, r) for j, rs in phi.items() for r in rs}
@@ -22857,9 +22860,9 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
             refills[0] -= 1
             for h, keys in lifter._head_found.items():
                 head_fills[h] = head_fills.get(h, frozenset()) | keys
-            lifter = lines = None
-            return walk_once(keep, carry, join_phi, printed_prior, hoist, phi_shown,
-                             doubt)
+            # `walk` asks again. A function in here that names itself is a cycle: it
+            # keeps all a lift made until a collection, of every function lifted (#596).
+            return None
         seen_before[:] = lifter._shown_rows, lifter._back_edges
         return lifter, lines
 

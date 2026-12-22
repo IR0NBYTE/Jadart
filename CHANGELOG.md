@@ -89,6 +89,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **A lift leaves nothing behind for the garbage collector to find.** The step that walks
+  a body once more for a slot a loop forgets called itself, and a function inside another
+  that names itself is a reference cycle: the graph and the walk of every function lifted
+  stayed in memory until a collection, whether it was walked again or not. On both arm64
+  fixtures that was 3% of the CPU of a lift. Its caller asks again instead, and what is
+  printed is the same (#596).
+
 - **Tier 3 takes another 7 to 11% less CPU, and prints the same.** What an operand or a
   mnemonic says was worked out once and then fetched through a function 18 million times
   a lift; it is a plain lookup now, and a lift of the clean fixture makes a third fewer
