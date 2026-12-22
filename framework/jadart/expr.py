@@ -15341,6 +15341,74 @@ class Lifter:
                         self._lost_text(line, arm.opaque | arm.stale)
         return named, decls, any(entered.values()), held
 
+    def _phi_slots(self, st: State, a: State, b: State, tlines, elines, join, pad,
+                   indent, stmts, named, held, decls) -> dict:
+        """{frame slot: the name it reads as after an `if`}, for each slot its two arms
+        leave holding different values: `_phi` for the frame (#572).
+
+        `_merge` drops such a slot, so `ColorScheme.copyWith`, which stores a field or
+        its default to one on the two arms of an `if`, read it after as `(FP -
+        160).field_0x0`, and no line said what either arm had stored. Each arm sets one
+        name now, always both, so no way in leaves it unset. Where a register the arms
+        leave holding the same two values has a name (`named`), that is the slot's.
+
+        A slot is named where a row after the join reloads it before any store to it
+        (`_slot_crossings`) and the walk knows what both arms leave in it: the text a
+        reload at the end of the arm would print. The walk holds that only from a store
+        of the slot that nothing since wrote over, on every way through the arm or
+        before the `if`. Every store that fills the slot has to be of 8 bytes and from
+        one register file, as `_reload` asks. No slot is named where the function puts
+        a frame address in a register, where an arm writes FP, or where a goto reaches
+        the join, a way in that would set no name; nor where a value spells a register
+        its arm lost or a name for what a call left behind, which no line sets."""
+        fp = self._fp_reg
+        both = [k for k in a.slot if k.startswith(fp) and k in b.slot
+                and _joined(a.slot[k], b.slot[k]) is None]
+        if (not both or join is None or join in self.labels or self._frame_escaped()
+                or any(join == head for head, _n, _c in self._carrying)):
+            return {}
+        self._slot_crossings()
+        bit, live_in = self._slot_live
+        live = live_in.get(join, (0, 0))[0]
+        both = sorted(k for k in both if bit.get(k, 0) & live)
+        if not both or any(fp in self._block_defs(x)
+                           for x in _stmt_blocks(stmts[0] + stmts[1], self.blocks)):
+            return {}
+        widths, _w, _n, _p, files = self._slot_widths()
+
+        def known(arm, k):
+            v = arm.slot[k]
+            return (v.text
+                    and not any(r in arm.lost or r in arm.opaque or r in arm.stale
+                                for r in _slot_regs(v.text))
+                    and not any(t in self.left_in for t in _TMP_RE.findall(v.text)))
+        out, made = {}, {}
+        for k in both:
+            va, vb = a.slot[k], b.slot[k]
+            if (widths.get(k) != {8} or len(files[k]) != 1
+                    or not known(a, k) or not known(b, k)):
+                continue
+            r = next((r for r in sorted(named)
+                      if a.reg.get(r) == va and b.reg.get(r) == vb), None)
+            if r is not None:
+                out[k] = held.get(r) or V(named[r], P_ATOM)
+                continue
+            if (va, vb) not in made:
+                name = f"t{st.tmpc[0]}"
+                st.tmpc[0] += 1
+                made[va, vb] = named_as = V(name, P_ATOM, calc=va.calc or vb.calc)
+                # Each arm sets it to the word it stored, a Smi's tag spelled out (#478).
+                for lines, v in ((tlines, va), (elines, vb)):
+                    lines.append(pad + indent + self._assign(named_as, _held(v)))
+                if name in self.hoist:
+                    self.hoisted.add(name)      # declared at the top of the body (#198)
+                else:
+                    decls.append(f"{pad}var {name};")
+                self.phi_names.add(name)
+                self.phi_minted.add(name)
+            out[k] = made[va, vb]
+        return out
+
     def _phi_name(self, st: State, r: str) -> str:
         """The name a phi result is bound to: always a FRESH one, never the register.
 
@@ -15645,7 +15713,7 @@ class Lifter:
                     b.via = _arm_ways(cond, head, False)
                 tlines, tfalls = self.walk(then, a, indent, depth + 1, joins[i])
                 elines, efalls = self.walk(els, b, indent, depth + 1, joins[i])
-                named = {}
+                named, slots = {}, {}
                 if tfalls and efalls:
                     first = st.tmpc[0]
                     live = self._livein.get(joins[i], 0)
@@ -15654,6 +15722,9 @@ class Lifter:
                     named, decls, entered, held = self._phi(
                         st, a, b, tlines, elines, live, pad,
                         indent, (then, els))
+                    if a.slot and b.slot:
+                        slots = self._phi_slots(st, a, b, tlines, elines, joins[i], pad,
+                                                indent, (then, els), named, held, decls)
                     self.phi_names.update(named.values())
                     self.phi_minted.update(named.values())
                     out.extend(decls)
@@ -15680,6 +15751,9 @@ class Lifter:
                         st.elem.pop(r, None)
                         st.poolbase.pop(r, None)
                         st.lost.discard(r)      # a named phi is a stable name, not lost
+                    for k, v in slots.items():
+                        st.slot[k] = v
+                        st.note_slot(k, v)
                     if self._join_tag and not self.join_phi:
                         self._join_retag(st, a, b)
                     st.via = _ways(a) | _ways(b)

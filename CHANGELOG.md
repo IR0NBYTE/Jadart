@@ -101,6 +101,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A slot both arms of an `if` fill reads as one name after it.** A value or its default
+  stored to a frame slot on the two arms of an `if` was dropped at the join, so the arms
+  printed nothing that said what they stored and the read after printed the memory:
+  `ColorScheme.copyWith` ended `var t51 = (FP - 160).field_0x0; t50.field_0x84 = t51;`,
+  and `ThemeData.lerp` lost the `if` that picks one of two fields whole. Each arm sets
+  one name now and the read is that name. Only where the walk knows what both arms leave
+  in all 8 bytes of the slot, no goto reaches the join and no frame address is in a
+  register, which is two reads on each fixture (#572).
+
 - **A string move is seen to change rdi and rsi.** On x86_64 tier 2 reads a condition past
   the rows that write no flag, and `?` where one of them wrote what the compare named.
   `movsd dword ptr [rdi], dword ptr [rsi]` shares its name with the SSE move and does not
