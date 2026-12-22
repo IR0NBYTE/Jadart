@@ -6989,6 +6989,8 @@ class Lifter:
         self.stack_read: set = set()
         #: The rows a catch entry reaches, where no stack argument is named (#420).
         self.stack_skip: frozenset = frozenset()
+        #: Whether the function catches, so has blocks that start at no label (#571).
+        self.tries = False
         #: address -> how far FP is from where its frame started, where that is not 0;
         #: None where `_frame_plan` did not follow FP through the function (#340).
         self.fp_at = None
@@ -7779,9 +7781,11 @@ class Lifter:
                 if conv == "reg" and (cpu >= 0 or fpu):
                     return None
                 return 0, switch, "switch"
+            if desc == -1 and conv == "reg" and self._own_x4(addr):
+                desc = None
             if desc is not None:
                 return self._plan_desc(desc, cpu, fpu, words, conv, (),
-                                       addr in self.dispatch)
+                                       addr if addr in self.dispatch else None)
             # With none, only a dispatch call is a Dart call: the rest go through a
             # Code's entry point to a stub, whose registers are its own (#280).
             if addr in self.dispatch:
@@ -7857,16 +7861,19 @@ class Lifter:
 
         Which function runs is not known, so the count comes from two other places.
 
-        The offset: where every function the table may place there takes its receiver
-        alone, the call hands over nothing else (`Selectors.alone`). A function there
-        that takes more is out where it reads a descriptor, which the call would have
-        loaded, or an argument register that holds nothing at the call.
+        The way in: a register no way in leaves a value in is no argument, nor is any
+        past it of its kind (`_empty`), and one written for the call is one, with every
+        one before it (`_written_for`). Where the two meet the list is exact. Where they
+        do not it is short of an argument the caller had in its register already, or
+        counts one that is a leftover, and which is not said.
 
-        The call's own block: a register no way in leaves a value in is no argument, nor
-        is any past it of its kind (`_empty`), and one written for the call is one, with
-        every one before it (`_written_for`). Where the two meet the list is exact.
-        Where they do not it is short of an argument the caller had in its register
-        already, or counts one that is a leftover, and which is not said.
+        The offset: every function the table may place there takes so many, by what it
+        is and by what its own code reads (`_shapes`). Where only one count is left that
+        both allow, it is the list. But a selector can be missing there, all of whose
+        functions have the code of others and were dropped from the snapshot: most often
+        a getter's, `delegate.editableTextKey` of a published app at an offset where
+        those that are left take an argument. So where nothing names the offset the
+        functions there only say that a call hands over no more than was written for it.
 
         x and V registers are counted apart, so an argument in each has no order said
         (#155). A list that fills the registers may go on, on the stack."""
@@ -7876,32 +7883,86 @@ class Lifter:
         empty = self._empty(addr)
         if empty is None:
             return None
-        most = [next((i for i, r in enumerate(regs) if r in empty), len(regs))
-                for regs in (ARG_REGS, FPU_ARG_REGS)]
+        most = _leading(empty)
         wrote = self._written_for(addr)
         least = [max((i + 1 for i, r in enumerate(regs) if r in wrote), default=0)
                  for regs in (ARG_REGS, FPU_ARG_REGS)]
         least[0] = max(least[0], 1)
-        others = getattr(self.selectors, "alone", {}).get(off)
-        if (others is not None and least == [1, 0]
-                and all(self._takes_past(pc, most) for pc in others)):
-            return ARG_REGS[:1]
-        nx, nv = most
-        if least != most or nx == len(ARG_REGS) or nv == len(FPU_ARG_REGS):
+        got = self._shapes(off, least, most)
+        if got is None:
+            got = {tuple(most)} if least == most else ()
+        if len(got) != 1:
             return None
-        return None if nx > 1 and nv else ARG_REGS[:nx] + FPU_ARG_REGS[:nv]
+        nx, nv = next(iter(got))
+        if [nx, nv] != least and off not in self.selectors:
+            return None
+        if nx == len(ARG_REGS) or nv == len(FPU_ARG_REGS) or nx > 1 and nv:
+            return None
+        return ARG_REGS[:nx] + FPU_ARG_REGS[:nv]
 
-    def _takes_past(self, pc, most) -> bool:
-        """Whether the function at `pc` takes what a dispatch call does not hand over,
-        by its own entry reads: an arguments descriptor, where the call loaded none, or
-        a register past the first `most` of ARG_REGS and of FPU_ARG_REGS (#571)."""
-        ent = getattr(self.arity, "entry", None)
-        ent = ent(pc) if ent is not None else None
-        if ent is None:
-            return False
-        nv = ent[2] if ent[2].__class__ is tuple else ()
-        return bool(ent[1] or any(r in ARG_REGS[most[0]:] for r in ent[0])
-                    or any(r in FPU_ARG_REGS[most[1]:] for r in nv))
+    def _shapes(self, off, least, most):
+        """Each (x, V) count of argument registers a function the table may place at
+        `off` can be handed by a call that hands over at least `least` and at most `most`
+        of each, two of them where there are more, and None where the snapshot does not
+        say what is at the offset (`Selectors.reach`, #571).
+
+        A function takes every register it reads before it writes it, and no more than
+        its kind and its signature leave it (EntryNames._takes). The functions of one
+        selector take the same registers, so each bounds the others. What the direct
+        calls to one leave in the registers bounds nothing here: they may be to another
+        with the same code, which the snapshot dropped, a constant `get:visualDensity`
+        and a function that returns that constant.
+
+        One that reads an arguments descriptor is not what the call reaches, and its
+        selector is not: the compiler loads one for every call of a selector that has a
+        function reading it (DispatchTableCallInstr::EmitNativeCode,
+        `requires_args_descriptor`). Nor is one that reads what was pushed and no
+        register, since the call pushed nothing."""
+        reach = getattr(self.selectors, "reach", {})
+        if not reach.get(off):
+            return None
+        sizes = getattr(self.callees, "sizes", {})
+        if off not in sizes:
+            sizes[off] = [got for one in reach[off]
+                          if (got := self._size(one)) is not None]
+        out: set = set()
+        for lo, hi, single in sizes[off]:
+            for x in range(max(lo[0], least[0]), min(hi[0], most[0]) + 1):
+                for v in range(max(lo[1], least[1]), min(hi[1], most[1]) + 1):
+                    if not single or (x, v) in ((2, 0), (1, 1)):
+                        out.add((x, v))
+            if len(out) > 1:
+                break
+        return out
+
+    def _size(self, one):
+        """[the least x and V registers a selector's functions `one` are handed, the
+        most, whether they take one argument, in x2 or in d0, as a setter does], or None
+        where a call with no descriptor and nothing pushed is not to it (`_shapes`)."""
+        lo = [1, 0]
+        hi = [len(ARG_REGS), len(FPU_ARG_REGS)]
+        entry = getattr(self.arity, "entry", None)
+        takes = getattr(self.arity, "takes", None)
+        single = False
+        for ref, pc in one:
+            ent = entry(pc) if entry is not None else None
+            if ent is not None:
+                v = ent[2] if ent[2].__class__ is tuple else ()
+                if ent[1] or not ent[0] and not v and self.arity(pc) is None:
+                    return None
+                for i, (regs, read) in enumerate(((ARG_REGS, ent[0]),
+                                                  (FPU_ARG_REGS, v))):
+                    lo[i] = max([lo[i]] + [regs.index(r) + 1 for r in read])
+            if takes is not None:
+                hi[:] = map(min, hi, takes(ref))
+                single = single or takes(ref) == (2, 1)
+        return lo, hi, single
+
+    def _handed(self, pc) -> tuple:
+        """make_return_resolver's `handed` for `pc`, or no bound without one."""
+        handed = getattr(self.callees, "handed", None)
+        return (handed(pc, self.arity, self.allocs) if handed is not None
+                else (len(ARG_REGS), len(FPU_ARG_REGS)))
 
     def _empty(self, addr):
         """Which of ARG_REGS and FPU_ARG_REGS hold nothing at the row `addr` on some way
@@ -7909,74 +7970,18 @@ class Lifter:
         them since. Compiled code reads no such register, so a call is not handed one.
 
         A register the function was handed and never touched is not among them: it may
-        be a parameter whose one use is to be handed on (#573)."""
+        be a parameter whose one use is to be handed on (#573). One past those it can be
+        handed at all is: by what the function is (EntryNames._entered), and, where no
+        other Function the snapshot has shares its code, by the calls made to it
+        (`_handed`). One it dropped that does makes the same calls here."""
         if self._us is None:
-            where = {row[0]: (b, k) for b, blk in self.blocks.items()
-                     for k, row in enumerate(blk.insns)}
-            inn = {b: frozenset() for b in self.blocks}
-            todo = list(self.blocks)
-            while todo:
-                b = todo.pop()
-                out = self._empty_after(inn[b], b, None)
-                for sc in self.blocks[b].succ:
-                    if sc in inn and not out <= inn[sc]:
-                        inn[sc] |= out
-                        todo.append(sc)
-            self._us = (inn, where)
-        inn, where = self._us
-        hit = where.get(addr)
-        return None if hit is None else self._empty_after(inn[hit[0]], *hit)
-
-    def _empty_after(self, empty, b, upto) -> frozenset:
-        """`_empty` past the first `upto` rows of block `b`, all of them for None, where
-        `empty` holds on the way in."""
-        out, rows = set(empty), self.blocks[b].insns
-        for k, (a, mn, op, note) in enumerate(rows[:upto]):
-            if mn not in _CALLS:
-                out -= _def_use(mn, op)[0]
-                continue
-            out |= self._destroys(a, mn, op, note)
-            if "d0" in out and not self._answers_x0(rows, k):
-                out.discard("d0")           # it may be the double the call handed back
-        return frozenset(out)
-
-    def _destroys(self, addr, mn, op, note) -> frozenset:
-        """Which of ARG_REGS and FPU_ARG_REGS the call at `addr` surely leaves no value
-        in: all of them at a call to Dart code, which keeps no register, or to a class's
-        allocation stub. A stub of the VM may keep every one, and one called through a
-        register keeps x1 and x2 where it tests a type (`_TTS_KEEPS`)."""
-        every = frozenset(ARG_REGS + FPU_ARG_REGS)
-        if mn != "bl":
-            return every if addr in self.dispatch else every - _TTS_KEEPS
-        ops = _split_ops(op)
-        target = _imm(ops[0]) if ops and ops[0].startswith("#") else None
-        if target is None or "_iso_stub_" in note:
-            return frozenset()
-        if target in self.allocs:
-            return every
-        owner = getattr(self.arity, "owner", None)
-        owner = owner(target) if owner is not None else None
-        # -1 is a function the snapshot dropped; a stub is owned by no Function
-        dart = owner is not None and (
-            owner < 0 or self.arity.receiver(target) is not None)
-        return every if dart else frozenset()
-
-    def _answers_x0(self, rows, k) -> bool:
-        """Whether the call at row `k` of a block hands its result back in x0, so that
-        d0 is not one: its callee is seen to, or x0 is read after it before d0 is."""
-        _a, mn, op, _n = rows[k]
-        if mn == "bl":
-            target = _imm(_split_ops(op)[0])
-            if target in self.allocs or (
-                    self.callees is not None and self.callees(target) == _T.ret_int):
-                return True
-        for (_a, mn, op, _n) in rows[k + 1:]:
-            de, us = _def_use(mn, op)
-            if _T.ret_int in us:
-                return True
-            if _T.ret_int in de or _T.ret_fp in de | us or mn in _CALLS:
-                return False
-        return False
+            most = _entered(self.arity, self.entry)
+            alone = getattr(self.arity, "alone", None)
+            if alone is not None and alone(self.entry):
+                most = map(min, most, self._handed(self.entry))
+            self._us = _no_values(self.blocks, self.entry, _past(*most), self.arity,
+                                  self.allocs, self.callees, self.dispatch)
+        return self._us.at(addr)
 
     def _written_for(self, addr) -> frozenset:
         """The argument registers the block of the call at `addr` wrote for it: written
@@ -7985,29 +7990,72 @@ class Lifter:
 
         Three writes are not one of its instructions but the register allocator moving
         a value from one place to another, which it does as it divides up a value's life
-        and whether or not anything reads it there. A copy of a register never counts:
+        and whether or not anything reads it there. A copy of a register is one of them:
         `evaluate` starts by moving `this` to x2, out of the way of its argument, and
         calls a getter. A constant, or a value read back from the frame, does not where
         only moves stand between it and the start of the block, which is where a life is
-        divided (linearscan.cc, FlowGraphAllocator::SplitBetween)."""
-        b, k = self._us[1][addr]
+        divided (linearscan.cc, FlowGraphAllocator::SplitBetween).
+
+        A block starts at a label or past a branch, but for a try's: it starts, and what
+        follows it does, with nothing to show for it (TryEntryInstr). So in a function
+        that catches neither of the two counts, nor a copy right before the call.
+        `txnUpdateWhere` reads `this` back into x3 past an `await` where one starts, and
+        calls `get:iterator`.
+
+        A copy counts in two places. One is of a value this block made, or the call
+        before this one handed back, that was not put in the frame and is in no other
+        argument register: this call leaves it nowhere, so nothing past the call wants
+        it, and with nothing before it reading the copy, the call does.
+
+        The other is among the moves right before the call, past the last instruction,
+        which are the call's own: it takes each argument in a fixed register, and the
+        allocator fills those there (FlowGraphAllocator::ProcessOneInstruction). But one
+        out of an argument register or a result register may be a value making room for
+        them there, and does not count, nor one out of a scratch register."""
+        b, k = self._us.where[addr]
         rows = self.blocks[b].insns[:k]
         start = next((i + 1 for i in range(k - 1, -1, -1) if rows[i][1] in _CALLS), 0)
-        moves, out, consts = not start, set(), set()
-        for (_a, mn, op, _n) in rows[start:]:
+        moves, out, consts, last = not start, set(), set(), set()
+        # register -> which value made since `start` it holds, and the values, by the
+        # same number, that the frame holds too
+        made: dict = {}
+        saved, copied = set(), set()
+        if start and self._us.destroys(rows[start - 1]) == _EVERY_ARG:
+            made = {_T.ret_int: -1, _T.ret_fp: -2}
+        for n, (_a, mn, op, _n) in enumerate(rows[start:]):
             de, us = _def_use(mn, op)
             how = _wrote_how(mn, op, consts)
             # laying out the frame is no instruction of the body's either
-            moves = moves and (how in ("copy", "reload", "const")
+            moves = moves and (how in ("copy", "reload", "const") or mn == "nop"
                                or bool(de) and all(_T.roles.get(r) in ("SP", "FP")
                                                    for r in de))
             out = out - us - de
+            last = last - us - de
+            copied = copied - us - de
             consts -= de
             if how == "const":
                 consts |= de
-            if how == "def" or how in ("reload", "const") and not moves:
+            if how == "def" or how in ("reload", "const") and not (moves or self.tries):
                 out |= de
-        return frozenset(out.intersection(ARG_REGS + FPU_ARG_REGS))
+            if how == "copy" and mn not in _STORES:
+                if not (moves or self.tries or us & _MAKES_ROOM):
+                    last |= de
+                copied |= de
+            elif how in ("", "def") and "x30" not in de:
+                last = set()               # an instruction, but for finding the target
+            if mn in _STORES:
+                saved |= {made.get(r) for r in us}
+            got = [made.get(r) for r in us] if how == "copy" and len(us) == 1 else ()
+            for r in de:
+                made.pop(r, None)
+                if how == "def":
+                    made[r] = n
+                elif got and got[0] is not None:
+                    made[r] = got[0]
+        args = [made.get(r) for r in ARG_REGS + FPU_ARG_REGS]
+        last |= {r for r in copied if r in made and made[r] not in saved
+                 and args.count(made[r]) == 1}
+        return frozenset((out | last).intersection(ARG_REGS + FPU_ARG_REGS))
 
     def _plan_fpu(self, target, ent, fpu, addr):
         """`_call_plan` for a callee that reads a double in a V register and nothing on
@@ -8090,7 +8138,23 @@ class Lifter:
             return None
         return len(order), order, "sig"
 
-    def _plan_desc(self, desc, cpu, fpu, words, conv, callee, dispatch=False):
+    def _own_x4(self, addr) -> bool:
+        """Whether x4 at the dispatch call `addr` holds a value of the body's own and no
+        arguments descriptor, where its block wrote it and not from the pool. The
+        compiler loads one from there, by a row that names PP or by a second one off x4
+        (FlowGraphCompiler::EmitDispatchTableCall, `LoadObject(ARGS_DESC_REG, ...)`), and
+        leaves x4 as it is for a selector that needs none, so a class id left in it, or a
+        length, printed `get:current(...)` (#571)."""
+        if addr not in self.dispatch or self._empty(addr) is None:
+            return False
+        b, k = self._us.where[addr]
+        for (_a, mn, op, _n) in reversed(self.blocks[b].insns[:k]):
+            if "x4" in _def_use(mn, op)[0]:
+                m = _mem(_split_ops(op)[-1]) if mn in _LOADS else None
+                return "x27" not in op and (m is None or m[0] != "x4")
+        return False
+
+    def _plan_desc(self, desc, cpu, fpu, words, conv, callee, dispatch=None):
         """`_call_plan` for a call handed the arguments descriptor in pool slot `desc`
         (-1: x4 was written, and not from the pool).
 
@@ -8104,9 +8168,11 @@ class Lifter:
         (Function::MaxNumberOfParametersInRegisters). The descriptor does not say the
         class. They are x1 up, all of them, exactly where the last of those registers
         is seen to carry an argument: the callee reads it on entry, or the caller wrote
-        it and nothing read it (`cpu`, `callee`), or it is x1 and the call a `dispatch`
-        one, whose first argument is the receiver and no double. A double among them
-        would leave that register unused. One seen past it contradicts the count, and
+        it and nothing read it (`cpu`, `callee`), or it is x1 and the call a dispatch
+        one, at `dispatch`, whose first argument is the receiver and no double. A double
+        among them would leave that register unused, so they are x1 up as well where d0
+        holds nothing at the call and each of those registers may hold a value
+        (`_empty`, #571). One seen past it contradicts the count, and
         the list is not known, and so does a V register written for the call: a double
         the count of x registers leaves no room for. From 2.19 to 3.3 everything is on
         the stack and size is count. Any other release is not read: the convention was
@@ -8140,7 +8206,12 @@ class Lifter:
             return None if r else (0, d, "desc")
         if r > len(ARG_REGS) or (r and tlen):
             return None
-        if max(top, 0 if dispatch and r else -1) != r - 1:
+        top = max(top, 0 if dispatch is not None and r else -1)
+        if top < r - 1 and dispatch is not None:
+            empty = self._empty(dispatch)
+            if empty is not None and "d0" in empty and _leading(empty)[0] >= r:
+                top = r - 1
+        if top != r - 1:
             return None
         return r, d, "desc"
 
@@ -18553,6 +18624,127 @@ def _v_defs(mn: str, op: str, note: str) -> set:
 _SETS_FLAGS = frozenset(("adds", "subs", "ands", "adcs", "sbcs", "bics", "negs"))
 
 
+_EVERY_ARG = frozenset(ARG_REGS + FPU_ARG_REGS)
+#: The registers a copy out of which, right before a call, may be the allocator making
+#: room for the call's own (`Lifter._written_for`, #571): the ones the call takes its
+#: inputs in, the ones a call before it left its result in, and the scratch registers a
+#: swap goes through.
+_MAKES_ROOM = _EVERY_ARG | {"x0", "x16", "x17", "d31"}
+#: The VM's stubs that stand for an instruction which is a call to the register
+#: allocator, so that no register keeps a value over it (il.cc and il_arm64.cc,
+#: LocationSummary::kCall, 3.4.4 and 3.12.2). Not the ones for a box or a context, which
+#: is a slow path, and saves what is live.
+_CALL_STUBS = re.compile(
+    r"(?:AllocateClosure\w*|Allocate\w*Array|AllocateRecord\w*|InitLate\w*|InitAsync\w*|"
+    r"InitSyncStar|Await\w*|SuspendSyncStar\w*|YieldAsyncStar|CloneContext|"
+    r"CloneSuspendState|InstantiateType\w*)\Z")
+
+
+def _leading(empty) -> list:
+    """How many of ARG_REGS and of FPU_ARG_REGS come before the first in `empty`."""
+    return [next((i for i, r in enumerate(regs) if r in empty), len(regs))
+            for regs in (ARG_REGS, FPU_ARG_REGS)]
+
+
+def _entered(arity, pc) -> tuple:
+    """EntryNames._entered for `pc`, or every register where no snapshot says."""
+    entered = getattr(arity, "entered", None)
+    return (entered(pc) if entered is not None
+            else (len(ARG_REGS), len(FPU_ARG_REGS)))
+
+
+def _past(nx, nv) -> frozenset:
+    """The argument registers past the first `nx` x and the first `nv` V ones."""
+    return frozenset(ARG_REGS[nx:] + FPU_ARG_REGS[nv:])
+
+
+class _no_values:
+    """Which of ARG_REGS and FPU_ARG_REGS hold nothing on some way in, over the blocks of
+    one function (`Lifter._empty`, #571). `empty` is what holds nothing at its entry,
+    `dispatch` the addresses of its dispatch calls, and `allocs`, `arity` and `callees`
+    say what a direct call is to."""
+
+    def __init__(self, blocks, entry, empty, arity, allocs, callees, dispatch):
+        self.blocks, self.dispatch = blocks, dispatch
+        self.arity, self.allocs, self.callees = arity, allocs, callees
+        self.where = {row[0]: (b, k) for b, blk in blocks.items()
+                      for k, row in enumerate(blk.insns)}
+        inn = self.inn = {b: frozenset() for b in blocks}
+        if entry in inn:
+            inn[entry] = empty
+        todo = list(blocks)
+        while todo:
+            b = todo.pop()
+            out = self.after(b, None)
+            for sc in blocks[b].succ:
+                if sc in inn and not out <= inn[sc]:
+                    inn[sc] |= out
+                    todo.append(sc)
+
+    def at(self, addr):
+        """The registers at the row `addr`, or None for a row of no block."""
+        hit = self.where.get(addr)
+        return None if hit is None else self.after(*hit)
+
+    def after(self, b, upto) -> frozenset:
+        """The registers past the first `upto` rows of block `b`, all of them for None."""
+        out, rows = set(self.inn[b]), self.blocks[b].insns
+        for k, (_a, mn, op, _n) in enumerate(rows[:upto]):
+            if mn not in _CALLS:
+                out -= _def_use(mn, op)[0]
+                continue
+            out |= self.destroys(rows[k])
+            if "d0" in out and not self._answers_x0(rows, k):
+                out.discard("d0")           # it may be the double the call handed back
+        return frozenset(out)
+
+    def destroys(self, row) -> frozenset:
+        """Which of ARG_REGS and FPU_ARG_REGS the call `row` surely leaves no value in:
+        all of them at a call to Dart code, which keeps no register, at a class's
+        allocation stub and at one of _CALL_STUBS. Another stub of the VM may keep every
+        one, and one called through a register keeps x1 and x2 where it tests a type
+        (`_TTS_KEEPS`)."""
+        addr, mn, op, note = row
+        every = _EVERY_ARG
+        if mn != "bl":
+            return every if addr in self.dispatch else every - _TTS_KEEPS
+        if "_iso_stub_" in note:
+            m = _STUB_RE.search(note)
+            return every if m and _CALL_STUBS.match(m.group(1)) else frozenset()
+        ops = _split_ops(op)
+        target = _imm(ops[0]) if ops and ops[0].startswith("#") else None
+        if target is None:
+            return frozenset()
+        if target in self.allocs:
+            return every
+        owner = getattr(self.arity, "owner", None)
+        owner = owner(target) if owner is not None else None
+        # -1 is a function the snapshot dropped; a stub is owned by no Function
+        dart = owner is not None and (
+            owner < 0 or self.arity.receiver(target) is not None)
+        return every if dart else frozenset()
+
+    def _answers_x0(self, rows, k) -> bool:
+        """Whether the call at row `k` of a block hands its result back in x0, so that
+        d0 is not one: its callee is seen to, as a stub of the VM is that hands back an
+        object, or x0 is read after it before d0 is."""
+        _a, mn, op, note = rows[k]
+        if "_iso_stub_" in note:
+            return True                    # one of _CALL_STUBS, or d0 held a value
+        if mn == "bl":
+            target = _imm(_split_ops(op)[0])
+            if target in self.allocs or (
+                    self.callees is not None and self.callees(target) == _T.ret_int):
+                return True
+        for (_a, mn, op, _n) in rows[k + 1:]:
+            de, us = _def_use(mn, op)
+            if _T.ret_int in us:
+                return True
+            if _T.ret_int in de or _T.ret_fp in de | us or mn in _CALLS:
+                return False
+        return False
+
+
 def _wrote_how(mn: str, op: str, consts) -> str:
     """What a row that is no call writes, as `Lifter._written_for` asks it (#571):
     `copy` for a register moved to another or to the frame, `reload` for a value read
@@ -18572,7 +18764,9 @@ def _wrote_how(mn: str, op: str, consts) -> str:
         if got is not None and _T.roles.get(got[0][0]) == "FP":
             return "copy" if mn in _STORES else "reload"
     de, us = _def_use(mn, op)
-    if mn in _STORES or len(de) != 1 or canon(ops[0]) not in de or mn in _SETS_FLAGS:
+    # a whole FP register is moved under the spelling v1.16b, and zeroed under it
+    name = lambda r: f"d{r[1:-4]}" if r[0] == "v" and r.endswith(".16b") else canon(r)
+    if mn in _STORES or len(de) != 1 or name(ops[0]) not in de or mn in _SETS_FLAGS:
         return ""
     if (all(fixed(r) or r in consts for r in us)
             or mn == "eor" and len(ops) == 3 and ops[1] == ops[2]):
@@ -19217,6 +19411,53 @@ def make_return_resolver(image, fr=None):
                     return None
         return next(iter(votes)) if votes else None
 
+    #: Selector offset -> what `Lifter._shapes` found its functions are handed.
+    of.sizes = {}
+    least: dict = {}            # range -> [x, V], the least a call to it hands over
+    looked: set = set()         # ranges whose calls `handed` has counted
+
+    def handed(pc, arity, allocs):
+        """The least of ARG_REGS and of FPU_ARG_REGS that any direct call to the function
+        covering `pc` leaves a value in, as (x, V) (#571). Each one hands over what the
+        function takes, so it takes no more. That is of the function called, so it is
+        for whoever asks to know that no other has the same code (Selectors.reach). At
+        most _MAX_SITES of the calls are read, and no call at all is no bound. Nor is
+        there one without `fr`: a call to a stub that throws ends its path, and only the
+        name says it is one."""
+        k = covering(pc)
+        most = [len(ARG_REGS), len(FPU_ARG_REGS)]
+        if k is None or fr is None:
+            return tuple(most)
+        if not sites:
+            sites.append(index())
+        for w_at in sites[0].get(k, ())[:_MAX_SITES]:
+            i = covering(w_at * 4)
+            if i is None or i in looked:
+                continue
+            looked.add(i)                  # every call it makes, so it is read once
+            if not names:
+                names.append(function_name_by_pc(image, fr))
+            dis = disassemble_range(image, ranges[i])
+            if not dis:
+                continue
+            rows = _callee_rows(image, dis, names[0])
+            blocks, entry = build_cfg(rows, traps=TRAPS, ends=_path_ends(rows))
+            table, via = set(), None       # the calls through x30 loaded off the table
+            for a, mn, op, _n in rows:
+                if mn == "blr" and op == via:
+                    table.add(a)
+                via = (op.split(",")[0] if mn == "ldr" and "[x21," in op else None)
+            flow = _no_values(blocks, entry, _past(*_entered(arity, starts[i])),
+                              arity, allocs, of, table)
+            for a, mn, op, _n in rows:
+                if mn != "bl" or a not in flow.where:
+                    continue
+                to = covering(_imm(_split_ops(op)[0]))
+                if to is not None:
+                    got = least.setdefault(to, list(most))
+                    got[:] = map(min, got, _leading(flow.at(a)))
+        return tuple(least.get(k, most))
+
     fns: list = []              # the refs of fr.functions, once `may_pair` asks
     can: dict = {}              # range -> may_pair's answer
     two: dict = {}              # range -> pair's answer
@@ -19416,6 +19657,7 @@ def make_return_resolver(image, fr=None):
     of.code_d0 = code_d0
     of.bools = bools
     of.by_table = by_table
+    of.handed = handed
     of.may_pair = may_pair
     of.pair = pair
     of.pair_by_table = pair_by_table
@@ -21770,6 +22012,11 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         dispatch.update((new, dispatch[old]) for new, old in g.origin.items()
                         if old in dispatch)
         save_wrapped |= {new for new, old in g.origin.items() if old in save_wrapped}
+    # A catch entry sets SP from FP (CatchBlockEntryInstr::EmitNativeCode), and a body
+    # that was cut short may have had one.
+    tries = cut_end is not None or any(
+        mn == "sub" and [_T.roles.get(r) for r in _split_ops(op)[:2]] == ["SP", "FP"]
+        for _a, mn, op, *_n in ann)
     fp_lost = _fp_lost_at(blocks, raw)
     sp_lost = _sp_lost_at(blocks, entry, raw, fp_lost)
     if sp_lost[2]:
@@ -21975,6 +22222,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.heap_slots = getattr(ann, "thread_slots", None)
         lifter.stack_skip = frozenset(a for b in skip for a, *_r in blocks[b].insns)
         lifter.fp_at = fpat
+        lifter.tries = tries
         lifter.shift_rows = shift_rows
         lifter._fp_leaf = None if fpat is None else lifter._fp_reg
         lifter.raw = raw

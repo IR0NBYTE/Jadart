@@ -16835,6 +16835,7 @@ def test_a_dispatch_offset_other_selectors_share_is_not_named():
     from jadart.disasm import (load_instructions, disassemble_range, function_name_by_pc,
                                build_pool_map)
     from jadart.expr import lift_function, make_arity_resolver
+    from jadart.program import EntryNames
     from jadart import dispatch as D
     image, fr, hdr = load_instructions(CLEAN)
     sel = D.recover_selectors(image, fr, hdr)
@@ -16902,11 +16903,14 @@ def test_a_dispatch_offset_other_selectors_share_is_not_named():
         _skip("  SKIP the call-site half of the shared offset test (no capstone)")
     assert -0xfeb in sel.doubles
     cr = next(c for c in image.code_ranges.values() if c.pc_offset == 0x9c0a8)
+    # what each function at the offset is comes from its Function, through EntryNames,
+    # which every command that lifts makes over the resolver
+    arity = make_arity_resolver(image)
+    EntryNames(image, fr, hdr.epoch, arity)
     body = "\n".join(lift_function(
         _ann(image, disassemble_range(image, cr), function_name_by_pc(image, fr),
              build_pool_map(fr)),
-        build_pool_map(fr), receiver={"x1": "this"}, arity=make_arity_resolver(image),
-        selectors=sel))
+        build_pool_map(fr), receiver={"x1": "this"}, arity=arity, selectors=sel))
     # Every function at the offset is a getter, so the call hands over no argument; it
     # printed `(...)` while the table was not asked (#571).
     assert ".sel_m0xfeb() >> 4" in body and "textScaleFactor" not in body, body
@@ -45497,8 +45501,9 @@ def test_guard_a_register_read_before_the_loop_zeroes_it_is_carried():
 
 def _ar_571(entry=None, dart=(0x9000,)):
     """A resolver for _sent_571: `entry` maps a pc to what the function there reads, and
-    `dart` are the pcs of functions; any other target is code no Function owns."""
-    ar = lambda pc: None
+    `dart` are the pcs of functions; any other target is code no Function owns. A
+    function below 0x9000 reads no argument off the stack."""
+    ar = lambda pc: None if pc >= 0x9000 else 0
     ar.entry = lambda pc: (entry or {}).get(pc, ((), False, False))
     ar.owner = lambda pc: 7
     ar.receiver = lambda pc: True if pc in dart else None
@@ -45515,30 +45520,42 @@ _VIA_571 = [("ldur", "x0, [x1, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14"),
 _CALL_571 = [("bl", "#0x9000", "  ; -> foo"), ("mov", "x1, x0")]
 
 
-def _sent_571(rows, via=_VIA_571, alone=None, **kw):
-    """What the dispatch call after `rows` prints between its brackets, `alone` what
-    Selectors.alone holds for its offset."""
+def _sent_571(rows, via=_VIA_571, alone=None, fns=None, tail=(), name=None, **kw):
+    """What the dispatch call after `rows` prints between its brackets. `fns` is what
+    Selectors.reach holds for its offset, a list of selectors, each one a list of (what
+    EntryNames._takes says of a function, its entry pc). `alone` is a getter there and,
+    for each pc, a function nothing is said of. `tail` is rows past the return and `name`
+    the offset's."""
     from jadart.dispatch import Selectors
-    table = Selectors()
+    table = Selectors({0x40: name} if name else {})
     if alone is not None:
-        table.alone = {0x40: tuple(alone)}
+        fns = [[((1, 0), 0x400)]] + [[((6, 6), pc)] for pc in alone]
     kw.setdefault("arity", _ar_571())
-    body = _lift_noted(list(rows) + via + [("mov", "x0, x22"), ("ret", "")],
+    if fns is not None:
+        takes, sels = [], []
+        for one in fns:
+            sels.append(tuple((len(takes) + i, pc) for i, (_t, pc) in enumerate(one)))
+            takes += [t for t, _pc in one]
+        table.reach = {0x40: tuple(sels), 0x48: ()}
+        kw["arity"].takes = takes.__getitem__
+    body = _lift_noted(list(rows) + via + [("mov", "x0, x22"), ("ret", "")] + list(tail),
                        selectors=table, **kw)
-    got = [ln for ln in body if ".sel_0x40(" in ln]
+    call = f".{name or 'sel_0x40'}("
+    got = [ln for ln in body if call in ln]
     assert len(got) == 1, body
-    return got[0].split(".sel_0x40(", 1)[1].rsplit(")", 1)[0]
+    return got[0].split(call, 1)[1].rsplit(")", 1)[0]
 
 
 def test_evaluate_on_the_clean_fixture_passes_the_double_it_loads():
     """#571 as reported: `evaluate` calls `transform` with a double it has just loaded
     and printed `(...)`. The call before it took every other register, and d0 is loaded
-    for nothing else. The first call keeps `(...)`: a `handleTapCancel` that reads x3 is
-    placed at its offset beside `get:value`, and nothing says `evaluate` was handed no
-    third argument to pass on."""
+    for nothing else. The first call is through an offset `get:value` shares with a
+    `handleTapCancel` that reads x3. It kept `(...)` while nothing said `evaluate` was
+    handed no third argument to pass on. The calls made to `evaluate` do: several come
+    right after a call that destroyed x3, so it takes none, and the callee is a getter."""
     _needs_capstone()
     body = [ln.strip() for ln in jadart.decompile(CLEAN, "evaluate")[0]["body"]]
-    assert body == ["var t0 = a1.sel_m0xfec(...);",
+    assert body == ["var t0 = a1.sel_m0xfec();",
                     "return this.sel_m0x628(t0.field_0x8);"], body
 
 
@@ -45665,10 +45682,10 @@ def test_guard_an_offset_that_may_take_more_than_the_receiver_keeps_the_dots():
     assert _sent_571([("ldr", "x4, [x27, #0x10]")], alone=()) == "..."
 
 
-def test_the_offsets_that_take_the_receiver_alone_are_the_ones_every_function_says():
-    """#571: Selectors.alone. An offset is in it where a getter, or a method whose kept
-    signature counts no parameter, may be placed, with every other function that may be
-    there beside it. No offset is, where a slot of the table has no Function."""
+def test_every_function_an_offset_may_reach_is_named_by_selector():
+    """#571: Selectors.reach. An offset has every function that may be placed there,
+    those of one name together where one's class is a supertype of the other's. No offset
+    is there where a slot of the table has no Function."""
     from types import SimpleNamespace as NS
     from jadart import dispatch as D
     from jadart.program import _KIND_INDEX as K
@@ -45676,43 +45693,42 @@ def test_the_offsets_that_take_the_receiver_alone_are_the_ones_every_function_sa
     classes = [(1, 0, 1, 0), (2, 0, 5, 101), (3, 0, 6, 102), (4, 0, 7, 102)]
     GET, REG = K["GetterFunction"], K["RegularFunction"]
 
-    def alone(fns, cells=(), sigs=None, drop=(), abstract=()):
-        """`fns`: (owner, name, offset, kind); a cell is filled for each owner."""
+    def reach(fns, cells=(), drop=(), faces=None):
+        """`fns`: (owner, name, offset, kind); a cell is filled for each owner. The
+        answer has each function by its index in `fns`."""
         cid = {r: c for r, _n, c, _s in classes}
-        fr = NS(classes=classes, types={101: 1, 102: 5},
-                class_state={c: D._ABSTRACT for c in abstract}, patch_class={},
-                names={60 + i: f[1] for i, f in enumerate(fns)},
+        index = {50 + i: i + 1 for i in range(len(fns))}
+        fr = NS(classes=classes, types={101: 1, 102: 5, 103: 6}, class_state={},
+                patch_class={}, names={60 + i: f[1] for i, f in enumerate(fns)},
                 functions=[(50 + i, 60 + i, f[0], f[3]) for i, f in enumerate(fns)
                            if i not in drop],
-                codes=[(0, 50 + i, i) for i in range(len(fns))],
-                func_code_index={50 + i: i + 1 for i in range(len(fns))},
-                func_signature={50 + i: 90 + i for i in (sigs or {})},
-                ftype_counts={90 + i: c for i, c in (sigs or {}).items()})
+                codes=[(0, 50 + i, i) for i in range(len(fns))], func_code_index=index,
+                class_interfaces=faces or {}, arrays={200: (103,)})
         table = [None] * 40
         for i, f in enumerate(fns):
-            table[cid[f[0]] + f[2]] = i + 1
+            table[cid[f[0]] + f[2]] = index[50 + i]
         for at, i in cells:
             table[at] = i + 1
-        return D.build_selector_map(
-            table, fr, NS(symbol_names={}, pcs=[], first_code=0)).alone
-    b, c = (3, "get:t", 10, GET), (4, "get:t", 10, GET)
-    assert alone([b, c]) == {10: ()}
-    # another function at the offset is named beside it, and its slot is not read here
+        got = D.build_selector_map(table, fr, NS(
+            symbol_names={}, pcs=[], first_code=0)).reach
+        return {off: sorted("".join(str(r - 50) for r, _k in one) for one in sels)
+                for off, sels in got.items()}
+    # B's and C's `t` override nothing of each other's: two selectors, for all this knows
+    b, c, a = (3, "get:t", 10, GET), (4, "get:t", 10, GET), (2, "get:t", 10, GET)
+    assert reach([b, c]) == {10: ["0", "1"]}
+    # A's joins them, and so does an interface
+    assert reach([b, c, a]) == {10: ["012"]}
+    assert reach([b, c], faces={4: 200}) == {10: ["01"]}
+    # another name at the offset is another selector
     m = (4, "take", 10, REG)
-    assert alone([b, m]) == {10: (1,)}
-    assert alone([m]) == {}
-    # one fixed parameter, the implicit one; two; a type parameter; an optional one; one
-    # that is not implicit
-    assert alone([b, m], sigs={1: (1 | 1 << 2, 0)}) == {10: ()}
-    for counts in ((1 | 2 << 2, 0), (1 | 1 << 2, 1), (1 | 1 << 2 | 1 << 16, 0),
-                   (1 << 2, 0)):
-        assert alone([b, m], sigs={1: counts}) == {10: (1,)}, counts
+    assert reach([b, m]) == {10: ["0", "1"]}
     # a dropped Function: nothing says what the slot takes, or where it is
-    assert alone([b, c], drop=(1,)) == {}
+    assert reach([b, c], drop=(1,)) == {}
     # A's `take` fits no offset, C's cell in its row being another function's, whose
     # own `take` was dropped: it may be anywhere its row is full and holds it
     a = (2, "take", 10, REG)
-    assert alone([b, a, (4, "other", 20, GET)], cells=[(17, 2)])[10] == (1,)
+    assert reach([b, a, (4, "other", 20, GET)], cells=[(17, 2)])[10] == [
+        "0", "1", "2"]
 
 
 def test_the_fixtures_dispatch_calls_agree_with_what_their_offsets_take():
@@ -45723,10 +45739,281 @@ def test_the_fixtures_dispatch_calls_agree_with_what_their_offsets_take():
     from jadart.disasm import load_instructions
     from jadart.dispatch import recover_selectors
     sel = recover_selectors(*load_instructions(CLEAN))
-    assert sel.alone[-0xfdb] == () and sel.alone[0x975] == ()
-    assert len(sel.alone[-0xfec]) == 1 and -0x1000 not in {
-        off for off, others in sel.alone.items() if not others}
-    assert recover_selectors(*load_instructions(OBF)).alone == {}
+    image, fr, hdr = load_instructions(CLEAN)
+    name = {r: fr.names.get(n, "") for r, n, _o, _k in fr.functions}
+    at = lambda off: {name[one[0][0]] for one in sel.reach[off]}
+    assert at(-0xfdb) == {"get:current", "get:fontFamily"}
+    assert at(0x975) == {"get:iterator"}
+    assert at(-0xfec) == {"get:value", "get:isEmpty", "handleTapCancel"}
+    assert at(-0x1000) >= {"moveNext", "[]", "contains"}
+    assert recover_selectors(*load_instructions(OBF)).reach == {}
+
+
+def test_an_offsets_functions_say_how_many_a_dispatch_call_hands_over():
+    """#571: what every function the table may place at the offset takes, met with what
+    the way in allows. `getRange` is called with x2 and x3 as the function got them and
+    printed `(...)`, though each `getRange` reads both and is handed no more."""
+    reads = {0x500: (("x1", "x2", "x3"), False, False),
+             0x600: (("x1", "x2"), False, False)}
+    ar = lambda: _ar_571(dict(reads))
+    named = {"name": "getRange"}
+    assert _sent_571([], fns=[[((3, 0), 0x500)]], arity=ar(), **named) == "x2, x3"
+    # the other functions of its selector say it for one that reads less
+    assert _sent_571([], fns=[[((6, 6), 0x500), ((3, 0), 0x600)]],
+                     arity=ar(), **named) == "x2, x3"
+    # where nothing names the offset a getter may be missing there: the snapshot drops a
+    # function whose code another has. What the block wrote is still handed over
+    assert _sent_571([], fns=[[((3, 0), 0x500)]], arity=ar()) == "..."
+    load = [("ldur", "x9, [x1, #7]"), ("ldur", "x2, [x9, #7]")]
+    assert _sent_571(load, fns=[[((2, 0), 0x600)]],
+                     arity=ar()) == "x1.field_0x8.field_0x8"
+    assert _sent_571(load, fns=[[((3, 0), 0x500)]], arity=ar()) == "..."
+    # two selectors that take different lists: the way in has to rule one out
+    fns = [[((3, 0), 0x500)], [((2, 0), 0x600)]]
+    assert _sent_571([], fns=fns, arity=ar(), **named) == "..."
+    late = [("stur", "x1, [x29, #-8]")] + _CALL_571
+    assert _sent_571(late + [("mov", "x2, x0")], fns=fns, arity=ar(), **named) == "t0"
+    assert _sent_571(late + [("ldur", "x3, [x1, #7]"), ("ldur", "x2, [x29, #-8]")],
+                     fns=fns, arity=ar()) == "x1, t0.field_0x8"
+    # a setter takes one, in the register of either class
+    fns = [[((2, 1), 0x700)]]
+    assert _sent_571(_CALL_571 + [("ldur", "d0, [x1, #7]")], fns=fns) == "t0.field_0x8"
+    assert _sent_571([], fns=fns) == "..."
+    assert _sent_571(late + [("mov", "x2, x0")], fns=fns, **named) == "t0"
+    # what a direct call leaves in x3 is no bound: it may be to another function, one with
+    # the same code that the snapshot dropped
+    returns = lambda pc: None
+    returns.handed = lambda pc, arity, allocs: (3, 0)
+    assert _sent_571([], fns=[[((6, 6), 0x500)]], arity=ar(), returns=returns,
+                     **named) == "..."
+
+
+def test_guard_functions_that_disagree_with_a_dispatch_call_list_nothing():
+    """#571: where no function at the offset can be handed what the block wrote for the
+    call, one of the two is not what it was taken for. Where none is there the snapshot
+    dropped it, and what the block shows is all there is."""
+    load = ("ldur", "x2, [x1, #7]")
+    assert _sent_571(_CALL_571 + [load], fns=[[((2, 0), 0x500)]]) == "t0.field_0x8"
+    assert _sent_571(_CALL_571 + [load], fns=[[((1, 0), 0x500)]]) == "..."
+    assert _sent_571(_CALL_571 + [load], fns=[]) == "t0.field_0x8"
+    assert _sent_571([load], fns=[]) == "..."
+    # one that takes six may be handed more on the stack, and which of an x and a V
+    # register comes first is not said (#155)
+    ar = _ar_571({0x500: (("x1", "x7"), False, False),
+                  0x600: (("x1", "x2"), False, ("d0",))})
+    for fns in [[((6, 0), 0x500)]], [[((2, 1), 0x600)]]:
+        assert _sent_571([], fns=fns, arity=ar, name="take") == "..."
+
+
+def test_a_register_past_what_a_function_is_handed_holds_nothing_at_its_entry():
+    """#571: a closure is called through the stack, so no argument register holds a value
+    when it is entered, and a getter has its receiver alone. A call through the table
+    printed `(...)` in both, for what might have been handed on."""
+    def ar(*most):
+        got = _ar_571()
+        got.entered = lambda pc: most
+        return got
+    load = [("ldur", "x9, [x1, #0xf]"), ("ldur", "x2, [x1, #7]")]
+    assert _sent_571(load) == "..."
+    assert _sent_571(load, arity=ar(1, 0)) == "x1.field_0x8"
+    assert _sent_571([], arity=ar(1, 0)) == ""
+    assert _sent_571([], arity=ar(1, 1)) == "..."           # it may hand d0 on
+    assert _sent_571(load, arity=ar(3, 0)) == "..."         # or x3
+    # and by the calls made to it, where its code is no other function's too
+    def returns(pc):
+        return None
+    returns.handed = lambda pc, arity, allocs: (1, 0)
+    for alone in (True, False):
+        got = ar(6, 6)
+        got.alone = lambda pc: alone
+        assert _sent_571([], arity=got, returns=returns) == ("" if alone else "...")
+
+
+def test_a_stub_that_is_a_call_to_the_allocator_leaves_no_register_set():
+    """#571: a closure, a list or a record is made by a stub no value is kept in a
+    register over, so what is not written after it is no argument. The stubs a slow path
+    calls save what is live."""
+    after = [("ldur", "x1, [x29, #-8]"), ("ldur", "x9, [x1, #0xf]"),
+             ("ldur", "x2, [x1, #7]")]
+    for stub, shown in (("AllocateClosureTA", True), ("AllocateArray", True),
+                        ("AllocateFloat64Array", True), ("AllocateRecord2", True),
+                        ("InitLateStaticField", True), ("CloneContext", True),
+                        ("AllocateContext", False), ("AllocateDouble", False),
+                        ("AllocateMintSharedWithoutFPURegs", False),
+                        ("StackOverflowSharedWithFPURegs", False)):
+        rows = [("stur", "x1, [x29, #-8]"),
+                ("bl", "#0x9000", f"  ; -> _iso_stub_{stub}Stub")] + after
+        assert (_sent_571(rows) != "...") == shown, stub
+
+
+def test_a_copy_this_call_leaves_nowhere_is_an_argument():
+    """#571: a value the block made, moved to an argument register and kept nowhere else,
+    is for the call, which destroys it. One the frame holds too, or another argument
+    register, may be a value moved out of the way."""
+    recv = ("ldur", "x1, [x29, #-8]")
+    head = [("stur", "x1, [x29, #-8]")] + _CALL_571[:1]
+    assert _sent_571(head + [("mov", "x2, x0"), recv]) == "foo(...)"
+    assert _sent_571(head + [("ldur", "x9, [x0, #7]"), ("mov", "x2, x9"), recv]
+                     ) == "foo(...).field_0x8"
+    assert _sent_571(head + [("stur", "x0, [x29, #-0x10]"), ("mov", "x2, x0"), recv]
+                     ) == "..."
+    assert _sent_571(head + [("ldur", "x9, [x0, #7]"), ("stur", "x9, [x29, #-0x10]"),
+                             ("mov", "x2, x9"), recv]) == "..."
+    assert _sent_571(_CALL_571 + [("mov", "x2, x0")]) == "..."
+    # read before the call, or a constant, which is as cheap to make again
+    assert _sent_571(head + [("mov", "x2, x0"), ("ldur", "x9, [x2, #7]"),
+                             ("stur", "x9, [x0, #0xf]"), recv]) == "..."
+    # a stub that keeps x0 made nothing
+    keeps = ("bl", "#0x9000", "  ; -> _iso_stub_WriteBarrierStub")
+    ar = _ar_571()
+    ar.entered = lambda pc: (1, 0)
+    assert _sent_571([("stur", "x1, [x29, #-8]"), keeps, ("mov", "x2, x0"), recv],
+                     arity=ar) == "..."
+
+
+def test_a_move_right_before_the_call_fills_one_of_its_registers():
+    """#571: past the last instruction before a call stand only the moves that put its
+    inputs where it takes them. One out of a register the call takes nothing in is an
+    argument. One out of another argument register, or a scratch register, may make room
+    for them, and one no instruction stands in front of may be of the block before."""
+    head = [("stur", "x1, [x29, #-8]")] + _CALL_571[:1] + [
+        ("ldur", "x9, [x0, #7]"), ("stur", "x9, [x29, #-0x10]"),
+        ("ldur", "x1, [x29, #-8]")]
+    late = lambda *rows: _VIA_571[:2] + list(rows) + _VIA_571[2:]
+    assert _sent_571(head, via=late(("mov", "x2, x9"))) == "foo(...).field_0x8"
+    assert _sent_571(head + [("mov", "x2, x9")]) == "..."      # an instruction after it
+    for src, dst in (("x2", "x3"), ("x16", "x2")):
+        rows = [(m, op.replace("x9", src)) for m, op, *_ in head[2:]]
+        via = late(("mov", f"{dst}, {src}"))
+        assert _sent_571(head[:2] + rows, via=via) == "...", src
+    # no instruction between the start of the block and the move
+    via = [("mov", "x2, x9")] + _VIA_571[2:]
+    split = [("ldur", "x0, [x1, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14"),
+             ("cbz", "x9, #0x1020")]
+    assert _sent_571(head + split, via=via) == "..."
+
+
+def test_x4_the_body_left_a_value_in_is_no_arguments_descriptor():
+    """#571: a class id read into x4 for one dispatch call was taken for the descriptor of
+    the call, which printed `get:current(...)`. The compiler loads one from the pool."""
+    own = ("ldur", "x4, [x1, #7]")
+    assert _sent_571(_CALL_571 + [own], alone=()) == ""
+    assert _sent_571([own], alone=()) == ""
+    assert _sent_571([("ldr", "x4, [x27, #0x10]")], alone=()) == "..."
+    far = [("add", "x4, x27, #9, lsl #12"), ("ldr", "x4, [x4, #0x830]")]
+    assert _sent_571(far, alone=()) == "..."
+    assert _sent_571([("mov", "x4, #0x40"), ("ldr", "x4, [x27, x4]")], alone=()) == "..."
+
+
+def test_a_descriptors_count_is_x1_up_where_no_double_can_be_among_them():
+    """#571: the descriptor of a dispatch call says two arguments are in registers. They
+    are x1 and x2 where d0 holds nothing, whether or not x2 was seen written for the
+    call: with a value of its own past the call it printed `(...)`."""
+    pool, desc = _pool_358(*_POOL_358), [("ldr", "x4, [x27, #0x48]")]
+    kept = [("ldur", "x2, [x1, #7]"), ("stur", "x2, [x29, #-8]")]
+    shown = lambda rows: _sent_571(rows + desc, pool_map=pool)
+    assert shown(_CALL_571 + kept) == "t0.field_0x8"
+    # d0 may be a second argument, and nothing says x2 is no leftover
+    assert shown(kept) == "..."
+    # x2 holds nothing: the count is not what it was taken for
+    assert shown(_CALL_571) == "..."
+    # and one past the count is written
+    assert shown(_CALL_571 + kept + [("ldur", "x3, [x1, #0xf]")]) == "..."
+
+
+def test_a_function_that_catches_has_blocks_no_label_starts():
+    """#571: a try starts a block with nothing to show for it, and the register allocator
+    reads a value back there that is wanted long after. `txnUpdateWhere` of a published
+    app reads `this` back into x3 past an `await`, and calls `get:iterator`."""
+    late = [("stur", "x1, [x29, #-8]")] + _CALL_571
+    catch = [("sub", "x15, x29, #0x20"), ("mov", "x0, x22"), ("ret", "")]
+    back = [("mov", "x2, x0"), ("stur", "x2, [x29, #-0x10]"), ("ldur", "x3, [x29, #-8]")]
+    copy = [("ldur", "x8, [x1, #7]"), ("stur", "x8, [x29, #-0x10]")]
+    moved = _VIA_571[:-1] + [("mov", "x2, x8")] + _VIA_571[-1:]
+    made = [("ldur", "x2, [x1, #7]")]
+    for rows, via, plain, caught in (
+            (back, _VIA_571, "t0, x1", "..."), (copy, moved, "t0.field_0x8", "..."),
+            (made, _VIA_571, "t0.field_0x8", "t0.field_0x8")):
+        assert _sent_571(late + rows, via=via) == plain
+        assert _sent_571(late + rows, via=via, tail=catch) == caught
+
+
+def test_a_move_of_a_whole_fp_register_is_the_allocators():
+    """#571: `mov v1.16b, v0.16b` moves a value and `eor v4.16b, v4.16b, v4.16b` makes a
+    0.0, so what is read back beside them where a block starts is read back for no call.
+    `performLayout` of a published app starts one so, and calls `childForSlot`."""
+    from jadart.expr import _wrote_how
+    how = lambda mn, op: _wrote_how(mn, op, set())
+    assert how("mov", "v1.16b, v0.16b") == how("fmov", "d1, d0") == "copy"
+    assert how("eor", "v4.16b, v4.16b, v4.16b") == how("fmov", "d1, #1.0") == "const"
+    assert how("fadd", "d0, d1, d2") == "def"
+    # one lane of it is no whole register
+    assert how("mov", "v0.d[1], v1.d[0]") == ""
+
+
+def test_the_direct_calls_to_a_function_bound_what_it_is_handed(monkeypatch):
+    """#571: make_return_resolver's `handed`. A call that leaves nothing in x3 says the
+    function it calls takes no third argument, whatever its other calls leave there."""
+    _needs_capstone()
+    from jadart.expr import make_return_resolver
+    F, G, NOP, RET = 0x00, 0x40, 0xD503201F, 0xD65F03C0
+    USE = 0xAA0003E9                               # mov x9, x0: G hands back no double
+    X2, X3 = 0xD2800022, 0xD2800023                # mov x2, #1; mov x3, #1
+    words, ranges = {}, []
+
+    def put(at, ws):
+        words.update({at + 4 * i: w for i, w in enumerate(ws)})
+        ranges.append((at, 4 * len(ws), 7))
+    bl = lambda at, to: 0x94000000 | ((to - at) // 4) & 0x3FFFFFF
+    put(F, [NOP, RET])
+    put(G, [NOP, RET])
+    put(0x80, [bl(0x80, G), USE, X2, X3, bl(0x90, F), RET])
+    ar = _ar_571()
+    ar.receiver = lambda pc: True
+    monkeypatch.setattr(jadart.disasm, "function_name_by_pc", lambda image, fr: {})
+    fr = types.SimpleNamespace(functions=[(7, 0, 0, 0)])
+    first = make_return_resolver(_image_502(words, list(ranges)), fr)
+    assert first.handed(F, ar, {}) == (0, 0)       # x1 holds nothing there
+    assert first.handed(G, ar, {}) == (6, 6)       # its caller may hand all of them on
+    assert first.handed(0x80, ar, {}) == (6, 6)    # nothing calls it
+    X1 = 0xD2800021
+    put(0xc0, [bl(0xc0, G), USE, X1, X2, bl(0xd0, F), RET])
+    ranges = [r for r in ranges if r[0] != 0x80]
+    again = make_return_resolver(_image_502(words, ranges), fr)
+    assert again.handed(F, ar, {}) == (2, 0)
+    # without the snapshot's names no call is known for one to a stub that throws
+    assert make_return_resolver(_image_502(words, ranges)).handed(F, ar, {}) == (6, 6)
+
+
+def test_the_clean_fixtures_functions_say_what_they_are_handed():
+    """#571: EntryNames._takes and _entered, by a Function's kind and signature, over
+    every Function that shares the code; and nothing but a closure's in a build that
+    dropped some."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.expr import make_arity_resolver
+    from jadart.program import _FUNCTION_KINDS, EntryNames
+    for path, whole in ((CLEAN, True), (OBF, False)):
+        image, fr, hdr = load_instructions(path)
+        arity = make_arity_resolver(image)
+        EntryNames(image, fr, hdr.epoch, arity)
+        kind = {r: _FUNCTION_KINDS[k & 0x1F] for r, _n, _o, k in fr.functions}
+        slot, seen = {}, set()
+        for r, ci in fr.func_code_index.items():
+            if ci:                              # 0 is a Function with no code
+                slot.setdefault(ci, []).append(r)
+        for ci, refs in slot.items():
+            kinds = {kind[r] for r in refs}
+            got = arity.entered(image.pcs[ci - 1])
+            assert arity.alone(image.pcs[ci - 1]) == (whole and len(refs) == 1)
+            if kinds <= {"ClosureFunction", "ImplicitClosureFunction"}:
+                assert got == (0, 0)
+            elif kinds == {"ImplicitGetter"}:
+                assert got == ((1, 0) if whole else (6, 6))
+            elif "ImplicitGetter" in kinds:
+                assert not whole or got[0] >= 1, kinds
+            seen.add(got)
+        assert (len(seen) > 5) == whole, seen
 
 
 def test_a_register_read_after_a_call_destroyed_it_is_named_by_it():

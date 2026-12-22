@@ -229,8 +229,9 @@ class EntryNames:
     only while the state map has never recorded the register, on any path."""
 
     def __init__(self, image, fr, epoch, arity):
-        from .expr import LIFTABLE_ARCHS, TARGETS
+        from .expr import FPU_ARG_REGS, LIFTABLE_ARCHS, TARGETS
         arch = getattr(getattr(image, "arch", None), "name", None)
+        self._image, self._fpu = image, FPU_ARG_REGS
         tgt = TARGETS.get(arch) if arch in LIFTABLE_ARCHS else None
         self._arity = arity
         self._instance = instance_function_refs(fr)
@@ -256,7 +257,12 @@ class EntryNames:
             # (`_param_kinds`, #408).
             if self._fr is not None and epoch is not None:
                 self._epoch, self._could = epoch, None
-                arity.params = self._param_kinds
+                arity.params = lambda pc: self._param_kinds(arity.owner(pc))
+                # and the most registers of each class any of them is handed (#571)
+                self._kind = {r: k & 0x1F for r, _n, _o, k in fr.functions}
+                self._on, self._starts = None, None
+                arity.takes, arity.entered = self._takes, self._entered
+                arity.alone = lambda pc: len(self._run_as(pc)) == 1 and self._whole
 
     def _takes_receiver(self, pc):
         """True where the code covering `pc` is an instance method's, False where it is
@@ -267,10 +273,63 @@ class EntryNames:
             return False
         return True if o in self._instance else None
 
-    def _param_kinds(self, pc):
+    def _takes(self, ref):
+        """(the most x, the most V) argument registers the Function `ref` is handed its
+        arguments in, by its kind and, where it kept one, its signature (#571).
+
+        The receiver's for a getter; none at all where the VM calls it through the stack
+        whatever it takes (hooks.STACK_KINDS); a setter's one argument in the next
+        register of either class; and as many of each as the signature declares
+        parameters that may go there (`_param_kinds`)."""
+        from .hooks import STACK_KINDS
+        kind = self._kind.get(ref)
+        name = _FUNCTION_KINDS[kind] if kind is not None and (
+            kind < len(_FUNCTION_KINDS)) else ""
+        if kind in _GETTER_KINDS:
+            return 1, 0
+        if name in STACK_KINDS:
+            return 0, 0
+        nx, nv = len(self._regs), len(self._fpu)
+        got = self._param_kinds(ref)
+        if got is not None:
+            return (min(nx, got[0] + len(got[1])), min(nv, got[1].count("d")))
+        return (2, 1) if name in ("SetterFunction", "ImplicitSetter") else (nx, nv)
+
+    def _entered(self, pc):
+        """`_takes` for whatever Function the code at `pc` runs as: a register past
+        those holds nothing when it is entered. AOT keeps one copy of code that comes
+        out the same, so it is the most any Function with this code takes. The snapshot
+        has to have kept them all for that. Where it dropped some, an obfuscated build,
+        only a function that takes no register at all is told: a dropped one with the
+        same code reads none either, so the object it makes a call on is the same one,
+        the call is the same call, and what it hands over is what this one does."""
+        refs = self._run_as(pc)
+        got = [self._takes(r) for r in refs]
+        if not got or not self._whole and any(g != (0, 0) for g in got):
+            return len(self._regs), len(self._fpu)
+        return max(g[0] for g in got), max(g[1] for g in got)
+
+    def _run_as(self, pc) -> tuple:
+        """The Functions whose code_index names the range that covers `pc`. `_whole` is
+        then whether the snapshot kept every Function that has code: a dropped one's
+        range has no owner, or a Smi for one (`_function_code`)."""
+        import bisect
+        if self._on is None:
+            fr, image = self._fr, self._image
+            by: dict = {}
+            for ref, ci in fr.func_code_index.items():
+                by.setdefault(ci, []).append(ref)
+            self._on = {pc: tuple(by.get(i, ())) for i, pc in enumerate(image.pcs, 1)}
+            self._starts = sorted(cr.pc_offset for cr in image.all_ranges)
+            self._whole = not any(cr.owner_ref == -1 or cr.owner_ref in fr.smi_values
+                                  for cr in image.all_ranges)
+        i = bisect.bisect_right(self._starts, pc) - 1
+        return self._on.get(self._starts[i], ()) if i >= 0 else ()
+
+    def _param_kinds(self, o):
         """(whether the first parameter is implicit, a "d" or an "x" for each one after
-        it) for the Function that owns the code at `pc`, from the signature it kept, or
-        None where it kept none or the list is not all in registers.
+        it) for the Function `o`, the owner of a call's target, from the signature it
+        kept, or None where it kept none or the list is not all in registers.
 
         "d" is a parameter that may be passed as an unboxed double in a V register, and
         "x" one that cannot be. Which ones are unboxed is the type flow analysis's,
@@ -293,7 +352,6 @@ class EntryNames:
             could = self._could = _double_supertypes(fr, self._epoch.cid_table)
         if not could:
             return None
-        o = self._arity.owner(pc)
         sig = fr.func_signature.get(o, -1)
         counts = fr.ftype_counts.get(sig)
         params = fr.arrays.get(fr.ftype_params.get(sig, -1))
