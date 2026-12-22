@@ -2832,15 +2832,17 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
     `ldur x3, [x29, #-8]` leaves x3 the pointer as `mov x3, x2` does, so a header
     stored through x3 is the birth and one stored through x2 after it is not. Before,
     the reload knew nothing, the first header printed raw and the second as the `new`
-    (#576). Only a whole word stored and reloaded off FP is carried, and only while
-    nothing else may have written the slot: a store over any of its bytes, a store
-    off a register that is not FP or the thread, which may be a copy of FP, a row
-    whose address is not read, a call, and any write of FP itself end it.
+    (#576). Only a whole word stored and reloaded off FP is carried, only until the
+    header is stored, and only while nothing else may have written the slot: a store
+    over any of its bytes, a store off a register that is not FP or the thread, which
+    may be a copy of FP, a row whose address is not read, a call, and any write of FP
+    itself end it.
 
     One fact per register and block, raised at most four times (a fact, one of no
     store back, the same offset into a reserve of no one size, plain, computed), so a
     block is taken again a bounded number of times and the work is linear in rows plus
-    edges."""
+    edges. No header past an edge back is a birth, so a slot's fact is carried round no
+    loop, however many slots it moves."""
     thr, _zero, roles, _wch, word = _af_target()
     fp = next((r for r, v in _T.roles.items() if v == "FP"), None)
     fp_written = set()                      # the rows that write FP (#576)
@@ -2876,7 +2878,8 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
 
     def spill(f, row):
         # A store's effect on the frame slots: one off FP replaces what it writes
-        # over, and keeps a new object's tagged pointer if it stores one whole word.
+        # over, and keeps the tagged pointer of an object whose header is still to
+        # come if it stores one whole word.
         base, at, src, span = row[2], row[5], row[6], row[7]
         if base != fp or at is None:
             if base != thr:
@@ -2884,7 +2887,8 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
             return
         unslot(f, at, at + span)
         got = f.get(src) if src is not None else None
-        if span == word and got is not None and got[0] == "n" and got[1] == 1:
+        if (span == word and got is not None and got[0] == "n" and got[1] == 1
+                and got[3] is not None):
             f[(_AF_SLOT, at)] = got
 
     def step(f, row):
@@ -10547,6 +10551,8 @@ class Lifter:
 
         The pointer the add made is then the object, a name of its own in every register
         that holds it, so the code after and the join with the slow path read one value.
+        So is it in a frame slot the pointer was spilled to before the header: reloaded
+        after it, the slot read `return t0 - 15;` beside a `new` nothing used (#576).
         The `dmb ishst` right after the store publishes the object and prints nothing."""
         if width != _T.word or not _INT_LITERAL.match(v.text):
             return None
@@ -10563,7 +10569,9 @@ class Lifter:
         if at < len(insns) and insns[at][1:3] == ("dmb", "ishst"):
             self._quiet_dmb = insns[at][0]
         regs = list(holders)
-        if not self._live_after & _reg_mask(tuple(regs)):
+        slots = [k for k, x in st.slot.items() if x.text == held.text and x.at == held.at]
+        if not (self._live_after & _reg_mask(tuple(regs))
+                or any(map(self._slot_live_after, slots))):
             return text + ";"
         name, decl = self._mint(st, text)
         self.results.add(name)
@@ -10574,6 +10582,8 @@ class Lifter:
         new = replace(held, text=name, prec=P_ATOM, at=(obj, 0, held.at[2], None))
         for r in regs:
             st.set(r, new)
+        for k in slots:
+            st.slot[k] = new
         return decl
 
     def _cid_class(self, cid: int) -> tuple:

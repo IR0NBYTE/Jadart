@@ -98,7 +98,9 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   through the pointer itself after it printed as the `new`. The reload now holds the new
   object as a `mov` copy does, so the first header store is the `new` and the second a
   store to it. Only a word stored and reloaded off FP is carried, and nothing that may
-  have written the slot or FP may stand between (#576).
+  have written the slot or FP may stand between. The slot is the object too from then
+  on: read back after the header, it printed `return t0 - 15;` beside a `new double();`
+  nothing used (#576).
 
 - **The benchmark's readers of rival output are tested on every run.** `bench/` reads
   what AOTopsy, dae and flutterdec print with one adapter each, and nothing in the suite
