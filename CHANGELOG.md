@@ -100,6 +100,11 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   it returned. What each way out of the loop leaves in a slot is now noted, and where
   they all leave it the value of one name of the loop, the read after the loop is that
   name. 183 such reads on the clean fixture, in 99 functions (#572).
+- **A register a loop zeroes is not carried into it.** The `eor v1.16b, v1.16b, v1.16b`
+  that makes 0.0 counted as a read of d1, so a loop carried d1 round for nothing, and
+  after a call it carried it from a name declared and never set: `var t0;` then `var t1 =
+  t0;`. It reads nothing now. Four functions change on each fixture, by 11 lines out and 7
+  in (#575).
 
 - **A pop of FP that is not the epilogue leaves FP unknown.** strip_boilerplate blanks a
   pop of the FP and LR pair off SP by its shape, and every such pop was read as the frame
