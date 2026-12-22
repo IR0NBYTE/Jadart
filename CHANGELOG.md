@@ -101,6 +101,23 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A label a goto reaches reads no value from one way in for all of them.** A field loaded
+  above a split was given a name on the one way to the label that stored to memory. The
+  name was dropped at the label, as the other way never sets it, and the register printed
+  bare: `if (x6 & 1 == 0) {`, the x6 the function came in with, where the CPU tests the
+  field on both. Each way in sets a name for such a register now, and where one cannot, the
+  register reads as `x6_unknown`. A register nothing writes, or only a line printed raw,
+  stays as it was. The same shape printed wrong in five more ways, all corrected: a label
+  on a cycle that is no loop's head read `4 - 1` on every trip, a label past a loop read a
+  name the loop had taken back, a label took an FP value from the code printed above it, a
+  goto out of an arm skipped the line that set the name it went on to, and a part of an arm
+  that never reaches its end lost the register it writes. A frame slot that two ways to a
+  label fill with different values reads as the slot, `(FP - 16).field_0x0`, and not as
+  what it held above the `if`. Of 10,800 generated functions 220 printed a wrong value, and
+  14 do. In those 14, code no edge reaches jumps to the head of a loop, and what it writes
+  reads bare past the loop. No function of either fixture has that shape or changes by more
+  than the numbers of its temporaries.
+
 - **A spill among a switchable call's pushes is kept, and the call keeps its list.** `x9`
   stored in the frame slot above two pushes printed one of two ways, and neither said all
   the rows do: stored off SP, the slot read raw after the call, `return (FP -
