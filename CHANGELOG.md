@@ -91,6 +91,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call through a register can hand back two values.** A record of two fields comes
+  back in x0 and x1, and x1 read after a direct call or a dispatch call is its second
+  field, `t0.$2`. After a call through a closure's or an object's entry point the read
+  was left to a name no line sets, `return t1 + t0;`. It reads `return t0.$1 + t0.$2;`
+  now. A stub reached through a Code object off the pool, or through the thread, may give
+  x1 back unchanged, and is left as it was (#583).
+
 - **A value spilled just above a switchable call's arguments is not one of them.** A
   generic call pushes its type-argument vector first, one word above what the receiver
   load counts, and any store to that word was read as the vector. One made after the
