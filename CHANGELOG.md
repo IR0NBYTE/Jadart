@@ -92,6 +92,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **Tier 3 takes 6 to 8% less CPU, and prints the same.** It read the same things over
+  and over: each range was decoded when it was lifted, again for what a call to it reads,
+  and again after each call in it, 1.46 million rows on the clean fixture for 457,622
+  instructions; 186 stubs had what they read worked out 2,740 times; and a function
+  walked twice had its liveness, its calls' argument lists, its frame slots and its
+  dominators worked out for each walk. Each is done once now. Peak memory grows by 3 to
+  5 MB, and the exported sources of both fixtures are the same byte for byte. `lift` is
+  still about four times what it was on 1.1.0: the cost came a little at a time, most of
+  it over the 96 commits from 1.2.0 to 1.3.0, and is spread over what they added (#596).
+
 - **Two tests join over an argument register or an `fcmp`.** Tests with one way out print
   as one condition, but not where a row between them wrote an argument or FP register, nor
   where the second compared doubles: `round` tested for a NaN, then for a value too large
