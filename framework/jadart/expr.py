@@ -6130,7 +6130,10 @@ def _frame_plan(blocks, entry, raw, lost=frozenset()):
     text. Where nothing stores through SP and the moves are only the prologue's and the
     epilogue's, FP is in one place between, and the pass is not run. Nor is an access
     at one of `lost`, the rows where FP may hold something other than the frame pointer
-    (`_fp_lost_at`), rewritten or counted: it is off the value FP holds there (#307)."""
+    (`_fp_lost_at`), rewritten or counted: it is off the value FP holds there (#307).
+
+    A store through SP to a cell a load reads through FP is written as the store through
+    FP it is too, where `_sp_spills` shows no call takes the cell (#579)."""
     sp, fp = _frame_regs()
     wrote = {}
     moves = _frame_moves(blocks, raw, wrote)
@@ -6157,6 +6160,7 @@ def _frame_plan(blocks, entry, raw, lost=frozenset()):
     passed = _frame_pass(blocks, entry, raw)
     into, _steps, _fixed, clash = passed
     cross, spat, fpat = {}, {}, {}
+    put, read = [], set()       # exact stores off SP, and the cells read off FP
     for b, blk in blocks.items():
         d = into[b]
         for k, t in enumerate(blk.insns):
@@ -6178,6 +6182,14 @@ def _frame_plan(blocks, entry, raw, lost=frozenset()):
             acc = _frame_at(mn, op)
             off_sp = acc is not None and acc[0] == sp
             before = (d[0] + d[4], d[1]) if off_sp and d[0] is not None else None
+            if acc is not None and t[1] != "nop" and t[0] not in lost:
+                if not off_sp:
+                    if mn in _LOADS:
+                        read.add((where, acc[1] + d[4]))
+                        if mn == "ldp":
+                            read.add((where, acc[1] + d[4] + 8))
+                elif before is not None and not before[1] and mn in _SPILLS:
+                    put.append((where, before[0] + acc[1], b, k))
             if not _sp_neutral(mn, op):
                 d = _sp_step(d, t[0], mn, op)
             if t[1] in _STORES and (_frame_slots(t[1], t[2]) or ("",))[0] in (sp, fp):
@@ -6195,8 +6207,64 @@ def _frame_plan(blocks, entry, raw, lost=frozenset()):
         if blocks[b].insns:
             a = blocks[b].insns[0][0]
             moves[a] = (True, moves.get(a, (False, 0))[1])
+    put = [p for p in put if (p[0], p[1]) in read or (p[0], p[1] + 8) in read]
+    if put:
+        _sp_spills(blocks, into, raw, put, cross, spat)
     return (_frame_meets(blocks, entry, raw, passed), moves, clash, cross, spat, fpat,
             wrote)
+
+
+#: The stores `_sp_spills` reads: whole words of general registers.
+_SPILLS = frozenset(("str", "stur", "stp"))
+
+
+def _sp_spills(blocks, into, raw, put, cross, spat):
+    """Write each store of `put`, (its frame, the cell it starts at from where FP starts,
+    its block, its row), as the store through FP it is, where that says no more than the
+    machine does (#579).
+
+    `str x9, [x15, #16]` after two pushes is `stur x9, [x29, #-8]` where SP is 24 below
+    FP. The walk keys the two apart, so `ldur x0, [x29, #-8]` after it read the frame
+    raw. The address is the same, but a slot off FP is held across a call, as no callee
+    writes its caller's frame, and one off SP is not, as the words a call is handed are
+    its own to write. So each call the store reaches has to be one whose list the rows
+    say the length of, a switchable call (`_switch_site`), with SP known at it and the
+    cell above the list. A store that reaches no call stays as it is, and the read raw.
+    Compiled Dart has no such store: of the cells stored off SP on either fixture none is
+    read off FP."""
+    fp = _frame_regs()[1]
+    calls = {}      # per block, each call's row and where the words it is handed end
+    for b, blk in blocks.items():
+        d, starts, got = into[b], None, []
+        for k, t in enumerate(blk.insns):
+            mn, op = raw.get(t[0], t[1:3]) if t[1] == "nop" else t[1:3]
+            if t[1] in _CALLS:
+                if starts is None:
+                    starts = _branch_map(blk.insns)[0]
+                n = (_switch_site(blk.insns, k, starts, cross)
+                     if mn == "blr" and k and blk.insns[k - 1][1] == "ldp" else None)
+                got.append((k, None if n is None or d[0] is None or d[1] else (
+                    d[3], d[0] + d[4] + 8 * (n[0] + max(n[1], 0)))))
+            if not _sp_neutral(mn, op):
+                d = _sp_step(d, t[0], mn, op)
+        calls[b] = got
+    for where, cell, b, k in put:
+        a, mn, op, note = blocks[b].insns[k]
+        ops = _split_ops(op)
+        if (_addr(ops)[0][4] or _addr(ops)[1]
+                or any(o.strip()[:1] != "x" for o in ops[:-1])):
+            continue
+        ends, seen, work = [e for r, e in calls[b] if r > k], set(), list(blocks[b].succ)
+        while work:
+            t = work.pop()
+            if t in blocks and t not in seen:
+                seen.add(t)
+                ends += [e for _r, e in calls[t]]
+                work += blocks[t].succ
+        if ends and all(e is not None and e[0] == where and e[1] <= cell for e in ends):
+            blocks[b].insns[k] = (a, "stur" if mn == "str" else mn, ", ".join(
+                [o.strip() for o in ops[:-1]] + [f"[{fp}, #{cell:#x}]"]), note)
+            spat.pop(a, None)
 
 
 def _rekeyed(mn: str, op: str, f: int):
@@ -7583,7 +7651,7 @@ class Lifter:
                     out[i] = _reg_mask((_T.ret_int,))
                 continue
             if sites is None:
-                sites = _call_sites(insns)
+                sites = _call_sites(insns, self.frame_cross)
             target = None
             if mn == "bl":
                 ops = _split_ops(op)
@@ -17856,7 +17924,7 @@ ARG_REGS = ("x1", "x2", "x3", "x5", "x6", "x7")
 FPU_ARG_REGS = ("d0", "d1", "d2", "d3", "d4", "d5")
 
 
-def _call_sites(insns) -> dict:
+def _call_sites(insns, places=None) -> dict:
     """{row index: (descriptor, cpu, fpu, words)} for each call of one block: what the
     rows in front of it leave in the registers a call is handed arguments in.
 
@@ -17884,7 +17952,7 @@ def _call_sites(insns) -> dict:
     arguments being the first ones from 3.4 and the receiver argument zero, and x5 is
     the CallSiteData and no argument: `cpu` leaves it out. x4 = 0 alone says none of
     this: a runtime call through THR sets x4 to its argument count, 0 with saved
-    registers pushed in front."""
+    registers pushed in front. `places` is for `_switch_site`."""
     out = {}
     x4, cpus, fpus, wanted = _SITE_MASKS
     unread, desc, far, words, starts = 0, None, None, 0, None
@@ -17901,7 +17969,7 @@ def _call_sites(insns) -> dict:
             if mn == "blr" and i and insns[i - 1][1] == "ldp":
                 if starts is None:
                     starts = _branch_map(insns)[0]
-                switch = _switch_site(insns, i, starts)
+                switch = _switch_site(insns, i, starts, places)
                 if switch is not None:
                     unread &= ~_X5_MASK      # the CallSiteData, and no argument
             hi = len(cpus) - 1
@@ -17964,7 +18032,7 @@ def _lr_set(insns, j, stop, starts) -> bool:
     return False
 
 
-def _switch_site(insns, i, starts):
+def _switch_site(insns, i, starts, places=None):
     """(count, lead) for the switchable call at row `i`, or None where the rows do not
     say it is one. FlowGraphCompiler::EmitInstanceCallAOT (2.19.6 and 3.12.2) emits
     its rows back to back, and only that run is read, backward from the `blr`:
@@ -17995,7 +18063,12 @@ def _switch_site(insns, i, starts):
     first, above the receiver, and not counted in SizeWithoutTypeArgs. So that word is
     the vector only where no store of an argument comes before the store of it. One made
     after them is a spill to the frame slot that sits just above, and `lead` is -1: a
-    word there that the call does not take (#579)."""
+    word there that the call does not take.
+
+    A store off FP between the pushes is a spill as well. `places` has where SP is in
+    the frame at each store (`_frame_plan`'s `cross`), so one whose bytes are none of the
+    list's is passed over. In the word above it is no vector either, which is pushed
+    (#579)."""
     sp_reg = _sp_reg()
     pp_reg = _PP_REG.get(sp_reg)
     if pp_reg is None:
@@ -18072,6 +18145,12 @@ def _switch_site(insns, i, starts):
             # `dc zva, x15`, `ldadd x1, x2, [x15]`.
             if (mn[:2] == "st" or mn == "dc" or _ATOMIC_OP_RE.match(mn)
                     or _CAS_RE.match(mn)):
+                at = places.get(_a) if places and not blank else None
+                put = _frame_slots(mn, op) if at and not at[1] else None
+                if put is not None:         # its bytes, from SP at the receiver load
+                    lo = delta - at[0] + _imm(put[1][0][0][len(put[0]):])
+                    if lo >= (k + 1) * 8 or lo + sum(w for _k, w in put[1]) <= 0:
+                        continue
                 blank = True
             continue
         if (blank or mn not in ("str", "stur", "stp") or at[1:3] == "sp"
