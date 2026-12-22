@@ -198,9 +198,10 @@ AOT_ENTRY_OFFSET = {"arm64": 24, "arm": 16, "x64": 22, "riscv32": 18, "riscv64":
 #: 2.19.6 and 3.13.0 too): how far into the payload the entry a monomorphic call takes
 #: sits, after the miss handler's two instructions (MonomorphicCheckedEntryAOT,
 #: assembler_arm64.cc:1941-1962). The deserializer sets it from the same payload_info bit
-#: as the entry above (app_snapshot.cc:9625-9644). arm64 only: it is the one target tier
-#: 3 lifts, which is what reads it.
-AOT_MONOMORPHIC_OFFSET = {"arm64": 8}
+#: as the entry above (app_snapshot.cc:9625-9644). The two targets tier 3 lifts, which is
+#: what reads it: x86_64 has it at 8 as well, after the handler's jump and a nop
+#: (assembler_x64.cc:2395 at 3.12.2, #589).
+AOT_MONOMORPHIC_OFFSET = {"arm64": 8, "x64": 8}
 
 
 def monomorphic_entry(image, cr):
@@ -458,10 +459,10 @@ def require_decoder(image: InstrImage) -> str:
     return arch_name
 
 
-#: The highest tier an instruction set is read at, where that is below 3. x86_64 is read
-#: at tier 2: rows, names and calls, and blocks and conditions from a reader of its flags
-#: (cfg._x64_cond). Pseudo code (tier 3) needs a lifter, which is not built (#448).
-TOP_TIER = {"x64": 2}
+#: The highest tier an instruction set is read at, where that is below 3. None is there
+#: now: x86_64 was at 2 until its lifter was built (x64lift.py, #589), and arm32 is
+#: refused by the lifter itself (expr.require_liftable).
+TOP_TIER: dict = {}
 
 
 def require_tier(image, tier: int) -> None:

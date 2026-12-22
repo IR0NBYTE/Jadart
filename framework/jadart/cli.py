@@ -359,7 +359,7 @@ def cmd_lift(args) -> int:
     from .disasm import require_tier
     try:
         image, fr, hdr = load_instructions(args.libapp)
-        require_tier(image, 3)                  # x86_64 reads tier 1 (#448)
+        require_tier(image, 3)
     except JadartError as e:
         return _fail(e)
     ranges = named_ranges(image, fr, args.symbol)
@@ -1204,16 +1204,17 @@ def cmd_signatures(args) -> int:
 def cmd_selectors(args) -> int:
     """Tier 3.4: selector names read back out of the serialized dispatch table."""
     from .disasm import load_instructions
-    from .dispatch import recover_selectors, ORIGIN_ELEMENT_ARM64 as ORIGIN
+    from .dispatch import recover_selectors, origin_element
     try:
         image, fr, hdr = load_instructions(args.libapp)
         sel = recover_selectors(image, fr, hdr)
     except JadartError as e:
         return _fail(e)
+    origin = origin_element(image)
 
     if getattr(args, "json", False):
-        return emit({"ok": bool(sel), "origin_element": ORIGIN, "count": len(sel),
-                     "selectors": [{"name": nm, "selector_offset": imm + ORIGIN,
+        return emit({"ok": bool(sel), "origin_element": origin, "count": len(sel),
+                     "selectors": [{"name": nm, "selector_offset": imm + origin,
                                     "call_site_imm": imm}
                                    for imm, nm in sorted(sel.items(), key=lambda kv: kv[1])]},
                     EXIT_OK if sel else EXIT_MISS)
@@ -1222,10 +1223,10 @@ def cmd_selectors(args) -> int:
               "(no table, or the snapshot's names are stripped)")
         return EXIT_MISS
     print(comment(f"// {len(sel)} virtual-dispatch selectors recovered "
-                  f"(selector_offset = call-site immediate + {ORIGIN})"))
+                  f"(selector_offset = call-site immediate + {origin})"))
     for imm, nm in sorted(sel.items(), key=lambda kv: kv[1]):
         print(f"  {nm:<40} "
-              + dim(f"selector_offset={imm + ORIGIN:<7} call-site imm={imm}"))
+              + dim(f"selector_offset={imm + origin:<7} call-site imm={imm}"))
     return EXIT_OK
 
 
@@ -2387,7 +2388,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = _add(sub, common, "decompile", "class header plus reconstructed method bodies")
     p.add_argument("klass", metavar="CLASS", help="name of a recovered class")
     p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3,
-                   help="3=expressions (default), 2=control flow, 1=arm64")
+                   help="3=expressions (default), 2=control flow, 1=instructions")
     _add_sigs(p)
     p.set_defaults(func=cmd_decompile)
 

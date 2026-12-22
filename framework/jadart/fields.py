@@ -402,6 +402,25 @@ def _tags_immediate(words) -> int | None:
     return acc
 
 
+def _tags_x64(dis) -> int | None:
+    """The same word where an x86_64 stub builds it, or None: `mov r8d, #tags` first and
+    a jump last, with nothing but moves into rdx and r9 between them
+    (AllocateObjectABI::kTagsReg, constants_x64.h, GenerateAllocationStubForClass). The
+    padding after the jump is no instruction of the stub (#589)."""
+    rows = [(mn, op) for _a, mn, op in dis if mn != "int3"]
+    if not rows or rows[-1][0] != "jmp" or rows[0][0] not in ("mov", "movabs"):
+        return None
+    reg, _, n = rows[0][1].partition(", ")
+    if reg not in ("r8d", "r8") or any(
+            mn != "mov" or op.split(",")[0] not in ("rdx", "edx", "r9", "r9d")
+            for mn, op in rows[1:-1]):
+        return None
+    try:
+        return int(n, 0) & 0xFFFFFFFF
+    except ValueError:
+        return None
+
+
 #: What the VM names a closure that has no name of its own (Symbols::AnonymousClosure,
 #: symbols.h, the same string from 2.19.6 to 3.13.0). It says nothing about which
 #: closure, so one is printed by where its code is.
@@ -484,12 +503,13 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
     applies to the map itself, and the lifter drops the whole attribution for a base where
     one does not (expr.Lifter._alloc_field, which fires 0 times on either fixture).
 
-    Empty on anything but arm64: the decoder above is A64, and the lifter runs nowhere
-    else (expr.LIFTABLE_ARCHS)."""
+    On x86_64 the stub is `mov r8d, #tags; jmp ...` and `_tags_x64` reads it, which needs
+    the disassembler. Empty on arm32: the lifter does not run there
+    (expr.LIFTABLE_ARCHS)."""
     out = AllocLayout()
     arch = getattr(image, "arch", None)
-    if arch is None or arch.name != "arm64" or not image.text:
-        out.refused = "the allocation-stub reader decodes A64 only"
+    if arch is None or arch.name not in ("arm64", "x64") or not image.text:
+        out.refused = "the allocation-stub reader decodes A64 and x86_64 only"
         return out
     out.closures = closure_functions(image, fr)
     cws = arch.compressed_word_size
@@ -521,10 +541,14 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
         if not (0 < cr.size <= 4 * _MAX_STUB_WORDS) or pc < 0:
             out.unreadable += 1
             continue
-        body = image.text[pc:pc + cr.size]
-        words = [int.from_bytes(body[i:i + 4], "little")
-                 for i in range(0, len(body) - 3, 4)]
-        tags = _tags_immediate(words)
+        if arch.name == "x64":
+            from .disasm import disassemble_range
+            tags = _tags_x64(disassemble_range(image, cr))
+        else:
+            body = image.text[pc:pc + cr.size]
+            words = [int.from_bytes(body[i:i + 4], "little")
+                     for i in range(0, len(body) - 3, 4)]
+            tags = _tags_immediate(words)
         if tags is None:
             out.unreadable += 1
             continue
@@ -639,12 +663,12 @@ def recover_accessors(image, fr, layout: FieldLayout) -> AccessorNames:
     another Function's, a Field with no offset or an offset outside its owner, and an
     accessor whose owner is not the Field's owner are declined, not guessed.
 
-    Tier 3 only, arm64 only, and empty without a disassembler, because the field map
-    itself is stdlib and this reads compiled bodies."""
+    Tier 3 only, arm64 and x86_64 only, and empty without a disassembler, because the
+    field map itself is stdlib and this reads compiled bodies."""
     out = AccessorNames()
     arch = getattr(image, "arch", None)
-    if arch is None or getattr(arch, "name", None) != "arm64":
-        out.refused = "the accessor reader runs on arm64 only"
+    if arch is None or getattr(arch, "name", None) not in ("arm64", "x64"):
+        out.refused = "the accessor reader runs on arm64 and x86_64 only"
         return out
     try:
         from .disasm import disassemble_range
@@ -711,8 +735,9 @@ def recover_accessors(image, fr, layout: FieldLayout) -> AccessorNames:
         if not dis:
             out.declined += 1
             continue
-        got = _receiver_accesses([r for r in dis if r[0] >= cr.pc_offset + skip],
-                                 _ACCESSOR_ARGS[kind])
+        got = _receiver_accesses(
+            _lifted(image, [r for r in dis if r[0] >= cr.pc_offset + skip]),
+            _ACCESSOR_ARGS[kind], arch.name)
         if got is None:
             out.declined += 1
             continue
@@ -743,7 +768,15 @@ def recover_accessors(image, fr, layout: FieldLayout) -> AccessorNames:
     return out
 
 
-def _receiver_accesses(dis, nargs: int):
+def _lifted(image, dis) -> list:
+    """`dis` as rows the lifter reads: its own on arm64, x64lift.py's on x86_64 (#589)."""
+    if getattr(image.arch, "name", None) != "x64" or not dis:
+        return dis
+    from . import x64lift
+    return [r[:3] for r in x64lift.bare(image, dis)]
+
+
+def _receiver_accesses(dis, nargs: int, arch: str = "arm64"):
     """{("ld" | "st", byte offset)} for the accesses `dis` makes through the receiver, or
     None where that cannot be said.
 
@@ -761,10 +794,11 @@ def _receiver_accesses(dis, nargs: int):
     registers a call may clobber. An access through a receiver register with an index or
     a writeback it cannot read makes the answer None, because a receiver access this
     cannot place could be the one that matters. `dis` is (addr, mn, op) from the entry
-    calls land on, so a monomorphic entry's class check is not part of it."""
+    calls land on, so a monomorphic entry's class check is not part of it. On x86_64 it
+    is the lifter's rows (`_lifted`), where x1 is rdi and holds the receiver too."""
     from .cfg import TRAPS, build_cfg
-    from .expr import ARM64, use_target
-    with use_target(ARM64):
+    from .expr import TARGETS, use_target
+    with use_target(TARGETS[arch]):
         return _receiver_walk([(a, mn, op, "") for a, mn, op in dis], nargs, build_cfg,
                               TRAPS)
 
@@ -940,11 +974,6 @@ _ABSTRACT_BIT = 1 << 6
 #: A stub this names is used only where its own body reads as one (`_stub_accepts`).
 _TTS_STUB_RE = re.compile(r"_iso_stub_Default(?:Nullable)?TypeTestStub")
 
-#: The registers a type-testing stub hands back as it found them, TypeTestABI's
-#: kPreservedAbiRegisters (constants_arm64.h: the instance, the destination type and the
-#: two type argument vectors). Every other register the stub may use as scratch.
-_TTS_KEEPS = frozenset({"x0", "x1", "x2", "x8"})
-
 #: The classes a `Type` can name whose instances are not laid out as that class, or that
 #: no value is an instance of: `FutureOr<T>` holds a T or a Future, and the rest are the
 #: top and bottom types and Null.
@@ -1112,7 +1141,7 @@ def _stub_accepts(dis, smi_cid: int, null_cid: int):
                 continue                     # a trap: the path does not return
             return None
         defs = E._def_use(mn, op)[0]
-        if defs & _TTS_KEEPS:
+        if defs & E._T.tts_keeps:
             return None
         if mn in ("ldr", "ldur", "ldrh", "ldurh") and len(ops) == 2:
             m = E._mem(ops[1])
@@ -1294,8 +1323,8 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
     owner of a specialised stub against x8 at every call."""
     out = CastLayout()
     arch = getattr(image, "arch", None)
-    if arch is None or getattr(arch, "name", None) != "arm64":
-        out.refused = "the cast reader runs on arm64 only"
+    if arch is None or getattr(arch, "name", None) not in ("arm64", "x64"):
+        out.refused = "the cast reader runs on arm64 and x86_64 only"
         return out
     epoch = getattr(image, "epoch", None)
     table = getattr(epoch, "cid_table", None)
@@ -1303,6 +1332,12 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
         out.refused = "no class id table for this release"
         return out
     from .disasm import disassemble_range, function_name_by_pc, pool_byte_offset
+    from .expr import TARGETS, use_target
+
+    def accepts(cr):
+        with use_target(TARGETS[arch.name]):
+            return _stub_accepts(_lifted(image, disassemble_range(image, cr)),
+                                 out.smi_cid, out.null_cid)
     cws = arch.compressed_word_size
     cls_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}
     by_cid = {cid: ref for ref, cid in cls_cid.items()}
@@ -1415,7 +1450,7 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
                 if cc is not None]
         if not mine:
             continue
-        got = _stub_accepts(disassemble_range(image, cr), out.smi_cid, out.null_cid)
+        got = accepts(cr)
         if got is None:
             bump("stubs of a closed class whose code does not read")
             continue
@@ -1444,8 +1479,7 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
         if not _TTS_STUB_RE.fullmatch(str(nm)):
             continue
         cr = by_pc.get(pc)
-        got = _stub_accepts(disassemble_range(image, cr), out.smi_cid,
-                            out.null_cid) if cr is not None else None
+        got = accepts(cr) if cr is not None else None
         if got is not None and _cid_and(got, _cid_not(nulls)) == ():
             defaults.add(pc)
         else:
@@ -1563,10 +1597,10 @@ def cast_accesses(blocks, entry, casts: CastLayout, cross=None, moves=None, clas
                 if r in defs:
                     if mn2 in ("ldr", "ldur") and E.canon(op2.split(",", 1)[0]) == r:
                         m = E._mem(E._split_ops(op2)[1])
-                        if m and m[0] == "x8" and m[1] == 7 and m[2] is None:
+                        if m and m[0] == E._T.tts_type and m[1] == 7 and m[2] is None:
                             sites[a] = _INDIRECT
                     break
-                if "x8" in defs:
+                if E._T.tts_type in defs:
                     break
     if not sites:
         return {}
@@ -1580,7 +1614,7 @@ def cast_accesses(blocks, entry, casts: CastLayout, cross=None, moves=None, clas
                     k = E._imm(ops[2]) or 0
                     wide = len(ops) == 4 and "lsl #12" in ops[3]
                     hi[E.canon(ops[0])] = k << 12 if wide else k
-            elif mn == "ldr" and op.startswith("x8, ["):
+            elif mn == "ldr" and op.startswith(E._T.tts_type + ", ["):
                 m = E._mem(E._split_ops(op)[1])
                 off = None
                 if m and m[2] is None and m[0] == "x27":
@@ -1729,20 +1763,20 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                 del locs[k]
 
         def tts(a, seed):
-            # TypeTestABI: the stub hands back x0, x1, x2 and x8 and nothing else, and
-            # the flags are its own.
-            for r in [r for r in locs if isinstance(r, str) and r not in _TTS_KEEPS]:
+            # TypeTestABI: the stub hands back the instance, the type and the two type
+            # argument vectors and nothing else, and the flags are its own.
+            for r in [r for r in locs if isinstance(r, str) and r not in E._T.tts_keeps]:
                 del locs[r]
-            for r in [r for r in sym if r not in _TTS_KEEPS]:
+            for r in [r for r in sym if r not in E._T.tts_keeps]:
                 del sym[r]
-            fptr.difference_update([r for r in fptr if r not in _TTS_KEEPS])
+            fptr.difference_update([r for r in fptr if r not in E._T.tts_keeps])
             cur[0] = None
             if not seed:
                 return
             seeds[a] = None
             if a in declined:
                 return
-            pv = sym.get("x8")
+            pv = sym.get(E._T.tts_type)
             pool = casts.pool.get(pv[1]) if pv and pv[0] == "pool" else None
             owners = sites[a]
             if pool is None:
@@ -1841,7 +1875,7 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                     sym[regs[0]] = ("tags", bv)
                 elif disp == 1 and w == 2 and mn in ("ldrh", "ldurh"):
                     sym[regs[0]] = ("cid", bv)
-            pv = sym.get(base) if base == "x8" else None
+            pv = sym.get(base) if base == E._T.tts_type else None
             if (load and not pair and plain and disp == 7 and w == 8 and pv
                     and pv[0] == "pool"):
                 sym[regs[0]] = ("ttsentry", pv[1])
@@ -1863,7 +1897,7 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                 clobber(defs, a)
                 return defs
             if mn in ("blr", "blx", "br"):
-                pv, ep = sym.get("x8"), sym.get(E.canon(op.strip()))
+                pv, ep = sym.get(E._T.tts_type), sym.get(E.canon(op.strip()))
                 if (sites.get(a, 0) is _INDIRECT and pv and pv[0] == "pool"
                         and ep == ("ttsentry", pv[1])):
                     tts(a, True)

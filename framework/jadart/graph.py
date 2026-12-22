@@ -238,8 +238,9 @@ def block_graph(image, cr, dis, ann, mono=None):
     return and a trap end a block with no edge. Raises expr.TooDeep as tier3_graph
     does.
 
-    x86_64 has no lifter, so its graph is tier 2's own (cfg.build_cfg) over every row,
-    and a block ends where the row after its last one starts, rows being of any
+    The lifter reads x86_64 as rows of its own, several for some instructions
+    (x64lift.py), so what is drawn there is tier 2's graph (cfg.build_cfg) over every
+    row, and a block ends where the row after its last one starts, rows being of any
     length there (#448)."""
     from .cfg import _is_cond, _target, _jumps, build_cfg
     from .disasm import cut_end

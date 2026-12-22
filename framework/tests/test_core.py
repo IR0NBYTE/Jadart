@@ -1800,6 +1800,173 @@ def test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads():
         assert mu.reg_read(a64.UC_ARM64_REG_X0) == 21
 
 
+#: Two loops, one in the other, over a sum kept in a frame slot: x2 trips of the outer,
+#: each adding 7 once and leaving the inner to a block tier 3 prints past the loop,
+#: which goes back to the head by a goto. `{above}` runs before the outer loop.
+_REFILL_589 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+stur x1, [x29, #-8]
+{above}
+HEAD:
+cmp x4, x5
+IN:
+cbz x3, LEAVE
+b BODY
+LEAVE:
+b OUT
+BODY:
+ldur x9, [x29, #-8]
+add x9, x9, #7
+stur x9, [x29, #-8]
+sub x3, x3, #1
+cbnz x4, NEXT
+b BACK
+NEXT:
+b IN
+BACK:
+sub x2, x2, #1
+cbnz x2, HEAD
+OUT:
+ldur x0, [x29, #-8]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_ABOVE_589 = """
+FIND:
+cbz x7, NONE
+sub x7, x7, #1
+sub x8, x8, #1
+cbz x8, HEAD
+b FIND
+NONE:
+str x2, [x6, #7]"""
+
+
+def test_a_slot_a_loop_forgets_is_written_once_where_a_goto_comes_back_to_its_head():
+    """The line that writes a forgotten slot's value above its loop (#582) stood below
+    the label of the loop's head. A goto back to that label ran it again on each trip
+    and put the first value back: the sum below read 12 for 26, and a decoder of the
+    clean x86_64 build lost its character. It stands above the label, and where a goto
+    reaches the head from above the loop too, each way in writes it (#589)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz_x64 as fz                                # its reader follows a goto
+    for above, gotos, regs in (("", 0, {}), (_ABOVE_589, 1, {"x7": 3, "x8": 2}),
+                               (_ABOVE_589, 1, {"x7": 1, "x8": 5})):
+        lines = _lift_485(_REFILL_589.replace("{above}", above))
+        body = "\n".join(lines)
+        (label,) = [i for i, ln in enumerate(lines) if re.fullmatch(r"L_0x\w+:", ln)
+                    and lines[i + 1].startswith("var ")]
+        assert lines.count(f"goto {lines[label][:-1]};") == 1 + gotos, body
+        assert lines.count("(FP - 8).field_0x0 = x1;") == 1 + gotos, body
+        env = dict({f"x{i}": 0 for i in range(31)}, x1=5, x2=3, x3=4, x6=0x1001,
+                   FP=0x800, **regs)
+        st = fz.State(env, {}, {0x7F8: (64, "i"), 0x1008: (64, "i")})
+        ret = st.value(fz.parse(fz.run_body(lines, st, {})))
+        assert ret == 5 + 3 * 7, (ret, body)
+
+
+#: x0 is 16 above a loop that leaves by a goto from inside another, comes back to its
+#: head by one, and has written x0 by then, to a value no name holds there (#589).
+_BACK_589 = """
+mov x6, #4
+mov x0, #0x10
+LA:
+mov x16, #2
+mov x11, #-1
+mul x2, x0, x11
+LB:
+add x0, x4, x3
+and x9, x16, #1
+cbnz x9, LD
+sub x8, x8, x2
+mov x3, x6
+cbz w8, LQ
+b LR
+LQ:
+b LF
+LR:
+orr x0, x0, x25
+subs x16, x16, #1
+b.ne LB
+subs x6, x6, #1
+b.ne LA
+LD:
+add x8, x16, x8
+b LG
+LF:
+mov x0, #5
+LG:
+str x8, [x7, #7]
+str x0, [x7, #15]
+ret
+"""
+
+
+def test_a_register_a_goto_back_to_a_loop_hands_on_lost_is_unknown_at_its_head():
+    """A loop's head a goto comes back to had, for a register that goto hands on lost,
+    the value the walk fell in with: `var t3 = 16;` below the label, on every trip, where
+    the second one has something else in x0. It reads as a value nobody knows (#589)."""
+    lines = _lift_485(_BACK_589)
+    (label,) = [i for i, ln in enumerate(lines) if re.fullmatch(r"L_0x\w+:", ln)
+                and lines[i + 1].startswith("var ")]
+    assert f"goto {lines[label][:-1]};" in lines, lines
+    assert re.fullmatch(r"var t\d+ = x0_unknown;", lines[label + 1]), lines
+    assert not any(re.search(r"\b16\b", ln) for ln in lines), lines
+
+
+def test_where_sp_is_known_is_said_above_a_test_two_branches_decide():
+    """`x15 = SP;` stands where the rows know SP and a loop past them does not (#581).
+    Its place was the block of the second of two tests, which prints as `&& x2 != 0` and
+    no line of its own, so the loop read an x15 no line had set (#589)."""
+    src = ("stp x29, x30, [x15, #-16]!\nmov x29, x15\nsub x15, x15, #0x40\ncbz x1, LX\n"
+           "cbz x2, LX\nLL:\nstr x3, [x15, #8]\nsub x15, x15, x5\nsub x8, x8, #1\n"
+           "cbnz x8, LL\nLX:\nmov x15, x29\nldp x29, x30, [x15], #16\nret")
+    got = _lift_485(src)
+    assert got[:2] == ["x15 = SP;", "if (x1 != 0 && x2 != 0) {"], got
+    assert "x15.field_0x9 = x3;" in got and "x15 -= x5;" in got, got
+    assert not any("x15" in ln for ln in _lift_485(
+        src.replace("sub x15, x15, x5", "nop").replace("[x15, #8]", "[x7, #8]"))), src
+
+
+def test_a_raw_store_to_the_frame_leaves_no_slot_of_a_block_known():
+    """What a block's stores do to the frame's slots, as the exit of a loop and the end
+    of an `if` ask it: one printed raw may have written any of them, and was counted as
+    none (#589)."""
+    from types import SimpleNamespace
+    from jadart import expr
+    lifter = expr.Lifter.__new__(expr.Lifter)
+    lifter._accesses, lifter._wide_slots = (lambda b: []), (lambda: frozenset())
+    for row, want in ((("stnp", "x2, x2, [x29, #-0x10]"), None),
+                      (("stlr", "x2, [x15]"), None),
+                      (("stnp", "x2, x2, [x5, #0x10]"), frozenset())):
+        lifter.blocks = {0: SimpleNamespace(insns=[(0, *row, "")])}
+        assert lifter._slot_store(0, "x29") == want, row
+
+
+def test_a_word_read_off_the_frame_through_a_copy_is_named_before_a_store_to_a_slot():
+    """A word loaded through a copy of SP or FP is an expression, `SP.field_0x0`, as a
+    field is, and a spill after it prints no line: the read printed behind the spill and
+    nothing said which of the two words it was. It has a name in front of the store, in
+    a register, in the comparison it was for and in a slot (#589)."""
+    frame = ("stp x29, x30, [x15, #-16]!\nmov x29, x15\nsub x15, x15, #0x20\n{}\n"
+             "mov x15, x29\nldp x29, x30, [x15], #16\nret")
+    put = "stur x1, [x29, #-0x20]\n"
+    for rows, want in (
+            ("mov x2, x15\nldr x2, [x2]\n" + put + "str x2, [x7, #7]",
+             ["var t0 = SP.field_0x0;", "x7.field_0x8 = t0;", "return x0;"]),
+            ("sub x2, x29, #0x20\nldr x2, [x2]\n" + put + "str x2, [x7, #7]",
+             ["var t0 = (FP - 32).field_0x0;", "x7.field_0x8 = t0;", "return x0;"]),
+            ("mov x2, x15\nldr x2, [x2]\nstr x2, [x7, #7]\n" + put,
+             ["x7.field_0x8 = SP.field_0x0;", "return x0;"]),
+            ("mov x2, x15\nldr x2, [x2]\ncmp x2, x3\n" + put + "cset x0, eq",
+             ["var t0 = SP.field_0x0;", "return t0 == x3 ? 1 : 0;"])):
+        got = _lift_485(frame.format(rows.rstrip("\n")))
+        assert got == want, (rows, got)
+
+
 #: #572's shape: a loop counts in x3 and stores it to a frame slot at the top of each
 #: trip, and the code after it returns the slot. `{top}` runs at the top of the trip.
 _SLOT_572 = """
@@ -37994,18 +38161,21 @@ def test_a_join_on_a_way_back_to_a_loop_s_head_names_the_count():
     assert "t11 = t3 - 1;" in got and "t9 = t3 - 1;" in got, got
 
 
-def test_guard_a_register_a_way_back_hands_on_lost_keeps_its_way_in_value():
+def test_guard_a_register_a_way_back_hands_on_lost_is_not_the_entry_s():
     """A guard (#504). The goto back to the loop's head hands x19 on with no value any
     walk names, so the head's join names nothing for it. Dropped to bare there, the
     count would start from the x19 the function came in with, where an arm64 CPU
-    counts down from x3 & 3, and 8 of 24 entry states disagreed. A register only a way
-    back writes keeps, where no walk names it, what the way the walk falls in by
-    holds: right on the first trip, and on the way back what main printed."""
+    counts down from x3 & 3, and 8 of 24 entry states disagreed. It kept what the way
+    the walk falls in by holds, `x3 & 3`, which was right on the first trip alone: the
+    goto back ran the line again and the count started over. Nobody knows it there, and
+    the text says so (#589)."""
     got = _lift_485("and x19, x3, #3\nL3:\ncbz x19, L4\nsub x19, x19, #1\nL5:\n"
                     "cbz x25, L6\ncbz x23, L8\nbl CALL\ncbnz x0, L2\nb L4\nL8:\n"
                     "tbz w25, #1, L2\nb L5\nL6:\nb L3\nL4:\nret\nL2:\nmov x0, x3\n")
-    assert got[got.index("while (true) {") - 1] == "var t0 = x3 & 3;", got
+    assert got[got.index("while (true) {") - 1] == "var t0 = x19_unknown;", got
+    assert "var x19_unknown;" in got
     assert not any(re.search(r"\bx19\b", ln) for ln in got), got
+    assert not any("x3 & 3" in ln for ln in got), got
 
 
 def test_a_way_into_a_loop_s_head_names_a_parameter_by_its_name():
@@ -41321,40 +41491,6 @@ def test_x64_tier2_blocks_end_where_their_last_row_does(tmp_path):
     assert "if (rsp u<= [r14 + 0x48]) {" in text and "jbe" not in text, text[:600]
 
 
-def test_x64_tier_three_refuses_by_name(tmp_path):
-    """Tier 2 is what is built for x86_64. Pseudo code needs its register roles and a
-    lifter, so `decompile -t 3`, `lift` and `export -t 3` refuse it by name, before any
-    arm64 table is built from its code, rather than print arm64's reading of it, and
-    tiers 1 and 2 read it (#448)."""
-    _needs_capstone()
-    import io
-    import contextlib
-    from jadart import cli
-    from jadart.disasm import require_tier, UnsupportedArch
-    img = _x64_image(b"\\xc3")
-    require_tier(img, 1)
-    require_tier(img, 2)
-    try:
-        require_tier(img, 3)
-        assert False, "tier 3 must refuse x64"
-    except UnsupportedArch as e:
-        assert "tier 3" in str(e) and "x64" in str(e) and "tier 2" in str(e), str(e)
-    _x64_fixture()
-    for argv in (["decompile", "-t", "3", CLEAN_X64, "FluBenchApp"],
-                 ["lift", CLEAN_X64, "benchCheckSecret"],
-                 ["export", CLEAN_X64, "-o", str(tmp_path / "out"), "-t", "3", "-q"]):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = cli.main(argv)
-        assert rc != 0 and "not built for x64" in err.getvalue(), (argv, rc, err)
-        assert "push" not in out.getvalue(), argv
-    for tier, head in (("1", "Tier 1 annotated x64"), ("2", "Tier 2 control-flow")):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            assert cli.main(["decompile", "-t", tier, CLEAN_X64, "FluBenchApp"]) == 0
-        assert head in out.getvalue()
-
-
 def test_cfgcheck_reads_x64_exits_from_the_bytes():
     """cfgcheck's exit check reads x86_64 through capstone with each instruction's own
     length and a trap from its bytes: 0 violations on the synthetic x86_64 ranges, and
@@ -41459,26 +41595,1268 @@ def test_x64_write_barrier_calls_are_marked_on_each_entry():
     assert marked == 1843, marked
 
 
-def test_ffi_refuses_a_target_the_lifter_does_not_model():
+def test_ffi_refuses_a_target_the_lifter_does_not_model(monkeypatch):
     """`ffi` says what each native library is asked for, and that is read off the lifted
     code. On a target with no lifter it caught the refusal and printed every library as
     asking for nothing, which no code was read to say. It refuses by name instead, as
-    `decompile` does, on x86_64 and arm32 alike (#448)."""
+    `decompile` does (#448). arm32 stands for such a target, x86_64 having a lifter now
+    (#589): the refusal comes before any code is read, so a build called arm says it."""
     import io
     import contextlib
-    from jadart import cli
-    arm32 = os.path.expanduser(
-        "~/My_MVPs/flutter_re_research/flubench/corpus/arm32-3.3.4/libapp.so")
-    paths = [p for p in (CLEAN_X64, arm32) if os.path.exists(p)]
-    if not paths:
+    from jadart import cli, disasm, versions
+    if not os.path.exists(CLEAN):
         _skip("  SKIP test_ffi_refuses_a_target_the_lifter_does_not_model (no fixture)")
-    for path, arch in ((p, "x64" if p == CLEAN_X64 else "arm") for p in paths):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = cli.main(["ffi", path])
-        assert rc != 0 and (f"this snapshot is {arch}" in err.getvalue()
-                            or f"not built for {arch}" in err.getvalue()), (path, err)
-        assert "no literal" not in out.getvalue(), out.getvalue()
+    image, fr, hdr = disasm.load_instructions(CLEAN)
+    monkeypatch.setattr(image, "arch", versions.Arch("arm", 4, False))
+    monkeypatch.setattr(disasm, "load_instructions", lambda _path: (image, fr, hdr))
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(["ffi", CLEAN])
+    assert rc != 0 and "this snapshot is arm" in err.getvalue(), err.getvalue()
+    assert "no literal" not in out.getvalue(), out.getvalue()
+
+
+# x86_64 at tier 3 (#589). A case is a function's bytes, the assembly they are, the names
+# of the functions at 0x100, 0x110 and so on that it may call, and the body it prints,
+# on one line.
+def _x64_ann(code, names=(), dart="3.12.2", base=0x100):
+    """The annotated rows of `code`, a function's hex, of the release `dart`, and the
+    image they are in, with `names` at 0x100, 0x110 and so on."""
+    from types import SimpleNamespace
+    from jadart import vmstubs
+    from jadart.branches import row_kinds
+    from jadart.disasm import CodeRange, annotate, disassemble_range
+    raw = bytes.fromhex(code)
+    img = _x64_image(raw + b"\xcc" * (0x200 - len(raw)))
+    img.epoch = SimpleNamespace(dart=dart, tag=None, cid_table=None)
+    dis = disassemble_range(img, CodeRange(pc_offset=0, size=len(raw), owner_ref=-1))
+    ann = annotate(dis, {base + 16 * i: n for i, n in enumerate(names)}, {},
+                   kinds=row_kinds(img, dis))
+    ann.thread_slots = vmstubs.thread_slots(img)
+    return ann, img
+
+
+def _x64_lift(code, names=(), **kw):
+    """What tier 3 prints for `code`, on one line."""
+    from jadart.expr import lift_function
+    ann, img = _x64_ann(code, names)
+    return " ".join(ln.strip() for ln in lift_function(ann, {}, arch=img.arch, **kw))
+
+
+def test_x64_two_operand_arithmetic_reads_as_what_it_computes():
+    """Two operand arithmetic overwrites its first source, an operand may be memory,
+    read or read and written, and `lea` adds without an access: each reads as the value
+    it leaves (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("4889f84829f0c3",
+             "mov rax, rdi; sub rax, rsi; ret",
+             (),
+             "return rdi - rsi;"),
+            ("4889f848034607c3",
+             "mov rax, rdi; add rax, [rsi+7]; ret",
+             (),
+             "return rdi + rsi.field_0x8;"),
+            ("4883470705498b8688000000c3",
+             "add qword ptr [rdi+7], 5; mov rax, [r14+0x88]; ret",
+             (),
+             "rdi.field_0x8 += 5; return NULL;"),
+            ("4829770f488b470fc3",
+             "sub [rdi+0xf], rsi; mov rax, [rdi+0xf]; ret",
+             (),
+             "rdi.field_0x10 -= rsi; return rdi.field_0x10;"),
+            ("488d44b703c3",
+             "lea rax, [rdi+rsi*4+3]; ret",
+             (),
+             "return rdi + (rsi << 2) + 3;"),
+            ("488d47ffc3",
+             "lea rax, [rdi-1]; ret",
+             (),
+             "return rdi - 1;"),
+            ("8d043fc3",
+             "lea eax, [rdi+rdi]; ret",
+             (),
+             "return (rdi << 1).toUnsigned(32);"),
+            ("4889f848f7d848f7d0c3",
+             "mov rax, rdi; neg rax; not rax; ret",
+             (),
+             "return ~-rdi;"),
+            ("4889f84889f148914829c8c3",
+             "mov rax, rdi; mov rcx, rsi; xchg rax, rcx; sub rax, rcx; ret",
+             (),
+             "return rsi - rdi;"),
+            ("4889f8480fafc6c3",
+             "mov rax, rdi; imul rax, rsi; ret",
+             (),
+             "return rdi * rsi;"),
+            ("486bc71fc3",
+             "imul rax, rdi, 0x1f; ret",
+             (),
+             "return rdi * 31;"),
+            ("31c0c3",
+             "xor eax, eax; ret",
+             (),
+             "return 0;"),
+            ("4889fa4883c701488d043ac3",
+             "mov rdx, rdi; add rdi, 1; lea rax, [rdx+rdi]; ret",
+             (),
+             "return rdi + (rdi + 1);"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_writes_keep_or_clear_the_rest_of_a_register():
+    """A 32-bit write clears the upper half of its register and an 8 or 16-bit one keeps
+    the rest; `movsx`, `movzx` and `movsxd` say the width they read (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("89f8c3",
+             "mov eax, edi; ret",
+             (),
+             "return rdi.toUnsigned(32);"),
+            ("4889f889c0c3",
+             "mov rax, rdi; mov eax, eax; ret",
+             (),
+             "return rdi & 0xffffffff;"),
+            ("4889f8b001c3",
+             "mov rax, rdi; mov al, 1; ret",
+             (),
+             "return rdi & -0x100 | 1 & 255;"),
+            ("4889f86689f0c3",
+             "mov rax, rdi; mov ax, si; ret",
+             (),
+             "return rdi & -0x10000 | rsi & 0xffff;"),
+            ("4889f8b401c3",
+             "mov rax, rdi; mov ah, 1; ret",
+             (),
+             "mov ah, 1   // rax holds rdi return rax;"),
+            ("480fbec7c3",
+             "movsx rax, dil; ret",
+             (),
+             "return rdi << 56 >> 56;"),
+            ("400fb6c7c3",
+             "movzx eax, dil; ret",
+             (),
+             "return rdi & 0xff;"),
+            ("0fbfc7c3",
+             "movsx eax, di; ret",
+             (),
+             "return (rdi << 48 >> 48).toUnsigned(32);"),
+            ("0fb7c6c3",
+             "movzx eax, si; ret",
+             (),
+             "return rsi & 0xffff;"),
+            ("4863c7c3",
+             "movsxd rax, edi; ret",
+             (),
+             "return rdi << 32 >> 32;"),
+            ("89f801f0c3",
+             "mov eax, edi; add eax, esi; ret",
+             (),
+             "return (rdi + rsi).toUnsigned(32);"),
+            ("0fb6470fc3",
+             "movzx eax, byte ptr [rdi+0xf]; ret",
+             (),
+             "return rdi.field1_0x10;"),
+            ("8b4707c3",
+             "mov eax, [rdi+7]; ret",
+             (),
+             "return rdi.field_0x8;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_division_and_shifts_by_cl_say_what_the_machine_does():
+    """`idiv` divides rdx:rax, so it is a division only after the `cqo` or `cdq` that
+    makes it one, and leaves the remainder in rdx. A shift by `cl` takes the count
+    modulo the width, which prints, since Dart's own shift does not (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("4889f8489948f7fec3",
+             "mov rax, rdi; cqo; idiv rsi; ret",
+             (),
+             "return rdi ~/ rsi;"),
+            ("4889f8489948f7fe4889d0c3",
+             "mov rax, rdi; cqo; idiv rsi; mov rax, rdx; ret",
+             (),
+             "return rdi - rdi ~/ rsi * rsi;"),
+            ("89f899f7fec3",
+             "mov eax, edi; cdq; idiv esi; ret",
+             (),
+             "return (rdi.toSigned(32) ~/ rsi.toSigned(32)).toUnsigned(32);"),
+            ("4889f848f7fec3",
+             "mov rax, rdi; idiv rsi; ret",
+             (),
+             "idiv rsi   // rax holds rdi return rax;"),
+            ("4889f831d248f7f6c3",
+             "mov rax, rdi; xor edx, edx; div rsi; ret",
+             (),
+             "div rsi   // rax holds rdi, rdx holds 0 return rax;"),
+            ("4889f14889f848d3f8c3",
+             "mov rcx, rsi; mov rax, rdi; sar rax, cl; ret",
+             (),
+             "return rdi >> (rsi & 63);"),
+            ("4889f189f8d3e0c3",
+             "mov rcx, rsi; mov eax, edi; shl eax, cl; ret",
+             (),
+             "return (rdi << (rsi & 31)).toUnsigned(32);"),
+            ("4889f14889f848d3e8c3",
+             "mov rcx, rsi; mov rax, rdi; shr rax, cl; ret",
+             (),
+             "return rdi >>> (rsi & 63);"),
+            ("4889f848c1e003c3",
+             "mov rax, rdi; shl rax, 3; ret",
+             (),
+             "return rdi << 3;"),
+            ("89f8c1e80cc3",
+             "mov eax, edi; shr eax, 0xc; ret",
+             (),
+             "return (rdi.toUnsigned(32) >> 12) & 0xfffff;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_a_jump_reads_the_flags_the_row_before_it_left():
+    """Each conditional jump reads as the compare, test or arithmetic whose flags reach
+    it, the overflow of `inc` counted, and as `?` where two may or the flag has no
+    spelling. The arm printed first is the one the jump is not taken to (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("4839f77506b801000000c3b802000000c3",
+             "cmp rdi, rsi; jne 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi == rsi) { return 1; } else { return 2; }"),
+            ("4839f77c06b801000000c3b802000000c3",
+             "cmp rdi, rsi; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi >= rsi) { return 1; } else { return 2; }"),
+            ("4839f77e06b801000000c3b802000000c3",
+             "cmp rdi, rsi; jle 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi > rsi) { return 1; } else { return 2; }"),
+            ("4839f77f06b801000000c3b802000000c3",
+             "cmp rdi, rsi; jg 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi <= rsi) { return 1; } else { return 2; }"),
+            ("4839f77d06b801000000c3b802000000c3",
+             "cmp rdi, rsi; jge 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi < rsi) { return 1; } else { return 2; }"),
+            ("4839f77206b801000000c3b802000000c3",
+             "cmp rdi, rsi; jb 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi u>= rsi) { return 1; } else { return 2; }"),
+            ("4839f77606b801000000c3b802000000c3",
+             "cmp rdi, rsi; jbe 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi u> rsi) { return 1; } else { return 2; }"),
+            ("4839f77706b801000000c3b802000000c3",
+             "cmp rdi, rsi; ja 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi u<= rsi) { return 1; } else { return 2; }"),
+            ("4839f77306b801000000c3b802000000c3",
+             "cmp rdi, rsi; jae 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi u< rsi) { return 1; } else { return 2; }"),
+            ("4839f77806b801000000c3b802000000c3",
+             "cmp rdi, rsi; js 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if ((rdi - rsi) >= 0) { return 1; } else { return 2; }"),
+            ("4839f77006b801000000c3b802000000c3",
+             "cmp rdi, rsi; jo 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (!(?)) { return 1; } else { return 2; }"),
+            ("4839f77a06b801000000c3b802000000c3",
+             "cmp rdi, rsi; jp 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (!(?)) { return 1; } else { return 2; }"),
+            ("4885f77406b801000000c3b802000000c3",
+             "test rdi, rsi; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if ((rdi & rsi) != 0) { return 1; } else { return 2; }"),
+            ("40f6c7017406b801000000c3b802000000c3",
+             "test dil, 1; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi & 1 != 0) { return 1; } else { return 2; }"),
+            ("4889f84883e8087406b801000000c3b802000000c3",
+             "mov rax, rdi; sub rax, 8; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi != 8) { return 1; } else { return 2; }"),
+            ("483b7e077c06b801000000c3b802000000c3",
+             "cmp rdi, [rsi+7]; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi >= rsi.field_0x8) { return 1; } else { return 2; }"),
+            ("837f07047506b801000000c3b802000000c3",
+             "cmp dword ptr [rdi+7], 4; jne 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi.field_0x8 == 4) { return 1; } else { return 2; }"),
+            ("48ffc77c06b801000000c3b802000000c3",
+             "inc rdi; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "var t0 = rdi; if (t0 >= -1) { return 1; } else { return 2; }"),
+            ("4839f74889d77c06b801000000c3b802000000c3",
+             "cmp rdi, rsi; mov rdi, rdx; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (rdi >= rsi) { return 1; } else { return 2; }"),
+            ("4839f774034839d77c06b801000000c3b802000000c3",
+             "cmp rdi, rsi; je 2f; cmp rdi, rdx; 2: jl 1f; mov eax, 1; ret; 1: mov eax, "
+             "2; ret",
+             (),
+             "if (? >= ?) { return 1; } else { return 2; }"),
+            ("480fbae7037306b801000000c3b802000000c3",
+             "bt rdi, 3; jae 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "bt rdi, 3 if (? u< ?) { return 1; } else { return 2; }"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_comisd_setcc_and_cmovcc_say_what_nan_does():
+    """`comisd` sets carry and zero for a NaN: a bare `jb` is taken for one and `ja` is
+    not, and `jp` first takes it away. `setcc` and `cmovcc` read the same flags, a
+    `cmovcc` that writes a register its own compare read included (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("660f2fca7a087406b801000000c3b802000000c3",
+             "comisd xmm1, xmm2; jp 1f; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (!(isNaN(xmm1) || isNaN(xmm2)) && xmm1 != xmm2) { return 1; } else { re"
+             "turn 2; }"),
+            ("660f2fca7706b801000000c3b802000000c3",
+             "comisd xmm1, xmm2; ja 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (!(xmm1 > xmm2)) { return 1; } else { return 2; }"),
+            ("660f2fca7206b801000000c3b802000000c3",
+             "comisd xmm1, xmm2; jb 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (xmm1 >= xmm2) { return 1; } else { return 2; }"),
+            ("660f2fca7406b801000000c3b802000000c3",
+             "comisd xmm1, xmm2; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
+             (),
+             "if (!(isNaN(xmm1) || isNaN(xmm2)) && xmm1 != xmm2) { return 1; } else { re"
+             "turn 2; }"),
+            ("31c04839f70f9cc0c3",
+             "xor eax, eax; cmp rdi, rsi; setl al; ret",
+             (),
+             "return rdi < rsi ? 1 : 0;"),
+            ("4839f70f95c00fb6c0c3",
+             "cmp rdi, rsi; setne al; movzx eax, al; ret",
+             (),
+             "return (rdi != rsi ? 1 : 0) & 0xff;"),
+            ("4839f74889f8480f4fc6c3",
+             "cmp rdi, rsi; mov rax, rdi; cmovg rax, rsi; ret",
+             (),
+             "return rdi > rsi ? rsi : rdi;"),
+            ("4839f7480f4cfa480f4dfe4889f8c3",
+             "cmp rdi, rsi; cmovl rdi, rdx; cmovge rdi, rsi; mov rax, rdi; ret",
+             (),
+             "return rdi >= rsi ? rsi : (rdi < rsi ? rdx : rdi);"),
+            ("31c0660f2fca0f9ac0c3",
+             "xor eax, eax; comisd xmm1, xmm2; setp al; ret",
+             (),
+             "setp al return rax;"),
+            ("0f28c1f20f59c2f20f584707c3",
+             "movaps xmm0, xmm1; mulsd xmm0, xmm2; addsd xmm0, [rdi+7]; ret",
+             (),
+             "return xmm1 * xmm2 + rdi.field_0x8;"),
+            ("f2480f2ac7c3",
+             "cvtsi2sd xmm0, rdi; ret",
+             (),
+             "return rdi.toDouble();"),
+            ("0f57c0c3",
+             "xorps xmm0, xmm0; ret",
+             (),
+             "return 0.0;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_null_true_and_false_come_from_the_thread():
+    """The machine keeps null, true, false and the heap base in its thread: a compressed
+    load adds the base, a compare with the null slot tests for null, and a Smi loses its
+    tag with a sign extending move and a shift that leaves the tag in the carry
+    (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("8b470f49034658413b86880000007508498b8698000000c3498b86a0000000c3",
+             "mov eax, [rdi+0xf]; add rax, [r14+0x58]; cmp eax, [r14+0x88]; jne 1f; mov "
+             "rax, [r14+0x98]; ret; 1: mov rax, [r14+0xa0]; ret",
+             (),
+             "if (rdi.field_0x10 == NULL) { return true; } else { return false; }"),
+            ("498b8688000000c3",
+             "mov rax, [r14+0x88]; ret",
+             (),
+             "return NULL;"),
+            ("8b470749034658a8107406b801000000c3b802000000c3",
+             "mov eax, [rdi+7]; add rax, [r14+0x58]; test al, 0x10; je 1f; mov eax, 1; r"
+             "et; 1: mov eax, 2; ret",
+             (),
+             "if ((rdi.field_0x8 >> 4) & 1 != 0) { return 1; } else { return 2; }"),
+            ("4863c748d1f87304488b4707c3",
+             "movsxd rax, edi; sar rax, 1; jae 1f; mov rax, [rdi+7]; 1: ret",
+             (),
+             "var t0 = rdi.toSigned(32) >> 1; if (rdi & 1 != 0) { t0 = rdi.field_0x8; } "
+             "return t0;"),
+            ("b93c00000040f6c70174068b4fffc1e90c4889c8c3",
+             "mov ecx, 0x3c; test dil, 1; je 1f; mov ecx, [rdi-1]; shr ecx, 0xc; 1: mov "
+             "rax, rcx; ret",
+             (),
+             "var t0 = 60; if (rdi & 1 != 0) { t0 = (rdi.tags >> 12) & 0xfffff; } return"
+             " t0;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_calls_stubs_and_checks_read_as_arm64s_do():
+    """A dispatch call is its selector, a pushed list is a call's arguments, an
+    allocation stub is `new`, a write barrier and a stack check print nothing, a null
+    check throws, and `int3` ends what a throwing call does not come back from
+    (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("554889e54883ec208b4fffc1e90c498b4670ff94c8001000004889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov ecx, [rdi-1]; shr ecx, 0xc; mov"
+             " rax, [r14+0x70]; call [rax+rcx*8+0x1000]; mov rsp, rbp; pop rbp; ret",
+             (),
+             "return rdi.sel_0x200(...);"),
+            ("554889e54883ec2048897c240848893424e8ea0000004889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov [rsp+8], rdi; mov [rsp], rsi; c"
+             "all F1; mov rsp, rbp; pop rbp; ret",
+             ("foo",),
+             "return foo(rdi, rsi);"),
+            ("554889e54883ec2048897df8e8ef000000488b4df889480f4889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov [rbp-8], rdi; call F1; mov rcx,"
+             " [rbp-8]; mov [rax+0xf], ecx; mov rsp, rbp; pop rbp; ret",
+             ("_iso_stub_AllocateArrayStub",),
+             "var t0 = new List(); t0.field_0x10 = rdi; return t0;"),
+            ("554889e54883ec204889f0894707448a5fff41c1eb0245235e50448458ff7405e8db000000"
+             "4889f84889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov rax, rsi; mov [rdi+7], eax; mov"
+             " r11b, [rdi-1]; shr r11d, 2; and r11d, [r14+0x50]; test [rax-1], r11b; je "
+             "1f; call F1; 1: mov rax, rdi; mov rsp, rbp; pop rbp; ret",
+             ("_iso_stub_WriteBarrierStub",),
+             "rdi.field_0x8 = rsi; return rdi;"),
+            ("554889e54883ec20493b66487609488b47074889ec5dc341ff9640020000ebee",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; cmp rsp, [r14+0x48]; jbe 2f; 1: mov"
+             " rax, [rdi+7]; mov rsp, rbp; pop rbp; ret; 2: call [r14+0x240]; jmp 1b",
+             (),
+             "return rdi.field_0x8;"),
+            ("554889e54883ec20413bbe880000007409488b47074889ec5dc3e8e1000000cccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; cmp edi, [r14+0x88]; je 1f; mov rax"
+             ", [rdi+7]; mov rsp, rbp; pop rbp; ret; 1: call F1; int3",
+             ("_iso_stub_NullErrorSharedWithoutFPURegsStub",),
+             "if (rdi != NULL) { return rdi.field_0x8; } else { throw NullError(); } L_0"
+             "x1f:"),
+            ("554889e54883ec204889f8e8f0000000cc4889f0c3cccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov rax, rdi; call F1; int3; mov ra"
+             "x, rsi; ret",
+             ("_iso_stub_ThrowStub",),
+             "throw rdi; L_0x10: // reached by no edge in this graph: a catch entry, ano"
+             "ther entry point, a jump through a register, or dead code L_0x11: return r"
+             "si;"),
+            ("554889e54883ec20488b4510480345184889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov rax, [rbp+0x10]; add rax, [rbp+"
+             "0x18]; mov rsp, rbp; pop rbp; ret",
+             (),
+             "var t0 = FP.field_0x10; var t1 = FP.field_0x18; return t0 + t1;"),
+            ("554889e54883ec2048897df8e8ef000000488b45f84889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov [rbp-8], rdi; call F1; mov rax,"
+             " [rbp-8]; mov rsp, rbp; pop rbp; ret",
+             ("foo",),
+             "foo(...); return rdi;"),
+            ("554889e54883ec20e8f30000004889f84889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; call F1; mov rax, rdi; mov rsp, rbp"
+             "; pop rbp; ret",
+             ("foo",),
+             "var rdi_unknown; foo(...); return rdi_unknown;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_a_box_reads_as_the_integer_in_it():
+    """AllocateMint's fast path is a tag, a test that nothing was lost and a stub that
+    boxes what was: the number is what is passed on, as on arm64 (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("554889e54883ec20488d043f4889fb48c1fb1e4883c3014883fb027209e8de000000488978"
+             "074889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; lea rax, [rdi+rdi]; mov rbx, rdi; s"
+             "ar rbx, 0x1e; add rbx, 1; cmp rbx, 2; jb 1f; call F1; mov [rax+7], rdi; 1:"
+             " ; mov rsp, rbp; pop rbp; ret",
+             ("_iso_stub_AllocateMintSharedWithoutFPURegsStub",),
+             "return rdi;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_what_is_not_modelled_prints_raw_and_is_forgotten():
+    """An instruction nothing here models prints as the machine wrote it, with what its
+    registers held, and what it may have written is not known after it: a wrong value
+    never prints (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("4889f848f7ee4889d0c3",
+             "mov rax, rdi; imul rsi; mov rax, rdx; ret",
+             (),
+             "imul rsi   // rax holds rdi return rdx;"),
+            ("4889f14889f80fa24801c8c3",
+             "mov rcx, rsi; mov rax, rdi; cpuid; add rax, rcx; ret",
+             (),
+             "cpuid   // rax holds rdi, rcx holds rsi return rax + rcx;"),
+            ("488b4707df7f07c3",
+             "mov rax, [rdi+7]; fistp qword ptr [rdi+7]; ret",
+             (),
+             "fistp qword ptr [rdi + 7]   // rax holds rdi.field_0x8 return rax;"),
+            ("488b4707f0480fc1770748034707c3",
+             "mov rax, [rdi+7]; lock xadd [rdi+7], rsi; add rax, [rdi+7]; ret",
+             (),
+             "var t0 = rdi.field_0x8; lock xadd qword ptr [rdi + 7], rsi   // rax holds "
+             "t0 return t0 + rdi.field_0x8;"),
+            ("660f50c14883e001c3",
+             "movmskpd eax, xmm1; and rax, 1; ret",
+             (),
+             "movmskpd eax, xmm1 return rax & 1;"),
+            ("0fa2c3",
+             "cpuid; ret",
+             (),
+             "cpuid return rax;"),
+            ("4889f24889f848f7e74829d0c3",
+             "mov rdx, rsi; mov rax, rdi; mul rdi; sub rax, rdx; ret",
+             (),
+             "mul rdi   // rax holds rdi return rax - rdx;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_a_c_call_keeps_what_its_abi_keeps():
+    """Code about to call C aligns rsp, and such a call gives rbx, r12 and r13 back
+    (kAbiPreservedCpuRegs, constants_x64.h). A Dart call gives none back. The copies out
+    and back around a C call read no argument the function does not (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("554889e54883ec204889fb4989f4554889e54883e4f0ffd14889ec5d4a8d04234889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov rbx, rdi; mov r12, rsi; push rb"
+             "p; mov rbp, rsp; and rsp, -16; call rcx; mov rsp, rbp; pop rbp; lea rax, ["
+             "rbx+r12]; mov rsp, rbp; pop rbp; ret",
+             (),
+             "(dynamic call)(...); return rdi + rsi;"),
+            ("554889e54883ec204889fbffd14889d84889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov rbx, rdi; call rcx; mov rax, rb"
+             "x; mov rsp, rbp; pop rbp; ret",
+             (),
+             "var rbx_unknown; (dynamic call)(...); return rbx_unknown;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+    from jadart import expr, x64lift
+    # push rbp; mov rbp, rsp; and rsp, -16; call rcx; and then nothing, or mov rax, rbx
+    code = "554889e54883e4f0ffd1{}4889ec5dc3"
+    for past, want in (("", ()), ("4889d8", ("x5",))):
+        rows = x64lift.translate(_x64_ann(code.format(past))[0])
+        with expr.use_target(expr.X64):
+            assert expr._entry_read(rows, False)[2][0] == want, past
+
+
+def test_x64_rsp_is_followed_and_its_loss_says_so():
+    """rsp moved by what a register holds is somewhere no line said, so the move is a
+    line and a read off rsp past it is off `rsp`. Moved by a constant, in a register or
+    not, it is where it was, and so is it after a leaf FFI call, which keeps it in rbx,
+    r12 or r13 over the call, as arm64's x19 to x28 do: no `rsp = ` there (#581). What a
+    row that stays raw does to rsp counts too, and SP names rsp itself in a function
+    that moves it so with no frame, where it is past the return address otherwise."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("554889e54883ec104989e44883e4f0488b7d10ffd04c89e4488b45f8488b0c244801c8488"
+             "9ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x10; mov r12, rsp; and rsp, -16; mov rdi"
+             ", [rbp+0x10]; call rax; mov rsp, r12; mov rax, [rbp-8]; mov rcx, [rsp]; ad"
+             "d rax, rcx; mov rsp, rbp; pop rbp; ret",
+             (),
+             "(dynamic call)(...); var t1 = (FP - 8).field_0x0; var t2 = SP.field_0x0; r"
+             "eturn t1 + t2;"),
+            ("554889e54883ec104889e3ffd04889dc488b04244889ec5dc3",
+             "the same with rbx over a call that is not aligned, which is no C call",
+             (),
+             "var rbx_unknown; (dynamic call)(...); rsp = rbx_unknown; var t1 = rsp.fiel"
+             "d_0x1; return t1;"),
+            ("554889e54883ec1048897df84829cc48893424488b45f84889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x10; mov [rbp-8], rdi; sub rsp, rcx; mov"
+             " [rsp], rsi; mov rax, [rbp-8]; mov rsp, rbp; pop rbp; ret",
+             (),
+             "rsp = SP - rcx; rsp.field_0x1 = rsi; var t0 = (FP - 8).field_0x0; return t"
+             "0;"),
+            ("554889e54883ec1048897de8b9080000004829cc48893424488b0424c9c3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x10; mov [rbp-0x18], rdi; mov ecx, 8; su"
+             "b rsp, rcx; mov [rsp], rsi; mov rax, [rsp]; leave; ret",
+             (),
+             "return rsi;"),
+            ("4829cc488b4424084801ccc3",
+             "sub rsp, rcx; mov rax, [rsp+8]; add rsp, rcx; ret",
+             (),
+             "rsp = SP - rcx; var t0 = rsp.field_0x9; return t0;"),
+            ("488b442408c3",
+             "mov rax, [rsp+8]; ret",
+             (),
+             "var t0 = SP.field_0x0; return t0;"),
+            ("554889e54883ec1048893c249c488b4424084889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x10; mov [rsp], rdi; pushfq; mov rax, [r"
+             "sp+8]; mov rsp, rbp; pop rbp; ret",
+             (),
+             "rsp = SP; pushfq var t0 = rsp.field_0x9; return t0;"),
+            ("554889e54883ec1048893c244887f4488b04244889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x10; mov [rsp], rdi; xchg rsp, rsi; mov "
+             "rax, [rsp]; mov rsp, rbp; pop rbp; ret",
+             (),
+             "rsp = SP; xchg rsp, rsi var t0 = rsp.field_0x1; return t0;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_jumps_on_the_count_register_take_one_off_it():
+    """`loop` is a decrement of rcx and a branch, `jrcxz` a branch alone, and a 67 prefix
+    makes each one's register ecx. The flag `loope` reads beside it is one a compare left
+    before the decrement: `?`, and so is what a jump past any of them reads (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("4889c8e30348ffc0c3",
+             "mov rax, rcx; jrcxz 1f; inc rax; 1: ret",
+             (),
+             "var t0 = rcx; if (rcx != 0) { t0 = rcx + 1; } return t0;"),
+            ("4889c867e30348ffc0c3",
+             "mov rax, rcx; jecxz 1f; inc rax; 1: ret",
+             (),
+             "var t0 = rcx; if (rcx.toUnsigned(32) != 0) { t0 = rcx + 1; } return t0;"),
+            ("e2034889f94889c8c3",
+             "loop 1f; mov rcx, rdi; 1: mov rax, rcx; ret",
+             (),
+             "var t0 = rcx - 1; if ((rcx - 1) == 0) { t0 = rdi; } return t0;"),
+            ("67e2034889f94889c8c3",
+             "the same behind a 67",
+             (),
+             "var t0 = (rcx - 1).toUnsigned(32); if ((rcx - 1).toUnsigned(32) == 0) { t0"
+             " = rdi; } return t0;"),
+            ("31c04801f8e2fbc3",
+             "xor eax, eax; 1: add rax, rdi; loop 1b; ret",
+             (),
+             "var t0 = 0; var t1 = rcx; while (true) { if ((t1 - 1) == 0) { t0 += rdi; b"
+             "reak; } t0 += rdi; t1 -= 1; } return t0;"),
+            ("4839c7e1034889f8c3",
+             "cmp rdi, rax; loope 1f; mov rax, rdi; 1: ret",
+             (),
+             "var t1; if ((rcx - 1) != 0) { var t0 = rax; if (? != ?) { t0 = rdi; } t1 ="
+             " t0; } else { t1 = rdi; } return t1;"),
+            ("4839d9e2034889f874034889f0c3",
+             "cmp rcx, rbx; loop 1f; mov rax, rdi; 1: je 2f; mov rax, rsi; 2: ret",
+             (),
+             "var t0 = rax; if ((rcx - 1) == 0) { t0 = rdi; } var t1 = t0; if (? != ?) {"
+             " t1 = rsi; } return t1;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_a_prefixed_branch_and_a_rare_return_end_a_block_at_tier_three():
+    """`bnd jne`, `bnd jmp`, `notrack jmp` and `repz ret` go where the bare ones go. A
+    far return or jump and a return from an interrupt end their block and print as they
+    are, once, and `ud0` traps as `ud2` does: no path runs on from one (#589)."""
+    _needs_capstone()
+    dead = ("// reached by no edge in this graph: a catch entry, another entry point, a "
+            "jump through a register, or dead code ")
+    for code, asm, names, want in (
+            ("4839f8f275034889f8f3c3",
+             "cmp rax, rdi; bnd jne 1f; mov rax, rdi; 1: repz ret",
+             (),
+             "var t0 = rax; if (rax == rdi) { t0 = rdi; } return t0;"),
+            ("4889c8f2eb034889f8c3",
+             "mov rax, rcx; bnd jmp 1f; mov rax, rdi; 1: ret",
+             (),
+             "return rcx; " + dead + "L_0x6: return rdi;"),
+            ("4889c83effe0",
+             "mov rax, rcx; notrack jmp rax",
+             (),
+             "notrack jmp rax   // rax holds rcx"),
+            ("4889c848cf4889f8c3",
+             "mov rax, rcx; iretq; mov rax, rdi; ret",
+             (),
+             "iretq   // rax holds rcx " + dead + "L_0x5: return rdi;"),
+            ("4889c8cb",
+             "mov rax, rcx; retf",
+             (),
+             "retf   // rax holds rcx"),
+            ("4889c848ff2f",
+             "mov rax, rcx; ljmp [rdi]",
+             (),
+             "ljmp [rdi]   // rax holds rcx"),
+            ("4839c774020fff4889f8c3",
+             "cmp rdi, rax; je 1f; ud0; 1: mov rax, rdi; ret",
+             (),
+             "if (rdi == rax) { return rdi; }"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_movsd_is_two_instructions():
+    """capstone calls the SSE move of a double and the string move `movsd` both. The one
+    writes an xmm register, so a raw one leaves nothing known of it, and the other steps
+    rdi and rsi, so a compare of them ahead of it is not the jump's to print (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("f20f580500000000f20f100500000000f20f58c0c3",
+             "addsd xmm0, [rip]; movsd xmm0, [rip]; addsd xmm0, xmm0; ret",
+             (),
+             "addsd xmm0, qword ptr [rip] movsd xmm0, qword ptr [rip] return xmm0 + xmm0"
+             ";"),
+            ("660f57c0f20f100500000000f20f58c0c3",
+             "xorpd xmm0, xmm0; movsd xmm0, [rip]; addsd xmm0, xmm0; ret",
+             (),
+             "movsd xmm0, qword ptr [rip]   // xmm0 holds 0.0 return xmm0 + xmm0;"),
+            ("4839f7f2a574044889f8c34889f0c3",
+             "cmp rdi, rsi; movsd [rdi], [rsi]; je 1f; mov rax, rdi; ret; 1: mov rax, rs"
+             "i; ret",
+             (),
+             "movsd dword ptr [rdi], dword ptr [rsi] if (? != ?) { return rdi; } else { "
+             "return rsi; }"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_a_raw_row_says_which_registers_no_call_writes_it_does():
+    """rsp, rbp, r14 and r15 are written by no call, and a raw row that writes one says
+    so: SP and FP are lost past it, by `_sp_effect` as by `_def_use`. A push or a pop of
+    no whole word moves rsp by what these rows do not model (#581)."""
+    _needs_capstone()
+    from jadart import expr, x64lift
+    for code, asm, want in (
+            ("6656", "push si", {"x15"}),
+            ("668f07", "pop word ptr [rdi]", {"x15"}),
+            ("9d", "popfq", {"x15"}),
+            ("480fcc", "bswap rsp", {"x15"}),
+            ("c8100000", "enter 0x10, 0", {"x15", "x29"}),
+            ("0fc8", "bswap eax", {"x0"}),
+            ("4d0fc8", "bswap r8", {"x6"}),
+            ("490fce", "bswap r14", {"x26"})):
+        rows = x64lift.translate(_x64_ann(code + "c3")[0])
+        (raw,) = [r for r in rows if r[1] in ("asm", "stasm")]
+        with expr.use_target(expr.X64):
+            defs, _uses = expr._def_use(raw[1], raw[2])
+            assert defs == want, (asm, raw)
+            assert expr._sp_effect(raw[1], raw[2]) == (
+                expr._SP_GONE if "x15" in want else None), (asm, raw)
+    # A mnemonic nothing is known of, that names rbp: every register and that one.
+    rows = x64lift.translate(_x64_ann("0fc7f5c3")[0])            # rdrand ebp
+    (raw,) = [r for r in rows if r[1] == "stasm"]
+    with expr.use_target(expr.X64):
+        assert {"x0", "x29", "d0"} <= expr._def_use(raw[1], raw[2])[0], raw
+
+
+def test_x64_a_switchable_calls_list_is_as_long_as_its_receiver_load_says():
+    """`mov rdx, [rsp+8*k]`, the stub and the CallSiteData off r15, and `call rcx` is a
+    switchable call of k + 1 words, arm64's `ldr x0`, `ldp x5, x30` and `blr x30`. A
+    word kept in the frame slot just above them is no argument and is kept over the
+    call, and one pushed first is the type-argument vector, as there (#579)."""
+    _needs_capstone()
+    head, spill = "554889e54883ec08", "4c894c2410"          # mov [rsp+0x10], r9
+    run, leave = "488b542408498b4f17498b5f1fffd1", "488b45f8c9c3"
+    kept = "pool_0x17(rdi, rsi); return r9;"
+    raw = "var t0 = (FP - 8).field_0x0; return t0;"
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        for rows, want in (
+                ("5756" + spill + run, kept),               # push rdi; push rsi
+                ("5756" + "4c894df8" + run, kept),          # mov [rbp-8], r9
+                ("57" + "4c894c2408" + "56" + run, kept),
+                ("5756" + spill + run.replace("498b4f17498b5f1f", "498b5f1f498b4f17"),
+                 kept),
+                ("4c890c24" + "5756" + run, "pool_0x17(r9, rdi, rsi); " + raw),
+                # rdx from elsewhere: no such call, and nothing says how many.
+                ("5756" + spill + run.replace("488b542408", "488b5508"), None)):
+            got = _x64_lift(head + rows + leave, arity=ar)
+            assert got == want if want else got.endswith(raw), (rows, got)
+
+
+def test_x64_a_raw_row_that_writes_memory_ends_what_a_slot_holds():
+    """A raw row that may write anywhere may write a frame slot, and one whose address is
+    off rbp does: the slot is read again after either. One that writes an object leaves
+    the frame as it was. And a raw row between two tests keeps them apart: joined, the
+    line would have nowhere to go (#572, #592)."""
+    _needs_capstone()
+    keep = "554889e54883ec1048897df8{}488b45f84889ec5dc3"   # [rbp-8] = rdi; ..; return it
+    for code, asm, names, want in (
+            (keep.format("0fa2"), "cpuid", (),
+             "cpuid var t0 = (FP - 8).field_0x0; return t0;"),
+            (keep.format("f0480fc175f8"), "lock xadd [rbp-8], rsi", (),
+             "lock xadd qword ptr [rbp - 8], rsi var t0 = (FP - 8).field_0x0; return t0"
+             ";"),
+            ("554889e54883ec20488d7c2408488b3ff0480fc17424084889f84889ec5dc3",
+             "lea rdi, [rsp+8]; mov rdi, [rdi]; lock xadd [rsp+8], rsi; mov rax, rdi",
+             (),
+             "var t0 = (SP + 8).field_0x0; lock xadd qword ptr [rsp + 8], rsi return t0;"
+             ),
+            (keep.format("f0480fc17607"), "lock xadd [rsi+7], rsi", (),
+             "lock xadd qword ptr [rsi + 7], rsi return rdi;"),
+            ("4885ff74094885f674044889f8c34889f0c3",
+             "test rdi, rdi; je 1f; test rsi, rsi; je 1f; mov rax, rdi; ret; 1: mov rax,"
+             " rsi; ret",
+             (),
+             "if (rdi != 0 && rsi != 0) { return rdi; } else { return rsi; }"),
+            ("4885ff740b0fc84885f674044889f8c34889f0c3",
+             "the same with bswap eax in between",
+             (),
+             "if (rdi != 0) { bswap eax if (rsi != 0) { return rdi; } } return rsi;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_a_size_tag_is_read_past_rows_that_stay_raw():
+    """The header an x86_64 stub builds from a size reads as arm64's does (#577), and a
+    raw row between ends what was known of the thread's top and of what it writes."""
+    _needs_capstone()
+    from jadart import expr
+    top = expr._SizeTerms()
+    with expr.use_target(expr.X64):
+        for row in ((0, "ldr", "x0, [x26, #0x60]", ""), (4, "asm", "x3|x3", ""),
+                    (8, "add", "x3, x3, x0", ""), (12, "str", "x3, [x26, #0x60]", "")):
+            top.step(row)
+        assert top.reserve is not None
+        for row in ((16, "ldr", "x0, [x26, #0x60]", ""), (20, "stasm", "|x1", "")):
+            top.step(row)
+        assert top.reserve is None and not top.kept
+        top.step((24, "asm", "x0|x0", ""))
+        assert top.read("x0") == ("o", 24, "x0")
+    img, fr, _h = _x64_fixture()
+    from jadart.branches import row_kinds
+    from jadart.disasm import annotate, disassemble_range, function_name_by_pc
+    from jadart.fields import lift_tables
+    _layout, allocs, _casts = lift_tables(img, fr, False)
+    names = function_name_by_pc(img, fr)
+    for name, said in (("allocateOneByteString", "new OneByteString("),
+                       ("allocateTwoByteString", "new TwoByteString(")):
+        pc = next(p for p, n in names.items() if n == name)
+        cr = next(c for c in img.all_ranges if c.pc_offset == pc)
+        dis = disassemble_range(img, cr)
+        text = "\n".join(expr.lift_function(
+            annotate(dis, names, {}, kinds=row_kinds(img, dis)), {}, arch=img.arch,
+            allocs=allocs))
+        assert said in text and ".tags = " not in text, text
+
+
+def test_a_kept_answer_is_not_another_target_s():
+    """What a call destroys is worked out once for each stub and kept (#596), and the
+    registers a type test keeps are the target's, x0, x1, x2 and x8 on one machine and
+    rax, rbx, rdx and rcx on the other. No kept answer reads a name `use_target` binds,
+    so one made for either is not given for the other (#589)."""
+    import inspect
+    from jadart import cfg, expr
+    note = "-> _iso_stub_TypeTestStub"
+    seen = {}
+    for tgt in (expr.ARM64, expr.X64, expr.ARM64, expr.X64):
+        with expr.use_target(tgt):
+            got = expr._call_forgets("bl", note)
+            assert got == seen.setdefault(tgt.name, got), tgt.name
+            assert not got & (tgt.tts_keeps - {tgt.ret_int}), (tgt.name, got)
+            assert expr._CALL_CLOBBERS - tgt.tts_keeps <= got, (tgt.name, got)
+    assert seen["arm64"] != seen["x64"]
+    bound = set(re.findall(r"\w+", " ".join(re.findall(
+        r"^    global (.*)$", inspect.getsource(expr.use_target.__wrapped__), re.M))))
+    assert {"_T", "_TTS_KEEPS", "ARG_REGS", "_CALL_CLOBBERS"} <= bound, bound
+    kept = [f for m in (expr, expr.x64lift, cfg) for f in vars(m).values()
+            if hasattr(f, "cache_info")]
+    assert expr._stub_forgets in kept and cfg.cond_of in kept
+    for f in kept:
+        assert not bound & set(f.__wrapped__.__code__.co_names), f.__name__
+
+
+def test_x64_a_barrier_called_through_the_thread_is_no_call():
+    """A deferred unit calls the array's barrier stub by the entry the thread holds,
+    `call [r14 + 0x208]` at 3.12.2, and it keeps every register there as it does by a
+    direct call (#575, #589). Another slot of the thread is a call, which keeps none."""
+    _needs_capstone()
+    code = ("554889e5b9070000004889f0448a5aff41c1eb0245235e50448458ff740741ff96{:02x}0200"
+            "0048894a0f4889ec5dc3")
+    # push rbp; mov rbp, rsp; mov ecx, 7; mov rax, rsi; mov r11b, [rdx-1]; shr r11d, 2
+    # and r11d, [r14+0x50]; test [rax-1], r11b; je 1f; call [r14+0x2..]; 1:
+    # mov [rdx+0xf], rcx; mov rsp, rbp; pop rbp; ret
+    for off in (0x00, 0x08):
+        assert _x64_lift(code.format(off)) == "rdx.field_0x10 = 7; return rsi;", off
+    got = _x64_lift(code.format(0x10))
+    assert "THR.field_0x210(...)" in got and "rdx_unknown" in got, got
+
+
+def test_x64_a_dispatch_call_lists_what_was_written_for_it():
+    """#571 on x86_64: the registers a call through the table is handed are xmm1 up for a
+    double, the ones a move goes through on its way are r11, xmm15 and the rows' own, and
+    a function's own way in is asked about by its pc_offset (#589)."""
+    _needs_capstone()
+    from jadart import expr
+    with expr.use_target(expr.X64):
+        assert "d0" not in expr._EVERY_ARG and "d6" in expr._EVERY_ARG
+        assert expr._MAKES_ROOM >= {"x0", "d0", "x16", "d15", "x9"}
+        assert "d31" not in expr._MAKES_ROOM
+    assert expr._MAKES_ROOM == expr._EVERY_ARG | {"x0", "x16", "x17", "d31"}
+    asked = []
+
+    def arity(pc):
+        return None
+    arity.convention = "reg"
+    arity.entered = lambda pc: asked.append(pc) or (1, 0)
+    arity.owner = arity.receiver = arity.entry = lambda pc: None
+    # push rbp; mov rbp, rsp; sub rsp, 0x20; mov ecx, [rdi-1]; shr ecx, 0xc
+    # mov rsi, [rdi+7]; mov rax, [r14+0x70]; call [rax+rcx*8+0x1000]
+    # mov rsp, rbp; pop rbp; ret
+    code = ("554889e54883ec208b4fffc1e90c488b7707498b4670ff94c8001000004889ec5dc3")
+    assert _x64_lift(code, arity=arity) == (
+        "return rdi.sel_0x200(rdi.field_0x8);"), asked
+    assert asked and set(asked) == {0}, asked
+
+
+def test_x64_direct_calls_say_how_much_a_function_is_handed():
+    """The direct calls to a function bound what it is handed on x86_64 too, found by
+    their E8 byte in callers read there (#571), and none for less than it reads: a stack
+    check calls its stub through the thread, and stood for a call of the function to
+    itself with nothing in rdi. A call through the table lists what was written for it:
+    `putIfAbsent` by its offset, with a key and a closure (#589)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    from jadart import cli, expr
+    from jadart.disasm import function_name_by_pc
+    from jadart.fields import lift_tables
+    from jadart.program import EntryNames
+    img, fr, _h = _x64_fixture()
+    arity = expr.make_arity_resolver(img)
+    EntryNames(img, fr, img.epoch, arity)
+    allocs = lift_tables(img, fr, False)[1].by_pc
+    handed = expr.make_return_resolver(img, fr).handed
+    names = function_name_by_pc(img, fr)
+    with expr.use_target(expr.X64):
+        for pc in sorted(p for p, n in names.items() if n[:4] in ("get:", "benc")):
+            got = arity.entry(pc)
+            assert not got or not got[0] or got[0][-1] in expr.ARG_REGS[
+                :handed(pc, arity, allocs)[0]], (hex(pc), names[pc], got)
+        for name, most in (("benchCheckSecret", 1), ("benchComputeChecksum", 2),
+                           ("get:_allRouteOverlayEntries@39124995", 1)):
+            (pc,) = [p for p, n in names.items() if n == name]
+            assert handed(pc, arity, allocs) == (most, 0), name
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["lift", CLEAN_X64, "get:_rawValues"]) == 0
+    text = out.getvalue()
+    assert re.search(r'var t1 = this\.field_0x8\.sel_0x24a6\("v", t0\);', text), text
+
+
+def test_x64_a_resumed_await_is_no_return():
+    """A suspend stub comes back five bytes past its call (kResumePcDistance), so the
+    rows that take the frame down in between are what suspending runs: `return await
+    f()` was read where the function goes on (#589)."""
+    _needs_capstone()
+    for code, asm, names, want in (
+            ("554889e54883ec204889f8e8f00000004889ec5dc3488b40074889ec5dc3",
+             "push rbp; mov rbp, rsp; sub rsp, 0x20; mov rax, rdi; call F1; mov rsp, rbp"
+             "; pop rbp; ret; mov rax, [rax+7]; mov rsp, rbp; pop rbp; ret",
+             ("_iso_stub_AwaitStub",),
+             "var t0 = await ...; return t0.field_0x8;"),
+            ):
+        assert _x64_lift(code, names) == want, asm
+
+
+def test_x64_rows_spell_the_abi_of_x86_64():
+    """What a stub or a call is handed is in the registers x86_64's ABI names, not the
+    ones arm64's rows of the same spelling would mean: the arguments in rdi, rsi, rdx,
+    rbx, r8 and r9, the doubles in xmm1 to xmm6 (constants_x64.h, #589)."""
+    from jadart import expr, x64lift
+    t = expr.X64
+    assert [x64lift.X64_REG[r] for r in t.arg_regs] == [
+        "rdi", "rsi", "rdx", "rbx", "r8", "r9"]
+    assert [x64lift.X64_REG[r] for r in t.fpu_args] == [f"xmm{i}" for i in range(1, 7)]
+    assert x64lift.X64_REG[t.ret_int] == "rax" and x64lift.X64_REG[t.ret_fp] == "xmm0"
+    assert {x64lift.X64_REG[r] for r in t.tts_keeps} == {"rax", "rbx", "rdx", "rcx"}
+    assert expr.TARGETS["x64"] is t
+    # Bound for one lift only: the next one of another machine reads its own.
+    assert expr._T is expr.ARM64 and expr.FPU_ARG_REGS[0] == "d0"
+
+
+def test_x64_a_release_with_no_thread_table_claims_no_null():
+    """A thread's slots are read by the release's own offsets, so a function of a release
+    with no table prints the load and not null (#589)."""
+    _needs_capstone()
+    from jadart.expr import lift_function
+    code = "498b8688000000c3"                           # mov rax, [r14 + 0x88]; ret
+    ann, img = _x64_ann(code)
+    assert lift_function(ann, {}, arch=img.arch)[0].strip() == "return NULL;"
+    ann, img = _x64_ann(code, dart="1.0")
+    assert ann.thread_slots is None
+    assert lift_function(ann, {}, arch=img.arch)[0].strip() == "return THR.field_0x88;"
+
+
+def test_x64_raw_rows_say_what_they_may_write():
+    """A mnemonic the translator does not know writes every register and any memory, and
+    one it knows names what it writes, which is what the lifter forgets (#589)."""
+    _needs_capstone()
+    from jadart import expr, x64lift
+    # mov rcx, rsi; cpuid; ret
+    rows = x64lift.translate(_x64_ann("4889f10fa2c3")[0])
+    assert isinstance(rows, x64lift.Rows)
+    (raw,) = [r for r in rows if r[1] == "stasm"]
+    with expr.use_target(expr.X64):
+        defs, _uses = expr._def_use(raw[1], raw[2])
+    assert {"x0", "x1", "x5", "x8"} <= defs, raw
+    # movmskpd eax, xmm1; ret: one register, no memory
+    rows = x64lift.translate(_x64_ann("660f50c1c3")[0])
+    (raw,) = [r for r in rows if r[1] == "asm"]
+    with expr.use_target(expr.X64):
+        assert expr._def_use(raw[1], raw[2])[0] == {"x0"}, raw
+
+
+def test_x64_a_name_out_of_the_binary_is_not_taken_for_a_register():
+    """A register is renamed where it stands alone. A field, a method, a string or a named
+    argument called `x1` is a name of the program and stays, and a class called `rax`
+    prints as no value (#589, #363)."""
+    from jadart import expr, x64lift
+    ann = [(0, "ret", "", "")]
+    rows = x64lift.Rows()
+    for line, want in (("return x1 + x2.x1;", "return rdi + rsi.x1;"),
+                       ('f("x1", x1: x2);', 'f("x1", x1: rsi);'),
+                       ("x1(d1);", "x1(xmm1);"), ("return x1_unknown;",
+                                                  "return rdi_unknown;")):
+        assert x64lift.spelled([line], rows, ann) == [want], line
+    with expr.use_target(expr.X64):
+        assert expr._spells_own("rax") and expr._spells_own("xmm3")
+        assert not expr._spells_own("Raxel")
+    assert not expr._spells_own("rax")
+
+
+def test_an_x86_64_oracle_agrees_with_the_printed_text():
+    """irfuzz --x64 runs crafted x86_64 on a CPU and the lifted text beside it, straight,
+    with branches and with memory, and finds no value the text gets wrong. A text changed
+    by one is found, so the comparison compares (#589)."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_an_x86_64_oracle_agrees_with_the_printed_text (no unicorn)")
+    import contextlib
+    import io
+    import random
+    from collections import Counter
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz_x64 as fz
+    for mode, nested in (("straight", False), ("cfg", False), ("cfgmem", True)):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = fz.run(25, 6, 589, mode, nested)
+        assert rc == 0 and " 0 mismatches" in out.getvalue(), out.getvalue()
+    # Among them ones that move rsp by a register, and count down with `loop`.
+    text = [r[1] for i in range(25) for m, n in (("straight", False), ("cfg", False),
+                                                 ("cfgmem", True))
+            for r in fz.case(589, i, m, n)]
+    for what in ("sub rsp, r", "mov rsp, r", "qword ptr [rsp + ", "loop ", "bnd "):
+        assert any(what in t for t in text), what
+    oracle, wrong = fz.Oracle(), 0
+    # Programs it found wrong: one loops back to a head by a goto, over a slot the trips
+    # store to, two read the frame through a copy of rsp and then store there, and one
+    # has the line that says where rsp is behind the first of two tests.
+    for at in ((11, 162, "cfgmem", True), (36, 197, "cfg", False), (36, 53, "cfg", True),
+               (72, 192, "cfgmem", True)):
+        prog = fz.case(*at, oracle.slots)
+        tally = {"runs": 0, "values": 0, "unknown": 0, "undecidable": 0, "unended": 0,
+                 "why": Counter()}
+        assert not oracle.score(prog, oracle.lift(prog), 40, random.Random(1), tally), at
+        assert tally["values"] > 50, (at, tally)
+    for i in range(10):
+        prog = fz.case(589, i, "straight", False, oracle.slots)
+        body = [re.sub(r"^(\s*\S*field_0x\w+ = |\s*return )(.*);$",
+                       r"\g<1>(\g<2>) + 1;", ln) for ln in oracle.lift(prog)]
+        tally = {"runs": 0, "values": 0, "unknown": 0, "undecidable": 0, "unended": 0,
+                 "why": Counter()}
+        wrong += bool(oracle.score(prog, body, 4, random.Random(i), tally))
+    assert wrong >= 5, wrong
+
+
+def test_semdiff_holds_on_the_x86_64_build():
+    """The bench bodies of the x86_64 fixture state what their source does, by the checks
+    the corpus is held to, which run on a build given by path (#589)."""
+    _needs_capstone()
+    _x64_fixture()
+    import contextlib
+    import io
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import semdiff
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = semdiff.main([CLEAN_X64])
+    text = out.getvalue()
+    row = next(ln for ln in text.splitlines() if "x64" in ln and "+" in ln)
+    assert rc == 0 and row.count("+") == len(semdiff.CHECKS) and "X" not in row, text
+
+
+#: Registers of arm64 and of the rows x64lift.py writes, none of them x86_64's.
+_ROW_REG = re.compile(r"(?<![\w.$@#\"])(?:[xw](?:[0-9]|[12][0-9]|3[01])|[dq][0-9]+)"
+                      r"(?![\w$(:])")
+
+
+def test_x64_tier_three_reads_the_fixture_in_x86_64s_own_names():
+    """`lift`, `decompile -t 3` and `ffi` read an x86_64 build, and no register of the
+    rows the lifter works on is left in what they print (#589). They refused it by name
+    until the lifter was built (#448)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    from jadart import cli
+    _x64_fixture()
+
+    def ran(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert cli.main(list(argv)) == 0, argv
+        return out.getvalue()
+
+    assert 'return a0.==("FLUBENCH{str_literal_compare}");' in ran(
+        "lift", CLEAN_X64, "benchCheckSecret")
+    text = ran("lift", CLEAN_X64, "benchWithdraw")
+    assert "return false;" in text and "return true;" in text, text
+    text = ran("lift", CLEAN_X64, "benchComputeChecksum")
+    assert "* 31" in text and "while" in text, text
+    text = ran("decompile", "-t", "3", CLEAN_X64, "FluBenchApp")
+    assert "Tier 3 expressions" in text and "new MaterialApp()" in text, text
+    assert not _ROW_REG.search(text), _ROW_REG.search(text)
+    for tier, head in (("1", "Tier 1 annotated x64"), ("2", "Tier 2 control-flow")):
+        assert head in ran("decompile", "-t", tier, CLEAN_X64, "FluBenchApp")
+    assert '"CoTaskMemAlloc"' in ran("ffi", CLEAN_X64)
+    got = json.loads(ran("lift", "-j", CLEAN_X64, "benchCheckSecret"))["functions"]
+    assert [c["name"] for f in got for c in f["calls"]] == ["=="], got
+
+
+def test_x64_exports_at_tier_three_the_same_whatever_the_processes(tmp_path):
+    """`export` writes an x86_64 app at tier 3, the same files with one process and with
+    two, and `--dart` respells the same bodies, a kept x86_64 instruction in quotes:
+    `dartspell.unspell` gives the default text back (#589)."""
+    _needs_capstone()
+    from jadart import dartspell
+    _x64_fixture()
+    (default, dart), _stats, _top = _dart_trees(tmp_path, CLEAN_X64, app_only=True)
+    pre = list(dartspell.PREAMBLE)
+    assert default.keys() == dart.keys() and len(dart) > 15
+    for rel, lines in dart.items():
+        n = lines.index(pre[0])
+        assert dartspell.unspell(lines[:n] + lines[n + len(pre):]) == default[rel], rel
+        assert not _dart_tokens_left(lines), (rel, _dart_tokens_left(lines)[:3])
+    own = "\n".join(default["flubench_corpus/constructs.dart"])
+    assert '==("FLUBENCH{str_literal_compare}")' in own, own[:400]
+    assert not _ROW_REG.search(own), _ROW_REG.search(own)
+    from jadart.export import export
+    export(CLEAN_X64, str(tmp_path / "two"), app_only=True, jobs=2)
+    two = _exported(tmp_path / "two")[2]
+    assert {rel: text.split("\n") for rel, text in two.items()} == default
+    # An instruction kept as it is, and a register of it, in a body of their own.
+    kept = ["  movmskpd eax, xmm1   // xmm1 holds 0.0", "  return rax & 1;"]
+    said = dartspell.spell_body(kept)
+    assert said[0].strip().startswith("asm(") and dartspell.unspell_body(said) == kept
+
+
+def test_x64_what_reads_only_arm64_still_refuses_by_name():
+    """`diff` compares arm64 words and `hook` writes a script for arm64's calling
+    convention. Tier 3 on x86_64 changes neither, and both say so (#589)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    from jadart import cli
+    _x64_fixture()
+    for argv, want in ((["diff", CLEAN_X64, CLEAN_X64], "implemented for arm64"),
+                       (["hook", CLEAN_X64, "benchCheckSecret"], "arm64 builds only")):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        assert rc != 0 and want in err.getvalue() and "x64" in err.getvalue(), err
+
+
+def test_x64_selectors_count_from_the_origin_of_x86_64():
+    """A dispatch call's immediate is short of its row by DispatchTable::kOriginElement,
+    4096 on arm64 and 16 on x86_64 (dispatch_table.h). Read with arm64's, the names
+    sat 4,080 rows from their calls (#589)."""
+    from types import SimpleNamespace
+    from jadart.dispatch import origin_element
+    from jadart import versions
+    assert origin_element(SimpleNamespace(arch=versions.Arch("x64", 8, True))) == 16
+    assert origin_element(SimpleNamespace(arch=versions.Arch("arm64", 8, True))) == 4096
+    assert origin_element(SimpleNamespace()) == 4096
+    _needs_capstone()
+    from jadart.dispatch import recover_selectors
+    got = recover_selectors(*_x64_fixture())
+    assert got.get(0) == "==" and len(got) == 188, (got.get(0), len(got))
+
+
+def test_x64_allocations_casts_and_accessors_are_read_from_x86_64_stubs():
+    """An allocation stub loads the class id into r8 as tags, a cast's destination is in
+    rbx and an implicit accessor is one load: the tables tier 3 names fields from are
+    read off x86_64's own code, and nothing it reads disagrees with the snapshot
+    (#589)."""
+    _needs_capstone()
+    from jadart.fields import (recover_accessors, recover_allocations, recover_casts,
+                               recover_fields)
+    image, fr, _hdr = _x64_fixture()
+    layout = recover_fields(fr, image.arch)
+    allocs = recover_allocations(image, fr, layout)
+    assert allocs.confirmed == allocs.stubs == 962 and not allocs.refused
+    names = recover_accessors(image, fr, layout)
+    assert names.agreed == 170 and names.disagreed == 0
+    casts = recover_casts(image, fr, layout)
+    assert casts.stats == {"stubs of a closed class read": 250,
+                           "classes refused by their own stub": 0}, casts.stats
+
+
+def test_the_thread_slot_tool_reads_what_x86_64_keeps_in_the_thread():
+    """`gen_thread_slots --x64` reads null, true, false, the heap base and the dispatch
+    table, which arm64 keeps in registers, from the x86_64 section, where no heap base
+    is an empty cell and any other missing slot leaves the model out (#589)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import gen_thread_slots as g
+    from jadart.vmstubs import THREAD_SLOTS, X64_THREAD, X64_THREAD_NAMES
+    assert g.X64_COLUMNS == X64_THREAD_NAMES
+    at = {n: 0x88 + 8 * i for i, n in enumerate(g.X64_SLOTS)}
+
+    def section(comp, skip=()):
+        head = f"#if defined(TARGET_ARCH_X64) && defined(PRODUCT) && {comp}"
+        return "\n".join([head] + [
+            f"static constexpr dart::word AOT_{n} = {v:#x};" for n, v in at.items()
+            if n not in skip] + ["#endif"])
+    text = "\n".join([section("defined(DART_COMPRESSED_POINTERS)"),
+                      section("!defined(DART_COMPRESSED_POINTERS)",
+                              ("Thread_heap_base_offset",))])
+    got = g.parse(text, "X64", g.X64_SLOTS, g.X64_COLUMNS)
+    assert got[True] == tuple(at.values())
+    assert got[False] == tuple(None if n == "Thread_heap_base_offset" else v
+                               for n, v in at.items())
+    assert "None" in g.row("3.12.2", got)
+    assert g.parse(text) == {}                      # none of it is arm64's
+    # The two tables are of the same releases, and null is where arm64 has it cached.
+    assert set(X64_THREAD) == set(THREAD_SLOTS)
+    assert X64_THREAD["3.12.2"][0][:5] == (0x88, 0x98, 0xa0, 0x58, 0x70)
+
+
+def test_a_logical_shift_and_a_division_keep_their_parentheses():
+    """`>>>` and `/` had no place in the table of precedences, so a sum of one was put
+    under a tighter operator with no parentheses: `(x1 >>> x2) + 1` times x3 has to print
+    both. Found by the x86_64 oracle, in the lifter both machines share (#589)."""
+    from jadart.expr import P_MUL, P_SHIFT, _BINOP_PREC
+    assert _BINOP_PREC[">>>"] == P_SHIFT and _BINOP_PREC["/"] == P_MUL
+    got = _lift_rows([("lsr", "x0, x1, x2"), ("add", "x0, x0, #1"),
+                      ("mul", "x0, x0, x3"), ("ret", "")])
+    assert got == ["return ((x1 >>> x2) + 1) * x3;"], got
+
+
+def test_a_value_ending_in_a_32_bit_read_is_not_32_bits_wide():
+    """`x1 + x2.toUnsigned(32)` ends in the reading and is 64 bits wide: taken for 32, a
+    32-bit read of the sum printed with none of its own. Found by the x86_64 oracle
+    (#589)."""
+    got = _lift_rows([("mov", "w3, w2"), ("add", "x4, x1, x3"), ("mov", "w0, w4"),
+                      ("ret", "")])
+    assert got == ["return (x1 + x2.toUnsigned(32)).toUnsigned(32);"], got
 
 
 def test_behavior_gives_the_address_of_a_call_on_x86_64():

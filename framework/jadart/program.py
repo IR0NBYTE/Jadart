@@ -229,10 +229,11 @@ class EntryNames:
     only while the state map has never recorded the register, on any path."""
 
     def __init__(self, image, fr, epoch, arity):
-        from .expr import FPU_ARG_REGS, LIFTABLE_ARCHS, TARGETS
+        from .expr import LIFTABLE_ARCHS, TARGETS
         arch = getattr(getattr(image, "arch", None), "name", None)
-        self._image, self._fpu = image, FPU_ARG_REGS
+        self._image = image
         tgt = TARGETS.get(arch) if arch in LIFTABLE_ARCHS else None
+        self._fpu = tgt.fpu_args if tgt is not None else ()
         self._arity = arity
         self._instance = instance_function_refs(fr)
         self._owners, self._discarded = _function_code(image, fr, epoch)
@@ -666,7 +667,7 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
     from .vmstubs import thread_jumps
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
-    require_tier(image, 1 if not structured else tier)   # x86_64 reads tier 1 (#448)
+    require_tier(image, 1 if not structured else tier)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 

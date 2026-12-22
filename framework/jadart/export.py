@@ -481,7 +481,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     from .signatures import names_with_signatures
     from .cfg import render_function
     from .expr import lift_function, make_arity_resolver, make_return_resolver
-    from .dispatch import recover_selectors, ORIGIN_ELEMENT_ARM64
+    from .dispatch import origin_element, recover_selectors
     from .fields import (recover_accessors, recover_allocations, recover_casts,
                          recover_fields)
     from .program import build_program
@@ -492,7 +492,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     old = _check_outdir(outdir, replace)
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
-    require_tier(image, tier)                   # x86_64 reads tier 1 (#448)
+    require_tier(image, tier)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
@@ -815,7 +815,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     if selectors:
         with _writing(outdir, os.path.join(outdir, "selectors.txt")) as fh:
             for imm, name in sorted(selectors.items(), key=lambda kv: kv[1]):
-                fh.write(f"{name}\tselector_offset={imm + ORIGIN_ELEMENT_ARM64}\t"
+                fh.write(f"{name}\tselector_offset={imm + origin_element(image)}\t"
                          f"call_site_imm={imm}\n")
 
     stats["ranges_left_out"], stats["bytes_left_out"] = unknown
