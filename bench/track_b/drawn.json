@@ -1,0 +1,5402 @@
+[
+{
+"id": 0,
+"app": "krillefear.funwithkanji",
+"pc": 242756,
+"va": 2706884,
+"size": 92,
+"name": "dyn:*",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 1,
+"app": "krillefear.funwithkanji",
+"pc": 1164672,
+"va": 3628800,
+"size": 120,
+"name": "init:_isar_filter_null@851347304",
+"library": "package:isar/src/native/bindings.dart"
+},
+{
+"id": 2,
+"app": "krillefear.funwithkanji",
+"pc": 1237092,
+"va": 3701220,
+"size": 120,
+"name": "argbFromLstar",
+"library": "package:material_color_utilities/utils/color_utils.dart"
+},
+{
+"id": 3,
+"app": "krillefear.funwithkanji",
+"pc": 1270972,
+"va": 3735100,
+"size": 100,
+"name": "setInt",
+"library": "package:shared_preferences/shared_preferences.dart"
+},
+{
+"id": 4,
+"app": "krillefear.funwithkanji",
+"pc": 1397448,
+"va": 3861576,
+"size": 784,
+"name": "initPlatformState",
+"library": "package:dynamic_color/src/dynamic_color_builder.dart"
+},
+{
+"id": 5,
+"app": "krillefear.funwithkanji",
+"pc": 1682508,
+"va": 4146636,
+"size": 184,
+"name": "MethodChannelAudioPlayer.",
+"library": "package:just_audio_platform_interface/method_channel_just_audio.dart"
+},
+{
+"id": 6,
+"app": "krillefear.funwithkanji",
+"pc": 1682716,
+"va": 4146844,
+"size": 408,
+"name": "toMap",
+"library": "package:just_audio_platform_interface/just_audio_platform_interface.dart"
+},
+{
+"id": 7,
+"app": "krillefear.funwithkanji",
+"pc": 1684404,
+"va": 4148532,
+"size": 156,
+"name": "disposePlayer",
+"library": "package:just_audio_platform_interface/method_channel_just_audio.dart"
+},
+{
+"id": 8,
+"app": "krillefear.funwithkanji",
+"pc": 1711492,
+"va": 4175620,
+"size": 212,
+"name": "BehaviorSubject.seeded",
+"library": "package:rxdart/src/subjects/behavior_subject.dart"
+},
+{
+"id": 9,
+"app": "krillefear.funwithkanji",
+"pc": 1717116,
+"va": 4181244,
+"size": 316,
+"name": "configure",
+"library": "package:audio_session/src/core.dart"
+},
+{
+"id": 10,
+"app": "krillefear.funwithkanji",
+"pc": 1718400,
+"va": 4182528,
+"size": 436,
+"name": "pause",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 11,
+"app": "krillefear.funwithkanji",
+"pc": 1730736,
+"va": 4194864,
+"size": 144,
+"name": "init:_instance@1063332722",
+"library": "package:url_launcher_platform_interface/src/url_launcher_platform.dart"
+},
+{
+"id": 12,
+"app": "krillefear.funwithkanji",
+"pc": 1737368,
+"va": 4201496,
+"size": 124,
+"name": "<anonymous closure>",
+"library": "package:isar/src/native/query_build.dart"
+},
+{
+"id": 13,
+"app": "krillefear.funwithkanji",
+"pc": 1742188,
+"va": 4206316,
+"size": 624,
+"name": "andOrInternal",
+"library": "package:isar/isar.dart"
+},
+{
+"id": 14,
+"app": "krillefear.funwithkanji",
+"pc": 1747004,
+"va": 4211132,
+"size": 528,
+"name": "_inheritedElementOf@933291839",
+"library": "package:provider/src/provider.dart"
+},
+{
+"id": 15,
+"app": "krillefear.funwithkanji",
+"pc": 1751036,
+"va": 4215164,
+"size": 128,
+"name": "count",
+"library": "package:isar/isar.dart"
+},
+{
+"id": 16,
+"app": "krillefear.funwithkanji",
+"pc": 1751164,
+"va": 4215292,
+"size": 336,
+"name": "aggregate",
+"library": "package:isar/src/native/query_impl.dart"
+},
+{
+"id": 17,
+"app": "krillefear.funwithkanji",
+"pc": 1767372,
+"va": 4231500,
+"size": 288,
+"name": "_convertToKana@767210436",
+"library": "package:fun_with_kanji/models/script_loader.dart"
+},
+{
+"id": 18,
+"app": "krillefear.funwithkanji",
+"pc": 2159916,
+"va": 4624044,
+"size": 268,
+"name": "writingSystemSettings",
+"library": "package:fun_with_kanji/pages/home/home.dart"
+},
+{
+"id": 19,
+"app": "krillefear.funwithkanji",
+"pc": 2161836,
+"va": 4625964,
+"size": 96,
+"name": "init:_isar_q_delete_ptr@851347304",
+"library": "package:isar/src/native/bindings.dart"
+},
+{
+"id": 20,
+"app": "krillefear.funwithkanji",
+"pc": 2175192,
+"va": 4639320,
+"size": 652,
+"name": "build",
+"library": "package:fun_with_kanji/pages/learning/learning_view.dart"
+},
+{
+"id": 21,
+"app": "krillefear.funwithkanji",
+"pc": 2188460,
+"va": 4652588,
+"size": 132,
+"name": "setLanguage",
+"library": "package:text_to_speech_platform_interface/method_channel_text_to_speech.dart"
+},
+{
+"id": 22,
+"app": "krillefear.funwithkanji",
+"pc": 2211192,
+"va": 4675320,
+"size": 72,
+"name": "displayAboutDialog",
+"library": "package:fun_with_kanji/pages/settings/settings.dart"
+},
+{
+"id": 23,
+"app": "krillefear.funwithkanji",
+"pc": 2244520,
+"va": 4708648,
+"size": 100,
+"name": "build",
+"library": "package:fun_with_kanji/widgets/fun_with_kanji_app.dart"
+},
+{
+"id": 24,
+"app": "krillefear.funwithkanji",
+"pc": 2245192,
+"va": 4709320,
+"size": 280,
+"name": "buildTheme",
+"library": "package:fun_with_kanji/utils/theme_data_builder.dart"
+},
+{
+"id": 25,
+"app": "krillefear.funwithkanji",
+"pc": 2535104,
+"va": 4999232,
+"size": 180,
+"name": "toString",
+"library": "package:file/src/backends/local/local_file.dart"
+},
+{
+"id": 26,
+"app": "krillefear.funwithkanji",
+"pc": 2535708,
+"va": 4999836,
+"size": 116,
+"name": "toString",
+"library": "package:file_picker_cross/file_picker_cross.dart"
+},
+{
+"id": 27,
+"app": "krillefear.funwithkanji",
+"pc": 2664448,
+"va": 5128576,
+"size": 216,
+"name": "get:hashCode",
+"library": "package:audio_session/src/android.dart"
+},
+{
+"id": 28,
+"app": "krillefear.funwithkanji",
+"pc": 2716728,
+"va": 5180856,
+"size": 92,
+"name": "get:hashCode",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 29,
+"app": "krillefear.funwithkanji",
+"pc": 2999312,
+"va": 5463440,
+"size": 132,
+"name": "NumberFormat.decimalPattern",
+"library": "package:intl/src/intl/number_format.dart"
+},
+{
+"id": 30,
+"app": "krillefear.funwithkanji",
+"pc": 3057496,
+"va": 5521624,
+"size": 88,
+"name": "getApplicationDocumentsPath",
+"library": "package:path_provider_ios/path_provider_ios.dart"
+},
+{
+"id": 31,
+"app": "krillefear.funwithkanji",
+"pc": 3097348,
+"va": 5561476,
+"size": 860,
+"name": "getTemporaryPath",
+"library": "package:path_provider_ios/messages.g.dart"
+},
+{
+"id": 32,
+"app": "krillefear.funwithkanji",
+"pc": 3165500,
+"va": 5629628,
+"size": 236,
+"name": "updateDependencies",
+"library": "package:provider/src/provider.dart"
+},
+{
+"id": 33,
+"app": "krillefear.funwithkanji",
+"pc": 3350656,
+"va": 5814784,
+"size": 240,
+"name": "runExecutableWithArguments",
+"library": "package:file_picker/src/utils.dart"
+},
+{
+"id": 34,
+"app": "krillefear.funwithkanji",
+"pc": 3359560,
+"va": 5823688,
+"size": 76,
+"name": "<anonymous closure>",
+"library": "package:file_picker/src/windows/file_picker_windows.dart"
+},
+{
+"id": 35,
+"app": "krillefear.funwithkanji",
+"pc": 3490704,
+"va": 5954832,
+"size": 392,
+"name": "listen",
+"library": "package:rxdart/src/streams/never.dart"
+},
+{
+"id": 36,
+"app": "krillefear.funwithkanji",
+"pc": 3672196,
+"va": 6136324,
+"size": 344,
+"name": "free",
+"library": "package:ffi/src/allocation.dart"
+},
+{
+"id": 37,
+"app": "krillefear.funwithkanji",
+"pc": 3677260,
+"va": 6141388,
+"size": 80,
+"name": "get:path",
+"library": "package:file/src/forwarding/forwarding_file_system_entity.dart"
+},
+{
+"id": 38,
+"app": "krillefear.funwithkanji",
+"pc": 3680172,
+"va": 6144300,
+"size": 336,
+"name": "generateCommandLineArguments",
+"library": "package:file_picker/src/linux/kdialog_handler.dart"
+},
+{
+"id": 39,
+"app": "krillefear.funwithkanji",
+"pc": 3750404,
+"va": 6214532,
+"size": 84,
+"name": "_backBreaksFromStart@50424462",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 40,
+"app": "krillefear.funwithkanji",
+"pc": 3750488,
+"va": 6214616,
+"size": 232,
+"name": "StringCharacterRange.at",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 41,
+"app": "krillefear.funwithkanji",
+"pc": 3928472,
+"va": 6392600,
+"size": 112,
+"name": "init:_isar_get_collection@851347304",
+"library": "package:isar/src/native/bindings.dart"
+},
+{
+"id": 42,
+"app": "krillefear.funwithkanji",
+"pc": 3978760,
+"va": 6442888,
+"size": 212,
+"name": "singleWindow",
+"library": "package:rxdart/src/transformers/backpressure/backpressure.dart"
+},
+{
+"id": 43,
+"app": "krillefear.funwithkanji",
+"pc": 3981620,
+"va": 6445748,
+"size": 756,
+"name": "rootLength",
+"library": "package:path/src/style/url.dart"
+},
+{
+"id": 44,
+"app": "krillefear.funwithkanji",
+"pc": 4026568,
+"va": 6490696,
+"size": 100,
+"name": "set:instance",
+"library": "package:path_provider_platform_interface/path_provider_platform_interface.dart"
+},
+{
+"id": 45,
+"app": "krillefear.funwithkanji",
+"pc": 4026668,
+"va": 6490796,
+"size": 160,
+"name": "registerWith",
+"library": "package:package_info_plus_windows/src/package_info_plus_windows.dart"
+},
+{
+"id": 46,
+"app": "krillefear.funwithkanji",
+"pc": 4026828,
+"va": 6490956,
+"size": 88,
+"name": "set:instance",
+"library": "package:package_info_plus_platform_interface/package_info_platform_interface.dart"
+},
+{
+"id": 47,
+"app": "krillefear.funwithkanji",
+"pc": 4032348,
+"va": 6496476,
+"size": 612,
+"name": "_checkOpen@756212336",
+"library": "package:isar/isar.dart"
+},
+{
+"id": 48,
+"app": "krillefear.funwithkanji",
+"pc": 4038812,
+"va": 6502940,
+"size": 152,
+"name": "_kanjiHintGetId@760312494",
+"library": "package:fun_with_kanji/models/kanji_hint.dart"
+},
+{
+"id": 49,
+"app": "krillefear.funwithkanji",
+"pc": 4043380,
+"va": 6507508,
+"size": 84,
+"name": "_learningProgressSerializeNative@761355945",
+"library": "package:fun_with_kanji/models/learning_progress.dart"
+},
+{
+"id": 50,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 430000,
+"va": 3144240,
+"size": 92,
+"name": "isRelative",
+"library": "package:path/path.dart"
+},
+{
+"id": 51,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 431040,
+"va": 3145280,
+"size": 672,
+"name": "doOpen",
+"library": "package:sqflite_common/src/database_mixin.dart"
+},
+{
+"id": 52,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 431712,
+"va": 3145952,
+"size": 108,
+"name": "closeDatabase",
+"library": "package:sqflite_common/src/database_mixin.dart"
+},
+{
+"id": 53,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 432956,
+"va": 3147196,
+"size": 296,
+"name": "invokeExecute",
+"library": "package:sqflite_common/src/database_mixin.dart"
+},
+{
+"id": 54,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 440584,
+"va": 3154824,
+"size": 108,
+"name": "SqfliteDatabaseMixinExt|txnSetVersion",
+"library": "package:sqflite_common/src/database_mixin.dart"
+},
+{
+"id": 55,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 452852,
+"va": 3167092,
+"size": 728,
+"name": "buildBackupJson",
+"library": "package:smart_notes/services/export_service.dart"
+},
+{
+"id": 56,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 558004,
+"va": 3272244,
+"size": 228,
+"name": "nextBreak",
+"library": "package:characters/src/grapheme_clusters/breaks.dart"
+},
+{
+"id": 57,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 906364,
+"va": 3620604,
+"size": 132,
+"name": "dyn:+",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 58,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 907128,
+"va": 3621368,
+"size": 88,
+"name": "Vector3.",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 59,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1183792,
+"va": 3898032,
+"size": 104,
+"name": "where",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 60,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1464844,
+"va": 4179084,
+"size": 60,
+"name": "darkerUnsafe",
+"library": "package:material_color_utilities/contrast/contrast.dart"
+},
+{
+"id": 61,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1478644,
+"va": 4192884,
+"size": 192,
+"name": "init:secondaryFixedDim",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 62,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1482676,
+"va": 4196916,
+"size": 192,
+"name": "init:primaryFixedDim",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 63,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1890528,
+"va": 4604768,
+"size": 112,
+"name": "get:url",
+"library": "package:google_fonts/src/google_fonts_descriptor.dart"
+},
+{
+"id": 64,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1998660,
+"va": 4712900,
+"size": 72,
+"name": "ByteStream.fromBytes",
+"library": "package:http/src/byte_stream.dart"
+},
+{
+"id": 65,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 1998812,
+"va": 4713052,
+"size": 208,
+"name": "<anonymous closure>",
+"library": "package:http/src/io_client.dart"
+},
+{
+"id": 66,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2007808,
+"va": 4722048,
+"size": 192,
+"name": "get:zoneClient",
+"library": "package:http/src/client.dart"
+},
+{
+"id": 67,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2013184,
+"va": 4727424,
+"size": 168,
+"name": "toApiFilenamePrefix",
+"library": "package:google_fonts/src/google_fonts_family_with_variant.dart"
+},
+{
+"id": 68,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2116968,
+"va": 4831208,
+"size": 148,
+"name": "dyn:[]=",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 69,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2550492,
+"va": 5264732,
+"size": 112,
+"name": "deleteFinalizableHandle",
+"library": "package:jni/src/third_party/jni_bindings_generated.dart"
+},
+{
+"id": 70,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2557428,
+"va": 5271668,
+"size": 100,
+"name": "JniFindClass",
+"library": "package:jni/src/third_party/jni_bindings_generated.dart"
+},
+{
+"id": 71,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2558156,
+"va": 5272396,
+"size": 236,
+"name": "#ffiClosure27",
+"library": "package:jni/src/third_party/global_env_extensions.dart"
+},
+{
+"id": 72,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2589352,
+"va": 5303592,
+"size": 224,
+"name": "_colorName@689068984",
+"library": "package:smart_notes/screens/note_editor_screen.dart"
+},
+{
+"id": 73,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2595188,
+"va": 5309428,
+"size": 68,
+"name": "<anonymous closure>",
+"library": "package:smart_notes/screens/notes_list_screen.dart"
+},
+{
+"id": 74,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2601104,
+"va": 5315344,
+"size": 240,
+"name": "getAttachmentTotalBytes",
+"library": "package:smart_notes/db/database_helper.dart"
+},
+{
+"id": 75,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2606040,
+"va": 5320280,
+"size": 56,
+"name": "_toggleChecklist@689068984",
+"library": "package:smart_notes/screens/note_editor_screen.dart"
+},
+{
+"id": 76,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2629584,
+"va": 5343824,
+"size": 56,
+"name": "_toggleProtected@689068984",
+"library": "package:smart_notes/screens/note_editor_screen.dart"
+},
+{
+"id": 77,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2635880,
+"va": 5350120,
+"size": 80,
+"name": "<anonymous closure>",
+"library": "package:smart_notes/screens/note_editor_screen.dart"
+},
+{
+"id": 78,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2640088,
+"va": 5354328,
+"size": 624,
+"name": "_openEditor@678210200",
+"library": "package:smart_notes/screens/notes_list_screen.dart"
+},
+{
+"id": 79,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2640932,
+"va": 5355172,
+"size": 64,
+"name": "_focusSearch@678210200",
+"library": "package:smart_notes/screens/notes_list_screen.dart"
+},
+{
+"id": 80,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2650132,
+"va": 5364372,
+"size": 124,
+"name": "<anonymous closure>",
+"library": "package:smart_notes/screens/notes_list_screen.dart"
+},
+{
+"id": 81,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2687424,
+"va": 5401664,
+"size": 268,
+"name": "dirname",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 82,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2695840,
+"va": 5410080,
+"size": 188,
+"name": "_askPassphrase@692395937",
+"library": "package:smart_notes/screens/settings_screen.dart"
+},
+{
+"id": 83,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2700012,
+"va": 5414252,
+"size": 308,
+"name": "_runAutoBackupNow@692395937",
+"library": "package:smart_notes/screens/settings_screen.dart"
+},
+{
+"id": 84,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2711256,
+"va": 5425496,
+"size": 132,
+"name": "<anonymous closure>",
+"library": "package:smart_notes/screens/tags_screen.dart"
+},
+{
+"id": 85,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2917368,
+"va": 5631608,
+"size": 320,
+"name": "-",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 86,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2918100,
+"va": 5632340,
+"size": 96,
+"name": "dyn:[]",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 87,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2918444,
+"va": 5632684,
+"size": 164,
+"name": "get:length",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 88,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 2924444,
+"va": 5638684,
+"size": 80,
+"name": "get:length",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 89,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3051184,
+"va": 5765424,
+"size": 208,
+"name": "toString",
+"library": "package:sqflite_common/src/open_options.dart"
+},
+{
+"id": 90,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3052716,
+"va": 5766956,
+"size": 172,
+"name": "toString",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 91,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3138360,
+"va": 5852600,
+"size": 136,
+"name": "get:hashCode",
+"library": "package:jni/src/jobject.dart"
+},
+{
+"id": 92,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3138664,
+"va": 5852904,
+"size": 128,
+"name": "get:hashCode",
+"library": "package:cryptography/src/cryptography/algorithms.dart"
+},
+{
+"id": 93,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3145168,
+"va": 5859408,
+"size": 60,
+"name": "get:hashCode",
+"library": "package:cryptography/src/cryptography/algorithms.dart"
+},
+{
+"id": 94,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3343148,
+"va": 6057388,
+"size": 484,
+"name": "build",
+"library": "package:smart_notes/screens/settings_screen.dart"
+},
+{
+"id": 95,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3375140,
+"va": 6089380,
+"size": 72,
+"name": "createState",
+"library": "package:smart_notes/screens/note_editor_screen.dart"
+},
+{
+"id": 96,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3675204,
+"va": 6389444,
+"size": 112,
+"name": "init:_CallIntMethodA@630137605",
+"library": "package:jni/src/third_party/global_env_extensions.dart"
+},
+{
+"id": 97,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3817260,
+"va": 6531500,
+"size": 56,
+"name": "==",
+"library": "package:cryptography/src/cryptography/algorithms.dart"
+},
+{
+"id": 98,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 3964128,
+"va": 6678368,
+"size": 156,
+"name": "reset",
+"library": "package:cryptography/src/dart/sha256.dart"
+},
+{
+"id": 99,
+"app": "io.gitlab.jrock902.cypherleaf",
+"pc": 4225140,
+"va": 6939380,
+"size": 84,
+"name": "init:_databaseFactorySqflitePlugin@702225172",
+"library": "package:sqflite_platform_interface/src/factory_platform.dart"
+},
+{
+"id": 100,
+"app": "space.irex.mobile",
+"pc": 298972,
+"va": 2684252,
+"size": 124,
+"name": "tryInvert",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 101,
+"app": "space.irex.mobile",
+"pc": 300368,
+"va": 2685648,
+"size": 536,
+"name": "setFrom",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 102,
+"app": "space.irex.mobile",
+"pc": 1504508,
+"va": 3889788,
+"size": 84,
+"name": "finalize",
+"library": "package:http/src/request.dart"
+},
+{
+"id": 103,
+"app": "space.irex.mobile",
+"pc": 1506648,
+"va": 3891928,
+"size": 228,
+"name": "get:encoding",
+"library": "package:http/src/request.dart"
+},
+{
+"id": 104,
+"app": "space.irex.mobile",
+"pc": 1508540,
+"va": 3893820,
+"size": 108,
+"name": "<anonymous closure>",
+"library": "package:http/src/base_request.dart"
+},
+{
+"id": 105,
+"app": "space.irex.mobile",
+"pc": 1512588,
+"va": 3897868,
+"size": 72,
+"name": "_checkInit@618301108",
+"library": "package:pointycastle/src/registry/registry.dart"
+},
+{
+"id": 106,
+"app": "space.irex.mobile",
+"pc": 1512936,
+"va": 3898216,
+"size": 400,
+"name": "_registerStreamCiphers@641106361",
+"library": "package:pointycastle/src/registry/registration.dart"
+},
+{
+"id": 107,
+"app": "space.irex.mobile",
+"pc": 1519488,
+"va": 3904768,
+"size": 104,
+"name": "init:factoryConfig",
+"library": "package:pointycastle/stream/chacha20.dart"
+},
+{
+"id": 108,
+"app": "space.irex.mobile",
+"pc": 1520180,
+"va": 3905460,
+"size": 200,
+"name": "<anonymous closure>",
+"library": "package:pointycastle/stream/ctr.dart"
+},
+{
+"id": 109,
+"app": "space.irex.mobile",
+"pc": 1520380,
+"va": 3905660,
+"size": 180,
+"name": "_registerSigners@641106361",
+"library": "package:pointycastle/src/registry/registration.dart"
+},
+{
+"id": 110,
+"app": "space.irex.mobile",
+"pc": 1544428,
+"va": 3929708,
+"size": 212,
+"name": "Poly1305.withCipher",
+"library": "package:pointycastle/macs/poly1305.dart"
+},
+{
+"id": 111,
+"app": "space.irex.mobile",
+"pc": 1544804,
+"va": 3930084,
+"size": 84,
+"name": "<anonymous closure>",
+"library": "package:pointycastle/macs/cbc_block_cipher_mac.dart"
+},
+{
+"id": 112,
+"app": "space.irex.mobile",
+"pc": 1550572,
+"va": 3935852,
+"size": 404,
+"name": "IterableExtension|firstWhereOrNull",
+"library": "package:collection/src/iterable_extensions.dart"
+},
+{
+"id": 113,
+"app": "space.irex.mobile",
+"pc": 1594584,
+"va": 3979864,
+"size": 160,
+"name": "_testBit@631069709",
+"library": "package:pointycastle/ecc/ecc_fp.dart"
+},
+{
+"id": 114,
+"app": "space.irex.mobile",
+"pc": 1598616,
+"va": 3983896,
+"size": 104,
+"name": "SecureRandom.",
+"library": "package:pointycastle/api.dart"
+},
+{
+"id": 115,
+"app": "space.irex.mobile",
+"pc": 1599360,
+"va": 3984640,
+"size": 616,
+"name": "encodeBigInt",
+"library": "package:pointycastle/src/utils.dart"
+},
+{
+"id": 116,
+"app": "space.irex.mobile",
+"pc": 1616732,
+"va": 4002012,
+"size": 52,
+"name": "<anonymous closure>",
+"library": "package:pointycastle/ecc/curves/brainpoolp384r1.dart"
+},
+{
+"id": 117,
+"app": "space.irex.mobile",
+"pc": 1618164,
+"va": 4003444,
+"size": 276,
+"name": "ECCurve_brainpoolp256t1.",
+"library": "package:pointycastle/ecc/curves/brainpoolp256t1.dart"
+},
+{
+"id": 118,
+"app": "space.irex.mobile",
+"pc": 1620876,
+"va": 4006156,
+"size": 88,
+"name": "init:factoryConfig",
+"library": "package:pointycastle/ecc/curves/brainpoolp160t1.dart"
+},
+{
+"id": 119,
+"app": "space.irex.mobile",
+"pc": 1624608,
+"va": 4009888,
+"size": 84,
+"name": "<anonymous closure>",
+"library": "package:pointycastle/digests/cshake.dart"
+},
+{
+"id": 120,
+"app": "space.irex.mobile",
+"pc": 1629320,
+"va": 4014600,
+"size": 188,
+"name": "fillRange",
+"library": "package:pointycastle/src/ufixnum.dart"
+},
+{
+"id": 121,
+"app": "space.irex.mobile",
+"pc": 1680456,
+"va": 4065736,
+"size": 140,
+"name": "init:factoryConfig",
+"library": "package:pointycastle/digests/sha3.dart"
+},
+{
+"id": 122,
+"app": "space.irex.mobile",
+"pc": 1692864,
+"va": 4078144,
+"size": 104,
+"name": "init:factoryConfig",
+"library": "package:pointycastle/block/modes/ctr.dart"
+},
+{
+"id": 123,
+"app": "space.irex.mobile",
+"pc": 1697604,
+"va": 4082884,
+"size": 732,
+"name": "PrettyPrinter.",
+"library": "package:logger/src/printers/pretty_printer.dart"
+},
+{
+"id": 124,
+"app": "space.irex.mobile",
+"pc": 2107828,
+"va": 4493108,
+"size": 156,
+"name": "<anonymous closure>",
+"library": "package:http_parser/src/media_type.dart"
+},
+{
+"id": 125,
+"app": "space.irex.mobile",
+"pc": 2109856,
+"va": 4495136,
+"size": 92,
+"name": "toString",
+"library": "package:path/src/path_exception.dart"
+},
+{
+"id": 126,
+"app": "space.irex.mobile",
+"pc": 2117860,
+"va": 4503140,
+"size": 192,
+"name": "isMultiline",
+"library": "package:source_span/src/utils.dart"
+},
+{
+"id": 127,
+"app": "space.irex.mobile",
+"pc": 2120084,
+"va": 4505364,
+"size": 436,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 128,
+"app": "space.irex.mobile",
+"pc": 2121856,
+"va": 4507136,
+"size": 172,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 129,
+"app": "space.irex.mobile",
+"pc": 2136480,
+"va": 4521760,
+"size": 220,
+"name": "join",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 130,
+"app": "space.irex.mobile",
+"pc": 2139076,
+"va": 4524356,
+"size": 88,
+"name": "<anonymous closure>",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 131,
+"app": "space.irex.mobile",
+"pc": 2139900,
+"va": 4525180,
+"size": 200,
+"name": "isRootRelative",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 132,
+"app": "space.irex.mobile",
+"pc": 2146248,
+"va": 4531528,
+"size": 96,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 133,
+"app": "space.irex.mobile",
+"pc": 2157484,
+"va": 4542764,
+"size": 752,
+"name": "getLine",
+"library": "package:source_span/src/file.dart"
+},
+{
+"id": 134,
+"app": "space.irex.mobile",
+"pc": 2158236,
+"va": 4543516,
+"size": 400,
+"name": "_isNearCachedLine@575017070",
+"library": "package:source_span/src/file.dart"
+},
+{
+"id": 135,
+"app": "space.irex.mobile",
+"pc": 2313308,
+"va": 4698588,
+"size": 760,
+"name": "_fromBytesToWords@627293810",
+"library": "package:pointycastle/src/impl/keccak_engine.dart"
+},
+{
+"id": 136,
+"app": "space.irex.mobile",
+"pc": 2322172,
+"va": 4707452,
+"size": 668,
+"name": "_processLength@628461525",
+"library": "package:pointycastle/src/impl/md4_family_digest.dart"
+},
+{
+"id": 137,
+"app": "space.irex.mobile",
+"pc": 2789048,
+"va": 5174328,
+"size": 56,
+"name": "build",
+"library": "package:nested/nested.dart"
+},
+{
+"id": 138,
+"app": "space.irex.mobile",
+"pc": 3071464,
+"va": 5456744,
+"size": 192,
+"name": "<anonymous closure>",
+"library": "package:pointycastle/digests/sm3.dart"
+},
+{
+"id": 139,
+"app": "space.irex.mobile",
+"pc": 3113392,
+"va": 5498672,
+"size": 64,
+"name": "updated",
+"library": "package:provider/src/provider.dart"
+},
+{
+"id": 140,
+"app": "space.irex.mobile",
+"pc": 3180036,
+"va": 5565316,
+"size": 116,
+"name": "localeExists",
+"library": "package:intl/src/intl/number_format.dart"
+},
+{
+"id": 141,
+"app": "space.irex.mobile",
+"pc": 3180152,
+"va": 5565432,
+"size": 124,
+"name": "DateFormat.",
+"library": "package:intl/src/intl/date_format.dart"
+},
+{
+"id": 142,
+"app": "space.irex.mobile",
+"pc": 3181156,
+"va": 5566436,
+"size": 152,
+"name": "load",
+"library": "package:flutter_localizations/src/material_localizations.dart"
+},
+{
+"id": 143,
+"app": "space.irex.mobile",
+"pc": 3826840,
+"va": 6212120,
+"size": 364,
+"name": "init",
+"library": "package:pointycastle/block/modes/cbc.dart"
+},
+{
+"id": 144,
+"app": "space.irex.mobile",
+"pc": 3842060,
+"va": 6227340,
+"size": 348,
+"name": "init",
+"library": "package:pointycastle/block/modes/ccm.dart"
+},
+{
+"id": 145,
+"app": "space.irex.mobile",
+"pc": 3842452,
+"va": 6227732,
+"size": 156,
+"name": "init",
+"library": "package:pointycastle/block/modes/gcm.dart"
+},
+{
+"id": 146,
+"app": "space.irex.mobile",
+"pc": 3897300,
+"va": 6282580,
+"size": 80,
+"name": "pathsEqual",
+"library": "package:path/src/internal_style.dart"
+},
+{
+"id": 147,
+"app": "space.irex.mobile",
+"pc": 3911892,
+"va": 6297172,
+"size": 764,
+"name": "init:SP5",
+"library": "package:pointycastle/block/des_base.dart"
+},
+{
+"id": 148,
+"app": "space.irex.mobile",
+"pc": 3921684,
+"va": 6306964,
+"size": 176,
+"name": "padCount",
+"library": "package:pointycastle/paddings/iso7816d4.dart"
+},
+{
+"id": 149,
+"app": "space.irex.mobile",
+"pc": 4078312,
+"va": 6463592,
+"size": 60,
+"name": "_dispose@642228938",
+"library": "package:provider/src/change_notifier_provider.dart"
+},
+{
+"id": 150,
+"app": "org.tutorlanguage.app",
+"pc": 200840,
+"va": 3177224,
+"size": 216,
+"name": "setFrom",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 151,
+"app": "org.tutorlanguage.app",
+"pc": 483900,
+"va": 3460284,
+"size": 132,
+"name": "dyn:+",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 152,
+"app": "org.tutorlanguage.app",
+"pc": 1071116,
+"va": 4047500,
+"size": 316,
+"name": "_runCallbacks@189412286",
+"library": "package:riverpod/src/framework.dart"
+},
+{
+"id": 153,
+"app": "org.tutorlanguage.app",
+"pc": 1078916,
+"va": 4055300,
+"size": 108,
+"name": "InternalProviderContainer|runBinaryGuarded",
+"library": "package:riverpod/src/framework.dart"
+},
+{
+"id": 154,
+"app": "org.tutorlanguage.app",
+"pc": 1095968,
+"va": 4072352,
+"size": 112,
+"name": "<anonymous closure>",
+"library": "package:riverpod/src/framework.dart"
+},
+{
+"id": 155,
+"app": "org.tutorlanguage.app",
+"pc": 1096892,
+"va": 4073276,
+"size": 148,
+"name": "onData",
+"library": "package:riverpod/src/framework.dart"
+},
+{
+"id": 156,
+"app": "org.tutorlanguage.app",
+"pc": 1223044,
+"va": 4199428,
+"size": 112,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 157,
+"app": "org.tutorlanguage.app",
+"pc": 1310416,
+"va": 4286800,
+"size": 272,
+"name": "<anonymous closure>",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 158,
+"app": "org.tutorlanguage.app",
+"pc": 1325852,
+"va": 4302236,
+"size": 240,
+"name": "UrlStyle.",
+"library": "package:path/src/style/url.dart"
+},
+{
+"id": 159,
+"app": "org.tutorlanguage.app",
+"pc": 1329644,
+"va": 4306028,
+"size": 228,
+"name": "JGlobalReference.",
+"library": "package:jni/src/jreference.dart"
+},
+{
+"id": 160,
+"app": "org.tutorlanguage.app",
+"pc": 1335120,
+"va": 4311504,
+"size": 112,
+"name": "init:_GetStringChars@659137605",
+"library": "package:jni/src/third_party/global_env_extensions.dart"
+},
+{
+"id": 161,
+"app": "org.tutorlanguage.app",
+"pc": 1335700,
+"va": 4312084,
+"size": 220,
+"name": "#ffiClosure5",
+"library": "package:jni/src/third_party/jni_bindings_generated.dart"
+},
+{
+"id": 162,
+"app": "org.tutorlanguage.app",
+"pc": 1347972,
+"va": 4324356,
+"size": 116,
+"name": "JniResultMethods|get#boolean",
+"library": "package:jni/src/accessors.dart"
+},
+{
+"id": 163,
+"app": "org.tutorlanguage.app",
+"pc": 1355304,
+"va": 4331688,
+"size": 796,
+"name": "<anonymous closure>",
+"library": "package:audio_session/src/android.dart"
+},
+{
+"id": 164,
+"app": "org.tutorlanguage.app",
+"pc": 1362492,
+"va": 4338876,
+"size": 96,
+"name": "get:playbackEvent",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 165,
+"app": "org.tutorlanguage.app",
+"pc": 1362588,
+"va": 4338972,
+"size": 356,
+"name": "_getPositionFor@235240691",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 166,
+"app": "org.tutorlanguage.app",
+"pc": 1388072,
+"va": 4364456,
+"size": 236,
+"name": "stop",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 167,
+"app": "org.tutorlanguage.app",
+"pc": 1594732,
+"va": 4571116,
+"size": 204,
+"name": "<anonymous closure>",
+"library": "package:tutor_language/features/activity_engine/activity_widgets.dart"
+},
+{
+"id": 168,
+"app": "org.tutorlanguage.app",
+"pc": 1642280,
+"va": 4618664,
+"size": 132,
+"name": "dyn:+",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 169,
+"app": "org.tutorlanguage.app",
+"pc": 1861720,
+"va": 4838104,
+"size": 80,
+"name": "<anonymous closure>",
+"library": "package:drift/src/runtime/api/runtime_api.dart"
+},
+{
+"id": 170,
+"app": "org.tutorlanguage.app",
+"pc": 1895172,
+"va": 4871556,
+"size": 76,
+"name": "valueFor",
+"library": "package:tutor_language/core/content/semantic_localization.dart"
+},
+{
+"id": 171,
+"app": "org.tutorlanguage.app",
+"pc": 1927660,
+"va": 4904044,
+"size": 160,
+"name": "DelayedStreamQueryStore.",
+"library": "package:drift/src/runtime/executor/delayed_stream_queries.dart"
+},
+{
+"id": 172,
+"app": "org.tutorlanguage.app",
+"pc": 1987156,
+"va": 4963540,
+"size": 172,
+"name": "<anonymous closure>",
+"library": "package:drift/native.dart"
+},
+{
+"id": 173,
+"app": "org.tutorlanguage.app",
+"pc": 2031632,
+"va": 5008016,
+"size": 204,
+"name": "toJson",
+"library": "package:tutor_language/core/content/topic_content.dart"
+},
+{
+"id": 174,
+"app": "org.tutorlanguage.app",
+"pc": 2101204,
+"va": 5077588,
+"size": 456,
+"name": "<anonymous closure>",
+"library": "package:tutor_language/features/topic/topic_screen.dart"
+},
+{
+"id": 175,
+"app": "org.tutorlanguage.app",
+"pc": 2102768,
+"va": 5079152,
+"size": 204,
+"name": "previousLesson",
+"library": "package:tutor_language/features/curriculum/lesson_order_service.dart"
+},
+{
+"id": 176,
+"app": "org.tutorlanguage.app",
+"pc": 2116572,
+"va": 5092956,
+"size": 52,
+"name": "Dialogue.fromJson",
+"library": "package:tutor_language/core/content/topic_content.dart"
+},
+{
+"id": 177,
+"app": "org.tutorlanguage.app",
+"pc": 2627872,
+"va": 5604256,
+"size": 100,
+"name": "toString",
+"library": "package:drift/src/remote/protocol.dart"
+},
+{
+"id": 178,
+"app": "org.tutorlanguage.app",
+"pc": 2784320,
+"va": 5760704,
+"size": 88,
+"name": "get:hashCode",
+"library": "package:just_audio/just_audio.dart"
+},
+{
+"id": 179,
+"app": "org.tutorlanguage.app",
+"pc": 3088436,
+"va": 6064820,
+"size": 452,
+"name": "_requiresCompletion@722418411",
+"library": "package:tutor_language/features/lesson_player/lesson_player_step.dart"
+},
+{
+"id": 180,
+"app": "org.tutorlanguage.app",
+"pc": 3121660,
+"va": 6098044,
+"size": 644,
+"name": "<anonymous closure>",
+"library": "package:tutor_language/features/course_navigation/course_navigation_providers.dart"
+},
+{
+"id": 181,
+"app": "org.tutorlanguage.app",
+"pc": 3126572,
+"va": 6102956,
+"size": 576,
+"name": "_normalizeSupportLocale@740361104",
+"library": "package:tutor_language/core/content/pronunciation_catalog.dart"
+},
+{
+"id": 182,
+"app": "org.tutorlanguage.app",
+"pc": 3193296,
+"va": 6169680,
+"size": 128,
+"name": "_throwException@646381073",
+"library": "package:intl/src/intl_helpers.dart"
+},
+{
+"id": 183,
+"app": "org.tutorlanguage.app",
+"pc": 3294928,
+"va": 6271312,
+"size": 764,
+"name": "_createNewMatchUntilIncompatible@214101064",
+"library": "package:go_router/src/match.dart"
+},
+{
+"id": 184,
+"app": "org.tutorlanguage.app",
+"pc": 3559528,
+"va": 6535912,
+"size": 56,
+"name": "set:onListen",
+"library": "package:rxdart/src/subjects/subject.dart"
+},
+{
+"id": 185,
+"app": "org.tutorlanguage.app",
+"pc": 3808676,
+"va": 6785060,
+"size": 64,
+"name": "sqlite3_bind_null",
+"library": "package:sqlite3/src/ffi/bindings.dart"
+},
+{
+"id": 186,
+"app": "org.tutorlanguage.app",
+"pc": 3820404,
+"va": 6796788,
+"size": 88,
+"name": "<anonymous closure>",
+"library": "package:state_notifier/state_notifier.dart"
+},
+{
+"id": 187,
+"app": "org.tutorlanguage.app",
+"pc": 3837240,
+"va": 6813624,
+"size": 304,
+"name": "writeInto",
+"library": "package:drift/src/runtime/query_builder/query_builder.dart"
+},
+{
+"id": 188,
+"app": "org.tutorlanguage.app",
+"pc": 3839420,
+"va": 6815804,
+"size": 76,
+"name": "mapToSimpleValue",
+"library": "package:drift/src/runtime/query_builder/query_builder.dart"
+},
+{
+"id": 189,
+"app": "org.tutorlanguage.app",
+"pc": 3880424,
+"va": 6856808,
+"size": 76,
+"name": "_backBreaksFromStart@538424462",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 190,
+"app": "org.tutorlanguage.app",
+"pc": 3898236,
+"va": 6874620,
+"size": 128,
+"name": "init:learningPolicyVersion",
+"library": "package:tutor_language/core/database/app_database.dart"
+},
+{
+"id": 191,
+"app": "org.tutorlanguage.app",
+"pc": 3899652,
+"va": 6876036,
+"size": 140,
+"name": "init:attemptPurpose",
+"library": "package:tutor_language/core/database/app_database.dart"
+},
+{
+"id": 192,
+"app": "org.tutorlanguage.app",
+"pc": 3910912,
+"va": 6887296,
+"size": 60,
+"name": "_extension#24|copyWith@189412286",
+"library": "package:riverpod/src/framework.dart"
+},
+{
+"id": 193,
+"app": "org.tutorlanguage.app",
+"pc": 3962712,
+"va": 6939096,
+"size": 280,
+"name": "_removeListener@190457721",
+"library": "package:riverpod/src/common/listenable.dart"
+},
+{
+"id": 194,
+"app": "org.tutorlanguage.app",
+"pc": 4009484,
+"va": 6985868,
+"size": 324,
+"name": "get:dialect",
+"library": "package:drift/src/utils/lazy_database.dart"
+},
+{
+"id": 195,
+"app": "org.tutorlanguage.app",
+"pc": 4016872,
+"va": 6993256,
+"size": 172,
+"name": "sqlite3_result_error",
+"library": "package:sqlite3/src/ffi/bindings.dart"
+},
+{
+"id": 196,
+"app": "org.tutorlanguage.app",
+"pc": 4017044,
+"va": 6993428,
+"size": 236,
+"name": "sqlite3_result_error",
+"library": "package:sqlite3/src/ffi/libsqlite3.g.dart"
+},
+{
+"id": 197,
+"app": "org.tutorlanguage.app",
+"pc": 4153852,
+"va": 7130236,
+"size": 92,
+"name": "recommendedAnswer",
+"library": "package:tutor_language/l10n/generated/app_localizations_ru.dart"
+},
+{
+"id": 198,
+"app": "org.tutorlanguage.app",
+"pc": 4166316,
+"va": 7142700,
+"size": 128,
+"name": "toMap",
+"library": "package:just_audio_platform_interface/just_audio_platform_interface.dart"
+},
+{
+"id": 199,
+"app": "org.tutorlanguage.app",
+"pc": 4308228,
+"va": 7284612,
+"size": 152,
+"name": "registerWith",
+"library": "package:path_provider_android/src/path_provider_android_real.dart"
+},
+{
+"id": 200,
+"app": "com.jithware.brethap",
+"pc": 437680,
+"va": 3151856,
+"size": 108,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 201,
+"app": "com.jithware.brethap",
+"pc": 437788,
+"va": 3151964,
+"size": 148,
+"name": "init:onSurface",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 202,
+"app": "com.jithware.brethap",
+"pc": 439148,
+"va": 3153324,
+"size": 104,
+"name": "init:surfaceContainerLowest",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 203,
+"app": "com.jithware.brethap",
+"pc": 444232,
+"va": 3158408,
+"size": 156,
+"name": "fixIfDisliked",
+"library": "package:material_color_utilities/dislike/dislike_analyzer.dart"
+},
+{
+"id": 204,
+"app": "com.jithware.brethap",
+"pc": 445860,
+"va": 3160036,
+"size": 184,
+"name": "init:onSecondaryFixedVariant",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 205,
+"app": "com.jithware.brethap",
+"pc": 446112,
+"va": 3160288,
+"size": 68,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 206,
+"app": "com.jithware.brethap",
+"pc": 450384,
+"va": 3164560,
+"size": 152,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 207,
+"app": "com.jithware.brethap",
+"pc": 490916,
+"va": 3205092,
+"size": 428,
+"name": "_getNode@628014867",
+"library": "package:hive/src/util/indexable_skip_list.dart"
+},
+{
+"id": 208,
+"app": "com.jithware.brethap",
+"pc": 495916,
+"va": 3210092,
+"size": 400,
+"name": "set:length",
+"library": "package:hive/src/object/hive_list_impl.dart"
+},
+{
+"id": 209,
+"app": "com.jithware.brethap",
+"pc": 560944,
+"va": 3275120,
+"size": 192,
+"name": "+",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 210,
+"app": "com.jithware.brethap",
+"pc": 561188,
+"va": 3275364,
+"size": 128,
+"name": "Vector4.copy",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 211,
+"app": "com.jithware.brethap",
+"pc": 561640,
+"va": 3275816,
+"size": 80,
+"name": "dyn:*",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 212,
+"app": "com.jithware.brethap",
+"pc": 1282560,
+"va": 3996736,
+"size": 200,
+"name": "_si_rule@635013397",
+"library": "package:intl/src/plural_rules.dart"
+},
+{
+"id": 213,
+"app": "com.jithware.brethap",
+"pc": 1293180,
+"va": 4007356,
+"size": 52,
+"name": "_ast_rule@635013397",
+"library": "package:intl/src/plural_rules.dart"
+},
+{
+"id": 214,
+"app": "com.jithware.brethap",
+"pc": 1532220,
+"va": 4246396,
+"size": 120,
+"name": "release",
+"library": "package:audioplayers/src/audioplayer.dart"
+},
+{
+"id": 215,
+"app": "com.jithware.brethap",
+"pc": 1533068,
+"va": 4247244,
+"size": 72,
+"name": "getCurrentPosition",
+"library": "package:audioplayers_platform_interface/src/audioplayers_platform.dart"
+},
+{
+"id": 216,
+"app": "com.jithware.brethap",
+"pc": 1536012,
+"va": 4250188,
+"size": 616,
+"name": "_create@421170333",
+"library": "package:audioplayers/src/audioplayer.dart"
+},
+{
+"id": 217,
+"app": "com.jithware.brethap",
+"pc": 1556528,
+"va": 4270704,
+"size": 128,
+"name": "_deleteFileIfExists@614162556",
+"library": "package:hive/src/backend/vm/backend_manager.dart"
+},
+{
+"id": 218,
+"app": "com.jithware.brethap",
+"pc": 1581148,
+"va": 4295324,
+"size": 416,
+"name": "getRoot",
+"library": "package:path/src/internal_style.dart"
+},
+{
+"id": 219,
+"app": "com.jithware.brethap",
+"pc": 1874844,
+"va": 4589020,
+"size": 144,
+"name": "_getPageHeight@543380592",
+"library": "package:table_calendar/src/table_calendar_base.dart"
+},
+{
+"id": 220,
+"app": "com.jithware.brethap",
+"pc": 2126936,
+"va": 4841112,
+"size": 60,
+"name": "setOnPlayer",
+"library": "package:audioplayers/src/source.dart"
+},
+{
+"id": 221,
+"app": "com.jithware.brethap",
+"pc": 2136116,
+"va": 4850292,
+"size": 316,
+"name": "getTemporaryDirectory",
+"library": "package:path_provider/path_provider.dart"
+},
+{
+"id": 222,
+"app": "com.jithware.brethap",
+"pc": 2137712,
+"va": 4851888,
+"size": 136,
+"name": "fromUri",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 223,
+"app": "com.jithware.brethap",
+"pc": 2174192,
+"va": 4888368,
+"size": 712,
+"name": "writeIntList",
+"library": "package:hive/src/binary/binary_writer_impl.dart"
+},
+{
+"id": 224,
+"app": "com.jithware.brethap",
+"pc": 2212200,
+"va": 4926376,
+"size": 196,
+"name": "<anonymous closure>",
+"library": "package:brethap/preferences_widget.dart"
+},
+{
+"id": 225,
+"app": "com.jithware.brethap",
+"pc": 2230828,
+"va": 4945004,
+"size": 368,
+"name": "<anonymous closure>",
+"library": "package:brethap/preferences_widget.dart"
+},
+{
+"id": 226,
+"app": "com.jithware.brethap",
+"pc": 2231196,
+"va": 4945372,
+"size": 132,
+"name": "<anonymous closure>",
+"library": "package:brethap/preferences_widget.dart"
+},
+{
+"id": 227,
+"app": "com.jithware.brethap",
+"pc": 2231328,
+"va": 4945504,
+"size": 388,
+"name": "<anonymous closure>",
+"library": "package:brethap/preferences_widget.dart"
+},
+{
+"id": 228,
+"app": "com.jithware.brethap",
+"pc": 2235024,
+"va": 4949200,
+"size": 380,
+"name": "<anonymous closure>",
+"library": "package:brethap/preferences_widget.dart"
+},
+{
+"id": 229,
+"app": "com.jithware.brethap",
+"pc": 2235404,
+"va": 4949580,
+"size": 252,
+"name": "<anonymous closure>",
+"library": "package:brethap/preferences_widget.dart"
+},
+{
+"id": 230,
+"app": "com.jithware.brethap",
+"pc": 2237468,
+"va": 4951644,
+"size": 276,
+"name": "getBoxPref",
+"library": "package:brethap/hive_storage.dart"
+},
+{
+"id": 231,
+"app": "com.jithware.brethap",
+"pc": 2247860,
+"va": 4962036,
+"size": 184,
+"name": "isSame",
+"library": "package:jiffy/src/query.dart"
+},
+{
+"id": 232,
+"app": "com.jithware.brethap",
+"pc": 2300604,
+"va": 5014780,
+"size": 108,
+"name": "<anonymous closure>",
+"library": "package:brethap/sessions_calendar_widget.dart"
+},
+{
+"id": 233,
+"app": "com.jithware.brethap",
+"pc": 2307596,
+"va": 5021772,
+"size": 220,
+"name": "<anonymous closure>",
+"library": "package:brethap/utils.dart"
+},
+{
+"id": 234,
+"app": "com.jithware.brethap",
+"pc": 2314024,
+"va": 5028200,
+"size": 732,
+"name": "build",
+"library": "package:brethap/sessions_widget.dart"
+},
+{
+"id": 235,
+"app": "com.jithware.brethap",
+"pc": 2324292,
+"va": 5038468,
+"size": 136,
+"name": "<anonymous closure>",
+"library": "package:brethap/sessions_widget.dart"
+},
+{
+"id": 236,
+"app": "com.jithware.brethap",
+"pc": 2327300,
+"va": 5041476,
+"size": 180,
+"name": "_showSnackBar@516205048",
+"library": "package:brethap/sessions_widget.dart"
+},
+{
+"id": 237,
+"app": "com.jithware.brethap",
+"pc": 2425636,
+"va": 5139812,
+"size": 56,
+"name": "_onLeftChevronTap@542116939",
+"library": "package:table_calendar/src/table_calendar.dart"
+},
+{
+"id": 238,
+"app": "com.jithware.brethap",
+"pc": 2426164,
+"va": 5140340,
+"size": 820,
+"name": "<anonymous closure>",
+"library": "package:table_calendar/src/table_calendar_base.dart"
+},
+{
+"id": 239,
+"app": "com.jithware.brethap",
+"pc": 2481936,
+"va": 5196112,
+"size": 580,
+"name": "_bubbleUp@142248793",
+"library": "package:collection/src/priority_queue.dart"
+},
+{
+"id": 240,
+"app": "com.jithware.brethap",
+"pc": 2715584,
+"va": 5429760,
+"size": 268,
+"name": "toString",
+"library": "package:package_info_plus/package_info_plus.dart"
+},
+{
+"id": 241,
+"app": "com.jithware.brethap",
+"pc": 2818508,
+"va": 5532684,
+"size": 92,
+"name": "get:hashCode",
+"library": "package:audioplayers_platform_interface/src/api/global_audio_event.dart"
+},
+{
+"id": 242,
+"app": "com.jithware.brethap",
+"pc": 2841384,
+"va": 5555560,
+"size": 100,
+"name": "_enumToString@0150898",
+"library": "package:audioplayers_platform_interface/src/api/release_mode.dart"
+},
+{
+"id": 243,
+"app": "com.jithware.brethap",
+"pc": 2862892,
+"va": 5577068,
+"size": 144,
+"name": "isSupported",
+"library": "package:flutter_localizations/src/widgets_localizations.dart"
+},
+{
+"id": 244,
+"app": "com.jithware.brethap",
+"pc": 2925980,
+"va": 5640156,
+"size": 656,
+"name": "setFromRotation",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 245,
+"app": "com.jithware.brethap",
+"pc": 3032952,
+"va": 5747128,
+"size": 64,
+"name": "init:_loadedTranslations@530100861",
+"library": "package:flutter_localizations/src/cupertino_localizations.dart"
+},
+{
+"id": 246,
+"app": "com.jithware.brethap",
+"pc": 3033152,
+"va": 5747328,
+"size": 152,
+"name": "load",
+"library": "package:flutter_localizations/src/material_localizations.dart"
+},
+{
+"id": 247,
+"app": "com.jithware.brethap",
+"pc": 3563180,
+"va": 6277356,
+"size": 64,
+"name": "get:stringAfter",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 248,
+"app": "com.jithware.brethap",
+"pc": 3855536,
+"va": 6569712,
+"size": 68,
+"name": "isDriveLetter",
+"library": "package:path/src/utils.dart"
+},
+{
+"id": 249,
+"app": "com.jithware.brethap",
+"pc": 3861732,
+"va": 6575908,
+"size": 172,
+"name": "format0To11Hours",
+"library": "package:intl/src/intl/date_format.dart"
+},
+{
+"id": 250,
+"app": "org.digiagriapp",
+"pc": 31644,
+"va": 6612444,
+"size": 112,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 251,
+"app": "org.digiagriapp",
+"pc": 592512,
+"va": 7173312,
+"size": 580,
+"name": "immutableValueOrNull",
+"library": "package:sembast/src/immutable_utils.dart"
+},
+{
+"id": 252,
+"app": "org.digiagriapp",
+"pc": 1018408,
+"va": 7599208,
+"size": 204,
+"name": "get:_videoPlayerPlatform@1277128454",
+"library": "package:video_player/video_player.dart"
+},
+{
+"id": 253,
+"app": "org.digiagriapp",
+"pc": 2369044,
+"va": 8949844,
+"size": 776,
+"name": "simpleSelector",
+"library": "package:csslib/parser.dart"
+},
+{
+"id": 254,
+"app": "org.digiagriapp",
+"pc": 2453716,
+"va": 9034516,
+"size": 56,
+"name": "rawtextEndTagNameState",
+"library": "package:html/src/tokenizer.dart"
+},
+{
+"id": 255,
+"app": "org.digiagriapp",
+"pc": 2633960,
+"va": 9214760,
+"size": 240,
+"name": "projectLat",
+"library": "package:flutter_map/src/geo/crs.dart"
+},
+{
+"id": 256,
+"app": "org.digiagriapp",
+"pc": 3031908,
+"va": 9612708,
+"size": 56,
+"name": "get:center",
+"library": "package:flutter_map/src/layer/tile_layer/tile_range.dart"
+},
+{
+"id": 257,
+"app": "org.digiagriapp",
+"pc": 3267860,
+"va": 9848660,
+"size": 84,
+"name": "isFile",
+"library": "package:sembast/src/io/file_system_io.dart"
+},
+{
+"id": 258,
+"app": "org.digiagriapp",
+"pc": 3305272,
+"va": 9886072,
+"size": 740,
+"name": "saveForms",
+"library": "package:DigiAgriApp/org/digiagriapp/core/FemForms.dart"
+},
+{
+"id": 259,
+"app": "org.digiagriapp",
+"pc": 3423356,
+"va": 10004156,
+"size": 472,
+"name": "get:first",
+"library": "package:flutter_widget_from_html_core/src/core_data.dart"
+},
+{
+"id": 260,
+"app": "org.digiagriapp",
+"pc": 3530816,
+"va": 10111616,
+"size": 192,
+"name": "<anonymous closure>",
+"library": "package:flutter_widget_from_html_core/src/internal/core_ops.dart"
+},
+{
+"id": 261,
+"app": "org.digiagriapp",
+"pc": 3571052,
+"va": 10151852,
+"size": 428,
+"name": "didUpdateWidget",
+"library": "package:octo_image/src/image/image.dart"
+},
+{
+"id": 262,
+"app": "org.digiagriapp",
+"pc": 3944468,
+"va": 10525268,
+"size": 112,
+"name": "setQuality",
+"library": "package:image/src/formats/jpeg_encoder.dart"
+},
+{
+"id": 263,
+"app": "org.digiagriapp",
+"pc": 4026544,
+"va": 10607344,
+"size": 64,
+"name": "LatLngBoundsExt.fromBounds",
+"library": "package:smashlibs/smashlibs.dart"
+},
+{
+"id": 264,
+"app": "org.digiagriapp",
+"pc": 4186452,
+"va": 10767252,
+"size": 160,
+"name": "+",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 265,
+"app": "org.digiagriapp",
+"pc": 4260392,
+"va": 10841192,
+"size": 116,
+"name": "sqlite3_close_v2",
+"library": "package:sqlite3/src/ffi/generated/dynamic_library.dart"
+},
+{
+"id": 266,
+"app": "org.digiagriapp",
+"pc": 4284196,
+"va": 10864996,
+"size": 80,
+"name": "createGeometryCollectionEmpty",
+"library": "package:dart_jts/dart_jts.dart"
+},
+{
+"id": 267,
+"app": "org.digiagriapp",
+"pc": 4326172,
+"va": 10906972,
+"size": 324,
+"name": "fixWithQuotes",
+"library": "package:dart_hydrologis_db/dart_hydrologis_db.dart"
+},
+{
+"id": 268,
+"app": "org.digiagriapp",
+"pc": 4368716,
+"va": 10949516,
+"size": 92,
+"name": "init:_rowPoleUrl@997040656",
+"library": "package:DigiAgriApp/org/digiagriapp/api/api_connection.dart"
+},
+{
+"id": 269,
+"app": "org.digiagriapp",
+"pc": 4662680,
+"va": 11243480,
+"size": 416,
+"name": "_buildSpeedButton@427205881",
+"library": "package:chewie/src/cupertino/cupertino_controls.dart"
+},
+{
+"id": 270,
+"app": "org.digiagriapp",
+"pc": 4754888,
+"va": 11335688,
+"size": 60,
+"name": "removeFormUrlItemSilently",
+"library": "package:smashlibs/smashlibs.dart"
+},
+{
+"id": 271,
+"app": "org.digiagriapp",
+"pc": 4855064,
+"va": 11435864,
+"size": 428,
+"name": "<anonymous closure>",
+"library": "package:DigiAgriApp/org/digiagriapp/api/functions.dart"
+},
+{
+"id": 272,
+"app": "org.digiagriapp",
+"pc": 5257124,
+"va": 11837924,
+"size": 84,
+"name": "<anonymous closure>",
+"library": "package:flutter_colorpicker/src/material_picker.dart"
+},
+{
+"id": 273,
+"app": "org.digiagriapp",
+"pc": 5425160,
+"va": 12005960,
+"size": 72,
+"name": "dyn:toMap",
+"library": "package:just_audio_platform_interface/just_audio_platform_interface.dart"
+},
+{
+"id": 274,
+"app": "org.digiagriapp",
+"pc": 5453956,
+"va": 12034756,
+"size": 204,
+"name": "build",
+"library": "package:smashlibs/smashlibs.dart"
+},
+{
+"id": 275,
+"app": "org.digiagriapp",
+"pc": 5506692,
+"va": 12087492,
+"size": 124,
+"name": "<anonymous closure>",
+"library": "package:flutter_material_pickers/helpers/show_time_picker.dart"
+},
+{
+"id": 276,
+"app": "org.digiagriapp",
+"pc": 5647372,
+"va": 12228172,
+"size": 380,
+"name": "toDimensionValue",
+"library": "package:dart_jts/dart_jts.dart"
+},
+{
+"id": 277,
+"app": "org.digiagriapp",
+"pc": 5697824,
+"va": 12278624,
+"size": 60,
+"name": "init:walbeck",
+"library": "package:proj4dart/src/constants/ellipsoids.dart"
+},
+{
+"id": 278,
+"app": "org.digiagriapp",
+"pc": 5981932,
+"va": 12562732,
+"size": 72,
+"name": "_instanceWebStorage@1891469066",
+"library": "package:webview_flutter_android/src/android_proxy.dart"
+},
+{
+"id": 279,
+"app": "org.digiagriapp",
+"pc": 6479920,
+"va": 13060720,
+"size": 152,
+"name": "build",
+"library": "package:webview_flutter_android/src/android_webview_controller.dart"
+},
+{
+"id": 280,
+"app": "org.digiagriapp",
+"pc": 6547124,
+"va": 13127924,
+"size": 64,
+"name": "inverse",
+"library": "package:proj4dart/src/projections/geocent.dart"
+},
+{
+"id": 281,
+"app": "org.digiagriapp",
+"pc": 6597248,
+"va": 13178048,
+"size": 456,
+"name": "<anonymous closure>",
+"library": "package:camera_android_camerax/src/camerax_library.g.dart"
+},
+{
+"id": 282,
+"app": "org.digiagriapp",
+"pc": 6603084,
+"va": 13183884,
+"size": 840,
+"name": "<anonymous closure>",
+"library": "package:camera_android_camerax/src/camerax_library.g.dart"
+},
+{
+"id": 283,
+"app": "org.digiagriapp",
+"pc": 6853176,
+"va": 13433976,
+"size": 240,
+"name": "applyAttributes",
+"library": "package:vector_graphics_compiler/src/svg/node.dart"
+},
+{
+"id": 284,
+"app": "org.digiagriapp",
+"pc": 6884968,
+"va": 13465768,
+"size": 540,
+"name": "isAllTheSame",
+"library": "package:source_span/src/utils.dart"
+},
+{
+"id": 285,
+"app": "org.digiagriapp",
+"pc": 6913424,
+"va": 13494224,
+"size": 252,
+"name": "get:hashCode",
+"library": "package:source_span/src/span_mixin.dart"
+},
+{
+"id": 286,
+"app": "org.digiagriapp",
+"pc": 7289876,
+"va": 13870676,
+"size": 472,
+"name": "toString",
+"library": "package:vector_graphics_compiler/src/paint.dart"
+},
+{
+"id": 287,
+"app": "org.digiagriapp",
+"pc": 7312280,
+"va": 13893080,
+"size": 100,
+"name": "_enumToString@0150898",
+"library": "package:fl_chart/src/chart/base/base_chart/base_chart_data.dart"
+},
+{
+"id": 288,
+"app": "org.digiagriapp",
+"pc": 8077444,
+"va": 14658244,
+"size": 136,
+"name": "<anonymous closure>",
+"library": "package:geojson_vi/geojson_vi.dart"
+},
+{
+"id": 289,
+"app": "org.digiagriapp",
+"pc": 8343744,
+"va": 14924544,
+"size": 68,
+"name": "onCameraInitialized",
+"library": "package:camera_platform_interface/src/method_channel/method_channel_camera.dart"
+},
+{
+"id": 290,
+"app": "org.digiagriapp",
+"pc": 8453712,
+"va": 15034512,
+"size": 112,
+"name": "coversEnvelope",
+"library": "package:dart_jts/dart_jts.dart"
+},
+{
+"id": 291,
+"app": "org.digiagriapp",
+"pc": 8601400,
+"va": 15182200,
+"size": 88,
+"name": "init:htmlBlockPattern",
+"library": "package:markdown/src/patterns.dart"
+},
+{
+"id": 292,
+"app": "org.digiagriapp",
+"pc": 8880256,
+"va": 15461056,
+"size": 80,
+"name": "_yuvToRgba@1544473238",
+"library": "package:image/src/formats/webp/vp8.dart"
+},
+{
+"id": 293,
+"app": "org.digiagriapp",
+"pc": 8963708,
+"va": 15544508,
+"size": 504,
+"name": "_dc4@1546011378",
+"library": "package:image/src/formats/webp/vp8_filter.dart"
+},
+{
+"id": 294,
+"app": "org.digiagriapp",
+"pc": 9002516,
+"va": 15583316,
+"size": 80,
+"name": "clone",
+"library": "package:image/src/exif/ifd_value.dart"
+},
+{
+"id": 295,
+"app": "org.digiagriapp",
+"pc": 9031412,
+"va": 15612212,
+"size": 60,
+"name": "toJSON",
+"library": "package:geojson_vi/geojson_vi.dart"
+},
+{
+"id": 296,
+"app": "org.digiagriapp",
+"pc": 9042620,
+"va": 15623420,
+"size": 64,
+"name": "_onError@679037960",
+"library": "package:async/src/stream_splitter.dart"
+},
+{
+"id": 297,
+"app": "org.digiagriapp",
+"pc": 9048612,
+"va": 15629412,
+"size": 84,
+"name": "<anonymous closure>",
+"library": "package:http/src/io_client.dart"
+},
+{
+"id": 298,
+"app": "org.digiagriapp",
+"pc": 9136344,
+"va": 15717144,
+"size": 72,
+"name": "get:pattern",
+"library": "package:markdown/src/block_syntaxes/footnote_def_syntax.dart"
+},
+{
+"id": 299,
+"app": "org.digiagriapp",
+"pc": 9142036,
+"va": 15722836,
+"size": 80,
+"name": "fastParseOn",
+"library": "package:petitparser/src/parser/action/token.dart"
+},
+{
+"id": 300,
+"app": "de.jepfa.personaltasklogger",
+"pc": 25436,
+"va": 4508828,
+"size": 68,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 301,
+"app": "de.jepfa.personaltasklogger",
+"pc": 184864,
+"va": 4668256,
+"size": 204,
+"name": "tweakAlpha",
+"library": "package:personaltasklogger/ui/utils.dart"
+},
+{
+"id": 302,
+"app": "de.jepfa.personaltasklogger",
+"pc": 254416,
+"va": 4737808,
+"size": 80,
+"name": "of",
+"library": "package:material_color_utilities/palettes/tonal_palette.dart"
+},
+{
+"id": 303,
+"app": "de.jepfa.personaltasklogger",
+"pc": 261280,
+"va": 4744672,
+"size": 184,
+"name": "init:onTertiaryFixed",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 304,
+"app": "de.jepfa.personaltasklogger",
+"pc": 263288,
+"va": 4746680,
+"size": 364,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 305,
+"app": "de.jepfa.personaltasklogger",
+"pc": 336836,
+"va": 4820228,
+"size": 164,
+"name": "insert",
+"library": "package:personaltasklogger/db/repository/KeyValueRepository.dart"
+},
+{
+"id": 306,
+"app": "de.jepfa.personaltasklogger",
+"pc": 387024,
+"va": 4870416,
+"size": 60,
+"name": "newDatabase",
+"library": "package:sqflite_common/src/database.dart"
+},
+{
+"id": 307,
+"app": "de.jepfa.personaltasklogger",
+"pc": 390652,
+"va": 4874044,
+"size": 144,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/db/database.dart"
+},
+{
+"id": 308,
+"app": "de.jepfa.personaltasklogger",
+"pc": 391216,
+"va": 4874608,
+"size": 80,
+"name": "init:migration12To13",
+"library": "package:personaltasklogger/db/database.dart"
+},
+{
+"id": 309,
+"app": "de.jepfa.personaltasklogger",
+"pc": 436200,
+"va": 4919592,
+"size": 476,
+"name": "_tableReference@585388079",
+"library": "package:sqlparser/src/reader/parser.dart"
+},
+{
+"id": 310,
+"app": "de.jepfa.personaltasklogger",
+"pc": 459464,
+"va": 4942856,
+"size": 552,
+"name": "_setComponents@585388079",
+"library": "package:sqlparser/src/reader/parser.dart"
+},
+{
+"id": 311,
+"app": "de.jepfa.personaltasklogger",
+"pc": 484052,
+"va": 4967444,
+"size": 64,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/db/repository/KeyValueRepository.dart"
+},
+{
+"id": 312,
+"app": "de.jepfa.personaltasklogger",
+"pc": 486724,
+"va": 4970116,
+"size": 52,
+"name": "isVariant",
+"library": "package:personaltasklogger/model/Template.dart"
+},
+{
+"id": 313,
+"app": "de.jepfa.personaltasklogger",
+"pc": 520496,
+"va": 5003888,
+"size": 204,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/TaskEventStats.dart"
+},
+{
+"id": 314,
+"app": "de.jepfa.personaltasklogger",
+"pc": 527120,
+"va": 5010512,
+"size": 356,
+"name": "_updateDataType@854002766",
+"library": "package:personaltasklogger/ui/pages/TaskEventStats.dart"
+},
+{
+"id": 315,
+"app": "de.jepfa.personaltasklogger",
+"pc": 527776,
+"va": 5011168,
+"size": 180,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/TaskEventStats.dart"
+},
+{
+"id": 316,
+"app": "de.jepfa.personaltasklogger",
+"pc": 812236,
+"va": 5295628,
+"size": 144,
+"name": "*",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 317,
+"app": "de.jepfa.personaltasklogger",
+"pc": 1520828,
+"va": 6004220,
+"size": 200,
+"name": "init:en_USSymbols",
+"library": "package:intl/date_symbols.dart"
+},
+{
+"id": 318,
+"app": "de.jepfa.personaltasklogger",
+"pc": 1682184,
+"va": 6165576,
+"size": 208,
+"name": "formatTimeOfDay",
+"library": "package:personaltasklogger/util/dates.dart"
+},
+{
+"id": 319,
+"app": "de.jepfa.personaltasklogger",
+"pc": 1916868,
+"va": 6400260,
+"size": 364,
+"name": "_utcFromLocalDateTime@658338101",
+"library": "package:timezone/src/date_time.dart"
+},
+{
+"id": 320,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2094272,
+"va": 6577664,
+"size": 268,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/service/LocalNotificationService.dart"
+},
+{
+"id": 321,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2098304,
+"va": 6581696,
+"size": 428,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/PersonalTaskLoggerScaffold.dart"
+},
+{
+"id": 322,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2422912,
+"va": 6906304,
+"size": 748,
+"name": "<anonymous closure>",
+"library": "package:flutter_local_notifications/src/platform_flutter_local_notifications.dart"
+},
+{
+"id": 323,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2433276,
+"va": 6916668,
+"size": 332,
+"name": "_updateYearBasedText@836081828",
+"library": "package:personaltasklogger/ui/forms/ScheduledTaskForm.dart"
+},
+{
+"id": 324,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2498788,
+"va": 6982180,
+"size": 468,
+"name": "_setupSliverController@649432708",
+"library": "package:scrollview_observer/src/common/observer_widget.dart"
+},
+{
+"id": 325,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2499584,
+"va": 6982976,
+"size": 172,
+"name": "<anonymous closure>",
+"library": "package:scrollview_observer/src/common/observer_widget.dart"
+},
+{
+"id": 326,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2514684,
+"va": 6998076,
+"size": 292,
+"name": "_onPageChange@521053896",
+"library": "package:calendar_view/src/day_view/day_view.dart"
+},
+{
+"id": 327,
+"app": "de.jepfa.personaltasklogger",
+"pc": 2521720,
+"va": 7005112,
+"size": 364,
+"name": "<anonymous closure>",
+"library": "package:calendar_view/src/month_view/month_view.dart"
+},
+{
+"id": 328,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3045692,
+"va": 7529084,
+"size": 240,
+"name": "_handleExpand@694057886",
+"library": "package:flutter_treeview/src/tree_node.dart"
+},
+{
+"id": 329,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3065636,
+"va": 7549028,
+"size": 92,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/PersonalTaskLoggerScaffold.dart"
+},
+{
+"id": 330,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3070808,
+"va": 7554200,
+"size": 56,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/PersonalTaskLoggerScaffold.dart"
+},
+{
+"id": 331,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3164432,
+"va": 7647824,
+"size": 332,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/TaskTemplateList.dart"
+},
+{
+"id": 332,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3187552,
+"va": 7670944,
+"size": 676,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/TaskEventList.dart"
+},
+{
+"id": 333,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3208316,
+"va": 7691708,
+"size": 204,
+"name": "findById",
+"library": "package:personaltasklogger/db/repository/TaskGroupRepository.dart"
+},
+{
+"id": 334,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3281404,
+"va": 7764796,
+"size": 460,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/forms/TaskEventForm.dart"
+},
+{
+"id": 335,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3650884,
+"va": 8134276,
+"size": 460,
+"name": "_addImportantIndicator@823509709",
+"library": "package:personaltasklogger/ui/pages/CalendarPage.dart"
+},
+{
+"id": 336,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3664080,
+"va": 8147472,
+"size": 76,
+"name": "_customEventTileBuilder@823509709",
+"library": "package:personaltasklogger/ui/pages/CalendarPage.dart"
+},
+{
+"id": 337,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3669836,
+"va": 8153228,
+"size": 504,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/CalendarPage.dart"
+},
+{
+"id": 338,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3679800,
+"va": 8163192,
+"size": 80,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/QuickAddTaskEventPage.dart"
+},
+{
+"id": 339,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3700460,
+"va": 8183852,
+"size": 132,
+"name": "<anonymous closure>",
+"library": "package:personaltasklogger/ui/pages/TaskEventList.dart"
+},
+{
+"id": 340,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3719744,
+"va": 8203136,
+"size": 108,
+"name": "get:innerAutoTriggerObserveScrollNotifications",
+"library": "package:scrollview_observer/src/common/observer_widget.dart"
+},
+{
+"id": 341,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3736536,
+"va": 8219928,
+"size": 340,
+"name": "_getRight@877501756",
+"library": "package:showcaseview/src/tooltip_widget.dart"
+},
+{
+"id": 342,
+"app": "de.jepfa.personaltasklogger",
+"pc": 3964556,
+"va": 8447948,
+"size": 72,
+"name": "createState",
+"library": "package:personaltasklogger/ui/PersonalTaskLoggerScaffold.dart"
+},
+{
+"id": 343,
+"app": "de.jepfa.personaltasklogger",
+"pc": 4014764,
+"va": 8498156,
+"size": 764,
+"name": "lerp",
+"library": "package:fl_chart/src/chart/pie_chart/pie_chart_data.dart"
+},
+{
+"id": 344,
+"app": "de.jepfa.personaltasklogger",
+"pc": 4349792,
+"va": 8833184,
+"size": 100,
+"name": "_enumToString@0150898",
+"library": "package:flutter_iconpicker/Models/icon_pack.dart"
+},
+{
+"id": 345,
+"app": "de.jepfa.personaltasklogger",
+"pc": 4355720,
+"va": 8839112,
+"size": 100,
+"name": "_enumToString@0150898",
+"library": "package:sqlparser/src/ast/statements/update.dart"
+},
+{
+"id": 346,
+"app": "de.jepfa.personaltasklogger",
+"pc": 4381700,
+"va": 8865092,
+"size": 296,
+"name": "_currentAs@923054304",
+"library": "package:sqlparser/src/utils/ast_equality.dart"
+},
+{
+"id": 347,
+"app": "de.jepfa.personaltasklogger",
+"pc": 5016604,
+"va": 9499996,
+"size": 200,
+"name": "==",
+"library": "package:url_launcher_android/src/messages.g.dart"
+},
+{
+"id": 348,
+"app": "de.jepfa.personaltasklogger",
+"pc": 5119428,
+"va": 9602820,
+"size": 400,
+"name": "get:props",
+"library": "package:fl_chart/src/chart/pie_chart/pie_chart_data.dart"
+},
+{
+"id": 349,
+"app": "de.jepfa.personaltasklogger",
+"pc": 5359360,
+"va": 9842752,
+"size": 88,
+"name": "init:_databaseFactorySqflitePlugin@895225172",
+"library": "package:sqflite_platform_interface/src/factory_platform.dart"
+},
+{
+"id": 350,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 192836,
+"va": 2382468,
+"size": 504,
+"name": "scaleByDouble",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 351,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 194232,
+"va": 2383864,
+"size": 1012,
+"name": "multiply",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 352,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 395852,
+"va": 2585484,
+"size": 120,
+"name": "Matrix4.translationValues",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 353,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 475208,
+"va": 2664840,
+"size": 116,
+"name": "computeMinIntrinsicHeight",
+"library": "package:gap/src/rendering/gap.dart"
+},
+{
+"id": 354,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 522332,
+"va": 2711964,
+"size": 48,
+"name": "dispose",
+"library": "package:lottie/src/render_lottie.dart"
+},
+{
+"id": 355,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 575508,
+"va": 2765140,
+"size": 88,
+"name": "Vector3.",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 356,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 642704,
+"va": 2832336,
+"size": 84,
+"name": "getArgb",
+"library": "package:material_color_utilities/dynamiccolor/dynamic_color.dart"
+},
+{
+"id": 357,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 643352,
+"va": 2832984,
+"size": 76,
+"name": "from",
+"library": "package:material_color_utilities/hct/hct.dart"
+},
+{
+"id": 358,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 676060,
+"va": 2865692,
+"size": 132,
+"name": "get",
+"library": "package:material_color_utilities/dynamiccolor/src/contrast_curve.dart"
+},
+{
+"id": 359,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 684776,
+"va": 2874408,
+"size": 160,
+"name": "init:onTertiaryContainer",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 360,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 688548,
+"va": 2878180,
+"size": 152,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 361,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 992992,
+"va": 3182624,
+"size": 48,
+"name": "get:_direction@517332473",
+"library": "package:gap/src/rendering/gap.dart"
+},
+{
+"id": 362,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1062448,
+"va": 3252080,
+"size": 60,
+"name": "addWarning",
+"library": "package:lottie/src/composition.dart"
+},
+{
+"id": 363,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1119764,
+"va": 3309396,
+"size": 176,
+"name": "_areAllMasksNone@569396235",
+"library": "package:lottie/src/model/layer/base_layer.dart"
+},
+{
+"id": 364,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1120380,
+"va": 3310012,
+"size": 488,
+"name": "_applyInvertedIntersectMask@569396235",
+"library": "package:lottie/src/model/layer/base_layer.dart"
+},
+{
+"id": 365,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1347536,
+"va": 3537168,
+"size": 324,
+"name": "didUpdateWidget",
+"library": "package:flutter_slidable/src/dismissal.dart"
+},
+{
+"id": 366,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1348512,
+"va": 3538144,
+"size": 172,
+"name": "updateController",
+"library": "package:flutter_slidable/src/slidable.dart"
+},
+{
+"id": 367,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1350704,
+"va": 3540336,
+"size": 636,
+"name": "putIfAbsent",
+"library": "package:lottie/src/providers/lottie_provider.dart"
+},
+{
+"id": 368,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1381520,
+"va": 3571152,
+"size": 276,
+"name": "join",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 369,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1398376,
+"va": 3588008,
+"size": 76,
+"name": "getPath",
+"library": "package:lottie/src/parser/moshi/json_reader.dart"
+},
+{
+"id": 370,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1420740,
+"va": 3610372,
+"size": 620,
+"name": "Keyframe.",
+"library": "package:lottie/src/value/keyframe.dart"
+},
+{
+"id": 371,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1421704,
+"va": 3611336,
+"size": 668,
+"name": "parse",
+"library": "package:lottie/src/parser/repeat_parser.dart"
+},
+{
+"id": 372,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1431504,
+"va": 3621136,
+"size": 48,
+"name": "shapeDataParser",
+"library": "package:lottie/src/parser/shape_data_parser.dart"
+},
+{
+"id": 373,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1486344,
+"va": 3675976,
+"size": 696,
+"name": "jsonToColor",
+"library": "package:lottie/src/parser/json_utils.dart"
+},
+{
+"id": 374,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1487800,
+"va": 3677432,
+"size": 168,
+"name": "init:_assetsNames@638411381",
+"library": "package:lottie/src/parser/lottie_composition_parser.dart"
+},
+{
+"id": 375,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1491920,
+"va": 3681552,
+"size": 456,
+"name": "_selectPrefix@699397408",
+"library": "package:lottie/src/parser/moshi/buffer.dart"
+},
+{
+"id": 376,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1498396,
+"va": 3688028,
+"size": 312,
+"name": "beginObject",
+"library": "package:lottie/src/parser/moshi/json_utf8_reader.dart"
+},
+{
+"id": 377,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1505388,
+"va": 3695020,
+"size": 84,
+"name": "getStream",
+"library": "package:archive/src/util/file_content.dart"
+},
+{
+"id": 378,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1538408,
+"va": 3728040,
+"size": 132,
+"name": "readUint32",
+"library": "package:archive/src/util/input_stream.dart"
+},
+{
+"id": 379,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1542336,
+"va": 3731968,
+"size": 96,
+"name": "maybeOf",
+"library": "package:skeletonizer/src/skeletonizer_config.dart"
+},
+{
+"id": 380,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1880940,
+"va": 4070572,
+"size": 184,
+"name": "handleDragUpdate",
+"library": "package:flutter_slidable/src/gesture_detector.dart"
+},
+{
+"id": 381,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1890052,
+"va": 4079684,
+"size": 64,
+"name": "init:_instanceTokens@317304592",
+"library": "package:plugin_platform_interface/plugin_platform_interface.dart"
+},
+{
+"id": 382,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1890244,
+"va": 4079876,
+"size": 48,
+"name": "<anonymous closure>",
+"library": "package:gpa_calculator/home_screen.dart"
+},
+{
+"id": 383,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1891212,
+"va": 4080844,
+"size": 176,
+"name": "<anonymous closure>",
+"library": "package:gpa_calculator/home_screen.dart"
+},
+{
+"id": 384,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1907016,
+"va": 4096648,
+"size": 80,
+"name": "<anonymous closure>",
+"library": "package:gpa_calculator/home_screen.dart"
+},
+{
+"id": 385,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1908760,
+"va": 4098392,
+"size": 64,
+"name": "maybeOf",
+"library": "package:skeletonizer/src/widgets/skeletonizer.dart"
+},
+{
+"id": 386,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1941592,
+"va": 4131224,
+"size": 576,
+"name": "SlidableController.",
+"library": "package:flutter_slidable/src/controller.dart"
+},
+{
+"id": 387,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 1943776,
+"va": 4133408,
+"size": 136,
+"name": "close",
+"library": "package:flutter_slidable/src/controller.dart"
+},
+{
+"id": 388,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2041496,
+"va": 4231128,
+"size": 56,
+"name": "onValueChanged",
+"library": "package:lottie/src/animation/keyframe/drop_shadow_keyframe_animation.dart"
+},
+{
+"id": 389,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2055732,
+"va": 4245364,
+"size": 672,
+"name": "ShapeContent.",
+"library": "package:lottie/src/animation/content/shape_content.dart"
+},
+{
+"id": 390,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2106592,
+"va": 4296224,
+"size": 424,
+"name": "_HomeScreenState@521287524.",
+"library": "package:gpa_calculator/home_screen.dart"
+},
+{
+"id": 391,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2214856,
+"va": 4404488,
+"size": 236,
+"name": "getRow",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 392,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2219048,
+"va": 4408680,
+"size": 152,
+"name": "toString",
+"library": "package:lottie/src/model/content/shape_trim_path.dart"
+},
+{
+"id": 393,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2228260,
+"va": 4417892,
+"size": 424,
+"name": "toString",
+"library": "package:path/src/parsed_path.dart"
+},
+{
+"id": 394,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2471016,
+"va": 4660648,
+"size": 872,
+"name": "init:darkTheme",
+"library": "package:gpa_calculator/utils/theme.dart"
+},
+{
+"id": 395,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2508840,
+"va": 4698472,
+"size": 204,
+"name": "updateShouldNotify",
+"library": "package:flutter_slidable/src/action_pane_configuration.dart"
+},
+{
+"id": 396,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2823288,
+"va": 5012920,
+"size": 212,
+"name": "==",
+"library": "package:lottie/src/model/content/gradient_color.dart"
+},
+{
+"id": 397,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 2970404,
+"va": 5160036,
+"size": 144,
+"name": "getImageAsset",
+"library": "package:lottie/src/lottie_drawable.dart"
+},
+{
+"id": 398,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 3211828,
+"va": 5401460,
+"size": 252,
+"name": "writeValue",
+"library": "package:url_launcher_android/src/messages.g.dart"
+},
+{
+"id": 399,
+"app": "com.gpa.calculator.gpa_calculator",
+"pc": 3236412,
+"va": 5426044,
+"size": 88,
+"name": "createAnimation",
+"library": "package:lottie/src/model/animatable/animatable_text_frame.dart"
+},
+{
+"id": 400,
+"app": "com.impostormx.org",
+"pc": 21264,
+"va": 2145360,
+"size": 112,
+"name": "highestSurface",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 401,
+"app": "com.impostormx.org",
+"pc": 326712,
+"va": 2450808,
+"size": 204,
+"name": "_lookahead@349426557",
+"library": "package:characters/src/grapheme_clusters/breaks.dart"
+},
+{
+"id": 402,
+"app": "com.impostormx.org",
+"pc": 365976,
+"va": 2490072,
+"size": 56,
+"name": "_updateTicker@217311458",
+"library": "package:impostormx/screens/category_screen.dart"
+},
+{
+"id": 403,
+"app": "com.impostormx.org",
+"pc": 369296,
+"va": 2493392,
+"size": 284,
+"name": "_updateTickerModeNotifier@217311458",
+"library": "package:impostormx/widgets/inputs.dart"
+},
+{
+"id": 404,
+"app": "com.impostormx.org",
+"pc": 696504,
+"va": 2820600,
+"size": 84,
+"name": "getArgb",
+"library": "package:material_color_utilities/dynamiccolor/dynamic_color.dart"
+},
+{
+"id": 405,
+"app": "com.impostormx.org",
+"pc": 698068,
+"va": 2822164,
+"size": 448,
+"name": "xyzFromArgb",
+"library": "package:material_color_utilities/utils/color_utils.dart"
+},
+{
+"id": 406,
+"app": "com.impostormx.org",
+"pc": 712992,
+"va": 2837088,
+"size": 360,
+"name": "_chromaticAdaptation@563253021",
+"library": "package:material_color_utilities/hct/src/hct_solver.dart"
+},
+{
+"id": 407,
+"app": "com.impostormx.org",
+"pc": 730596,
+"va": 2854692,
+"size": 80,
+"name": "of",
+"library": "package:material_color_utilities/palettes/tonal_palette.dart"
+},
+{
+"id": 408,
+"app": "com.impostormx.org",
+"pc": 730816,
+"va": 2854912,
+"size": 940,
+"name": "createKeyColor",
+"library": "package:material_color_utilities/palettes/tonal_palette.dart"
+},
+{
+"id": 409,
+"app": "com.impostormx.org",
+"pc": 732352,
+"va": 2856448,
+"size": 68,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 410,
+"app": "com.impostormx.org",
+"pc": 837924,
+"va": 2962020,
+"size": 524,
+"name": "determinant",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 411,
+"app": "com.impostormx.org",
+"pc": 1315332,
+"va": 3439428,
+"size": 128,
+"name": "update",
+"library": "package:audioplayers/src/position_updater.dart"
+},
+{
+"id": 412,
+"app": "com.impostormx.org",
+"pc": 1390452,
+"va": 3514548,
+"size": 464,
+"name": "_animationListener@351017269",
+"library": "package:confetti/src/confetti.dart"
+},
+{
+"id": 413,
+"app": "com.impostormx.org",
+"pc": 1434356,
+"va": 3558452,
+"size": 124,
+"name": "MapParser|getInt",
+"library": "package:audioplayers_platform_interface/src/map_extension.dart"
+},
+{
+"id": 414,
+"app": "com.impostormx.org",
+"pc": 1442832,
+"va": 3566928,
+"size": 192,
+"name": "_tick@340464189",
+"library": "package:audioplayers/src/position_updater.dart"
+},
+{
+"id": 415,
+"app": "com.impostormx.org",
+"pc": 1458948,
+"va": 3583044,
+"size": 168,
+"name": "<anonymous closure>",
+"library": "package:impostormx/screens/timer_screen.dart"
+},
+{
+"id": 416,
+"app": "com.impostormx.org",
+"pc": 1525280,
+"va": 3649376,
+"size": 80,
+"name": "dyn:*",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 417,
+"app": "com.impostormx.org",
+"pc": 1676360,
+"va": 3800456,
+"size": 140,
+"name": "init:_categoriesPt@551174942",
+"library": "package:impostormx/words.dart"
+},
+{
+"id": 418,
+"app": "com.impostormx.org",
+"pc": 1686780,
+"va": 3810876,
+"size": 276,
+"name": "getInstance",
+"library": "package:shared_preferences/src/shared_preferences_legacy.dart"
+},
+{
+"id": 419,
+"app": "com.impostormx.org",
+"pc": 1687540,
+"va": 3811636,
+"size": 48,
+"name": "<anonymous closure>",
+"library": "package:impostormx/providers/game_provider.dart"
+},
+{
+"id": 420,
+"app": "com.impostormx.org",
+"pc": 1692704,
+"va": 3816800,
+"size": 72,
+"name": "<anonymous closure>",
+"library": "package:impostormx/screens/category_screen.dart"
+},
+{
+"id": 421,
+"app": "com.impostormx.org",
+"pc": 1701504,
+"va": 3825600,
+"size": 172,
+"name": "_next@538459287",
+"library": "package:impostormx/screens/category_screen.dart"
+},
+{
+"id": 422,
+"app": "com.impostormx.org",
+"pc": 1713648,
+"va": 3837744,
+"size": 80,
+"name": "<anonymous closure>",
+"library": "package:impostormx/screens/login_screen.dart"
+},
+{
+"id": 423,
+"app": "com.impostormx.org",
+"pc": 1729496,
+"va": 3853592,
+"size": 104,
+"name": "<anonymous closure>",
+"library": "package:impostormx/screens/punishments_screen.dart"
+},
+{
+"id": 424,
+"app": "com.impostormx.org",
+"pc": 1729752,
+"va": 3853848,
+"size": 104,
+"name": "_savePunishments@521313660",
+"library": "package:impostormx/providers/game_provider.dart"
+},
+{
+"id": 425,
+"app": "com.impostormx.org",
+"pc": 1735016,
+"va": 3859112,
+"size": 56,
+"name": "_spin@560237812",
+"library": "package:impostormx/screens/result_screen.dart"
+},
+{
+"id": 426,
+"app": "com.impostormx.org",
+"pc": 1735072,
+"va": 3859168,
+"size": 280,
+"name": "_spin@560237812",
+"library": "package:impostormx/screens/result_screen.dart"
+},
+{
+"id": 427,
+"app": "com.impostormx.org",
+"pc": 1742972,
+"va": 3867068,
+"size": 888,
+"name": "_buildInstructions@542014224",
+"library": "package:impostormx/screens/reveal_screen.dart"
+},
+{
+"id": 428,
+"app": "com.impostormx.org",
+"pc": 1743860,
+"va": 3867956,
+"size": 188,
+"name": "<anonymous closure>",
+"library": "package:impostormx/screens/reveal_screen.dart"
+},
+{
+"id": 429,
+"app": "com.impostormx.org",
+"pc": 1963832,
+"va": 4087928,
+"size": 236,
+"name": "getRow",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 430,
+"app": "com.impostormx.org",
+"pc": 2067340,
+"va": 4191436,
+"size": 164,
+"name": "<anonymous closure>",
+"library": "package:quiver/src/core/hash.dart"
+},
+{
+"id": 431,
+"app": "com.impostormx.org",
+"pc": 2134428,
+"va": 4258524,
+"size": 328,
+"name": "<anonymous closure>",
+"library": "package:flutter_fortune_wheel/src/core/core.dart"
+},
+{
+"id": 432,
+"app": "com.impostormx.org",
+"pc": 2141968,
+"va": 4266064,
+"size": 248,
+"name": "animate",
+"library": "package:flutter_fortune_wheel/src/wheel/wheel.dart"
+},
+{
+"id": 433,
+"app": "com.impostormx.org",
+"pc": 2142760,
+"va": 4266856,
+"size": 288,
+"name": "build",
+"library": "package:flutter_fortune_wheel/src/indicators/indicators.dart"
+},
+{
+"id": 434,
+"app": "com.impostormx.org",
+"pc": 2268548,
+"va": 4392644,
+"size": 380,
+"name": "paint",
+"library": "package:impostormx/screens/reveal_screen.dart"
+},
+{
+"id": 435,
+"app": "com.impostormx.org",
+"pc": 2288356,
+"va": 4412452,
+"size": 1024,
+"name": "build",
+"library": "package:nested/nested.dart"
+},
+{
+"id": 436,
+"app": "com.impostormx.org",
+"pc": 2325704,
+"va": 4449800,
+"size": 84,
+"name": "_listener@526163107",
+"library": "package:flutter_hooks/src/hooks.dart"
+},
+{
+"id": 437,
+"app": "com.impostormx.org",
+"pc": 2470184,
+"va": 4594280,
+"size": 128,
+"name": "shouldReclip",
+"library": "package:flutter_fortune_wheel/src/wheel/wheel.dart"
+},
+{
+"id": 438,
+"app": "com.impostormx.org",
+"pc": 2594916,
+"va": 4719012,
+"size": 184,
+"name": "<anonymous closure>",
+"library": "package:url_launcher_android/src/messages.g.dart"
+},
+{
+"id": 439,
+"app": "com.impostormx.org",
+"pc": 2599000,
+"va": 4723096,
+"size": 200,
+"name": "==",
+"library": "package:wakelock_plus_platform_interface/messages.g.dart"
+},
+{
+"id": 440,
+"app": "com.impostormx.org",
+"pc": 2816092,
+"va": 4940188,
+"size": 68,
+"name": "get:currentCharacters",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 441,
+"app": "com.impostormx.org",
+"pc": 2816440,
+"va": 4940536,
+"size": 228,
+"name": "_retractStart@348424462",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 442,
+"app": "com.impostormx.org",
+"pc": 2816864,
+"va": 4940960,
+"size": 168,
+"name": "_expandRange@348424462",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 443,
+"app": "com.impostormx.org",
+"pc": 2823948,
+"va": 4948044,
+"size": 80,
+"name": "get:onVerticalDragEnd",
+"library": "package:flutter_fortune_wheel/src/core/core.dart"
+},
+{
+"id": 444,
+"app": "com.impostormx.org",
+"pc": 2933380,
+"va": 5057476,
+"size": 216,
+"name": "writeValue",
+"library": "package:path_provider_android/messages.g.dart"
+},
+{
+"id": 445,
+"app": "com.impostormx.org",
+"pc": 2946820,
+"va": 5070916,
+"size": 80,
+"name": "get:style",
+"library": "package:flutter_fortune_wheel/src/core/core.dart"
+},
+{
+"id": 446,
+"app": "com.impostormx.org",
+"pc": 2995132,
+"va": 5119228,
+"size": 140,
+"name": "<anonymous closure>",
+"library": "package:provider/src/provider.dart"
+},
+{
+"id": 447,
+"app": "com.impostormx.org",
+"pc": 2995272,
+"va": 5119368,
+"size": 92,
+"name": "<anonymous closure>",
+"library": "package:provider/src/provider.dart"
+},
+{
+"id": 448,
+"app": "com.impostormx.org",
+"pc": 3110508,
+"va": 5234604,
+"size": 568,
+"name": "GameProvider.",
+"library": "package:impostormx/providers/game_provider.dart"
+},
+{
+"id": 449,
+"app": "com.impostormx.org",
+"pc": 3112136,
+"va": 5236232,
+"size": 76,
+"name": "<anonymous closure>",
+"library": "package:impostormx/providers/game_provider.dart"
+},
+{
+"id": 450,
+"app": "com.edertech.dj_edertech",
+"pc": 235008,
+"va": 2161536,
+"size": 968,
+"name": "add",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 451,
+"app": "com.edertech.dj_edertech",
+"pc": 301212,
+"va": 2227740,
+"size": 112,
+"name": "Matrix4.translationValues",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 452,
+"app": "com.edertech.dj_edertech",
+"pc": 721904,
+"va": 2648432,
+"size": 60,
+"name": "_dispose@439228938",
+"library": "package:provider/src/change_notifier_provider.dart"
+},
+{
+"id": 453,
+"app": "com.edertech.dj_edertech",
+"pc": 722136,
+"va": 2648664,
+"size": 92,
+"name": "_dispose@439228938",
+"library": "package:provider/src/change_notifier_provider.dart"
+},
+{
+"id": 454,
+"app": "com.edertech.dj_edertech",
+"pc": 787140,
+"va": 2713668,
+"size": 64,
+"name": "get:first",
+"library": "package:collection/src/wrappers.dart"
+},
+{
+"id": 455,
+"app": "com.edertech.dj_edertech",
+"pc": 1124500,
+"va": 3051028,
+"size": 252,
+"name": "_buildLogoApp@437014013",
+"library": "package:dj_edertech/screens/about_screen.dart"
+},
+{
+"id": 456,
+"app": "com.edertech.dj_edertech",
+"pc": 1125652,
+"va": 3052180,
+"size": 132,
+"name": "build",
+"library": "package:dj_edertech/screens/license_screen.dart"
+},
+{
+"id": 457,
+"app": "com.edertech.dj_edertech",
+"pc": 1125784,
+"va": 3052312,
+"size": 464,
+"name": "build",
+"library": "package:dj_edertech/screens/youtube_feed_page.dart"
+},
+{
+"id": 458,
+"app": "com.edertech.dj_edertech",
+"pc": 1127516,
+"va": 3054044,
+"size": 844,
+"name": "<anonymous closure>",
+"library": "package:dj_edertech/screens/youtube_feed_page.dart"
+},
+{
+"id": 459,
+"app": "com.edertech.dj_edertech",
+"pc": 1135912,
+"va": 3062440,
+"size": 164,
+"name": "<anonymous closure>",
+"library": "package:provider/src/listenable_provider.dart"
+},
+{
+"id": 460,
+"app": "com.edertech.dj_edertech",
+"pc": 1343908,
+"va": 3270436,
+"size": 216,
+"name": "XmlDocument.",
+"library": "package:xml/src/xml/nodes/document.dart"
+},
+{
+"id": 461,
+"app": "com.edertech.dj_edertech",
+"pc": 1345324,
+"va": 3271852,
+"size": 84,
+"name": "visit",
+"library": "package:xml/src/xml_events/converters/event_encoder.dart"
+},
+{
+"id": 462,
+"app": "com.edertech.dj_edertech",
+"pc": 1348180,
+"va": 3274708,
+"size": 676,
+"name": "wrapFormatException",
+"library": "package:http_parser/src/utils.dart"
+},
+{
+"id": 463,
+"app": "com.edertech.dj_edertech",
+"pc": 1487476,
+"va": 3414004,
+"size": 56,
+"name": "<anonymous closure>",
+"library": "package:http/src/io_client.dart"
+},
+{
+"id": 464,
+"app": "com.edertech.dj_edertech",
+"pc": 1812048,
+"va": 3738576,
+"size": 108,
+"name": "TokenParserExtension|token",
+"library": "package:petitparser/src/parser/action/token.dart"
+},
+{
+"id": 465,
+"app": "com.edertech.dj_edertech",
+"pc": 1813196,
+"va": 3739724,
+"size": 200,
+"name": "toString",
+"library": "package:petitparser/src/core/exception.dart"
+},
+{
+"id": 466,
+"app": "com.edertech.dj_edertech",
+"pc": 1815772,
+"va": 3742300,
+"size": 92,
+"name": "getText",
+"library": "package:source_span/src/file.dart"
+},
+{
+"id": 467,
+"app": "com.edertech.dj_edertech",
+"pc": 1821460,
+"va": 3747988,
+"size": 528,
+"name": "_writeSidebar@589101164",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 468,
+"app": "com.edertech.dj_edertech",
+"pc": 1823492,
+"va": 3750020,
+"size": 436,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 469,
+"app": "com.edertech.dj_edertech",
+"pc": 1825436,
+"va": 3751964,
+"size": 188,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 470,
+"app": "com.edertech.dj_edertech",
+"pc": 1829188,
+"va": 3755716,
+"size": 136,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 471,
+"app": "com.edertech.dj_edertech",
+"pc": 1846448,
+"va": 3772976,
+"size": 148,
+"name": "fromUri",
+"library": "package:path/src/context.dart"
+},
+{
+"id": 472,
+"app": "com.edertech.dj_edertech",
+"pc": 1846660,
+"va": 3773188,
+"size": 244,
+"name": "UrlStyle.",
+"library": "package:path/src/style/url.dart"
+},
+{
+"id": 473,
+"app": "com.edertech.dj_edertech",
+"pc": 1954536,
+"va": 3881064,
+"size": 100,
+"name": "get:hashCode",
+"library": "package:xml/src/xml_events/events/cdata.dart"
+},
+{
+"id": 474,
+"app": "com.edertech.dj_edertech",
+"pc": 1988484,
+"va": 3915012,
+"size": 120,
+"name": "XmlDescendantsIterator.",
+"library": "package:xml/src/xml/extensions/descendants.dart"
+},
+{
+"id": 475,
+"app": "com.edertech.dj_edertech",
+"pc": 1995836,
+"va": 3922364,
+"size": 128,
+"name": "OptionalParserExtension|optional",
+"library": "package:petitparser/src/parser/combinator/optional.dart"
+},
+{
+"id": 476,
+"app": "com.edertech.dj_edertech",
+"pc": 1999788,
+"va": 3926316,
+"size": 372,
+"name": "doctypeNotationDecl",
+"library": "package:xml/src/xml_events/parser.dart"
+},
+{
+"id": 477,
+"app": "com.edertech.dj_edertech",
+"pc": 2002988,
+"va": 3929516,
+"size": 64,
+"name": "RepeatingCharacterParserExtension|starString",
+"library": "package:petitparser/src/parser/repeater/character.dart"
+},
+{
+"id": 478,
+"app": "com.edertech.dj_edertech",
+"pc": 2010716,
+"va": 3937244,
+"size": 60,
+"name": "nameStartChar",
+"library": "package:xml/src/xml_events/parser.dart"
+},
+{
+"id": 479,
+"app": "com.edertech.dj_edertech",
+"pc": 2011724,
+"va": 3938252,
+"size": 124,
+"name": "<anonymous closure>",
+"library": "package:petitparser/src/parser/combinator/generated/sequence_4.dart"
+},
+{
+"id": 480,
+"app": "com.edertech.dj_edertech",
+"pc": 2014216,
+"va": 3940744,
+"size": 252,
+"name": "comment",
+"library": "package:xml/src/xml_events/parser.dart"
+},
+{
+"id": 481,
+"app": "com.edertech.dj_edertech",
+"pc": 2014584,
+"va": 3941112,
+"size": 284,
+"name": "endElement",
+"library": "package:xml/src/xml_events/parser.dart"
+},
+{
+"id": 482,
+"app": "com.edertech.dj_edertech",
+"pc": 2096988,
+"va": 4023516,
+"size": 64,
+"name": "accept",
+"library": "package:xml/src/xml/nodes/attribute.dart"
+},
+{
+"id": 483,
+"app": "com.edertech.dj_edertech",
+"pc": 2098620,
+"va": 4025148,
+"size": 116,
+"name": "init:_singeQuoteAttributePattern@450209047",
+"library": "package:xml/src/xml/entities/default_mapping.dart"
+},
+{
+"id": 484,
+"app": "com.edertech.dj_edertech",
+"pc": 2253316,
+"va": 4179844,
+"size": 84,
+"name": "accept",
+"library": "package:xml/src/xml_events/events/declaration.dart"
+},
+{
+"id": 485,
+"app": "com.edertech.dj_edertech",
+"pc": 2441184,
+"va": 4367712,
+"size": 360,
+"name": "==",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 486,
+"app": "com.edertech.dj_edertech",
+"pc": 2562052,
+"va": 4488580,
+"size": 140,
+"name": "<anonymous closure>",
+"library": "package:provider/src/provider.dart"
+},
+{
+"id": 487,
+"app": "com.edertech.dj_edertech",
+"pc": 2613788,
+"va": 4540316,
+"size": 276,
+"name": "get:values",
+"library": "package:collection/src/canonicalized_map.dart"
+},
+{
+"id": 488,
+"app": "com.edertech.dj_edertech",
+"pc": 2680368,
+"va": 4606896,
+"size": 92,
+"name": "copy",
+"library": "package:xml/src/xml/nodes/comment.dart"
+},
+{
+"id": 489,
+"app": "com.edertech.dj_edertech",
+"pc": 2682092,
+"va": 4608620,
+"size": 80,
+"name": "get:isEmpty",
+"library": "package:collection/src/canonicalized_map.dart"
+},
+{
+"id": 490,
+"app": "com.edertech.dj_edertech",
+"pc": 2756592,
+"va": 4683120,
+"size": 68,
+"name": "expandNext",
+"library": "package:characters/src/characters_impl.dart"
+},
+{
+"id": 491,
+"app": "com.edertech.dj_edertech",
+"pc": 2775216,
+"va": 4701744,
+"size": 56,
+"name": "get:offset",
+"library": "package:petitparser/src/core/exception.dart"
+},
+{
+"id": 492,
+"app": "com.edertech.dj_edertech",
+"pc": 2853932,
+"va": 4780460,
+"size": 140,
+"name": "get:length",
+"library": "package:source_span/src/span_mixin.dart"
+},
+{
+"id": 493,
+"app": "com.edertech.dj_edertech",
+"pc": 2854360,
+"va": 4780888,
+"size": 204,
+"name": "commit",
+"library": "package:xml/src/xml_events/converters/node_decoder.dart"
+},
+{
+"id": 494,
+"app": "com.edertech.dj_edertech",
+"pc": 2908568,
+"va": 4835096,
+"size": 580,
+"name": "isZero",
+"library": "package:vector_math/vector_math_64.dart"
+},
+{
+"id": 495,
+"app": "com.edertech.dj_edertech",
+"pc": 2959244,
+"va": 4885772,
+"size": 236,
+"name": "needsSeparator",
+"library": "package:path/src/style/url.dart"
+},
+{
+"id": 496,
+"app": "com.edertech.dj_edertech",
+"pc": 2959640,
+"va": 4886168,
+"size": 132,
+"name": "rootLength",
+"library": "package:path/src/style/posix.dart"
+},
+{
+"id": 497,
+"app": "com.edertech.dj_edertech",
+"pc": 2968116,
+"va": 4894644,
+"size": 704,
+"name": "parseOn",
+"library": "package:petitparser/src/parser/combinator/generated/sequence_4.dart"
+},
+{
+"id": 498,
+"app": "com.edertech.dj_edertech",
+"pc": 2971604,
+"va": 4898132,
+"size": 224,
+"name": "parseOn",
+"library": "package:petitparser/src/parser/predicate/any.dart"
+},
+{
+"id": 499,
+"app": "com.edertech.dj_edertech",
+"pc": 2980484,
+"va": 4907012,
+"size": 124,
+"name": "visitCommentEvent",
+"library": "package:xml/src/xml_events/converters/event_encoder.dart"
+},
+{
+"id": 500,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 197988,
+"va": 7237092,
+"size": 232,
+"name": "get",
+"library": "package:easy_localization/src/translations.dart"
+},
+{
+"id": 501,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1259244,
+"va": 8298348,
+"size": 56,
+"name": "stop",
+"library": "package:audioplayers_platform_interface/src/audioplayers_platform.dart"
+},
+{
+"id": 502,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1300580,
+"va": 8339684,
+"size": 124,
+"name": "_initializeSystemTray@1736200676",
+"library": "package:whph/presentation/ui/shared/services/platform_initialization_service.dart"
+},
+{
+"id": 503,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1523476,
+"va": 8562580,
+"size": 48,
+"name": "FreePointerExtension|free",
+"library": "package:sqlite3/src/ffi/memory.dart"
+},
+{
+"id": 504,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1662076,
+"va": 8701180,
+"size": 56,
+"name": "<anonymous closure>",
+"library": "package:mcp_dart/src/shared/json_schema/json_schema.dart"
+},
+{
+"id": 505,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1804960,
+"va": 8844064,
+"size": 852,
+"name": "validateIncomingNotification",
+"library": "package:mcp_dart/src/server/server.dart"
+},
+{
+"id": 506,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1957224,
+"va": 8996328,
+"size": 56,
+"name": "timeZone",
+"library": "package:timezone/src/location.dart"
+},
+{
+"id": 507,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 1992876,
+"va": 9031980,
+"size": 128,
+"name": "_hasMode@1658313962",
+"library": "package:whph/infrastructure/shared/features/mcp/mcp_transfer_file_store.dart"
+},
+{
+"id": 508,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 2032260,
+"va": 9071364,
+"size": 196,
+"name": "_toolResultForProtocol@1147093852",
+"library": "package:mcp_dart/src/server/mcp_server.dart"
+},
+{
+"id": 509,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 2794556,
+"va": 9833660,
+"size": 620,
+"name": "<anonymous closure>",
+"library": "package:drift/src/isolate.dart"
+},
+{
+"id": 510,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 2881648,
+"va": 9920752,
+"size": 60,
+"name": "<anonymous closure>",
+"library": "package:whph/core/application/features/tags/tags_registration.dart"
+},
+{
+"id": 511,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 2889544,
+"va": 9928648,
+"size": 116,
+"name": "<anonymous closure>",
+"library": "package:whph/core/application/features/notes/notes_registration.dart"
+},
+{
+"id": 512,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 2892452,
+"va": 9931556,
+"size": 140,
+"name": "dyn:set:habitId",
+"library": "package:whph/core/application/features/habits/queries/get_list_habit_tags_query.dart"
+},
+{
+"id": 513,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 2918804,
+"va": 9957908,
+"size": 100,
+"name": "init:pattern",
+"library": "package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart"
+},
+{
+"id": 514,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 3137360,
+"va": 10176464,
+"size": 72,
+"name": "VariableMirrorImpl.",
+"library": "package:reflectable/src/reflectable_builder_based.dart"
+},
+{
+"id": 515,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 3704004,
+"va": 10743108,
+"size": 152,
+"name": "get:$primaryKey",
+"library": "package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart"
+},
+{
+"id": 516,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 3830644,
+"va": 10869748,
+"size": 360,
+"name": "buildOrderByClause",
+"library": "package:whph/infrastructure/persistence/features/tasks/repositories/task_repository/task_query_builder.dart"
+},
+{
+"id": 517,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 4387524,
+"va": 11426628,
+"size": 196,
+"name": "_mainIntegerDigits@1027441731",
+"library": "package:intl/src/intl/number_format.dart"
+},
+{
+"id": 518,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 4632628,
+"va": 11671732,
+"size": 504,
+"name": "copyWith",
+"library": "package:fl_chart/src/chart/bar_chart/bar_chart_data.dart"
+},
+{
+"id": 519,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 5372120,
+"va": 12411224,
+"size": 112,
+"name": "_onTasksChanged@1860440227",
+"library": "package:whph/presentation/ui/features/tasks/pages/marathon_page.dart"
+},
+{
+"id": 520,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 5565988,
+"va": 12605092,
+"size": 60,
+"name": "get:copyWith",
+"library": "package:linked_pageview/src/pageview.dart"
+},
+{
+"id": 521,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6026528,
+"va": 13065632,
+"size": 56,
+"name": "_onStartupLoaded@1940453075",
+"library": "package:whph/presentation/ui/features/settings/pages/settings_page.dart"
+},
+{
+"id": 522,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6482404,
+"va": 13521508,
+"size": 236,
+"name": "build",
+"library": "package:kalender/src/widgets/drag_targets/horizontal_drag_target.dart"
+},
+{
+"id": 523,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6789816,
+"va": 13828920,
+"size": 108,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/features/calendar/pages/today_page.dart"
+},
+{
+"id": 524,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6836436,
+"va": 13875540,
+"size": 76,
+"name": "init:_periodDays@1871452833",
+"library": "package:whph/presentation/ui/features/habits/components/habit_card/habit_card.dart"
+},
+{
+"id": 525,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6952384,
+"va": 13991488,
+"size": 92,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/features/habits/components/habits_list.dart"
+},
+{
+"id": 526,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6972884,
+"va": 14011988,
+"size": 128,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/features/notes/components/note_add_button.dart"
+},
+{
+"id": 527,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 6985108,
+"va": 14024212,
+"size": 108,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/features/notes/components/note_details_content.dart"
+},
+{
+"id": 528,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7106640,
+"va": 14145744,
+"size": 60,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/features/settings/components/sound_settings.dart"
+},
+{
+"id": 529,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7333964,
+"va": 14373068,
+"size": 504,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/features/tasks/utils/task_creation_helper.dart"
+},
+{
+"id": 530,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7535604,
+"va": 14574708,
+"size": 88,
+"name": "<anonymous closure>",
+"library": "package:whph/presentation/ui/shared/components/time_logging_dialog.dart"
+},
+{
+"id": 531,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7572952,
+"va": 14612056,
+"size": 116,
+"name": "sqlite3_column_count",
+"library": "package:sqlite3/src/ffi/generated/dynamic_library.dart"
+},
+{
+"id": 532,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7794872,
+"va": 14833976,
+"size": 540,
+"name": "_handleNotificationAction@1890193914",
+"library": "package:whph/presentation/ui/features/tasks/components/timer/timer.dart"
+},
+{
+"id": 533,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7883516,
+"va": 14922620,
+"size": 252,
+"name": "_removeEventListeners@1854318450",
+"library": "package:whph/presentation/ui/features/tags/components/tag_time_chart.dart"
+},
+{
+"id": 534,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7946452,
+"va": 14985556,
+"size": 72,
+"name": "createState",
+"library": "package:whph/presentation/ui/features/app_usages/components/app_usage_list.dart"
+},
+{
+"id": 535,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 7972032,
+"va": 15011136,
+"size": 72,
+"name": "createState",
+"library": "package:whph/presentation/ui/features/tags/components/tag_time_bar_chart.dart"
+},
+{
+"id": 536,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 8263028,
+"va": 15302132,
+"size": 64,
+"name": "toString",
+"library": "package:web_socket/src/web_socket.dart"
+},
+{
+"id": 537,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 8434620,
+"va": 15473724,
+"size": 200,
+"name": "toString",
+"library": "package:http/src/exception.dart"
+},
+{
+"id": 538,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 8835188,
+"va": 15874292,
+"size": 148,
+"name": "get:hashCode",
+"library": "package:web_socket/src/web_socket.dart"
+},
+{
+"id": 539,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 8844208,
+"va": 15883312,
+"size": 84,
+"name": "get:hashCode",
+"library": "package:whph/presentation/ui/features/sync/pages/add_sync_device_page/models/discovered_device.dart"
+},
+{
+"id": 540,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 8918472,
+"va": 15957576,
+"size": 152,
+"name": "get:name",
+"library": "package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.steps.dart"
+},
+{
+"id": 541,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 8990960,
+"va": 16030064,
+"size": 156,
+"name": "get:isCompleted",
+"library": "package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.steps.dart"
+},
+{
+"id": 542,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 9145600,
+"va": 16184704,
+"size": 136,
+"name": "_getTextAndIconColor@618017666",
+"library": "package:acore/components/mobile_action_button.dart"
+},
+{
+"id": 543,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 9511540,
+"va": 16550644,
+"size": 100,
+"name": "_enumToString@0150898",
+"library": "package:whph/core/application/features/tasks/commands/import_tasks_command.dart"
+},
+{
+"id": 544,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 9642672,
+"va": 16681776,
+"size": 204,
+"name": "toJson",
+"library": "package:whph/core/domain/features/tasks/task_time_record.dart"
+},
+{
+"id": 545,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 9765464,
+"va": 16804568,
+"size": 116,
+"name": "NumberFormat.",
+"library": "package:intl/src/intl/number_format.dart"
+},
+{
+"id": 546,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 10094964,
+"va": 17134068,
+"size": 132,
+"name": "_skipBlanks@2095060049",
+"library": "package:yaml/src/scanner.dart"
+},
+{
+"id": 547,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 10816304,
+"va": 17855408,
+"size": 80,
+"name": "get:month",
+"library": "package:timezone/src/date_time.dart"
+},
+{
+"id": 548,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 10869600,
+"va": 17908704,
+"size": 620,
+"name": "_checkExactAlarmPermission@1612349507",
+"library": "package:whph/infrastructure/android/features/reminder/android_reminder_service.dart"
+},
+{
+"id": 549,
+"app": "me.ahmetcetinkaya.whph",
+"pc": 10887104,
+"va": 17926208,
+"size": 232,
+"name": "initialize",
+"library": "package:flutter_local_notifications/src/platform_flutter_local_notifications.dart"
+},
+{
+"id": 550,
+"app": "org.proninyaroslav.libretrack",
+"pc": 34228,
+"va": 4124916,
+"size": 124,
+"name": "removeLast",
+"library": "package:collection/src/wrappers.dart"
+},
+{
+"id": 551,
+"app": "org.proninyaroslav.libretrack",
+"pc": 621152,
+"va": 4711840,
+"size": 60,
+"name": "Characters.",
+"library": "package:characters/src/characters.dart"
+},
+{
+"id": 552,
+"app": "org.proninyaroslav.libretrack",
+"pc": 1253452,
+"va": 5344140,
+"size": 112,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 553,
+"app": "org.proninyaroslav.libretrack",
+"pc": 1257408,
+"va": 5348096,
+"size": 164,
+"name": "<anonymous closure>",
+"library": "package:material_color_utilities/dynamiccolor/material_dynamic_colors.dart"
+},
+{
+"id": 554,
+"app": "org.proninyaroslav.libretrack",
+"pc": 1349900,
+"va": 5440588,
+"size": 96,
+"name": "get:iterator",
+"library": "package:image/src/image/image.dart"
+},
+{
+"id": 555,
+"app": "org.proninyaroslav.libretrack",
+"pc": 1367204,
+"va": 5457892,
+"size": 56,
+"name": "attributeValueDoubleQuote",
+"library": "package:xml/src/xml_events/parser.dart"
+},
+{
+"id": 556,
+"app": "org.proninyaroslav.libretrack",
+"pc": 1661692,
+"va": 5752380,
+"size": 232,
+"name": "<anonymous closure>",
+"library": "package:libretrack/core/model/tracking_service/ups/ups_parser.dart"
+},
+{
+"id": 557,
+"app": "org.proninyaroslav.libretrack",
+"pc": 1803640,
+"va": 5894328,
+"size": 100,
+"name": "get:stream",
+"library": "package:bloc/src/bloc.dart"
+},
+{
+"id": 558,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2390180,
+"va": 6480868,
+"size": 720,
+"name": "<anonymous closure>",
+"library": "package:libretrack/core/storage/database.dart"
+},
+{
+"id": 559,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2530860,
+"va": 6621548,
+"size": 944,
+"name": "_buildPortraitTabletPage@1162224653",
+"library": "package:libretrack/ui/home/components/navigation_page.dart"
+},
+{
+"id": 560,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2533092,
+"va": 6623780,
+"size": 300,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/home/components/navigation_page.dart"
+},
+{
+"id": 561,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2543104,
+"va": 6633792,
+"size": 320,
+"name": "_buildPortraitDrawer@1162224653",
+"library": "package:libretrack/ui/home/components/navigation_page.dart"
+},
+{
+"id": 562,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2563404,
+"va": 6654092,
+"size": 416,
+"name": "_stateListener@1195450361",
+"library": "package:libretrack/ui/parcel_details/parcel_details_page.dart"
+},
+{
+"id": 563,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2619192,
+"va": 6709880,
+"size": 144,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/parcel_details/model/parcel_details_cubit.dart"
+},
+{
+"id": 564,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2670488,
+"va": 6761176,
+"size": 172,
+"name": "build",
+"library": "package:libretrack/ui/settings/settings_page.dart"
+},
+{
+"id": 565,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2724212,
+"va": 6814900,
+"size": 324,
+"name": "getInitialMedia",
+"library": "package:receive_sharing_intent/src/receive_sharing_intent_mobile.dart"
+},
+{
+"id": 566,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2785700,
+"va": 6876388,
+"size": 48,
+"name": "createState",
+"library": "package:card_swiper/src/swiper.dart"
+},
+{
+"id": 567,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2807072,
+"va": 6897760,
+"size": 48,
+"name": "createState",
+"library": "package:libretrack/ui/home/components/navigation_page.dart"
+},
+{
+"id": 568,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2914712,
+"va": 7005400,
+"size": 100,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/add_parcels/components/customer_type_chips.dart"
+},
+{
+"id": 569,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2942312,
+"va": 7033000,
+"size": 76,
+"name": "containsKey",
+"library": "package:intl/src/intl_helpers.dart"
+},
+{
+"id": 570,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2973120,
+"va": 7063808,
+"size": 88,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/parcel_details/model/details_actions_cubit.dart"
+},
+{
+"id": 571,
+"app": "org.proninyaroslav.libretrack",
+"pc": 2973320,
+"va": 7064008,
+"size": 80,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/parcel_details/model/details_actions_cubit.dart"
+},
+{
+"id": 572,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3054328,
+"va": 7145016,
+"size": 104,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/parcels/components/parcels_filter_drawer.dart"
+},
+{
+"id": 573,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3074048,
+"va": 7164736,
+"size": 176,
+"name": "build",
+"library": "package:libretrack/ui/parcels/parcels_page.dart"
+},
+{
+"id": 574,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3089812,
+"va": 7180500,
+"size": 532,
+"name": "<anonymous closure>",
+"library": "package:libretrack/ui/settings/page/appearance_page.dart"
+},
+{
+"id": 575,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3090768,
+"va": 7181456,
+"size": 324,
+"name": "setTheme",
+"library": "package:libretrack/ui/settings/model/appearance_cubit.dart"
+},
+{
+"id": 576,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3103028,
+"va": 7193716,
+"size": 360,
+"name": "<anonymous closure>",
+"library": "package:responsive_builder/src/widget_builders.dart"
+},
+{
+"id": 577,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3239892,
+"va": 7330580,
+"size": 92,
+"name": "trackingStartedDate",
+"library": "package:flutter_gen/gen_l10n/app_localizations_sk.dart"
+},
+{
+"id": 578,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3336900,
+"va": 7427588,
+"size": 164,
+"name": "toString",
+"library": "package:diffutil_dart/src/model/diffupdate.dart"
+},
+{
+"id": 579,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3517572,
+"va": 7608260,
+"size": 160,
+"name": "_printResult@1052296053",
+"library": "package:libretrack/core/work_manager/fallback_work_manager.dart"
+},
+{
+"id": 580,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3603560,
+"va": 7694248,
+"size": 96,
+"name": "<anonymous closure>",
+"library": "package:get_it/get_it.dart"
+},
+{
+"id": 581,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3627400,
+"va": 7718088,
+"size": 60,
+"name": "init:cacheLocks",
+"library": "package:sqflite_common/src/factory_mixin.dart"
+},
+{
+"id": 582,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3715196,
+"va": 7805884,
+"size": 220,
+"name": "<anonymous closure>",
+"library": "package:source_span/src/highlighter.dart"
+},
+{
+"id": 583,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3930732,
+"va": 8021420,
+"size": 60,
+"name": "get:hashCode",
+"library": "package:libretrack/core/crash_report/model.dart"
+},
+{
+"id": 584,
+"app": "org.proninyaroslav.libretrack",
+"pc": 3960208,
+"va": 8050896,
+"size": 60,
+"name": "get:hashCode",
+"library": "package:libretrack/core/settings/model.dart"
+},
+{
+"id": 585,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4053628,
+"va": 8144316,
+"size": 60,
+"name": "get:hashCode",
+"library": "package:libretrack/ui/home/components/navigation_page.dart"
+},
+{
+"id": 586,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4060140,
+"va": 8150828,
+"size": 92,
+"name": "get:hashCode",
+"library": "package:libretrack/ui/routes/app_router.dart"
+},
+{
+"id": 587,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4144224,
+"va": 8234912,
+"size": 168,
+"name": "set:aNormalized",
+"library": "package:image/src/image/pixel_uint4.dart"
+},
+{
+"id": 588,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4433024,
+"va": 8523712,
+"size": 60,
+"name": "[]",
+"library": "package:image/src/image/pixel_uint1.dart"
+},
+{
+"id": 589,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4581000,
+"va": 8671688,
+"size": 156,
+"name": "get:r",
+"library": "package:image/src/image/pixel_float64.dart"
+},
+{
+"id": 590,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4641456,
+"va": 8732144,
+"size": 192,
+"name": "==",
+"library": "package:libretrack/ui/routes/app_router.dart"
+},
+{
+"id": 591,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4921608,
+"va": 9012296,
+"size": 288,
+"name": "==",
+"library": "package:libretrack/core/tracking_scheduler.dart"
+},
+{
+"id": 592,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4946316,
+"va": 9037004,
+"size": 124,
+"name": "getAll",
+"library": "package:shared_preferences_platform_interface/method_channel_shared_preferences.dart"
+},
+{
+"id": 593,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4950676,
+"va": 9041364,
+"size": 656,
+"name": "==",
+"library": "package:libretrack/ui/home/components/navigation_page.dart"
+},
+{
+"id": 594,
+"app": "org.proninyaroslav.libretrack",
+"pc": 4983696,
+"va": 9074384,
+"size": 232,
+"name": "==",
+"library": "package:libretrack/ui/routes/app_router.dart"
+},
+{
+"id": 595,
+"app": "org.proninyaroslav.libretrack",
+"pc": 5259216,
+"va": 9349904,
+"size": 184,
+"name": "scan",
+"library": "package:string_scanner/src/string_scanner.dart"
+},
+{
+"id": 596,
+"app": "org.proninyaroslav.libretrack",
+"pc": 5283184,
+"va": 9373872,
+"size": 144,
+"name": "format0To23Hours",
+"library": "package:intl/src/intl/date_format.dart"
+},
+{
+"id": 597,
+"app": "org.proninyaroslav.libretrack",
+"pc": 5303920,
+"va": 9394608,
+"size": 716,
+"name": "_parseAddress@1005410115",
+"library": "package:libretrack/core/model/tracking_service/postnord/postnord_parser.dart"
+},
+{
+"id": 598,
+"app": "org.proninyaroslav.libretrack",
+"pc": 5337148,
+"va": 9427836,
+"size": 252,
+"name": "_parseAuthFaultReason@1006245273",
+"library": "package:libretrack/core/model/tracking_service/russian_post/russian_post_parser.dart"
+},
+{
+"id": 599,
+"app": "org.proninyaroslav.libretrack",
+"pc": 5437448,
+"va": 9528136,
+"size": 248,
+"name": "visitDoctype",
+"library": "package:xml/src/xml/visitors/writer.dart"
+}
+]
