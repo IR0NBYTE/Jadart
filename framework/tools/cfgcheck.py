@@ -41,9 +41,10 @@ judges the CFG itself, by capstone's own reading of each word (which registers i
 whether it is a call), not by the rules build_cfg uses. Traps are read off the word's
 encoding, since build_cfg reads them off capstone's mnemonic (#57).
 
-On x86_64 there is no lifter, so the tier 3 checks are skipped and the tier 2 ones read
-the rows as tier 2 renders them, with no strip_boilerplate, which is arm's. The exit
-check reads each instruction's length from capstone, rows being of any length (#448).
+On x86_64 the tier 3 checks read the graph of the rows the lifter reads (x64lift.py,
+#589), and the tier 2 ones the rows as tier 2 renders them, with no strip_boilerplate,
+which is arm's. The exit check reads each instruction's length from capstone, rows being
+of any length (#448).
 """
 from __future__ import annotations
 
@@ -481,7 +482,8 @@ def run(path):
     from jadart.disasm import (load_instructions, disassemble_range, annotate,
                                build_pool_map, function_name_by_pc, cut_end,
                                monomorphic_entry)
-    from jadart.expr import strip_boilerplate, tier3_graph
+    from jadart import x64lift
+    from jadart.expr import X64, strip_boilerplate, tier3_graph, use_target
 
     image, fr, _hdr = load_instructions(path)
     pc_to_name, pool_map = function_name_by_pc(image, fr), build_pool_map(fr, getattr(image, "arch", None))
@@ -503,7 +505,13 @@ def run(path):
         ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
         x64 = image.arch.name == "x64"
         try:
-            g = None if x64 else tier3_graph(ann, end, monomorphic_entry(image, cr))
+            mono = monomorphic_entry(image, cr)
+            if x64:
+                with use_target(X64):
+                    rows = x64lift.translate(ann, mono, end)
+                    g = tier3_graph(rows, rows.forth(end), rows.at.get(mono))
+            else:
+                g = tier3_graph(ann, end, mono)
         except RecursionError:
             g = None
             t3["deep"] += 1     # lift_function prints such a range flat

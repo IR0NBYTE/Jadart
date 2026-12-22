@@ -3,7 +3,7 @@
 Tier 3 prints pseudo-Dart, and a few of its spellings are not Dart: `f(...)` for an
 argument list that was not recovered, `name@123` for a private name, `a u< b` for an
 unsigned compare, `get:x` and `==` for callees, `goto L;`, a label before `}`, an
-instruction the lifter does not model printed as its arm64 line, `?` for a value that
+instruction the lifter does not model printed as its own line, `?` for a value that
 was not recovered, `const C{f: v}` for a constant object. `spell` rewrites those, token
 by token, and `unspell` turns the result back into the text it was given, character for
 character. Nothing is lifted twice: the default text stays the one source, and whatever
@@ -680,7 +680,7 @@ def _respelled(line: str) -> str:
             return f"{m.group(1)}goto({to});{rest}"
         return f"{m.group(1)}goto(#{encode(to)});{rest}"
     if code[-1] not in ";{}":
-        # An instruction the lifter does not model, printed as its arm64 line.
+        # An instruction the lifter does not model, printed as its own line.
         return _quoted(code[:len(code) - len(code.lstrip())], "asm", code, rest)
     return _spell_code(code) + rest
 

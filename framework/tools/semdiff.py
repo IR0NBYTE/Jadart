@@ -19,6 +19,8 @@ enforced, so real codegen differences read as data instead of as failures.
 
     python3 tools/semdiff.py                 # score every corpus binary
     python3 tools/semdiff.py --hard          # only the must-hold checks, exit 1 on failure
+    python3 tools/semdiff.py LIBAPP.SO ...   # builds of the same app from somewhere else,
+                                             # named by their machine (#589)
 """
 from __future__ import annotations
 
@@ -146,8 +148,19 @@ def binaries():
     return out
 
 
-def run(hard_only=False):
-    bins = binaries()
+def labelled(paths):
+    """[(what a row is called, path)] for builds of the app outside the corpus: the
+    machine, and the release its snapshot reads as (#589)."""
+    from jadart.disasm import load_instructions
+    out = []
+    for p in paths:
+        image, _fr, hdr = load_instructions(p)
+        out.append((f"{hdr.epoch.dart} {image.arch.name}", p))
+    return out
+
+
+def run(hard_only=False, paths=()):
+    bins = labelled(paths) or binaries()
     if not bins:
         print(f"no corpus binaries under {CORPUS}; build them with tools/build_corpus.py")
         return 0
@@ -227,8 +240,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--hard", action="store_true",
                     help="only run the must-hold checks")
+    ap.add_argument("binary", nargs="*",
+                    help="builds of the app to score in place of the corpus")
     args = ap.parse_args(argv)
-    return run(hard_only=args.hard)
+    return run(hard_only=args.hard, paths=args.binary)
 
 
 if __name__ == "__main__":

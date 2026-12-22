@@ -56,6 +56,9 @@ _INDEX_BASE = 64
 # DispatchTable::kOriginElement, the array element the dispatch register points at
 # (runtime/vm/dispatch_table.h). ARM64 = "max consecutive sub immediate value".
 ORIGIN_ELEMENT_ARM64 = 4096
+#: The same on x86_64, `call [rax + rcx*8 + disp]`: "Max negative byte offset / 8", 16 in
+#: dispatch_table.h at 2.19.6, 3.12.2 and 3.13.0 (#589).
+ORIGIN_ELEMENT = {"arm64": ORIGIN_ELEMENT_ARM64, "x64": 16}
 
 # Accepting a name needs this many independent defining classes to agree on the offset.
 MIN_AGREEING_CLASSES = 2
@@ -578,8 +581,15 @@ def _one_selector(fs, off, entries, parent, kids, concrete, budget) -> bool:
     return True
 
 
+def origin_element(image) -> int:
+    """DispatchTable::kOriginElement for `image`'s machine: what a call site's immediate
+    is short of the row's own number by."""
+    return ORIGIN_ELEMENT.get(getattr(getattr(image, "arch", None), "name", None),
+                              ORIGIN_ELEMENT_ARM64)
+
+
 @kept
-def recover_selectors(image, fr, hdr, origin: int = ORIGIN_ELEMENT_ARM64) -> dict:
+def recover_selectors(image, fr, hdr) -> dict:
     """Public entry: call-site immediate -> selector name.
 
     The lifter sees the immediate added to the class id, so the map is keyed that way
@@ -587,6 +597,7 @@ def recover_selectors(image, fr, hdr, origin: int = ORIGIN_ELEMENT_ARM64) -> dic
     table or nothing clears the agreement bar. Callers then keep `sel_0x<off>`."""
     if not image.data or not image.data_length:
         return {}
+    origin = origin_element(image)
     found = find_dispatch_table(image.data, fr.end_pos, image.data_length,
                                 fr.code_first_ref, len(image.pcs) + 1)
     if not found:
@@ -615,7 +626,7 @@ def _doubles(image, impls: dict) -> set:
     placed under each. Every override of a selector shares its return convention, so one
     says it for all; one that cannot be decided says nothing."""
     from .disasm import MissingDisassembler, UnsupportedArch, disassemble_range
-    from .expr import returns_in_d0
+    from .expr import _callee_rows, returns_in_d0
     out = set()
     for off, fns in impls.items():
         crs = [cr for cr in (image.code_ranges.get(f) for f in fns) if cr is not None]
@@ -626,6 +637,6 @@ def _doubles(image, impls: dict) -> set:
             dis = disassemble_range(image, cr)
         except (MissingDisassembler, UnsupportedArch):    # no capstone: no tier 3 to tell
             return set()
-        if dis and returns_in_d0([(a, mn, op, "") for a, mn, op in dis]):
+        if dis and returns_in_d0(_callee_rows(image, dis, None)):
             out.add(off)
     return out

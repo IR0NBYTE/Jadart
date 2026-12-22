@@ -78,6 +78,8 @@ rather than a refusal; that is what catches a join name bound on one path only.
     python3 tools/irfuzz.py --fp BIN                     # real scalar-double runs
     python3 tools/irfuzz.py --cfgmem 500 --seed-outputs --nested
                                      # a loop in a loop and a branch out of both (#106)
+    python3 tools/irfuzz.py --x64 --cfgmem 500           # the same three for x86_64:
+                                     # irfuzz_x64.py says what it checks (#589)
 """
 from __future__ import annotations
 
@@ -248,7 +250,17 @@ def main() -> int:
                     help="with --cfg or --cfgmem: lift with the six argument registers "
                          "named, and score each name as the value its register came in "
                          "with (#255)")
+    ap.add_argument("--x64", type=int, nargs="?", const=0, metavar="N",
+                    help="fuzz generated x86_64 programs, irfuzz_x64.py: N of straight "
+                         "code, or as many as --cfg or --cfgmem says (#589)")
     a = ap.parse_args()
+    if a.x64 is not None:
+        import irfuzz_x64
+        count, mode = ((a.cfgmem, "cfgmem") if a.cfgmem is not None else
+                       (a.cfg, "cfg") if a.cfg is not None else
+                       (a.x64 or 500, "straight"))
+        return irfuzz_x64.run(count, max(a.trials // 10, 10), a.seed, mode, a.nested,
+                              a.verbose)
     if a.cfg is not None:
         return run_cfg(a.cfg, max(a.trials // 4, 25), a.seed, a.verbose, a.nested,
                        flags=a.flags, args=a.args)

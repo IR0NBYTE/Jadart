@@ -13,6 +13,23 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **Tier 3 reads x86_64.** `lift`, `decompile`, `export` and `ffi` print pseudo code for
+  an x86_64 build, `--dart` and `-j` included; they stopped at tier 2 and refused it by
+  name. Each instruction is rewritten as the rows the arm64 lifter reads, so every rule
+  about a stale value, a join or a store holds there too, and the body comes back with
+  that machine's names, `rax` and `rdi`. An instruction that is not modelled prints as
+  itself and drops what it may have written: 989 of the 195,454 lines of the fixture.
+  The gate was set before the work: `semdiff` holds 9 of 9 checks against the bench app's
+  source, and `irfuzz --x64`, which runs crafted code on an emulated CPU beside the text
+  printed for it, compared 5.0 million values over 10,000 programs with no mismatch. Of
+  2,195 functions named once in both builds of the app, 85.9% make the same calls as on
+  arm64, 97.7% hold the same strings, 79.1% touch the same field offsets and 92.6% return
+  the same expressions; the two builds are of two SDK releases, which is most of the rest.
+  `diff` and `hook` still read arm64 only and say so (#589).
+
+- **`semdiff` scores builds given on the command line**, named by release and machine, as
+  well as those of the corpus (#589).
+
 - **`bench/` has a second flutterdec row, fed by Blutter and an APK.** The first row used
   the backend that recovers no names. With Blutter it prints 281 of the 500 planted
   functions where it printed 156, and recall is 0.286 against 0.160 (0.286 against 0.138
@@ -111,6 +128,39 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   name.
 
 ### Fixed
+
+- **A slot a loop forgets keeps what the trips store when a goto comes back to its head.**
+  The line that writes such a slot's first value above the loop stood below the label of
+  the loop's head, so a `goto` back to that label ran it again on each trip and put the
+  first value back. It stands above the label now, and each `goto` that reaches the head
+  from above the loop writes it too. On the clean x86_64 build one body printed so, a
+  decoder that lost the character it had read. No body of the two arm64 fixtures does,
+  and both exports are the same byte for byte. The x86_64 oracle found it (#589).
+
+- **A word read off the frame through a copy of SP or FP has a name before a store to
+  the frame.** `mov x2, x15`, `ldr x2, [x2]` and a spill to that slot printed the read
+  behind the spill, which prints no line, so `SP.field_0x0` said the word the spill had
+  put there. It is `var t0 = SP.field_0x0;` in front of it now, and in front of a store
+  that prints raw. The two arm64 exports are the same. The x86_64 oracle found it (#589).
+
+- **A register that a goto takes back to a loop's head as a lost value is unknown there.**
+  It kept, on every trip, the value it had on the way in from above, which only the first
+  trip has: `var t4 = 16;` below the head's label for a register the loop had written
+  since. It reads `x0_unknown` now. And a store to the frame that prints raw counts in
+  what an arm of an `if` or a loop leaves of the frame's slots. The two arm64 exports are
+  the same. The x86_64 oracle found the first (#589).
+
+- **`x15 = SP;` is printed above an `if` of two tests.** Where a loop past the `if`
+  moves SP by a register, that line says where SP was, and its place was the block of
+  the second test, which has no line of its own: `if (x1 != 0 && x2 != 0)` and then
+  `x15 -= x5;` off an x15 no line had set. No body of the arm64 fixtures has it. The
+  x86_64 oracle found it (#589).
+
+- **`>>>` and `/` keep their brackets, and a sum ending in a 32-bit read is not 32 bits
+  wide.** `(x1 >>> x2) + 1` times x3 printed with no brackets, which Dart groups another
+  way, and `x1 + x2.toUnsigned(32)` was taken for a 32-bit value whole, so a 32-bit read
+  of it was not printed. No body of the two arm64 fixtures holds either, and both exports
+  are the same byte for byte. The x86_64 oracle found both (#589).
 
 - **A field read before an `await`, a `yield` or a late field's initializer is printed
   before it.** The value was spilled over the call and its text, `x1.field_0x18 * d0`,

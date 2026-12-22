@@ -1,9 +1,11 @@
-# Reading x86_64 code: a design proposal
+# Reading x86_64 code: the design, and what was built
 
-Status: stages 1 and 2 are built (#448): `disasm`, `functions`, `xrefs`, `disasm
---graph` and `decompile -t 1` and `-t 2` read x86_64, and Tier 3 refuses it by name.
-Stage 3 is not built. This page says what reading its code takes, in three stages, and
-whether to do it.
+Status: all three stages are built. Stages 1 and 2 (#448) are `disasm`, `functions`,
+`xrefs`, `disasm --graph` and `decompile -t 1` and `-t 2`. Stage 3 (#589) is tier 3:
+`lift`, `ffi`, and `decompile` and `export` at their default tier. `diff` and `hook`
+still read arm64 only and refuse x86_64 by name. What stage 3 does, how it was checked
+and what it leaves raw is under [Stage 3](#stage-3-as-built); the rest of this page is
+the proposal the work started from, corrected where a binary has since said otherwise.
 
 SDK paths are at commit `f3f72dd63911938effc75feacc86f52022216c67` of dart-lang/sdk, the
 commit [whats-coming.md](whats-coming.md) pins. A bare file name stands for a file in one
@@ -18,12 +20,13 @@ of three folders:
   `flow_graph_compiler_x64.cc`, `dart_calling_conventions.cc`
 
 Jadart paths are under `framework/jadart/`. "Not established" means the source read did
-not settle it. No x86_64 binary was read, so every x64 fact below is the SDK's word at
-one commit and not a measurement.
+not settle it. The tables were written from the SDK before any x86_64 binary was read,
+so a fact in them is the SDK's word at one commit, unless the text says it was measured.
 
 ## Recommendation
 
-Do stage 1 now and stage 2 after it, with a stop between them. Do not start stage 3.
+The proposal was to do stage 1, then stage 2 after a stop, and not to start stage 3. The
+owner decided to build stage 3 as well (#589). The reasons given then:
 
 Stage 1 is about 750 lines of code. It turns a refusal into a listing with names, which
 is what the requests on blutter's tracker ask for (the issue lists #202, #166 and #49)
@@ -34,8 +37,7 @@ The case against is reach. iOS is arm64 only. An APK built for every ABI carries
 arm64 library beside the x86_64 one. Windows desktop is x64 but ships a PE file,
 refused by name ([support.md](support.md)). What x86_64 alone unlocks is Linux desktop
 apps and APKs split by ABI. The same effort spent on arm64 tier 3, or on gating Dart
-3.13 for iOS and arm32, reaches more users per line. That is why stage 3 waits: its
-size is the least certain number here, and nobody has asked for it.
+3.13 for iOS and arm32, reaches more users per line.
 
 ## Register roles and the calling convention
 
@@ -139,16 +141,17 @@ flagged range's start plus 8 or 22.
 | `dispatch.py` | shared, one constant | origin element 16 against 4096 (`dispatch.py:58`) | 15 |
 | `expr.py` `detect_dispatch` | second implementation | the x64 dispatch sequence | 90 |
 | `cfg.py` | abstraction first | next address, terminators and traps per target, an x64 condition reader | 350 |
-| `expr.py` lifter, `fields.py` code half | second implementation | stage 3 only | 1,500 to 3,000 |
+| `expr.py` lifter, `fields.py` code half | shared, behind a translation | stage 3 only: `x64lift.py` rewrites the rows, and the lifter reads those | 2,150 |
 | `cli.py`, `export.py`, `hooks.py` | gates | refuse or pass by stage | 80 |
 | `tools/build_corpus.py`, `tools/cfgcheck.py` | shared, one target | engine folder, exit check on x64 | 80 |
 | `tests/test_core.py` | new tests | per stage | 300 to 400 |
 
 ## Stages
 
-Every stage uses one fixture, built from `flubench/app` beside the arm64 one. Flutter
-3.44.4 carries Dart 3.12.2, the release the committed fixtures were built with, so the
-two libraries hold the same app at the same SDK:
+Every stage uses one fixture, built from `flubench/app` beside the arm64 one. The one in
+use holds the same app from another release: its snapshot reads as Dart 3.12.0 (Flutter
+3.44.0), where the committed arm64 fixtures are 3.12.2. Flutter 3.44.4 carries 3.12.2, so
+a build with it would hold the same app at the same SDK:
 
 ```
 cd flubench/app
@@ -195,34 +198,115 @@ and print `?`. Gates: `cfgcheck` with 0 edge violations and 0 dropped blocks, it
 check on x64 bytes, and the share of `?` conditions stated beside arm64's. It does not
 lift expressions.
 
-**Stage 3, tier 3: 1,500 to 3,000 lines, not proposed.** A `Target` for x64 is forty
-lines (`expr.py:205`). The rest is not a table: `_step` and `strip_boilerplate` match
-arm64 mnemonics at about 150 places, assume three operands where x64 overwrites one,
-and never see memory as a destination. Two routes: rewrite
-x64 rows into the three-operand rows the lifter reads, or lower x64 into the value DAG
-(`lower.py`). `LIFTABLE_ARCHS` (`expr.py:331`) stays shut until `semdiff` passes 9 of 9
-and `irfuzz` has an x64 oracle.
+**Stage 3, tier 3: estimated at 1,500 to 3,000 lines, built in about 2,150.** The page
+offered two routes: rewrite x64 rows into the three-operand rows the lifter reads, or
+lower x64 into the value DAG (`lower.py`). The first was built.
+
+## Stage 3, as built
+
+`x64lift.py` turns each instruction into rows that do exactly what it does, in arm64's
+spelling and registers, and `expr.py` lifts those as it lifts an arm64 body. So each rule
+about a value that goes stale, a join that disagrees or a store that may alias is the one
+arm64 has, and is not written twice. The names are turned back afterwards: a body reads
+`rax`, `rdi` and `xmm1`. The registers of the machine map one to one onto free arm64 ones
+(`rax` is `x0`, `rdi` is `x1`, `rcx` is `x8`), so nothing is lost on the way.
+
+- **Two operands.** `add rax, [rbx + 7]` is a load and an add. `add [rbx + 7], rax` is a
+  load, an add and a store. `lea` is the arithmetic of its address.
+- **Widths.** A 32-bit write clears the upper half. An 8 or 16 bit one keeps the rest of
+  the register, and is written as the insert it is. A shift by `cl` prints the masking the
+  machine does, `<< (rcx & 63)`, unless the count is known.
+- **Division.** `cqo` or `cdq` then `idiv` is one division, where rdx is proved to be the
+  sign of rax.
+- **Flags.** Each `jcc`, `setcc` and `cmovcc` is traced back to the one instruction whose
+  flags reach it on every path. Where two reach it, or a call or an instruction with no
+  spelling lies between, the condition is `?`. `comisd` with its `jp` prints the test for
+  NaN it makes.
+- **Thread slots.** null, true, false, the heap base, the dispatch table and the write
+  barrier's mask are loads from `r14`. Their offsets are read out of the SDK for each
+  release (`tools/gen_thread_slots.py --x64`), and a release with no row reads none.
+- **The stack.** A `call` pushes the return address, so the rows count SP from past it. An
+  argument a caller pushed is then where the lifter looks for it.
+  Where rsp is moved by what a register holds, the move is a line, `rsp = SP - rcx;`, and
+  a read off rsp after it is off `rsp`. In a function that does so with no frame, SP is
+  rsp itself. A leaf FFI call keeps rsp in rbx, r12 or r13, which C gives back
+  (`Target.c_homes`), so SP is known after it.
+- **The count register.** `loop` is a decrement of rcx and a branch, `jrcxz` a branch, and
+  a `67` prefix makes the register ecx. A jump behind `bnd` or `notrack` goes where the
+  bare one goes. A far return, `iretq` and `ud0` end the block as `ret` and `ud2` do.
+- **What a call is handed.** The rules for a call through the dispatch table (#571) are
+  the target's in what they name: xmm1 up for doubles, r11 and xmm15 for the moves the
+  allocator makes. A direct call is found by its `E8` byte in the instructions of each
+  caller. A barrier stub called by its entry in the thread is a barrier (#575), where the
+  release's thread table has the entry: the array's. The wrappers a single store calls
+  have a slot for each register there, which is not in the table, so in a deferred unit
+  that call prints and destroys what a call does.
+- **Anything else** stays the machine's own line, and drops what is known of each register
+  it may write, and of memory if it may write that. An unknown mnemonic drops everything.
+
+What stays raw on purpose: `cvttsd2si`, `movmskpd`, `roundsd` and `movq`, `adc` and `sbb`,
+the one-operand multiplies, `bt`, `lock cmpxchg`, `rep movs`, packed arithmetic, writes to
+`ah` to `dh`, and `setcc` and `cmovcc` on overflow or parity. On the fixture that is 989
+of 195,454 lines, against 260 of 176,072 on arm64. A double `max` or `min` is one
+instruction on arm64 and prints as `.max(...)`; the x64 compiler emits compares and a sign
+test, and those are what prints.
+
+**The gate.** `LIFTABLE_ARCHS` was to stay shut until `semdiff` passed 9 of 9 on x64 and
+`irfuzz` had an x64 oracle with no mismatch. Both hold:
+
+- `tools/semdiff.py` on the x86_64 build: 9 of 9.
+- `tools/irfuzz.py --x64` runs crafted code on an emulated x86_64 beside the text printed
+  for it, straight, with branches (`--cfg`), and with branches, loops and memory
+  (`--cfgmem`, `--nested`). Eight seeds, 10,000 programs and 5.0 million values compared:
+  0 mismatches.
+- `tools/cfgcheck.py` on the rows the lifter reads: 8,791 functions, 0 wrong edges, 0
+  blocks dropped, 0 printed twice.
+
+**Against arm64.** 2,195 names are borne by exactly one function in each build of the
+bench app. Their two bodies were compared for the calls made, the strings, the field
+offsets read and written, and the expressions returned, up to registers:
+
+| | same | but for library numbers, moved offsets and `& 0xffffffff` |
+|---|---|---|
+| calls | 1,885 (85.9%) | 1,978 (90.1%) |
+| strings | 2,145 (97.7%) | |
+| fields | 1,736 (79.1%) | 1,978 (90.1%) |
+| returned expressions | 2,032 (92.6%) | 2,089 (95.2%) |
+| all four | 1,490 (67.9%) | 1,817 (82.8%) |
+
+Most of what differs is the two builds and not the reading of them. The releases differ,
+so a private name carries another library number (`_of@151282825`, `_of@159282825`), a
+field added in a framework class moves those after it, and code was added: each
+`FlutterErrorDetails` names its library in one build and not in the other. What is the
+machine's: a trampoline to C moves its arguments through other registers, a bool the arm64
+compiler picks with `csel` is an `if` here, and a division by a constant, `~/ 1000` on
+arm64, stays the shifts of a multiply whose high half is raw. A selector that one build's
+table names may have too few classes agreeing on it in the other's.
 
 ## Risks and unknowns
 
-- **No binary was read.** The pool's first element offset and element size, the thread
-  offsets of null, true, false, the stack limit and the dispatch table are generated
-  values the SDK source does not spell. Each is measured on the fixture before use.
+- **One release was measured.** The pool's shape was measured on the 3.12.0 fixture. The
+  thread offsets are read out of the SDK's generated table for each release, and only that
+  release's were held against a binary: `benchWithdraw` returns what it loads from the
+  slots called true and false.
 - **A wrong sweep is quiet.** The boundary checks catch a sweep that slips; they do not
   prove there is no data in code. Whether a range can hold a trampoline
   (`image_snapshot.cc:958-991`) is not established.
 - **One commit was read.** Register arguments do not exist before 3.4
   (`expr.py:12471-12478`), and older x64 entry offsets and call shapes were not read.
-  Each epoch needs its own x64 build before it is claimed.
+  Each epoch needs its own x64 build before it is claimed. Tier 3 does not refuse the
+  others, so on them it is as unchecked as tier 2 is.
 - **Operands are text.** The operand parsers are regexes on arm syntax
-  (`disasm.py:837`, `1301`). x64 prints `qword ptr [rax + rcx*8 + 0x100]`, so a second
-  parser is needed, and its mistakes would be silent.
+  (`disasm.py:837`, `1301`). x64 prints `qword ptr [rax + rcx*8 + 0x100]`, so it has a
+  second parser. The oracle assembles what it reads, so a wrong one shows there.
 - **Linux desktop is not covered by the fixture.** It needs a Linux host, and whether
   that build compresses pointers is set in the engine's build files, not read here.
 - **The two builds may differ for good reasons**, such as inlining, so the comparison
   is a count, not a pass or fail.
-- **The sizes come from reading the code**, not from a spike. Stage 3 could be out by a
-  factor of two.
+- **The oracle reads what it generates.** It covers the instructions the fixture holds in
+  the shapes the generator writes. Calls, allocations, casts and awaits are not run: those
+  rest on tests over crafted rows, `semdiff`, the comparison above and 48 functions read
+  against their disassembly by hand, with no wrong line found.
 
 Credit: the one-byte recovery, the x64 dispatch shape and reading a condition from its
 flag setter were checked against AOTopsy's source, which is BSD licensed.

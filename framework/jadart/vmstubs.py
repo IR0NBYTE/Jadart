@@ -911,12 +911,14 @@ THREAD_JUMPS: dict[str, tuple] = {
 
 def thread_jumps(image) -> dict | None:
     """Thread slot offset -> the stub whose entry it holds, for `image`'s release and
-    pointer model, or None where the release has no row here or the target is not
-    arm64 (expr.Lifter._thread_jump, #365)."""
+    pointer model, or None where the release has no row here or the target is neither
+    arm64 nor x86_64, whose slots are at the same offsets (expr.Lifter._thread_jump,
+    #365, #589)."""
     arch = getattr(image, "arch", None)
     row = THREAD_JUMPS.get(getattr(getattr(image, "epoch", None), "dart", None))
     compressed = getattr(arch, "compressed", None)
-    if row is None or getattr(arch, "name", None) != "arm64" or compressed is None:
+    if (row is None or getattr(arch, "name", None) not in ("arm64", "x64")
+            or compressed is None):
         return None
     offs = row[0] if compressed else row[1]
     return {off: stub for off, (_slot, stub) in zip(offs, THREAD_JUMP_STUBS)}
@@ -1027,13 +1029,14 @@ class ThreadSlots:
     and pointer model, by their column names, `barriers`, the entries of the write
     barrier stub and of the array's, and `mint`, how a Mint's header word says its
     class: the shift and width of the class id and Mint's id, or None where the
-    release's profile does not give them."""
+    release's profile does not give them. `x64` is the release's X64_THREAD, on x86_64,
+    and None on arm64."""
 
-    def __init__(self, row, mint=None):
+    def __init__(self, row, mint=None, x64=None):
         for name, off in zip(THREAD_SLOT_NAMES, row):
             setattr(self, name, off)
         self.barriers = (self.objects_end, self.objects_end + 8)
-        self.mint = mint
+        self.mint, self.x64 = mint, x64
 
     def mint_header(self, word: int) -> bool:
         """Whether `word`, the header a Mint allocated in line stores, says Mint, where
@@ -1046,17 +1049,109 @@ class ThreadSlots:
 
 def thread_slots(image) -> ThreadSlots | None:
     """THREAD_SLOTS for `image`'s release and pointer model, or None where the release
-    has no row here or the target is not arm64, as `thread_jumps` (#509). The class
-    id of a header is read where the release's header is the one its cluster tags
-    use, from 3.4 on (versions.TagLayout); before that the tag is packed another way
-    and the profile does not say how the header holds it."""
+    has no row here or the target is neither arm64 nor x86_64, as `thread_jumps`
+    (#509). The class id of a header is read where the release's header is the one its
+    cluster tags use, from 3.4 on (versions.TagLayout); before that the tag is packed
+    another way and the profile does not say how the header holds it."""
     arch, epoch = getattr(image, "arch", None), getattr(image, "epoch", None)
     row = THREAD_SLOTS.get(getattr(epoch, "dart", None))
     compressed = getattr(arch, "compressed", None)
-    if row is None or getattr(arch, "name", None) != "arm64" or compressed is None:
+    if (row is None or getattr(arch, "name", None) not in ("arm64", "x64")
+            or compressed is None):
         return None
     tag, table = getattr(epoch, "tag", None), getattr(epoch, "cid_table", None)
     cid = table.get("MintCid") if table is not None else -1
     mint = ((tag.cid_shift, tag.cid_bits, cid)
             if getattr(tag, "packing", "") == "objectheader" and cid >= 0 else None)
-    return ThreadSlots(row[0] if compressed else row[1], mint)
+    return ThreadSlots(row[0] if compressed else row[1], mint,
+                       x64_thread(image) if arch.name == "x64" else None)
+
+
+#: For each SDK release, the byte offsets in the Thread of what x86_64 reads there and
+#: arm64 keeps in a register or builds off one: null, true and false, the heap base, the
+#: dispatch table, the write barrier's mask, and the addresses of the masks a double is
+#: negated and made positive with. Compressed pointers first, as THREAD_SLOTS, whose
+#: slots and THREAD_JUMPS' are at the same offsets on both machines at every release
+#: here, which the generator checks. Read by `tools/gen_thread_slots.py --x64` from the
+#: PRODUCT TARGET_ARCH_X64 sections of runtime_offsets_extracted.h (#589).
+#:
+#: The clean-x64 fixture (3.12.0) holds the table to its source: benchWithdraw returns
+#: what it loads from 0xa0 where the balance is short and from 0x98 where it is not.
+X64_THREAD: dict[str, tuple] = {
+    # (null, true, false, heap_base, dispatch_table, barrier_mask,
+    #  double_negate, double_abs)
+    '2.19.0-444.2.beta':
+        ((0xd0, 0xd8, 0xe0, 0x48, 0x58, 0x40, 0x2f8, 0x300),
+         (0xd0, 0xd8, 0xe0, 0x48, 0x58, 0x40, 0x2f8, 0x300)),
+    '2.19.6':
+        ((0xd0, 0xd8, 0xe0, 0x48, 0x58, 0x40, 0x2f8, 0x300),
+         (0xd0, 0xd8, 0xe0, 0x48, 0x58, 0x40, 0x2f8, 0x300)),
+    '3.0.1':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x298, 0x2a0),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x290, 0x298)),
+    '3.0.6':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x298, 0x2a0),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x290, 0x298)),
+    '3.1.5':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x298, 0x2a0),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x290, 0x298)),
+    '3.2.6':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x298, 0x2a0),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x290, 0x298)),
+    '3.3.0-174.2.beta':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x298, 0x2a0),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x290, 0x298)),
+    '3.3.4':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x298, 0x2a0),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x290, 0x298)),
+    '3.4.4':
+        ((0x70, 0x78, 0x80, 0x48, 0x60, 0x40, 0x2a0, 0x2a8),
+         (0x68, 0x70, 0x78, None, 0x58, 0x40, 0x298, 0x2a0)),
+    '3.5.4':
+        ((0x78, 0x80, 0x88, 0x48, 0x60, 0x40, 0x2a8, 0x2b0),
+         (0x70, 0x78, 0x80, None, 0x58, 0x40, 0x2a0, 0x2a8)),
+    '3.6.2':
+        ((0x78, 0x80, 0x88, 0x48, 0x60, 0x40, 0x2b8, 0x2c0),
+         (0x70, 0x78, 0x80, None, 0x58, 0x40, 0x2b0, 0x2b8)),
+    '3.7.2':
+        ((0x78, 0x80, 0x88, 0x48, 0x60, 0x40, 0x2b8, 0x2c0),
+         (0x70, 0x78, 0x80, None, 0x58, 0x40, 0x2b0, 0x2b8)),
+    '3.8.1':
+        ((0x78, 0x80, 0x88, 0x48, 0x60, 0x40, 0x2b0, 0x2b8),
+         (0x70, 0x78, 0x80, None, 0x58, 0x40, 0x2a8, 0x2b0)),
+    '3.9.2':
+        ((0x78, 0x80, 0x88, 0x48, 0x60, 0x40, 0x2c0, 0x2c8),
+         (0x70, 0x78, 0x80, None, 0x58, 0x40, 0x2b8, 0x2c0)),
+    '3.10.9':
+        ((0x88, 0x90, 0x98, 0x58, 0x70, 0x50, 0x2b8, 0x2c0),
+         (0x80, 0x88, 0x90, None, 0x68, 0x50, 0x2b0, 0x2b8)),
+    '3.11.5':
+        ((0x88, 0x98, 0xa0, 0x58, 0x70, 0x50, 0x2c0, 0x2c8),
+         (0x80, 0x90, 0x98, None, 0x68, 0x50, 0x2b8, 0x2c0)),
+    '3.12.0':
+        ((0x88, 0x98, 0xa0, 0x58, 0x70, 0x50, 0x2c0, 0x2c8),
+         (0x80, 0x90, 0x98, None, 0x68, 0x50, 0x2b8, 0x2c0)),
+    '3.12.2':
+        ((0x88, 0x98, 0xa0, 0x58, 0x70, 0x50, 0x2c0, 0x2c8),
+         (0x80, 0x90, 0x98, None, 0x68, 0x50, 0x2b8, 0x2c0)),
+    '3.13.0':
+        ((0x88, 0x98, 0xa0, 0x58, 0x70, 0x50, 0x2c0, 0x2c8),
+         (0x80, 0x90, 0x98, None, 0x68, 0x50, 0x2b8, 0x2c0)),
+    '3.14.0-315.3.beta':
+        ((0x88, 0x98, 0xa0, 0x58, 0x70, 0x50, 0x2c0, 0x2c8),
+         (0x80, 0x90, 0x98, None, 0x68, 0x50, 0x2b8, 0x2c0)),
+}
+#: The columns of X64_THREAD, as tools/gen_thread_slots.py names them.
+X64_THREAD_NAMES = ("null", "true", "false", "heap_base", "dispatch_table",
+                    "barrier_mask", "double_negate", "double_abs")
+
+
+def x64_thread(image) -> dict | None:
+    """{column: Thread offset} of X64_THREAD for `image`'s release and pointer model, or
+    None where the release has no row or the target is not x86_64 (#589)."""
+    arch, epoch = getattr(image, "arch", None), getattr(image, "epoch", None)
+    row = X64_THREAD.get(getattr(epoch, "dart", None))
+    compressed = getattr(arch, "compressed", None)
+    if row is None or getattr(arch, "name", None) != "x64" or compressed is None:
+        return None
+    return dict(zip(X64_THREAD_NAMES, row[0] if compressed else row[1]))

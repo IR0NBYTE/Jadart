@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, replace
 from sys import intern
 from typing import NamedTuple
 
+from . import x64lift
 from .keep import kept
 from .cfg import (build_cfg, structure, negate_cond, label_targets, _cond_text, _REL,
                   _FP_REG,
@@ -198,7 +199,8 @@ class _FpN(_Memo):
 
 
 #: `_fp_n(reg)`, the number of the FP/SIMD register `reg` spells, or None. arm64 only: on
-#: arm32 q1 is d2:d3, and tier 3 lifts arm64 alone (LIFTABLE_ARCHS).
+#: arm32 q1 is d2:d3, and the rows tier 3 lifts are arm64's or spelled as them
+#: (Target.a64).
 _fp_n = _FpN(_FP_VIEW_RE.match).__getitem__
 
 
@@ -273,6 +275,9 @@ class Target:
     #: Machine word in bytes. Where it is smaller than a Dart `int`, a 64-bit value lives
     #: in two registers and the lifter has to read the pair as one value; see `State.pair`.
     word: int = 8
+    #: The mnemonic of the row before a switchable call, the load of the stub and the
+    #: CallSiteData: a pair on arm64, and one of two loads on x86_64 (`_switch_site`).
+    switch_pair: str = "ldp"
     #: The displacements off an element address, `add xD, xArr, xIdx, lsl #s`, at which
     #: an indexed load or store reaches element xIdx, by whether pointers are compressed:
     #: `Instance::DataOffsetFor(cid)` less the heap-object tag for each class it names,
@@ -289,6 +294,42 @@ class Target:
     #: function returning a record of two fields returns them unboxed in R0 and R1
     #: (kPairOfTagged, FlowGraph::ReturnRepresentationOf), #502.
     ret_second: str = ""
+    #: Whether the rows are arm64's instructions in arm64's spelling: arm64 itself, and
+    #: x86_64, whose rows x64lift.py writes that way with registers of its own (#589).
+    a64: bool = False
+    #: The registers a move of the allocator's goes through on its way from one place to
+    #: another (TMP, TMP2 and FpuTMP), and on x86_64 what a row of an exchange does.
+    scratch: frozenset = frozenset(("x16", "x17", "d31"))
+    #: The FPU registers Dart passes doubles in, in order (kFpuRegistersForArgs).
+    fpu_args: tuple = ("d0", "d1", "d2", "d3", "d4", "d5")
+    #: How far past the monomorphic entry the normal one is, in the rows' addresses:
+    #: kPolymorphicEntryOffsetAOT less kMonomorphicEntryOffsetAOT, 24 less 8
+    #: (object.h:5922-5923 at 3.12.2, and the same in every release from
+    #: 2.19.0-444.2.beta to 3.13.0). MonomorphicCheckedEntryAOT emits the class check
+    #: between them and falls through into the normal entry (assembler_arm64.cc:1953-1962
+    #: at 3.12.2). On x86_64 its six instructions are as many rows.
+    past_mono: int = 16
+    #: What the stubs' ABIs name a register for, one field for each thing it holds
+    #: (constants_arm64.h, constants_x64.h): the temporary AllocateMint's fast path uses
+    #: (AllocateMintABI::kTempReg), a closure's Function (AllocateClosureABI::
+    #: kFunctionReg), a subtype test cache (TypeTestABI::kSubtypeTestCacheReg), an
+    #: allocated object's tags and type arguments (AllocateObjectABI) and the four a
+    #: type testing stub hands back (TypeTestABI::kPreservedAbiRegisters).
+    box_temp: str = "x1"
+    closure_fn: str = "x1"
+    stc_cache: str = "x3"
+    alloc_tags: str = "x2"
+    alloc_targs: str = "x1"
+    tts_keeps: frozenset = frozenset(("x0", "x1", "x2", "x8", "r0", "r1", "r2", "r8"))
+    #: Where a type testing stub takes the type, TypeTestABI::kDstTypeReg.
+    tts_type: str = "x8"
+    #: Where a closure stub takes the context, up to 3.12 and from 3.13 on
+    #: (`_CLOSURE_CTX`).
+    closure_ctx: tuple = ("x2", "x3")
+    #: Where the rows keep what a C function gives back as it found it, over the call and
+    #: nowhere else: registers no machine row writes, so no call does (x64lift._SAVED).
+    #: Empty for arm64, whose rows leave such a register where it is (`_C_KEEPS`, #581).
+    c_homes: frozenset = frozenset()
 
     @property
     def pairs(self) -> bool:
@@ -327,6 +368,7 @@ ARM64 = Target(
     stc_result="x7",
     # R1, constants_arm64.h:611 at 3.6.2 (#502).
     ret_second="x1",
+    a64=True,
     # The AOT_ offsets of the PRODUCT ARM64 blocks of runtime_offsets_extracted.h at
     # 2.19.6, 3.12.2 and 3.13.0, for the classes DataOffsetFor names there. Compressed,
     # all three: Array, OneByteString, TwoByteString and Record at 0x10, TypeArguments
@@ -373,13 +415,41 @@ ARM32 = Target(
     data_offsets={False: (frozenset({0x0, 0xb, 0x13}), frozenset({0x0, 0x7, 0xb, 0x13}))},
 )
 
-TARGETS = {t.name: t for t in (ARM64, ARM32)}
+#: constants_x64.h, under the register names x64lift.py gives the machine's: x0 is rax,
+#: x1 rdi, x2 rsi, x3 rdx, x5 rbx, x6 r8, x7 r9, x8 rcx, x15 the stack pointer, x26 the
+#: thread and x27 the pool. NULL, HEAP and DISPATCH are no registers there: the rows
+#: read them where the machine loads them off the thread, so what arm64 says of each
+#: holds. Read at 2.19.6, 3.4.4, 3.12.2 and 3.13.0, which agree on each:
+#: kCpuRegistersForArgs is rdi, rsi, rdx, rbx, r8, r9 and kFpuRegistersForArgs xmm1 to
+#: xmm6 (from 3.4 on, as on arm64); the second result rdx; the subtype test cache r9 and
+#: its answer r8; a type test's four rax, rbx, rdx and rcx; AllocateMint's temporary
+#: rbx; a closure's Function rbx and its context rdx, rcx in 3.13; an object's tags r8
+#: and type arguments rdx. The element offsets are arm64's, the object layouts being the
+#: same (#589).
+X64 = replace(
+    ARM64, name="x64", past_mono=24, switch_pair="ldr",
+    arg_regs=("x1", "x2", "x3", "x5", "x6", "x7"),
+    fpu_args=("d1", "d2", "d3", "d4", "d5", "d6"),
+    stc_result="x6", ret_second="x3", stc_cache="x7", box_temp="x5", closure_fn="x5",
+    closure_ctx=("x3", "x8"), alloc_tags="x6", alloc_targs="x3",
+    c_homes=frozenset(x64lift._SAVED.values()),
+    scratch=frozenset(("x16", "d15", x64lift._ADDR, *x64lift._TEMPS, *x64lift._FTEMPS)),
+    tts_keeps=frozenset(("x0", "x5", "x3", "x8")), tts_type="x5")
+
+TARGETS = {t.name: t for t in (ARM64, ARM32, X64)}
+
+
+def _rows_target(rows) -> Target:
+    """The target of a function's rows, asked by what reads one apart from a lift."""
+    return X64 if isinstance(rows, x64lift.Rows) else ARM64
+
 
 #: The targets `lift` will actually run on, which is NOT simply "every target with a
 #: table". A table is a claim about the calling convention; being in this set is a claim
 #: that the output has been checked against source, which is what semdiff does. A target
-#: is added here when its checks pass, not when its roles are written down.
-LIFTABLE_ARCHS = frozenset({"arm64"})
+#: is added here when its checks pass, not when its roles are written down. x86_64 came in
+#: with semdiff at 9 of 9 on its fixture and `irfuzz --x64` at 0 mismatches (#589).
+LIFTABLE_ARCHS = frozenset({"arm64", "x64"})
 
 
 def require_liftable(arch):
@@ -454,23 +524,17 @@ _ALLOC_TYPE = {"Array": "List", "GrowableArray": "List", "Mint": "int", "Double"
                "ClosureGeneric": "Closure", "ClosureTA": "Closure",
                "ClosureTAGeneric": "Closure"}
 
-#: The register a closure allocation stub takes the closure's Function in
-#: (AllocateClosureABI::kFunctionReg, constants_arm64.h: R1 from 2.19.6 to 3.13.0).
-_CLOSURE_FN = "x1"
-#: The register a subtype test cache stub takes its cache in (TypeTestABI::
-#: kSubtypeTestCacheReg, R3 in constants_arm64.h from 2.19.6 to 3.15.0). Read only
-#: where `Target.stc_result` is set (#490).
-_STC_CACHE = "x3"
-#: The register it takes the context in, by the stub's name, which is what says which
+#: Which of `Target.closure_ctx` a closure allocation stub takes the context in, by the
+#: stub's name, which is what says which
 #: ABI the call follows (AllocateClosureABI::kContextReg). R2 through 3.12. 3.13 put
 #: the closure's length and flags in R2 and moved the context to R3, and renamed the
 #: stubs with it, one for each size. Read from the header of each release from 2.19.6
 #: to 3.13.0, and off the stubs themselves on a build of each (#442): the register
 #: the stub stores in the closure's context slot is this one on all of them.
-_CLOSURE_CTX = {"AllocateClosure": "x2", "AllocateClosureGeneric": "x2",
-                "AllocateClosureTA": "x2", "AllocateClosureTAGeneric": "x2",
-                "AllocateClosure1": "x3", "AllocateClosure2": "x3",
-                "AllocateClosure3": "x3", "AllocateClosure4": "x3"}
+_CLOSURE_CTX = {"AllocateClosure": 0, "AllocateClosureGeneric": 0,
+                "AllocateClosureTA": 0, "AllocateClosureTAGeneric": 0,
+                "AllocateClosure1": 1, "AllocateClosure2": 1,
+                "AllocateClosure3": 1, "AllocateClosure4": 1}
 #: Symbols::AnonymousClosure (fields.ANONYMOUS_CLOSURE): a name that names nothing.
 _ANONYMOUS = "<anonymous closure>"
 
@@ -747,7 +811,8 @@ def _shift_amount(tok: str) -> int:
 #: renderer puts a space on each side of all of them (`_bin` is `f"{a} {op} {b}"`), so a
 #: space-delimited match cannot collide with a unary minus or with `~/` in an identifier.
 _BINOP_PREC = {"*": P_MUL, "~/": P_MUL, "+": P_ADD, "-": P_ADD,
-               "<<": P_SHIFT, ">>": P_SHIFT, "&": P_AND, "^": P_XOR, "|": P_OR,
+               "<<": P_SHIFT, ">>": P_SHIFT, ">>>": P_SHIFT, "/": P_MUL, "&": P_AND,
+               "^": P_XOR, "|": P_OR,
                "==": P_CMP, "!=": P_CMP, "<=": P_CMP, ">=": P_CMP, "<": P_CMP,
                ">": P_CMP, "?": P_TERN, ":": P_TERN}
 _BINOP_RE = re.compile(r" (" + "|".join(re.escape(o) for o in
@@ -912,7 +977,8 @@ def _fits32(v: V) -> bool:
     """Whether `v`'s value provably has no bit above 31, so a 32-bit destination holding
     it needs no truncation in the text: a mask that small, a literal that small, a value
     this already truncated, or one whose bound says so (`V.bits`)."""
-    if v.bits <= 32 or _fits(v, 32) or v.text.endswith(_U32):
+    if v.bits <= 32 or _fits(v, 32) or (
+            v.prec >= P_POST and v.text.endswith(_U32)):
         return True
     return bool(_INT_LITERAL.match(v.text)) and 0 <= int(v.text, 0) < (1 << 32)
 
@@ -1482,6 +1548,9 @@ def _num(n: int) -> V:
 
 #: The root of an address off the frame, `FP`, `SP`, `(FP - 8)` (#341).
 _FRAME_ROOT = re.compile(r"\(*(?:FP|SP)(?: [-+] [^.()\[\]]+)*\)*\Z")
+#: A read of one place in the frame, `SP.field_0x0` or `(FP - 0x20).field4_0x8`.
+_FRAME_CELL = re.compile(
+    r"(?:\((FP|SP) ([-+]) (0x[0-9a-f]+|\d+)\)|\b(FP|SP))\.field(\d*)_0x([0-9a-f]+)")
 #: A read of the frame inside a value's text, which a store to the heap does not write:
 #: `FP.field_0x20`, `(FP - 0x340).field_0x0`, and the `FP[` of a slot at an index, whose
 #: index may itself read the heap and stays (#341).
@@ -2453,7 +2522,7 @@ def _lr_write(mn: str, op: str, lr: str):
         return True
     if lr in _def_use(mn, op)[0]:
         return False
-    if _T is not ARM64 and any(canon(w) == lr for w in _WORD_RE.findall(op)):
+    if not _T.a64 and any(canon(w) == lr for w in _WORD_RE.findall(op)):
         return False
     return None
 
@@ -2626,6 +2695,8 @@ def _sp_effect(mn: str, op: str):
     defs = _def_use(mn, op)[0]
     if sp not in defs and fp not in defs:
         return None
+    if mn in _X64_RAW:
+        return _SP_GONE if sp in defs else _FP_OTHER
     ops = [o.strip() for o in _split_ops(op)]
     got = _addr(ops) if "[" in op else None
     if "[" in op:
@@ -2652,7 +2723,7 @@ def _sp_effect(mn: str, op: str):
     return _SP_FROM_FP if ops[0] == sp and src == fp and mn != "and" else _SP_GONE
 
 
-#: `_sp_effect`'s answer per instruction text, of arm64 rows alone.
+#: `_sp_effect`'s answer per instruction text. x86_64's rows mean by one what arm64's do.
 _SP_EFFECT: dict = {}
 #: The registers a C function gives back as it found them (AAPCS64), less FP and LR.
 _C_KEEPS = frozenset(f"x{i}" for i in range(19, 29))
@@ -2678,7 +2749,9 @@ def _sp_lost_at(blocks, entry, raw, fp_lost):
     leaf FFI call does: `mov x19, x15; and x15, x15, #-16; mov sp, x15; blr x9; mov x15,
     sp; mov x15, x19`. A call ends a copy, as Dart keeps no register across one, but not
     one made with the native `sp` at the aligned SP: that is a call to C, and AAPCS64
-    has it keep x19 to x28.
+    has it keep x19 to x28. x86_64's leaf call aligns rsp itself, and rbx, r12 or r13
+    keeps the copy, which its rows put in `Target.c_homes` over the call and take back
+    after: `mov x19, x24; blr x0; mov x24, x19; mov x15, x24`.
 
     By what rows do and not where they stand: an inner frame's pop, an argument drop and
     a catch entry's `sub x15, x29, #N` all move SP by a constant. Of the rows of either
@@ -2716,8 +2789,8 @@ def _sp_lost_at(blocks, entry, raw, fp_lost):
         lost, under, copies, native = d
         a, mn, op = t[0], *(raw.get(t[0], t[1:3]) if t[1] == "nop" else t[1:3])
         if mn in _CALLS:
-            return lost, under, copies & _C_KEEPS if (
-                native and mn == "blr") else frozenset(), native
+            return lost, under, copies & (_C_KEEPS if (
+                native and mn == "blr") else _T.c_homes), native
         if mn == "mov" and op == f"sp, {sp}":
             return lost, under, copies, None if native is None else True
         if op[:3] == "sp,":
@@ -2725,9 +2798,12 @@ def _sp_lost_at(blocks, entry, raw, fp_lost):
         defs = _def_use(mn, op)[0]
         if copies:
             back = mn == "mov" and op[:5] == f"{sp}, " and op[5:] in copies
+            on = _T.c_homes and mn == "mov" and op.partition(", ")[2] in copies
             copies = copies - defs
             if back:
                 return False, under, copies, None
+            if on:
+                copies = copies | defs
         what = whats.get(a)
         if mn == "mov" and op[-5:] == f", {sp}" and not (lost or under) and (
                 op[:1] == "x" and fp not in defs and sp not in defs):
@@ -2847,7 +2923,7 @@ def _call_forgets(mn: str, note: str) -> frozenset:
     if stub is not None and stub[0] == "suppress":
         return _stub_forgets("TypeTest" if "TypeTest" in note else
                              "WithoutFPURegs" if "WithoutFPURegs" in note else "",
-                             _CALL_CLOBBERS, _T.ret_int, _lr())
+                             _CALL_CLOBBERS, _T.ret_int, _lr(), _TTS_KEEPS)
     return _with(_CALL_CLOBBERS, _T.ret_int)
 
 
@@ -2858,13 +2934,14 @@ def _with(regs: frozenset, reg: str) -> frozenset:
 
 
 @functools.lru_cache(64)
-def _stub_forgets(kind: str, clobbers: frozenset, ret: str, lr: str) -> frozenset:
+def _stub_forgets(kind: str, clobbers: frozenset, ret: str, lr: str,
+                  tts_keeps: frozenset) -> frozenset:
     """`_call_forgets` for a stub that gives the file back, by the part of its name that
     says what it does not. The target's registers are arguments, so an answer is one
     target's (#596)."""
     got = {ret, lr} | _STUB_SCRATCH
     if kind == "TypeTest":
-        got |= clobbers - _TTS_KEEPS
+        got |= clobbers - tts_keeps
     elif kind:
         got |= {r for r in clobbers if r[0] == "d"}
     return frozenset(got)
@@ -4205,6 +4282,14 @@ class _SizeTerms:
         """Take one row, no call and no branch but one it falls through."""
         a, mn, op, _note = row
         ops = _split_ops(op)
+        if mn in _X64_RAW:                  # it may write any memory, and the flags
+            self.cmp = None
+            if mn == "stasm":
+                self.kept.clear()
+                self.reserve = None
+            for r in _def_use(mn, op)[0]:
+                self.reg[r] = ("o", a, r)
+            return
         if mn == "cmp" and len(ops) == 2:
             self.cmp = (self.read(ops[0]), ("k", _imm(ops[1])) if ops[1][:1] == "#"
                         else self.read(ops[1])) if ops[0][:1] in "xw" else None
@@ -4335,7 +4420,8 @@ def _size_counts(terms: _SizeTerms, amount, made, rows) -> tuple:
         ops = _split_ops(op)
         if mn == "dmb":
             continue
-        if mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret") or cond_of(mn):
+        if mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret", "stasm") or (
+                cond_of(mn)):
             break
         if any("[" in o for o in ops) and mn not in _LOADS:
             got = _addr(ops)
@@ -4508,7 +4594,7 @@ _CONDB = {"cbz", "cbnz", "tbz", "tbnz"}
 _FLAG_SRC = frozenset({"cmp", "cmn", "tst", "fcmp", "fcmpe", "subs", "adds",
                        "ands", "bics"})
 _FLAG_KILL = frozenset({"negs", "adcs", "sbcs", "ccmp", "ccmn", "fccmp", "fccmpe",
-                        "bl", "blr"})
+                        "bl", "blr", "flags"})
 
 #: A flag-setting ALU op, and the plain twin that computes the same VALUE.
 #:
@@ -4590,7 +4676,7 @@ _CALL_CLOBBERS = _A64_CLOBBERS
 #: il_arm.cc, the same from 2.19.6 to 3.13.0). So what the walk forgets at one is the
 #: volatile set but for these (`_call_forgets`), wider than kNonPreservedAbiRegisters,
 #: which lists what one release's stubs happen to use.
-_TTS_KEEPS = frozenset(("x0", "x1", "x2", "x8", "r0", "r1", "r2", "r8"))
+_TTS_KEEPS = ARM64.tts_keeps
 #: What any stub may write that the stub does not save: x16 and x17, IP0 and IP1, which
 #: the AArch64 procedure call standard lets every callee, and a veneer on the way to it,
 #: use without saving. A stub that gives the file back saves the registers Dart allocates
@@ -4602,8 +4688,6 @@ _NO_REGS = frozenset()
 _RET_USES = frozenset({"x0", "d0"})
 #: The two instructions that leave a value behind for a later statement to read.
 _CALLS = frozenset({"bl", "blr", "blx"})
-#: Whether an operand string names x1 or w1, the second value a call hands back (#502).
-_NAMES_X1 = re.compile(r"\b[xw]1\b").search
 #: Sentinel for "this block has no call, so nothing needs a liveness answer".
 _NO_LIVE = object()
 
@@ -4660,7 +4744,22 @@ def _writeback_base(ops) -> str:
     return base if (wb or post) else ""
 
 
+#: An x86_64 instruction x64lift.py keeps as it is, and one that may write memory: the
+#: operands are `written|read`, register names with a space between, and the address
+#: where it is one (#589).
+_X64_RAW = frozenset(("asm", "stasm"))
+
+
+def _x64_raw_regs(op: str):
+    """(defs, uses) of a row of `_X64_RAW`."""
+    d, _, u = op.partition("|")
+    u, _, at = u.partition(",")
+    return _regs(d.split()), _regs(u.split() + ([at.strip()] if at else []))
+
+
 def _def_use_uncached(mn: str, op: str):
+    if mn in _X64_RAW:
+        return _x64_raw_regs(op)
     ops = _split_ops(op)
     if not ops and mn != "ret":
         return _NO_REGS, _NO_REGS
@@ -4939,6 +5038,9 @@ def _rv_def_use(mn: str, op: str) -> tuple:
 
 @functools.lru_cache(_SPLIT_CACHE_MAX)
 def _rv_def_use_row(mn: str, op: str) -> tuple:
+    if mn in _X64_RAW:
+        defs, uses = _x64_raw_regs(op)
+        return defs & _RV_BOTH, uses & _RV_BOTH
     ops = _split_ops(op)
     if mn.startswith(("ld", "st", "swp")):
         wb = _rv((_writeback_base(ops),))                # `[x0], #8` moves x0 itself
@@ -5014,7 +5116,7 @@ def returns_in_d0(ann) -> bool:
     past one is not counted (`_callee_rows` gives a callee's rows their notes). What is
     left is read without them, as it was while no caller had any: a type test's stub
     after a d0 nothing reads is a call here, not a stub that keeps it (#509)."""
-    with use_target(ARM64):
+    with use_target(_rows_target(ann)):
         # Honour traps so a `ret` only a trap's false fall-through reaches is not
         # counted as a return (#178), as the lift and entry_arity do, and a call that
         # cannot return for the same reason (#234).
@@ -5134,7 +5236,7 @@ def bool_returns(ann, eq=frozenset()):
     entry, which the runtime enters with FP and the frame kept and nothing known of a
     register, is read from knowing nothing, but for a stack check's slow path, which
     runs back into the body with every register as it was."""
-    with use_target(ARM64):
+    with use_target(_rows_target(ann)):
         kept = _frame_kept(ann)
         raw = {a: (mn, op) for (a, mn, op, _n) in ann}
         slow: set = set()
@@ -5274,7 +5376,7 @@ def _return_registers(blocks, entry, evidence=None, named=None, table=None) -> d
     if facts is None:
         # It never writes d0 itself, so where d0 comes back, a `ret` no call or write to
         # x0 can come before hands back the d0 it was given (#127).
-        if _T is not ARM64 or evidence is None:
+        if not _T.a64 or evidence is None:
             return {}
         out = _argument_returns(blocks, entry)
         if not out:
@@ -5372,7 +5474,7 @@ def _d0_result_reads(blocks, entry, returned, named, roots=()) -> frozenset:
     #127). arm64 only, as _rv_def_use is. `roots` are the proven entries no edge
     reaches (Lifter.roots), each entered, as the entry is, with no call's result in d0
     (#278)."""
-    if _T is not ARM64:
+    if not _T.a64:
         return frozenset()
     read_, call_, write_ = range(3)
     rows, insn = {}, {}
@@ -5485,7 +5587,7 @@ def _return_facts(blocks, entry):
     path, the calls that may have made the last write to d0)}, whether the code proves a
     d0 return, whether a d0 of its own that reaches a `ret` is read by something other
     than a store, {call address: (mnemonic, operands, note)}). See _return_registers."""
-    if _T is not ARM64:
+    if not _T.a64:
         return None
     if not _names_d0(blocks):
         return None
@@ -5510,7 +5612,9 @@ def _return_facts(blocks, entry):
                 calls[a] = (mn, op, note)
                 continue
             defs, uses = _rv_def_use(mn, op)
-            wd = "d0" in defs
+            # An x86_64 instruction nothing is known of may write both, and says of
+            # neither that it is the result (#589).
+            wd = "d0" in defs and not (mn in _X64_RAW and "x0" in defs)
             row.append((a, _RV_PLAIN, "x0" in defs, wd, "d0" in uses, mn.startswith("st"),
                         wd and _rv_pop(mn, op)))
     # The d0 writes that count are the ones the CPU can reach, the basis #182 gave the
@@ -6404,7 +6508,8 @@ def _sp_spills(blocks, into, raw, put, cross, spat):
                 if starts is None:
                     starts = _branch_map(blk.insns)[0]
                 n = (_switch_site(blk.insns, k, starts, cross)
-                     if mn == "blr" and k and blk.insns[k - 1][1] == "ldp" else None)
+                     if mn == "blr" and k and blk.insns[k - 1][1] == _T.switch_pair
+                     else None)
                 got.append((k, None if n is None or d[0] is None or d[1] else (
                     d[3], d[0] + d[4] + 8 * (n[0] + max(n[1], 0)))))
             if not _sp_neutral(mn, op):
@@ -6742,6 +6847,9 @@ class Lifter:
     #: (vmstubs.ThreadSlots), both set by lift_function; see `_heap_ref`.
     compressed = False
     heap_slots = None
+    #: What says which x86_64 instruction a row is, for a line kept as it is
+    #: (x64lift.spelled, #589).
+    row_mark = None
     #: The joined tests whose rows printed a line in a walk before this one, and which
     #: `_carries` now leaves out of the fold; see `_Uncarried` (#425).
     refused = frozenset()
@@ -7258,6 +7366,10 @@ class Lifter:
         #: the text then reads as memory: from there on a store to their bytes prints,
         #: where a spill prints nothing (#582). See _render_loop and _cell_stores.
         self._materialized: dict = {}
+        #: loop header -> the slots its ways in from above write, off the walks before
+        #: this one, and the ones this walk found to need it; see `_head_fill`.
+        self.head_fills: dict = {}
+        self._head_found: dict = {}
         #: loop header -> {register: the value _render_loop forgot it to at the header},
         #: for each register the loop writes and does not carry; see _note_goto.
         self._unset: dict = {}
@@ -7424,7 +7536,7 @@ class Lifter:
         Dart function or never returns (`may_pair`): what follows such a call is not
         its continuation. arm64 only. Where only that read speaks, a call whose
         double is read, or whose callee returns one, comes back alone, in d0."""
-        if _T is not ARM64:
+        if not _T.a64:
             return False
         res = self.callees
         pair = getattr(res, "pair", None)
@@ -7471,7 +7583,7 @@ class Lifter:
                         _stub_kills(note, -1) & _reg_mask((reg,))):
                     continue                # a stub that gives x1 back
                 return reg in _def_use(mn, op)[1]       # `blr x1` reads it first
-            if not _NAMES_X1(op):
+            if reg[1:] not in op:
                 continue
             de, us = _def_use(mn, op)
             if reg in us:
@@ -7734,6 +7846,58 @@ class Lifter:
             tmp, decl = self._mint(st, v.text)
             out.append(decl)
             st.reg[key] = self._name_of(tmp, v)
+        return out
+
+    def _pin_frame(self, st: State, at=None, base="", disp=0, size=0, moved=0) -> list:
+        """Name every live value that reads the frame where a store writes it (#589).
+
+        A read off x15 or x29 has a name from its row on or is a slot's, and one through
+        a copy of either is an expression as a field read is, `(SP + 8).field_0x0`.
+        Behind the store it says the word the store put there. Where the store is a
+        spill no line shows it, and nothing says the read came first (#581).
+
+        The store is of `size` bytes at `disp` off `base`, which it moved by `moved`
+        first, and a read counts whose bytes may be those, SP and FP told apart by where
+        the rows have SP (`frame_cross`). With no `base`, a store printed raw, every
+        read of the frame does. A read at an index, `FP[x4 + 2]`, is of the words a
+        caller pushed, above any slot, and is left to that."""
+        if not self._frame_escaped():
+            return []
+        role = _T.roles.get(base)
+        got = self.frame_cross.get(at) if role else None
+        sp = None if not got or got[1] else got[0]          # past the store's own move
+        lo = disp + moved if role == "SP" else disp         # from SP before it, or FP
+
+        def reads(text):
+            if "SP" not in text and "FP" not in text:
+                return False
+            if not role:
+                return self._reads_mem(text) and (
+                    _names_role(V(text), "SP") or _names_role(V(text), "FP"))
+            for m in _FRAME_CELL.finditer(text):
+                root = m[1] or m[4]
+                off = int(m[6], 16) + (int(m[3], 0) * (-1 if m[2] == "-" else 1)
+                                       if m[3] else 0)
+                if root != role:
+                    if sp is None:
+                        return True
+                    if root == "SP":
+                        off += sp                           # the store is through FP
+                    else:
+                        off -= sp - moved
+                if off < lo + size and lo < off + int(m[5] or 8):
+                    return True
+            return False
+        out = []
+        for key, v in sorted(st.reg.items()):
+            if self._live_after & _reg_mask((key,)) and reads(v.text):
+                tmp, decl = self._mint(st, v.text)
+                out.append(decl)
+                st.reg[key] = self._name_of(tmp, v)
+        if self._flags is not None and self._flags_wanted():
+            out += self._pin_flags(st, reads)
+        for k in [k for k, v in st.slot.items() if reads(v.text)]:
+            self._forget_read(st, k)
         return out
 
     def _stub_moves(self, text: str) -> bool:
@@ -8363,7 +8527,7 @@ class Lifter:
         top = max(top, 0 if dispatch is not None and r else -1)
         if top < r - 1 and dispatch is not None:
             empty = self._empty(dispatch)
-            if empty is not None and "d0" in empty and _leading(empty)[0] >= r:
+            if empty is not None and FPU_ARG_REGS[0] in empty and _leading(empty)[0] >= r:
                 top = r - 1
         if top != r - 1:
             return None
@@ -8839,6 +9003,36 @@ class Lifter:
         self._materialized[off] = max(width, self._materialized.get(off, 0))
         return [self._assign(self._frame_read(fp, off, None, width), v)]
 
+    def _refilled(self, header) -> bool:
+        """Whether a goto may take a latch back to the head of the loop at `header`: the
+        lines between its label and its `while` run again on that way in, and a slot
+        written back there is a cell the trips have stored to since. A way back the loop
+        prints in its own body is its foot or a `continue`, past the label."""
+        if header not in (self.labels if self.joinable is None else self.joinable):
+            return False
+        own = self._loop_blocks(header)
+        return any(p not in own and self._under(header, p)
+                   for p in self._preds.get(header, ()))
+
+    def _under(self, header, n) -> bool:
+        """Whether every way to block `n` passes the loop's head at `header`."""
+        return n == header or self._dominates(header, n)
+
+    def _head_fill(self, header, st: State, src=None) -> list:
+        """The lines that write the slots of `head_fills` a loop at `header` forgets,
+        from `st`, on a way in from above it. A way back in from below writes none: the
+        cell holds what the trip's own stores, which print, put there."""
+        keys = self.head_fills.get(header, ())
+        if not keys:
+            return []
+        src = st.ways() if src is None else src
+        srcs = ((src,) if isinstance(src, int)
+                else src if isinstance(src, frozenset) else ())
+        if srcs and all(self._under(header, p) for p in srcs):
+            return []
+        return [ln for k in sorted(keys) if k in st.slot
+                for ln in self._write_back(k, st.slot[k])]
+
     def _cell_stores(self, st: State, at, base: str, words, width: int) -> list:
         """The store lines of a spill whose bytes reach a slot a loop forgot (#582).
 
@@ -9213,19 +9407,19 @@ class Lifter:
             m = _STUB_RE.search(note) if mn == "b" and "_iso_stub_" in note else None
             if m is None or m.group(1) not in _ALLOC_TAILS:
                 return None
-            moves, jump = ("x2",), None
+            moves, jump = (_T.alloc_tags,), None
         else:
             ops = _split_ops(op)
             if mn != "br" or thread not in _THREAD_ALLOCS or not ops:
                 return None
-            moves, jump = ("x1", "x2"), canon(ops[0])
+            moves, jump = (_T.alloc_targs, _T.alloc_tags), canon(ops[0])
         for _a, bmn, bop, _n in build:
             ops = _split_ops(bop)
             dst = canon(ops[0]) if ops else None
             if not ((bmn in ("mov", "movz", "movk") and dst in moves)
                     or (bmn == "ldr" and jump is not None and dst == jump)):
                 return None
-        v = st.reg.get("x2")
+        v = st.reg.get(_T.alloc_tags)
         if v is None or v.prec != P_ATOM or not _INT_LITERAL.match(v.text):
             return None
         return site if int(v.text, 0) == site.tags else None
@@ -9350,6 +9544,8 @@ class Lifter:
         # the line leaves alone, the low lane of a V register an upper-lane insert does
         # not touch (#134).
         defs = set(def_regs) - (_SPECIAL - {_lr()}) - keep
+        if mn in _X64_RAW:                # those it does write, on x86_64 (#589)
+            defs = set(def_regs) - keep
         if dst in def_regs:               # a role register it loads, as before; not
             defs.add(dst)                 # the source of `stlr x0, [x17]`
         out = []
@@ -9376,6 +9572,9 @@ class Lifter:
         self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
                                         | _reg_mask(defs))
         line = f"{mn} {shown}".rstrip()
+        if self.row_mark is not None:
+            # Which row this is, for x64lift.spelled to print as x86_64 wrote it (#589).
+            return out + [f"{line}   // {self.row_mark(self._here)}{', '.join(held)}"]
         return out + [f"{line}   // {', '.join(held)}" if held else line]
 
     def _src(self, ops: list, i: int, st: State) -> V:
@@ -9425,14 +9624,14 @@ class Lifter:
         result. `_convertToLogical` returns a double that `dragEnd(t0, d0)` took as it
         came, and printed it as the d0 the function was handed (#408)."""
         regs = (_T.ret_int, _T.ret_fp)
-        exact = _rv_def_use if _T is ARM64 else _def_use
+        exact = _rv_def_use if _T.a64 else _def_use
         for (a, mn, op, _n) in self._insns[self._at + 1:]:
             if mn == "ret" or mn in _CALLS:
                 if reg == _T.ret_fp and mn in _CALLS:
                     plan = self._plans.get(a)
                     return plan is not None and (
-                        plan[2] == "fpu"
-                        or plan[2] in ("sig", "sent") and "d0" in plan[1])
+                        plan[2] == "fpu" and reg in FPU_ARG_REGS
+                        or plan[2] in ("sig", "sent") and _T.ret_fp in plan[1])
                 return False
             de, us = exact(mn, op)
             for r in regs:
@@ -9956,9 +10155,10 @@ class Lifter:
         it, and a raw store to a field left a value loaded from it reading the new one."""
         ops = _split_ops(op)
         if _off_frame(ops):
+            out = self._pin_frame(st)
             _forget_frame(st)
             if _addr(ops) is not None:
-                return []
+                return out
         elif self._through_frame(at, mn, op):
             _forget_frame(st)       # and it may write the heap all the same
         st.stale_mem()
@@ -12037,7 +12237,7 @@ class Lifter:
         if code is None or not (code.get("kind") == "vm object" or (
                 code.get("kind") == "object" and code.get("class") == "Code")):
             return None
-        off = self._pool_load(_STC_CACHE)
+        off = self._pool_load(_T.stc_cache)
         got = held.slot(off) if off is not None else None
         if (got is None or got.get("kind") != "object"
                 or got.get("class") != "SubtypeTestCache"):
@@ -12076,12 +12276,13 @@ class Lifter:
         passed (`_exact`) and not as a register: a context the body built, `this` for
         a tear-off, null."""
         m = _STUB_RE.search(stub or "")
-        ctx_reg = _CLOSURE_CTX.get(m.group(1)) if m else None
+        at = _CLOSURE_CTX.get(m.group(1)) if m else None
+        ctx_reg = _T.closure_ctx[at] if at is not None else None
         if ctx_reg is None:
             return "..."
         fn = None
-        off = self._pool_load(_CLOSURE_FN)
-        held = st.reg.get(_CLOSURE_FN)
+        off = self._pool_load(_T.closure_fn)
+        held = st.reg.get(_T.closure_fn)
         got = self.closures.get(off) if off is not None else None
         if (got is not None and held is not None
                 and held.text == (self.pool_map.get(off) or f"pool_0x{off:x}")):
@@ -12647,8 +12848,13 @@ class Lifter:
         # A trap renders nothing, like a nop: the machine never runs past brk, hlt, udf,
         # bkpt or trap, so none leaves text. Only brk and hlt were named here, so udf and
         # bkpt (an all-zero word read as code decodes to udf) leaked through as verbatim.
+        if mn == "flags":                           # x64lift.py: nothing is known of them
+            self._flags = None
+            return []
         if mn in TRAPS or mn == "nop" or (not ops and mn not in ("ret", "br")):
             return []
+        if mn == "asm":
+            return self._verbatim(st, mn, op, op)
         if mn == "dmb" and addr == self._quiet_dmb:
             return []                               # publishes a new object (#360)
 
@@ -12696,8 +12902,8 @@ class Lifter:
         if k is None or insns[k][1] != "sbfiz":
             return
         ops = _split_ops(insns[k][2])
-        if ops and canon(ops[0]) != "x1":
-            st.forget("x1")
+        if ops and canon(ops[0]) != _T.box_temp:
+            st.forget(_T.box_temp)
         # The Smi path is taken only where `cmp xS, xD, asr #1` found the tag's own untag
         # equal to xS, so past it the register holds xS boxed (`_SMI_BOX`, #290).
         d = canon(ops[0]) if len(ops) >= 4 and _imm(ops[3]) == 31 else None
@@ -13007,8 +13213,10 @@ class Lifter:
                 st.dropped.clear()
                 return self._verbatim(st, mn, op, op)
             if frame:                                        # spill to a stack slot
-                self._frame_moved(st, base, delta)
                 width = _access_width(mn, ops[0])
+                out, named = self._pin_frame(
+                    st, at, base, disp, width * (2 if pair else 1), delta), {}
+                self._frame_moved(st, base, delta)
                 self._overwrite(st, at, base, disp, width, pair[1] if pair else None)
                 # Saving the untouched link register is a callee-saved spill, not an
                 # argument push. `str x30, [SP, #-8]!` lands at SP+0 exactly like a real
@@ -13016,7 +13224,6 @@ class Lifter:
                 # the function has since written to is a different matter, x30 doubles as
                 # a scratch register, so the test is that x30 still holds the value it
                 # came in with.
-                out, named = [], {}
                 if not (base == "x15" and _is_lr_spill(src, st)):
                     out += self._name_slot(st, at, f"{base}{disp:+d}", src, val, named)
                 if pair and not (base == "x15" and _is_lr_spill(pair[0], st)):
@@ -15149,16 +15356,20 @@ class Lifter:
             if not self.spell_lost:
                 self.join_bare.add((addr, r))
                 continue
-            n = self._lost_num = self._lost_num + 1
-            name = f"t{n}"
-            # Set nowhere, so in scope everywhere: `_name_unknown` declares it.
-            self._anchor[n] = addr
-            self._join_nums.add(n)
-            for names in (self.unknown, self.raw_names, self.hoisted):
-                names.add(name)
-            self.left_in[name] = r
-            st.reg[r] = V(name, P_ATOM)
-            st.lost.discard(r)
+            self._bind_lost(addr, r, st)
+
+    def _bind_lost(self, addr, r, st: State) -> None:
+        """Let `r` at the label `addr` read as a value nobody knows."""
+        n = self._lost_num = self._lost_num + 1
+        name = f"t{n}"
+        # Set nowhere, so in scope everywhere: `_name_unknown` declares it.
+        self._anchor[n] = addr
+        self._join_nums.add(n)
+        for names in (self.unknown, self.raw_names, self.hoisted):
+            names.add(name)
+        self.left_in[name] = r
+        st.reg[r] = V(name, P_ATOM)
+        st.lost.discard(r)
 
     def _silent(self, srcs, r) -> bool:
         """Whether a write of `r` that no raw line shows may be what it holds at the end
@@ -15768,20 +15979,29 @@ class Lifter:
         its branch, and the loads and arithmetic `_carries` lets in front of the compare,
         whose values the side after them reads. Where such a row prints a line all the
         same, a slot reload or a load the walk names, the condition has no place for it,
-        and the function is lifted again without that fold (`_Uncarried`)."""
+        and the function is lifted again without that fold (`_Uncarried`).
+
+        Not for the line that says where SP is (`_sp_lost_at`). It holds above the `if` as
+        it does here, no row between moves SP, and it goes there: the third thing given
+        back. A fold of a compare alone is made whatever is refused, and the line was
+        dropped, with a loop under it reading an x15 no line sets (#589)."""
+        above = []
         def spell(c, at):
             if not isinstance(c, Joined):
                 txt, neg = self._spelled(c, at, st)
                 return txt, neg if neg is not None else negate_cond(txt)
             left, lneg = spell(c.left, at)
             lines, _f = self._lift_block(c.at, st)
+            if c.at in self.sp_lost[3]:
+                above[:] = lines[-1:]
+                del lines[-1:]
             if lines and c.at not in self.refused:
                 raise _Uncarried(c.at)
             right, rneg = spell(c.right, c.at)
             dual = " && " if c.op == " || " else " || "
             return (c.op.join((_side(left, c.op), _side(right, c.op))),
                     dual.join((_side(lneg, dual), _side(rneg, dual))))
-        return spell(cond, head)
+        return (*spell(cond, head), above)
 
     def _branch_cc(self, head, cond: str) -> str:
         """The condition code of the branch `cond` was spelled from: the one ending
@@ -16604,7 +16824,8 @@ class Lifter:
                 head = self._last_block if self._last_block is not None else self.entry
                 joined = isinstance(cond, Joined)
                 if joined:
-                    cond_txt, neg_txt = self._joined(cond, head, st)
+                    cond_txt, neg_txt, above = self._joined(cond, head, st)
+                    out.extend(pad + ln for ln in above)
                 else:
                     cc = self._branch_cc(head, cond)
                     cond_txt = self._lost_in(self._cond(cond, st, cc), st)
@@ -16706,6 +16927,7 @@ class Lifter:
                     # dropped the registers the ways in disagree about to bare, and the
                     # lines that set them on the way the walk fell in by printed nowhere.
                     if alive:
+                        out.extend(pad + ln for ln in self._head_fill(s[1], st, came))
                         out.extend(pad + ln
                                    for ln in self._join_write(s[1], st, "", src=came))
                 label(s[1])
@@ -16725,10 +16947,11 @@ class Lifter:
                     phis = self.join_phi.get(s[1], frozenset())
                     # A register the ways in disagree about drops to bare where no walk
                     # names it, as at any goto join. One only a goto back writes keeps,
-                    # unnamed, what the way the walk fell in by holds, as before: a goto
-                    # back can hand it on lost, from a section past the body whose own
-                    # join drops it, and bare it read as the value the function came in
-                    # with on every trip, where the kept value is right on the first.
+                    # unnamed, what the way the walk fell in by holds on the first walk.
+                    # A later one has a name for it but where a goto back hands it on
+                    # lost, from a section past the body whose own join drops it. There
+                    # nobody knows it: the kept value was right on the first trip alone,
+                    # `var t4 = 16;` at each of them (#589).
                     for r in sorted(kill | more):
                         if r in phis:
                             self._bind_phi(s[1], r, st)
@@ -16742,6 +16965,8 @@ class Lifter:
                             if not self.join_phi and r in live:
                                 self._join_tag[id(st.reg[r])] = (
                                     st.reg[r], frozenset(((s[1], r),)))
+                        elif self.spell_lost and r in live:
+                            self._bind_lost(s[1], r, st)
                     if mem:
                         st.slot = _Slots()
                         st.dropped.clear()
@@ -16817,7 +17042,9 @@ class Lifter:
                 if self._carrying:
                     self._note_goto(s[1])
                 # This edge into the join writes its phi names, in one copy with the
-                # loop's write-back where it leaves a loop (`_carry_out`).
+                # loop's write-back where it leaves a loop (`_carry_out`). The slots a
+                # loop at the join forgets go first, as they read the names before both.
+                out.extend(pad + ln for ln in self._head_fill(s[1], st))
                 if self._leaves_loop(s[1]):
                     out.extend(self._carry_out(st, pad, True, s[1], join=s[1]))
                 else:
@@ -17227,8 +17454,19 @@ class Lifter:
         # changing (#582). So the value it comes in with is written back here, spelled as
         # the reload spells it, and from here on every store to its bytes prints.
         backs = []
+        # Below the label of a head a goto comes back to, that line would run again on
+        # each such trip and put the first value back over what the trips stored: at
+        # x86_64 0x195108 of the clean build, a decoder's character. There it goes on
+        # the ways in from above, each with its own (`_head_fill`), which the walk may
+        # have passed already: it is made again with the slot on record.
+        fills = self.head_fills.get(header, frozenset())
+        again = self._refilled(header)
         for k in self._loop_rewrites(header, st):
-            backs += self._write_back(k, st.slot[k])
+            line = self._write_back(k, st.slot[k])
+            if again and line and k not in fills:
+                self._head_found.setdefault(header, set()).add(k)
+            if not again or k not in fills:
+                backs += line
             del loop_st.slot[k]
         # A record does not cross into the loop. The body's own fills happen in this copy
         # and are never reconciled back, so a record carried in would survive a store the
@@ -17919,6 +18157,9 @@ class Lifter:
         for b in sorted(loop):
             insns = self.blocks[b].insns
             for (_a, mn, op, _n) in insns:
+                if _raw_store(mn) and _off_frame(_split_ops(op)):     # as `_slot_store`
+                    st.slot = _Slots()
+                    return True
                 if mn in _STORES:
                     got = _addr(_split_ops(op))
                     if got is None or got[1] is _BAD_POST:
@@ -17944,9 +18185,12 @@ class Lifter:
     def _slot_store(self, b, fp):
         """The frame slots block `b`'s stores drop in `_exit_slots`, or None where one
         of them clears the map: a store whose address does not parse or moves the frame
-        after it, or one at a displacement the frame moved by."""
+        after it, one at a displacement the frame moved by, or one to the frame that is
+        printed raw, whose bytes nothing here counts (#589)."""
         insns = self.blocks[b].insns
         for (_a, mn, op, _n) in insns:
+            if _raw_store(mn) and _off_frame(_split_ops(op)):
+                return None
             if mn in _STORES:
                 got = _addr(_split_ops(op))
                 if got is None or got[1] is _BAD_POST:
@@ -18535,12 +18779,12 @@ def _call_sites(insns, places=None) -> dict:
         unread &= ~us
         if mn in _CALLS:
             switch = None
-            if mn == "blr" and i and insns[i - 1][1] == "ldp":
+            if mn == "blr" and i and insns[i - 1][1] == _T.switch_pair:
                 if starts is None:
                     starts = _branch_map(insns)[0]
                 switch = _switch_site(insns, i, starts, places)
                 if switch is not None:
-                    unread &= ~_X5_MASK      # the CallSiteData, and no argument
+                    unread &= ~_SWITCH_MASKS[_T.switch_pair]    # and no argument
             hi = len(cpus) - 1
             while hi >= 0 and not unread & cpus[hi]:
                 hi -= 1
@@ -18573,75 +18817,8 @@ def _call_sites(insns, places=None) -> dict:
 
 
 
-def _add_imm(row, dst):
-    """The register `row` adds an immediate to into `dst`, `add dst, src, #imm{, lsl
-    #12}`, or None where it is no such row. The caller asks for an x register, and
-    `src` is only ever compared with one."""
-    if row[1] != "add":
-        return None
-    parts = [p.strip() for p in _split_ops(row[2])]
-    if (len(parts) not in (3, 4) or parts[0] != dst
-            or _imm(parts[2]) is None or (len(parts) == 4 and parts[3] != "lsl #12")):
-        return None
-    return parts[1]
-
-
-def _lr_set(insns, j, stop, starts) -> bool:
-    """Whether a row in front of row `j`, back to `stop`, a call, a branch or a row
-    `starts` has, wrote x30: a store of x30 there stores that value, and a store of it
-    with none stores the return address, which is no argument."""
-    lr = _reg_mask(("x30",))
-    for k in range(j - 1, stop, -1):
-        mn, op = insns[k][1], insns[k][2]
-        if (mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret") or cond_of(mn)
-                or k + 1 in starts):
-            return False
-        if _def_use_masks(mn, op)[0] & lr:
-            return True
-    return False
-
-
-def _switch_site(insns, i, starts, places=None):
-    """(count, lead) for the switchable call at row `i`, or None where the rows do not
-    say it is one. FlowGraphCompiler::EmitInstanceCallAOT (2.19.6 and 3.12.2) emits
-    its rows back to back, and only that run is read, backward from the `blr`:
-
-      mov x4, #0               LoadImmediate(R4, 0)
-      ldr x0, [SP, #k * 8]     LoadFromOffset(R0, SP, (SizeWithoutTypeArgs - 1) * 8)
-      the pool pair            LoadDoubleWordFromPoolIndex
-      blr x30                  the stub through LR
-
-    The pair is `ldp` of x5 and x30, either order, off PP, or off the
-    register the rows right before it build from PP: `add d, PP, #imm{, lsl #12}`, or
-    that and `add d, d, #imm`, or `movz d, #lo`, `movk`s, `add d, d, PP` for an offset
-    past 24 bits (assembler_arm64.cc), on x registers only. A row between them, a
-    blanked one (`nop`) too, is no such run, and so is one a branch enters past its
-    first row (`starts`, the rows a branch names).
-
-    The words are the block's own stores off SP in front of `mov x4, #0`, back to the
-    previous call or the block's start, a branch or a row `starts` has, and
-    `_SWITCH_BACK` rows at most: pushes (`[SP, #-n]!`) and stores at `[SP, #off]`
-    of x registers, `str`, `stur` and `stp` only, and of x30 only where a row in
-    front of it wrote x30, which otherwise holds the return address. Any other store
-    off SP, a narrow one over part of a slot or one off the native `sp`, any other
-    write of SP, and after the first push a blanked row, which may have moved SP, or
-    any other write of memory, which may land in a pushed slot through a copy of SP,
-    are no such words. They must fill exactly SP + 0 to SP + k * 8 as SP stands at
-    the receiver load, `lead` 0, or that and one word more, `lead` 1: a generic
-    call's type-argument vector, its first argument (dart_entry.h) and so pushed
-    first, above the receiver, and not counted in SizeWithoutTypeArgs. So that word is
-    the vector only where no store of an argument comes before the store of it. One made
-    after them is a spill to the frame slot that sits just above, and `lead` is -1: a
-    word there that the call does not take.
-
-    A store off FP between the pushes is a spill as well. `places` has where SP is in
-    the frame at each store (`_frame_plan`'s `cross`), so one whose bytes are none of the
-    list's is passed over. In the word above it is no vector either, which is pushed
-    (#579)."""
-    sp_reg = _sp_reg()
-    pp_reg = _PP_REG.get(sp_reg)
-    if pp_reg is None:
-        pp_reg = _PP_REG[sp_reg] = next((r for r, v in _T.roles.items() if v == "PP"), "")
+def _switch_run(insns, i, sp_reg, pp_reg):
+    """(row after the first of the run, k) of `_switch_site`'s run on arm64, or None."""
     parts = [p.strip() for p in _split_ops(insns[i - 1][2])]
     if insns[i][2].strip() != "x30" or len(parts) != 3 or (
             {parts[0], parts[1]} != {"x5", "x30"}):
@@ -18687,6 +18864,106 @@ def _switch_site(insns, i, starts, places=None):
     if insns[j - 1][1] not in ("mov", "movz") or (
             insns[j - 1][2].replace(" ", "") != "x4,#0"):
         return None
+    return j, k
+
+
+def _switch_run_x64(insns, i, sp_reg, pp_reg):
+    """`_switch_run` on x86_64, whose run is the receiver load and one load for each of
+    the stub and the CallSiteData, in the order of the release (#589)."""
+    if i < 3 or insns[i][2].strip() != "x8":
+        return None
+    got = set()
+    for _a, mn, op, _n in insns[i - 2:i]:
+        parts = [p.strip() for p in _split_ops(op)]
+        m = _mem(parts[1]) if mn == "ldr" and len(parts) == 2 else None
+        if not m or m[0] != pp_reg or m[2] is not None or m[4]:
+            return None
+        got.add(parts[0])
+    parts = [p.strip() for p in _split_ops(insns[i - 3][2])]
+    m = _mem(parts[1]) if insns[i - 3][1] in ("ldr", "ldur") and len(parts) == 2 else None
+    if (got != {"x5", "x8"} or not m or parts[0] != "x3" or m[0] != sp_reg
+            or m[2] is not None or m[4] or m[1] < 0 or m[1] % 8):
+        return None
+    return i - 2, m[1] // 8
+
+
+def _add_imm(row, dst):
+    """The register `row` adds an immediate to into `dst`, `add dst, src, #imm{, lsl
+    #12}`, or None where it is no such row. The caller asks for an x register, and
+    `src` is only ever compared with one."""
+    if row[1] != "add":
+        return None
+    parts = [p.strip() for p in _split_ops(row[2])]
+    if (len(parts) not in (3, 4) or parts[0] != dst
+            or _imm(parts[2]) is None or (len(parts) == 4 and parts[3] != "lsl #12")):
+        return None
+    return parts[1]
+
+
+def _lr_set(insns, j, stop, starts) -> bool:
+    """Whether a row in front of row `j`, back to `stop`, a call, a branch or a row
+    `starts` has, wrote x30: a store of x30 there stores that value, and a store of it
+    with none stores the return address, which is no argument."""
+    lr = _reg_mask(("x30",))
+    for k in range(j - 1, stop, -1):
+        mn, op = insns[k][1], insns[k][2]
+        if (mn in _CALLS or mn in _CONDB or mn in ("b", "br", "ret") or cond_of(mn)
+                or k + 1 in starts):
+            return False
+        if _def_use_masks(mn, op)[0] & lr:
+            return True
+    return False
+
+
+def _switch_site(insns, i, starts, places=None):
+    """(count, lead) for the switchable call at row `i`, or None where the rows do not
+    say it is one. FlowGraphCompiler::EmitInstanceCallAOT (2.19.6 and 3.12.2) emits
+    its rows back to back, and only that run is read, backward from the `blr`:
+
+      mov x4, #0               LoadImmediate(R4, 0)
+      ldr x0, [SP, #k * 8]     LoadFromOffset(R0, SP, (SizeWithoutTypeArgs - 1) * 8)
+      the pool pair            LoadDoubleWordFromPoolIndex
+      blr x30                  the stub through LR
+
+    x86_64 has no such `mov`, the receiver in rdx, and two loads and `call rcx` for the
+    pair (flow_graph_compiler_x64.cc): `_switch_run_x64`. The rest is read alike.
+
+    The pair is `ldp` of x5 and x30, either order, off PP, or off the
+    register the rows right before it build from PP: `add d, PP, #imm{, lsl #12}`, or
+    that and `add d, d, #imm`, or `movz d, #lo`, `movk`s, `add d, d, PP` for an offset
+    past 24 bits (assembler_arm64.cc), on x registers only. A row between them, a
+    blanked one (`nop`) too, is no such run, and so is one a branch enters past its
+    first row (`starts`, the rows a branch names).
+
+    The words are the block's own stores off SP in front of `mov x4, #0`, back to the
+    previous call or the block's start, a branch or a row `starts` has, and
+    `_SWITCH_BACK` rows at most: pushes (`[SP, #-n]!`) and stores at `[SP, #off]`
+    of x registers, `str`, `stur` and `stp` only, and of x30 only where a row in
+    front of it wrote x30, which otherwise holds the return address. Any other store
+    off SP, a narrow one over part of a slot or one off the native `sp`, any other
+    write of SP, and after the first push a blanked row, which may have moved SP, or
+    any other write of memory, which may land in a pushed slot through a copy of SP,
+    are no such words. They must fill exactly SP + 0 to SP + k * 8 as SP stands at
+    the receiver load, `lead` 0, or that and one word more, `lead` 1: a generic
+    call's type-argument vector, its first argument (dart_entry.h) and so pushed
+    first, above the receiver, and not counted in SizeWithoutTypeArgs. So that word is
+    the vector only where no store of an argument comes before the store of it. One made
+    after them is a spill to the frame slot that sits just above, and `lead` is -1: a
+    word there that the call does not take.
+
+    A store off FP between the pushes is a spill as well. `places` has where SP is in
+    the frame at each store (`_frame_plan`'s `cross`), so one whose bytes are none of the
+    list's is passed over. In the word above it is no vector either, which is pushed
+    (#579)."""
+    sp_reg = _sp_reg()
+    pp_reg = _PP_REG.get(sp_reg)
+    if pp_reg is None:
+        pp_reg = _PP_REG[sp_reg] = next((r for r, v in _T.roles.items() if v == "PP"), "")
+    head = (_switch_run_x64 if _T.switch_pair == "ldr" else _switch_run)(
+        insns, i, sp_reg, pp_reg)
+    if head is None:
+        return None
+    j, k = head
     if any(r in starts for r in range(j, i + 1)):
         return None
     sp = _reg_mask((sp_reg,))
@@ -18762,10 +19039,16 @@ def _fpu_written(insns, i) -> int:
 
 #: `_call_sites`'s masks: x4, each of ARG_REGS, the V argument registers, and all of
 #: the argument registers together.
-_SITE_MASKS = (_reg_mask(("x4",)), [_reg_mask((r,)) for r in ARG_REGS],
-               _reg_mask(FPU_ARG_REGS), _reg_mask(ARG_REGS + FPU_ARG_REGS))
+def _site_masks() -> tuple:
+    return (_reg_mask(("x4",)), [_reg_mask((r,)) for r in ARG_REGS],
+            _reg_mask(FPU_ARG_REGS), _reg_mask(ARG_REGS + FPU_ARG_REGS))
+
+
+_SITE_MASKS = _site_masks()
 #: The registers the switchable call's shape is read from (`_call_sites`): x0 and x5.
-_X5_MASK = _reg_mask(("x5",))
+#: x5 is the CallSiteData. On x86_64 that is rbx, x5 as well, and the receiver is in
+#: rdx, an argument register anywhere else. By `Target.switch_pair`.
+_SWITCH_MASKS = {"ldp": _reg_mask(("x5",)), "ldr": _reg_mask(("x5", "x3"))}
 #: Per Dart SP register, the pool register (`_switch_site`).
 _PP_REG: dict = {}
 #: How many rows in front of a switchable call's run `_switch_site` reads its pushes from.
@@ -18847,12 +19130,12 @@ _EVERY_ARG = frozenset(ARG_REGS + FPU_ARG_REGS)
 #: The registers a copy out of which, right before a call, may be the allocator making
 #: room for the call's own (`Lifter._written_for`, #571): the ones the call takes its
 #: inputs in, the ones a call before it left its result in, and the scratch registers a
-#: swap goes through.
-_MAKES_ROOM = _EVERY_ARG | {"x0", "x16", "x17", "d31"}
+#: swap goes through. Both sets are the target's, bound by `use_target`.
+_MAKES_ROOM = _EVERY_ARG | {ARM64.ret_int, ARM64.ret_fp} | ARM64.scratch
 #: The VM's stubs that stand for an instruction which is a call to the register
 #: allocator, so that no register keeps a value over it (il.cc and il_arm64.cc,
-#: LocationSummary::kCall, 3.4.4 and 3.12.2). Not the ones for a box or a context, which
-#: is a slow path, and saves what is live.
+#: LocationSummary::kCall, 3.4.4 and 3.12.2, and il_x64.cc at 3.12.2). Not the ones for a
+#: box or a context, which is a slow path, and saves what is live.
 _CALL_STUBS = re.compile(
     r"(?:AllocateClosure\w*|Allocate\w*Array|AllocateRecord\w*|InitLate\w*|InitAsync\w*|"
     r"InitSyncStar|Await\w*|SuspendSyncStar\w*|YieldAsyncStar|CloneContext|"
@@ -18914,8 +19197,8 @@ class _no_values:
                     out -= _DEFUSE_CACHE[mn][op][0]
                 continue
             out |= self.destroys(rows[k])
-            if "d0" in out and not self._answers_x0(rows, k):
-                out.discard("d0")           # it may be the double the call handed back
+            if _T.ret_fp in out and not self._answers_x0(rows, k):
+                out.discard(_T.ret_fp)      # it may be the double the call handed back
         return frozenset(out)
 
     def destroys(self, row) -> frozenset:
@@ -19150,7 +19433,7 @@ def _handed_on(ann: list, reads, stub: bool = False) -> tuple:
                 if stub:
                     continue
             de, us = _def_use(mn, op)
-            x1 = x1 or "x1" in de
+            x1 = x1 or ARG_REGS[0] in de
             wrote |= every & set(de)
             m = _mem(ops[-1]) if mn == "ldr" and len(ops) == 2 else None
             if m is not None and m[0] == thr and m[2] is None:
@@ -19241,6 +19524,8 @@ def _entry_read(ann: list, cut: bool, wide: bool = False) -> tuple:
     # is then not made: the slow paths stay, and what is live at the entry is the same
     # with them, in each of the nine binaries' 282,151 ranges (#509).
     stripped = strip_boilerplate(ann)
+    if _T is X64:
+        stripped = x64lift.over_c(stripped)
     # honours traps and calls that cannot return, like the lift
     blocks, entry = build_cfg(stripped, traps=TRAPS, ends=_path_ends(stripped),
                               conds=False)
@@ -19330,6 +19615,15 @@ def make_arity_resolver(image):
     cache: dict = {}
     epoch = getattr(image, "epoch", None)
     conv = _args_convention(getattr(epoch, "dart", None))
+    x64 = getattr(getattr(image, "arch", None), "name", None) == "x64"
+
+    def bare(dis):
+        """`dis` as rows with no notes, as every function here reads them."""
+        return (x64lift.bare(image, dis) if x64
+                else [(a, m, o, "") for (a, m, o) in dis])
+
+    def target():
+        return use_target(X64) if x64 else contextlib.nullcontext()
 
     def read(pc):
         if pc in cache:
@@ -19341,9 +19635,9 @@ def make_arity_resolver(image):
             if cr.pc_offset <= pc < cr.pc_offset + cr.size:
                 dis = disassemble_range(image, cr)
                 if dis:
-                    val = _entry_read([(a, m, o, "") for (a, m, o) in dis],
-                                      cut=bool(truncated_by(cr, dis)),
-                                      wide=conv != "stack")
+                    with target():
+                        val = _entry_read(bare(dis), cut=bool(truncated_by(cr, dis)),
+                                          wide=conv != "stack")
         cache[pc] = val
         return val
 
@@ -19366,7 +19660,7 @@ def make_arity_resolver(image):
         if not 0 <= i < len(ranges) or pc >= ranges[i].pc_offset + ranges[i].size:
             return None
         dis = disassemble_range(image, ranges[i])
-        return [(a, m, o, "") for (a, m, o) in dis] if dis else None
+        return bare(dis) if dis else None
 
     def calls_read(pc, depth):
         """What a call to `pc` reads, for `forwards`: a Dart function's entry
@@ -19380,8 +19674,9 @@ def make_arity_resolver(image):
         if of.receiver(pc) is None:
             if pc not in operands:
                 rows = rows_of(pc)
-                operands[pc] = (None if rows is None else
-                                _handed_on(rows, lambda t: (), stub=True))
+                with target():
+                    operands[pc] = (None if rows is None else
+                                    _handed_on(rows, lambda t: (), stub=True))
             return operands[pc]
         v = e[2] if e[2].__class__ is tuple else (FPU_ARG_REGS if e[2] else ())
         return tuple(e[0]) + tuple(v) + (forwards(pc, depth + 1) if depth < 3 else ())
@@ -19398,7 +19693,8 @@ def make_arity_resolver(image):
         if key in handed:
             return handed[key]
         rows = rows_of(pc)
-        got = () if rows is None else _handed_on(rows, lambda t: calls_read(t, depth))
+        with target():
+            got = () if rows is None else _handed_on(rows, lambda t: calls_read(t, depth))
         if got is None:
             got = ARG_REGS + FPU_ARG_REGS
         handed[key] = got
@@ -19409,6 +19705,15 @@ def make_arity_resolver(image):
     of.owner, of.receiver, of.forwards = owner, (lambda pc: None), forwards
     of.convention = conv
     return of
+
+
+def _under_x64(f):
+    """`f`, run with the X64 target bound."""
+    @functools.wraps(f)
+    def bound(*a):
+        with use_target(X64):
+            return f(*a)
+    return bound
 
 
 #: How far past a `bl` its caller is read for the first touch of x0 or d0, and how many
@@ -19464,7 +19769,7 @@ def _reads_second(row_at, pc, keeps=None, hands_on=None):
     decode says nothing. At a `ret` the callee's x1 goes on to the caller's own
     callers, and `hands_on()` says whether those read it."""
     from .disasm import UNDECODABLE
-    reg = ARM64.ret_second
+    reg = _T.ret_second
     work, seen = [pc], set()
     while work:
         pc = work.pop()
@@ -19505,10 +19810,16 @@ def _callee_rows(image, dis, names) -> list:
     """The rows of a callee for `returns_in_d0`: with the notes `annotate` gives its
     calls where `names` (function_name_by_pc) is at hand, and with none otherwise."""
     if names is None:
-        return [(a, m, o, "") for (a, m, o) in dis]
+        return (x64lift.bare(image, dis) if _is_x64(image)
+                else [(a, m, o, "") for (a, m, o) in dis])
     from .branches import row_kinds
     from .disasm import annotate
-    return annotate(dis, names, None, kinds=row_kinds(image, dis))
+    ann = annotate(dis, names, None, kinds=row_kinds(image, dis))
+    return x64lift.translate(ann) if _is_x64(image) else ann
+
+
+def _is_x64(image) -> bool:
+    return getattr(getattr(image, "arch", None), "name", None) == "x64"
 
 
 @kept
@@ -19525,13 +19836,15 @@ def make_return_resolver(image, fr=None):
 
     The index of call sites is built on the first question, one pass over the raw words
     as callgraph reads them, and a function's sites are decoded only when it is asked
-    about, each site once. arm64 only, as tier 3 is."""
+    about, each site once. The two machines tier 3 reads: on x86_64 the rows of a caller
+    are the ones the lifter reads (x64lift.Callers, #589)."""
     from array import array
     from .disasm import (A64Words, A64_BL, CodeRange, MAX_INSNS, disassemble_range,
                          function_name_by_pc)
     import bisect
     arch = getattr(image, "arch", None)
-    if (arch.name if arch is not None else "arm64") != "arm64":
+    x64 = _is_x64(image)
+    if (arch.name if arch is not None else "arm64") != "arm64" and not x64:
         return lambda pc: None
     ranges = sorted(image.all_ranges, key=lambda cr: cr.pc_offset)
     starts = [cr.pc_offset for cr in ranges]
@@ -19570,6 +19883,22 @@ def make_return_resolver(image, fr=None):
                     got.append(w_at)
         return out
 
+    callers = x64lift.Callers(image, ranges) if x64 else None
+
+    def named():
+        """function_name_by_pc's, read once, or None without a snapshot."""
+        if fr is not None and not names:
+            names.append(function_name_by_pc(image, fr))
+        return names[0] if names else None
+
+    def after(site, caller):
+        """The rows after the call at `site`, `_AFTER_CALL` at most."""
+        if x64:
+            return callers.after(site, caller, _AFTER_CALL)
+        n = min(_AFTER_CALL, (end_of(caller) - site - 4) // 4)
+        return disassemble_range(image, CodeRange(site + 4, n * 4, -1),
+                                 max_insns=n) if n > 0 else ()
+
     def of(pc):
         k = covering(pc)
         if k is None:
@@ -19577,19 +19906,15 @@ def make_return_resolver(image, fr=None):
         if k in cache:
             return cache[k]
         if not sites:
-            sites.append(index())
+            sites.append(callers.index() if x64 else index())
         at = sites[0].get(k, ())
         votes = set()
         for w_at in (at if len(at) <= _MAX_SITES else ()):
-            site = w_at * 4
+            site = w_at if x64 else w_at * 4
             caller = covering(site)       # None only where crafted ranges overlap
             if caller is None:
                 continue
-            n = min(_AFTER_CALL, (end_of(caller) - site - 4) // 4)
-            if n <= 0:
-                continue
-            got = _read_after_call(disassemble_range(
-                image, CodeRange(site + 4, n * 4, -1), max_insns=n))
+            got = _read_after_call(after(site, caller))
             if got:
                 votes.add(got)
                 if len(votes) > 1:
@@ -19610,11 +19935,8 @@ def make_return_resolver(image, fr=None):
         if k is None:
             return False
         if k not in own:
-            if fr is not None and not names:
-                names.append(function_name_by_pc(image, fr))
             dis = disassemble_range(image, ranges[k])
-            own[k] = bool(dis) and returns_in_d0(
-                _callee_rows(image, dis, names[0] if names else None))
+            own[k] = bool(dis) and returns_in_d0(_callee_rows(image, dis, named()))
         return own[k]
 
     def by_table(pc, selectors):
@@ -19661,18 +19983,16 @@ def make_return_resolver(image, fr=None):
         if k is None or fr is None:
             return tuple(most)
         if not sites:
-            sites.append(index())
+            sites.append(callers.index() if x64 else index())
         for w_at in sites[0].get(k, ())[:_MAX_SITES]:
-            i = covering(w_at * 4)
+            i = covering(w_at if x64 else w_at * 4)
             if i is None or i in looked:
                 continue
             looked.add(i)                  # every call it makes, so it is read once
-            if not names:
-                names.append(function_name_by_pc(image, fr))
             dis = disassemble_range(image, ranges[i])
             if not dis:
                 continue
-            rows = _callee_rows(image, dis, names[0])
+            rows = _callee_rows(image, dis, named())
             blocks, entry = build_cfg(rows, traps=TRAPS, ends=_path_ends(rows),
                                       conds=False)
             table, via = set(), None       # the calls through x30 loaded off the table
@@ -19724,7 +20044,9 @@ def make_return_resolver(image, fr=None):
                 # DiscardCodeObjects, precompiler.cc:2984 at 3.6.2), and on an
                 # obfuscated build that is nearly every function there is.
                 ok = cr.owner_ref < 0 or cr.owner_ref in fns[0]
-            if ok:
+            if ok and x64:
+                ok = any(t[1] == "ret" for t in disassemble_range(image, cr))
+            elif ok:
                 text = image.text
                 lo = cr.pc_offset
                 hi = min(len(text), lo + (cr.size or 0))
@@ -19757,27 +20079,28 @@ def make_return_resolver(image, fr=None):
         the lifter has it (`_stub_kills`). Without `fr` no call is a stub's."""
         if fr is None:
             return False
-        if not names:
-            names.append(function_name_by_pc(image, fr))
         t = _target(op)
         k = covering(t) if t is not None else None
-        name = names[0].get(starts[k]) if k is not None else None
+        name = named().get(starts[k]) if k is not None else None
         return bool(name) and not (
-            _stub_kills("-> " + name, -1) & _reg_mask((ARM64.ret_second,)))
+            _stub_kills("-> " + name, -1) & _reg_mask((_T.ret_second,)))
 
     def read_after(k):
         """(whether a direct `bl` to range `k` is followed by a read of x1, the
         callers that hand its x1 straight on to their own), read once."""
         if k not in direct:
             if not sites:
-                sites.append(index())
+                sites.append(callers.index() if x64 else index())
             got, on = False, {}
             for w_at in sites[0].get(k, ()):
-                site = w_at * 4
+                site = w_at if x64 else w_at * 4
                 caller = covering(site)
-                if caller is not None and _reads_second(
-                        rows_of(caller), site + 4, keeps_second,
-                        lambda c=caller: on.setdefault(c)):
+                if caller is None:
+                    continue
+                start, row_at = (callers.walk(site, caller, _SECOND_ROWS) if x64
+                                 else (site + 4, rows_of(caller)))
+                if start is not None and _reads_second(
+                        row_at, start, keeps_second, lambda c=caller: on.setdefault(c)):
                     got = True
                     break
             direct[k] = (got, () if got else tuple(on))
@@ -19850,12 +20173,9 @@ def make_return_resolver(image, fr=None):
                 k = covering(pc)
                 got = None
                 if k is not None:
-                    if fr is not None and not names:
-                        names.append(function_name_by_pc(image, fr))
                     dis = [r for r in disassemble_range(image, ranges[k]) if r[0] >= pc]
                     if dis:
-                        got = bool_returns(_callee_rows(
-                            image, dis, names[0] if names else None), eq)
+                        got = bool_returns(_callee_rows(image, dis, named()), eq)
                 deps_of[pc] = got
             return deps_of[pc]
 
@@ -19887,6 +20207,10 @@ def make_return_resolver(image, fr=None):
             return top, own
         return height(pc, set())[0] is not None
 
+    if x64:
+        # What asks of a function's rows outside a lift reads them as x86_64's.
+        of, by_table, pair, pair_by_table = map(
+            _under_x64, (of, by_table, pair, pair_by_table))
     of.code_d0 = code_d0
     of.bools = bools
     of.by_table = by_table
@@ -20282,7 +20606,8 @@ def _spells_own(text: str) -> bool:
     if '"' in text:
         text = _QUOTED_RE.sub('""', text)
     text = _HELD_LABEL.sub("", text)
-    return any(_OWN_WORD.fullmatch(w) for w in _WORD_RE.findall(text))
+    more = x64lift.OWN_WORDS if _T is X64 else ()
+    return any(w in more or _OWN_WORD.fullmatch(w) for w in _WORD_RE.findall(text))
 
 
 def _name_unknown(lines: list, left_in: dict) -> list:
@@ -20698,7 +21023,7 @@ def _one_term(text: str) -> bool:
     """True when `text` is one term and postfix: a name, a literal, `a.b`, `a[i]`, `f(x)`.
 
     Asked of what is there rather than of a list of operators, so an operator the
-    precedence table does not hold still counts: `_BINOP_PREC` has no `/`, `>>>` or `%`,
+    precedence table does not hold still counts: `_BINOP_PREC` had no `/` and has no `%`,
     and a check against it folded `t0 = b / c` into `a / t0` as `a / b / c` (#64). Any
     space outside brackets, a sign or a bracket left open is more than one term."""
     depth = 0
@@ -21136,6 +21461,13 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
     name = getattr(arch, "name", arch)
     if name is not None and name not in LIFTABLE_ARCHS:
         require_liftable(arch)
+    if name == "x64" and not isinstance(ann, x64lift.Rows):
+        with use_target(X64):
+            return x64lift.lift(
+                ann, pool_map=pool_map, receiver=receiver, arity=arity, indent=indent,
+                depth=depth, selectors=selectors, fields=fields, show=show,
+                cut_end=cut_end, returns=returns, allocs=allocs, mono=mono, casts=casts,
+                stack=stack, thread=thread, arch=arch)
     with use_target(TARGETS[name] if name else ARM64):
         try:
             refuse = frozenset()
@@ -21249,11 +21581,11 @@ def use_target(tgt: Target):
     the other. That is true of all
     three, not just `_CANON_CACHE`, `_MEM_CACHE` and `_DEFUSE_CACHE` store `canon()`
     results keyed on the operand STRING alone, so whichever target parsed a given string
-    first would answer for both. Nothing catches it today because `LIFTABLE_ARCHS` admits
-    only arm64, but a test already drives the lifter under ARM32 directly, and the day the
-    gate opens the wrong register file is a silently wrong body.
+    first would answer for both: x86_64's rows spell `x5` as arm64's do and mean the
+    register a stub takes a closure's Function in (#589).
     """
     global _T, ROLE, _SPECIAL, _UNTAGGED, ARG_REGS, _CALL_CLOBBERS, _RET_USES
+    global FPU_ARG_REGS, _FPU_MASKS, _SITE_MASKS, _TTS_KEEPS, _EVERY_ARG, _MAKES_ROOM
     if tgt is _T:
         # Already bound. The caches are keyed on operand text and every entry in them was
         # made under this same target, so they are valid as they stand. Clearing them here
@@ -21263,6 +21595,7 @@ def use_target(tgt: Target):
         # of target invalidates anything, and that path is below.
         yield
         return
+    fpu = FPU_ARG_REGS, _FPU_MASKS, _SITE_MASKS, _TTS_KEEPS, _EVERY_ARG, _MAKES_ROOM
     prev = (_T, ROLE, _SPECIAL, _UNTAGGED, ARG_REGS, _CALL_CLOBBERS, _RET_USES,
             dict(_CANON_CACHE), dict(_MEM_CACHE), dict(_DEFUSE_CACHE),
             dict(_AF_ROW_CACHE))
@@ -21271,6 +21604,9 @@ def use_target(tgt: Target):
     ARG_REGS = tgt.arg_regs
     _RET_USES = frozenset({tgt.ret_int, tgt.ret_fp})
     _CALL_CLOBBERS = (_A64_CLOBBERS if tgt is ARM64 else
+                      # kDartVolatileCpuRegs keeps the callee saved ones of the C ABI,
+                      # and Dart code saves none of them.
+                      x64lift.VOLATILE if tgt is X64 else
                       # arm32: R0-R3 and R12 are AAPCS volatile, and Dart adds R9. The FPU
                       # side is D0-D7 (constants_arm.h kAbiVolatileFpuRegs). And LR.
                       frozenset({f"r{i}" for i in (0, 1, 2, 3, 9, 12, 14)}
@@ -21281,9 +21617,15 @@ def use_target(tgt: Target):
     _DEFUSE_INTERN.clear()              # `named` leaves out this target's own registers
     _AF_ROW_CACHE.clear()
     _SPELLED_BIT.clear()
+    FPU_ARG_REGS, _TTS_KEEPS = tgt.fpu_args, tgt.tts_keeps
+    _FPU_MASKS = [_reg_mask((r,)) for r in FPU_ARG_REGS]
+    _SITE_MASKS = _site_masks()
+    _EVERY_ARG = frozenset(ARG_REGS + FPU_ARG_REGS)
+    _MAKES_ROOM = _EVERY_ARG | {tgt.ret_int, tgt.ret_fp} | tgt.scratch
     try:
         yield
     finally:
+        FPU_ARG_REGS, _FPU_MASKS, _SITE_MASKS, _TTS_KEEPS, _EVERY_ARG, _MAKES_ROOM = fpu
         (_T, ROLE, _SPECIAL, _UNTAGGED, ARG_REGS, _CALL_CLOBBERS,
          _RET_USES, cache, mem, defuse, af_rows) = prev
         _CANON_CACHE.clear()
@@ -21316,14 +21658,6 @@ class Tier3Graph(NamedTuple):
     size_tags: dict = {}    # the headers built from a size (_fold_size_tags)
 
 
-#: How far past the monomorphic entry the normal entry is, on arm64:
-#: kPolymorphicEntryOffsetAOT less kMonomorphicEntryOffsetAOT, 24 less 8
-#: (object.h:5922-5923 at 3.12.2, and the same in every release from 2.19.0-444.2.beta
-#: to 3.13.0). MonomorphicCheckedEntryAOT emits the class check between them and falls
-#: through into the normal entry (assembler_arm64.cc:1953-1962 at 3.12.2).
-_NORMAL_PAST_MONO = 16
-
-
 def _proven_entries(blocks, mono, placed) -> tuple:
     """(the monomorphic entry, the normal entry) where the snapshot says the code has one
     and the graph has the shape MonomorphicCheckedEntryAOT emits (cfg.checks_into): a
@@ -21332,9 +21666,9 @@ def _proven_entries(blocks, mono, placed) -> tuple:
     reaches, from bare registers, as before #278. A looser test let a check that also
     branched into the body dominate code the callers enter at +24 without it, and the
     meet there kept a value only the check had set."""
-    if mono is None or not checks_into(blocks, mono, mono + _NORMAL_PAST_MONO, placed):
+    if mono is None or not checks_into(blocks, mono, mono + _T.past_mono, placed):
         return ()
-    return mono, mono + _NORMAL_PAST_MONO
+    return mono, mono + _T.past_mono
 
 
 class _Uncarried(Exception):
@@ -22303,6 +22637,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     spell = [False]
     #: What the walk just made showed: the rows it printed raw and the back edges it took.
     seen_before = [None, {}]
+    #: The slots each loop's ways in from above write, as the walks find them.
+    head_fills: dict = {}
     #: {pair: the pairs an edge held the name of where it would be lost without},
     #: from every walk made so far (`Lifter._join_dep`).
     leans: dict = {}
@@ -22311,7 +22647,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     #: The code's normal entry, where the snapshot says it has a monomorphic one: the
     #: callers come in there too, by no edge the walk prints, so a join at it names
     #: only what a loop carries, as before #414.
-    unseen = None if mono is None else mono + _NORMAL_PAST_MONO
+    unseen = None if mono is None else mono + _T.past_mono
 
     def named(join_phi, carry, left):
         """The pairs a walk names with `left` tries in hand: see `short`."""
@@ -22416,6 +22752,9 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                     counted = was
         return lifter, lines
 
+    #: How many more walks may be made for `head_fills` alone.
+    refills = [4]
+
     #: What the last walk worked out of the graph alone, for the next (#596).
     same: dict = {}
     known_pair: list = []
@@ -22438,7 +22777,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.pool_at = pool_at
         lifter.refused = refuse
         lifter.slot_more = slot_more[0]
+        lifter.head_fills = head_fills
         lifter.show = show
+        mark = getattr(show, "mark", None)
+        lifter.row_mark = mark and (lambda at: mark(g.origin.get(at, at)))
         lifter.slow_paths = frozenset(slow)
         lifter.idle_backs = idle_backs
         lifter.cut_writes = g.writes
@@ -22492,7 +22834,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter._naming = (keep, frozenset((carry or {}).items()),
                           frozenset((join_phi or {}).items()),
                           printed_prior or frozenset(), phi_shown or frozenset(),
-                          slot_more[0])
+                          slot_more[0], frozenset(head_fills.items()))
         lifter.hoist = (hoist if hoist and hoist_on[0] == lifter._naming
                         else frozenset())
         if asks:
@@ -22510,6 +22852,14 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
             setattr(lifter, name, got)
         lines, _falls = lifter.walk(stmts, st, indent, depth)
         same.update((name, getattr(lifter, name)) for name in Lifter._SAME_EACH_WALK)
+        if lifter._head_found and refills[0]:
+            # A loop whose ways in have to write a slot, found once they were passed.
+            refills[0] -= 1
+            for h, keys in lifter._head_found.items():
+                head_fills[h] = head_fills.get(h, frozenset()) | keys
+            lifter = lines = None
+            return walk_once(keep, carry, join_phi, printed_prior, hoist, phi_shown,
+                             doubt)
         seen_before[:] = lifter._shown_rows, lifter._back_edges
         return lifter, lines
 
