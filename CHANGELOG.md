@@ -100,6 +100,24 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   it returned. What each way out of the loop leaves in a slot is now noted, and where
   they all leave it the value of one name of the loop, the read after the loop is that
   name. 183 such reads on the clean fixture, in 99 functions (#572).
+- A register read after a call destroyed it is named by it. A call leaves x4 with a value
+  nobody knows, and a read of it printed `var t0;` and `return t0;`, a name no line sets,
+  which looks like a lifting fault, or at a join `t1 = t0;`, which looks like a value. It
+  prints `x4_unknown` now, the same in straight code, at a join and round a loop, and
+  `x4_unknown_2` for what another call left there. (#587)
+
+- **A call through the dispatch table lists its arguments where they can be counted.**
+  The function that runs is not known, so most of these calls printed `(...)`: 1,300 of
+  the 1,575 to an unnamed selector on the clean fixture. Two things count them now. Where
+  every function the table can hold at that offset is a getter, or a method whose kept
+  signature has no parameter, the call hands over its receiver and prints `()`. And a
+  call destroys every register, so where the block sets argument registers after one, and
+  the next register along holds nothing, what it set is the list: `evaluate` prints
+  `this.sel_m0x628(t0.field_0x8)`. Of the 1,300, 889 still print `(...)`, and 1,676 of
+  1,834 on the obfuscated fixture, which drops the functions the first needs. A register
+  the caller may only be holding for later, a copy, a double beside an x register or a
+  function at the offset that may take more all keep `(...)` (#571).
+
 - **A register a loop zeroes is not carried into it.** The `eor v1.16b, v1.16b, v1.16b`
   that makes 0.0 counted as a read of d1, so a loop carried d1 round for nothing, and
   after a call it carried it from a name declared and never set: `var t0;` then `var t1 =

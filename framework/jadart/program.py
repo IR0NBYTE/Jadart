@@ -94,6 +94,10 @@ _KIND_INDEX = {name: i for i, name in enumerate(_FUNCTION_KINDS)}
 #: The kinds whose implicit parameter is the closure they were called through.
 _CLOSURE_KINDS = frozenset({_KIND_INDEX["ClosureFunction"],
                             _KIND_INDEX["ImplicitClosureFunction"]})
+#: The kinds a call hands its receiver and nothing else: a getter as written, the one of
+#: an instance field, the `get:foo` that tears `foo` off, and a record field's (#571).
+_GETTER_KINDS = frozenset(_KIND_INDEX[n] for n in (
+    "GetterFunction", "ImplicitGetter", "MethodExtractor", "RecordFieldGetter"))
 
 # Only the kinds that get a label; anything else prints as a plain method.
 _FN_KIND = {_KIND_INDEX["Constructor"]: "ctor",

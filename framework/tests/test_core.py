@@ -340,8 +340,8 @@ def _reads_frame(lines, store):
     register. What these cases are about is the value the reload gives, never the base.
     """
     base, _, fld = store.partition(".")
-    want = re.compile(r"(?:%s(?:\.field\d*_0x[0-9a-fA-F]+)*|t\d+)\.%s = (t\d+);"
-                      % (re.escape(base), re.escape(fld)))
+    want = re.compile(r"(?:%s(?:\.field\d*_0x[0-9a-fA-F]+)*|t\d+|x\d+_unknown)\.%s = "
+                      r"(t\d+);" % (re.escape(base), re.escape(fld)))
     for a, b in zip(lines, lines[1:]):
         m = re.fullmatch(r"\s*var (t\d+) = \(?(?:FP|SP)[^;]*;", a)
         n = want.fullmatch(b.strip())
@@ -358,8 +358,8 @@ def _stores(line, rhs):
     not a bare x2, which would read as the value the function came in with (#176). The
     cases that use this are about the value stored, never about the base.
     """
-    return bool(re.fullmatch(r"\s*(?:x2|t\d+)\.field_0x8 = %s;" % re.escape(rhs),
-                             line))
+    return bool(re.fullmatch(r"\s*(?:x2|x2_unknown|t\d+)\.field_0x8 = %s;"
+                             % re.escape(rhs), line))
 
 
 def _gotos_kept(test):
@@ -834,7 +834,7 @@ def test_a_call_does_not_leave_the_values_it_destroyed_behind_it():
     assert "return 5;" not in body, body
     # Not `x9` either: the call DEFINES what it clobbered, so what it left in x9 has a
     # name of its own rather than the register's, which read as the entry x9 (#176).
-    assert re.search(r"return t\d+;", body), body
+    assert "return x9_unknown;" in body, body
 
     # a float register, which had no invalidation at all: `_result` only ever names the
     # INTEGER return register, so d0 kept its pre-call value across every call.
@@ -1022,7 +1022,7 @@ def test_a_spilled_field_is_named_where_it_is_stored_when_a_call_comes_between()
             assert "var t" not in body.split("(FP - 16).field_0x0 = x20.field_0xc;")[0], (
                 why, body)
             assert body.count("x20.field_0xc") == 1, (why, body)
-            assert body.count("var ") == 2 and re.search(r"var t\d+;", body), (why, body)
+            assert body.count("var ") == 2 and "var x6_unknown;" in body, (why, body)
         else:
             assert "var " not in body, (why, body)
             assert "return " + ("x20.field_0xc;" if want is None else want[7:]) in body, (
@@ -8796,7 +8796,8 @@ def test_a_subtype_test_cache_stub_answers_in_x7():
     assert _stc_rows([("add", "x3, x27, #1, lsl #12"), ("ldr", "x3, [x3, #0x10]")]) == want
     # x0 is no result of this call: a read of it reads a value the lifter does not know.
     assert _stc_rows([("ldr", "x3, [x27, #0x18]")], read="x0")[:3] == [
-        "var t0;", "if (pool_0x10.field_0x8(...) != NULL) {", "return t0;"]
+        "var x0_unknown;", "if (pool_0x10.field_0x8(...) != NULL) {",
+        "return x0_unknown;"]
 
 
 def test_only_a_subtype_test_cache_call_answers_in_x7():
@@ -8806,18 +8807,19 @@ def test_only_a_subtype_test_cache_call_answers_in_x7():
     that is no Code and no object of the vm snapshot, and where x3 was loaded ahead of
     another call or written again after its load. The slow path calls the same way
     with a cache in x3 and reads x0 next, and names x0."""
-    bare = ["var t0;", "pool_0x10.field_0x8(...);", "if (t0 != NULL) {"]
+    bare = ["var x7_unknown;", "pool_0x10.field_0x8(...);", "if (x7_unknown != NULL) {"]
     assert _stc_rows([("ldr", "x3, [x27, #0x20]")])[:3] == bare
     assert _stc_rows([("ldr", "x3, [x27, #0x18]")], test="w0")[:2] == [
-        "var t0;", "if (pool_0x10.field_0x8(...) != NULL) {"]
+        "var x7_unknown;", "if (pool_0x10.field_0x8(...) != NULL) {"]
     assert _stc_rows([("ldr", "x3, [x27, #0x18]")],
                      call=[("ldur", "x30, [x1, #7]"), ("blr", "x30")])[:3] == [
-        "var t0;", "x1.field_0x8(...);", "if (t0 != NULL) {"]
+        "var x7_unknown;", "x1.field_0x8(...);", "if (x7_unknown != NULL) {"]
     for slot in ("0x20", "0x18"):       # an object of another class, and the cache
         call = [("ldr", f"x30, [x27, #{slot}]"), ("ldur", "x30, [x30, #7]"),
                 ("blr", "x30")]
         assert _stc_rows([("ldr", "x3, [x27, #0x18]")], call=call)[:3] == [
-            "var t0;", f"pool_{slot}.field_0x8(...);", "if (t0 != NULL) {"]
+            "var x7_unknown;", f"pool_{slot}.field_0x8(...);",
+            "if (x7_unknown != NULL) {"]
     assert _stc_rows([("ldr", "x3, [x27, #0x18]"), ("blr", "x9")])[:4] == [
         "(dynamic call)(...);"] + bare
     assert _stc_rows([("ldr", "x3, [x27, #0x18]"), ("mov", "x3, x1")])[:3] == bare
@@ -15401,7 +15403,7 @@ def test_a_join_reads_no_name_only_some_of_its_paths_set():
     # the join still reads; their numbers move with the declarations minted first.
     joined = "\n".join(body)
     res = re.search(r"var (t\d+) = sub_0x900\(\.\.\.\);", joined)
-    phi = re.search(r"\b(t\d+) = t\d+ \+ 1;", joined)
+    phi = re.search(r"\b(t\d+) = x11_unknown \+ 1;", joined)
     assert res and phi, body
     base = f"{res.group(1)}.$2"
     assert body[-3] == f"{base}.field_0x18 = {res.group(1)}.$1;", body
@@ -15495,7 +15497,7 @@ def test_a_raw_line_says_what_the_registers_it_reads_hold():
     got = lift([("bl", "#0x100"), ("add", "x17, x0, #27"), ("mov", "x0, #0"),
                 ("ldar", "w1, [x17]"), ("str", "x1, [x2, #7]"), ("ret", "")])
     res = re.fullmatch(r"var (t\d+) = sub_0x100\(\.\.\.\);", got[1])
-    assert re.fullmatch(r"var t\d+;", got[0]) and res, got
+    assert got[0] == "var x2_unknown;" and res, got
     assert got[2] == f"ldar w1, [x17]   // x17 holds {res.group(1)} + 27", got
     # A register that holds itself, or the receiver it was on entry, says nothing.
     # The note reads the loop's NAME for a register the loop writes...
@@ -15715,7 +15717,7 @@ def test_an_access_of_sixteen_bytes_says_so_and_not_eight():
     got = lift(frame)
     # The base is the name the call declares for x2, which it clobbers like any other
     # volatile register (#216).
-    assert ["var t2 = (FP - 24).field16_0x0;", "t0.field16_0x10 = t2;"] == [
+    assert ["var t2 = (FP - 24).field16_0x0;", "x2_unknown.field16_0x10 = t2;"] == [
         ln for ln in got if "field16" in ln], got
     # A narrower access through that file still declines rather than claim a width: an
     # `s` read is four bytes and a masked double is not what the machine loaded.
@@ -15991,8 +15993,7 @@ def test_lr_is_untagged_only_while_every_way_in_holds_a_return_address():
     # Guards: the entry value, what a call leaves, and a call after a pool load.
     assert through(lift(read)) == ["x19.field_0x8 = LR.field_0x8;"]
     got = through(lift([("bl", "#0x100")] + read))
-    assert len(got) == 1 and re.fullmatch(r"x19\.field_0x8 = t\d+\.field_0x8;",
-                                          got[0]), got
+    assert got == ["x19.field_0x8 = x30_unknown.field_0x8;"], got
     got = through(lift([("ldr", "x30, [x27, #0x10]"), ("bl", "#0x100")] + read))
     assert len(got) == 1 and got[0].endswith(".field_0x8;"), got
 
@@ -16102,7 +16103,7 @@ def test_the_low_doubleword_lane_of_a_v_register_reads_what_dn_holds():
     out = lift([("bl", "#0x100"), ("mov", "x0, v0.d[0]"),
                 ("and", "x0, x0, #0x7fffffffffffffff"),
                 ("stur", "x0, [x2, #7]"), ("ret", "")])
-    assert "t0.field_0x8 = t1 & 0x7fffffffffffffff;" in out, out
+    assert "x2_unknown.field_0x8 = t1 & 0x7fffffffffffffff;" in out, out
     # An expression, not only a name: the lane reads whatever d0 holds.
     out = lift([("fadd", "d0, d0, d1"), ("mov", "x0, v0.d[0]"),
                 ("stur", "x0, [x2, #7]"), ("ret", "")])
@@ -16186,7 +16187,7 @@ def test_a_write_to_any_view_of_a_simd_register_reaches_the_double_in_it():
     # The base is the name the call declares for x2, which it clobbers like any other
     # volatile register (#176); `= q0` is the point, that the copy ended at the call.
     got = [ln.strip() for ln in lift_function(called)]
-    assert any(re.fullmatch(r"t\d+\.field16_0x11 = q0;", ln) for ln in got), got
+    assert "x2_unknown.field16_0x11 = q0;" in got, got
     # and so does a loop that writes d0, whose state after it forgets d0
     looped = copy[:1] + [(4, "fmov", "d0, #1.0", ""), (8, "subs", "x3, x3, #1", ""),
                          (12, "b.ne", "#0x4", ""), (16, "str", "q0, [x2, #0x10]", ""),
@@ -16561,16 +16562,15 @@ def test_a_frame_slot_past_the_displacement_is_its_own_slot():
                 ("ldr", "x0, [x29, x17]")])
     # x1 read past the call is the second value it hands back (#502).
     raw = next(ln for ln in got if ln.startswith("str x1, "))
-    assert re.fullmatch(r"str x1, \[x29, x17\]   // x1 holds t\d+\.\$2, x17 holds t\d+",
-                        raw), got
+    assert re.fullmatch(r"str x1, \[x29, x17\]   // x1 holds t\d+\.\$2, "
+                        r"x17 holds x17_unknown", raw), got
     assert "0x158" not in "\n".join(got), got
     m = re.fullmatch(r"var (t\d+) = \(FP - 0x160\)\.field_0x0;", got[-2])
     assert m and got[-1] == f"return {m.group(1)};", got
     # ...and the 5 is gone with it: the call declares what it left in x17, where a bare
     # x17 read as the value the function came in with (#176).
     got = lift([("mov", "x17, #5"), ("bl", "#0x100"), ("mov", "x0, x17")])
-    m = re.fullmatch(r"var (t\d+);", got[0])
-    assert m and got[-1] == f"return {m.group(1)};", got
+    assert got[0] == "var x17_unknown;" and got[-1] == "return x17_unknown;", got
     # An offset changed since its `mov` is not the `mov`'s: this x17 is -0x158 again.
     # x17 changed since its `mov`, so the store went to a slot the walk cannot place and
     # the reload after it names the read instead of keeping x0 (#198).
@@ -16666,8 +16666,8 @@ def test_a_value_read_only_as_a_call_argument_is_live_up_to_the_call():
     # over the two. Main passed x6 where the callee may have left anything (#176).
     # The inner join has a name of its own now, so the arm ends holding that (#409).
     # The call in the first arm is handed the x2 the function came in with (#573).
-    head = ["var t3;", "var t4 = x6;", "if (x3 != 0) {", "var t0;",
-            "var t1 = sub_0x500(x6, x2);", "t3 = t1;", "t4 = t0;", "} else {"]
+    head = ["var t3;", "var t4 = x6;", "if (x3 != 0) {", "var x6_unknown;",
+            "var t1 = sub_0x500(x6, x2);", "t3 = t1;", "t4 = x6_unknown;", "} else {"]
     tail = ["t3 = t2;", "}", "return sub_0x200(t4, t3);"]
     both = ["var t2;", "if (x4 != 0) {", "t2 = x5.field_0x8;", "} else {",
             "t2 = x5.field_0x10;", "}"]
@@ -16775,7 +16775,9 @@ def test_a_dispatch_offset_other_selectors_share_is_not_named():
              build_pool_map(fr)),
         build_pool_map(fr), receiver={"x1": "this"}, arity=make_arity_resolver(image),
         selectors=sel))
-    assert ".sel_m0xfeb(...) >> 4" in body and "textScaleFactor" not in body, body
+    # Every function at the offset is a getter, so the call hands over no argument; it
+    # printed `(...)` while the table was not asked (#571).
+    assert ".sel_m0xfeb() >> 4" in body and "textScaleFactor" not in body, body
 
 
 def test_a_stub_that_returns_a_value_is_a_call_to_the_return_rule():
@@ -16802,7 +16804,8 @@ def test_a_stub_that_returns_a_value_is_a_call_to_the_return_rule():
     # and the double is not what comes back (#508).
     assert lift("StackOverflowSharedWithFPURegs") == [
         "return x1.field_0x10 + x1.field_0x10;"]
-    assert lift("StackOverflowSharedWithoutFPURegs") == ["var t0;", "return t0;"]
+    assert lift("StackOverflowSharedWithoutFPURegs") == ["var d0_unknown;",
+                                                         "return d0_unknown;"]
 
 
 def test_a_loop_carries_a_register_it_reads_only_as_a_call_argument():
@@ -16819,10 +16822,9 @@ def test_a_loop_carries_a_register_it_reads_only_as_a_call_argument():
     # every trip, where the callee may have left anything in x1 (#176). The `ret` reads
     # the call's result, which the loop carries out as `t0` (#574).
     assert body[:4] == ["var t0;", "var t1 = 0;", "var t2 = x6;", "while (true) {"], body
-    clob = re.fullmatch(r"var (t\d+);", body[4])
     res = re.fullmatch(r"var (t\d+) = sub_0x200\(t2, t1\);", body[5])
-    assert clob and res, body
-    assert f"t1 = {res.group(1)};" in body and f"t2 = {clob.group(1)};" in body, body
+    assert body[4] == "var x6_unknown;" and res, body
+    assert f"t1 = {res.group(1)};" in body and "t2 = x6_unknown;" in body, body
     assert f"t0 = {res.group(1)};" in body and body[-1] == "return t0;", body
 
 
@@ -17737,10 +17739,9 @@ def test_a_call_whose_double_result_is_read_names_it():
     # The store's base is the name the call declares for x2, which it clobbers like any
     # other volatile register (#176); the result being x0's is what this line is for.
     got = lift([("bl", "#0x100", "  ; -> foo"), ("stur", "x0, [x2, #7]", "")])
-    base = re.fullmatch(r"var (t\d+);", got[0])
     res = re.fullmatch(r"var (t\d+) = foo\(\.\.\.\);", got[1])
-    assert base and res, got
-    assert got[2] == f"{base.group(1)}.field_0x8 = {res.group(1)};", got
+    assert got[0] == "var x2_unknown;" and res, got
+    assert got[2] == f"x2_unknown.field_0x8 = {res.group(1)};", got
     # A stub's result is an object; the double an allocation is for stays d0.
     # The stub call declares what it left in x2, which the `ret` reads, where a bare x2
     # read as the value the function came in with (#176). The allocation and its d0 are
@@ -17748,9 +17749,8 @@ def test_a_call_whose_double_result_is_read_names_it():
     got = lift([("fmov", "d0, #1.0", ""),
                 ("bl", "#0x300", "  ; -> stub _iso_stub_AllocateDoubleStub"),
                 ("stur", "d0, [x0, #7]", ""), ("mov", "x0, x2", "")])
-    m = re.fullmatch(r"var (t\d+);", got[0])
-    assert m and got[1:] == ["new double().field_0x8 = d0;",
-                             f"return {m.group(1)};"], got
+    assert got == ["var x2_unknown;", "new double().field_0x8 = d0;",
+                   "return x2_unknown;"], got
 
 
 def test_a_loop_names_what_it_computed_over_a_raw_write_it_printed():
@@ -18177,7 +18177,7 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     # `ret`s read the last call's result, the loop's or the one before it, under the
     # name the loop carries it out as, where they read the x0 the function came in
     # with (#574).
-    assert "var t5 = t1 + 1;" in body and body.count("t5 = x6 + 1;") == 1, body
+    assert "var t5 = x6_unknown + 1;" in body and body.count("t5 = x6 + 1;") == 1, body
     assert body[-3:] == ["L_0x30:", "x2.field_0x60 = t5;", "return t3;"], body
     assert "var t3 = t2;" in body and body.count("t3 = t7;") == 2, body
     # Not where the slot holds a read of memory and a trip stores to memory. A store
@@ -20496,8 +20496,8 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
     # which is what this case is about, so that is what the assertion says.
     got = lift([("stur", "x30, [x29, #-8]"), ("bl", "#0x200"), ("mov", "x6, x30"),
                 ("stur", "x6, [x2, #7]")])
-    m = re.search(r"t\d+\.field_0x8 = (t\d+);", "\n".join(got))
-    assert m and f"var {m.group(1)};" in got, got
+    assert "var x30_unknown;" in got, got
+    assert "x2_unknown.field_0x8 = x30_unknown;" in got, got
     assert "FP - 8" not in "\n".join(got), got
     check = "  ; -> stub _iso_stub_StackOverflowSharedWithFPURegsStub"
     assert lift([("bl", "#0x200", check), ("mov", "x6, x30"),
@@ -20626,7 +20626,7 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
     field = [("ldur", "x0, [x1, #7]")]
     # The call declares what it left in x2 between the name and the store, so the store's
     # base is that name and the result's number moves past it (#176).
-    named = ["var t0 = x1.field_0x8;", "var t1;", "var t2 = sub_0x100(...);"]
+    named = ["var t0 = x1.field_0x8;", "var x2_unknown;", "var t2 = sub_0x100(...);"]
     for rows in (field + [("str", "x0, [x29, #-8]!"), ("bl", "#0x100"),
                           ("ldr", "x3, [x29]")] + keep,
                  field + [("str", "x0, [x29], #8"), ("bl", "#0x100"),
@@ -20653,8 +20653,7 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
     # bare x30 that read as the LR the function was entered with (#176).
     # (t2, after the call's result the `ret` reads, `var t0;`, #574)
     assert "var t2 = LR;" in out and out[-1] == "return t0;", out
-    m = re.search(r"\bt2 = (t\d+);", "\n".join(out))
-    assert m and f"var {m.group(1)};" in out, out
+    assert "var x30_unknown;" in out and "t2 = x30_unknown;" in out, out
     got = lift([("stur", "x0, [x29, #-8]"), "top", load, *keep,
                  ("sturb", "w1, [x29, #-5]"), ("cbnz", "x4, @top")])
     assert lost(got), got
@@ -20810,7 +20809,7 @@ def test_a_frame_written_out_of_sight_or_read_back_extended_reads_as_it_is():
         # The store's base is the name the call declares for x2, which it clobbers like
         # any other volatile register (#176); the slot read is what this case is about.
         assert got[0] == "var t0 = x1.field_0x8;", got
-        assert any(re.fullmatch(r"t\d+\.field_0x8 = t0;", ln) for ln in got), got
+        assert "x2_unknown.field_0x8 = t0;" in got, got
         got = lift(frame(0x20, spill, *enter, ("ldur", "x3, [x29, #%#x]" % up), *keep,
                          *leave))
         assert got[0] == held, got                        # FP-8 through the moved FP
@@ -22709,7 +22708,7 @@ def test_a_name_holds_only_while_the_register_holds_what_it_came_in_with():
     assert "x2.field_0x8" not in body and "a1" not in body, body
     # destroyed by a call: a fresh name for a value nobody knows, never the argument
     body = lift([("bl", "#0x100", "  ; -> foo"), ("ldur", "x0, [x2, #7]"), ("ret", "")])
-    assert "return t0.field_0x8;" in body and "a1" not in body, body
+    assert "return x2_unknown.field_0x8;" in body and "a1" not in body, body
     # ...unless it was spilled before the call and reloaded after it, which is what the
     # compiler does with an argument it needs on both sides
     body = lift([("stur", "x2, [x29, #-8]"), ("bl", "#0x100", "  ; -> foo"),
@@ -22736,7 +22735,7 @@ def test_a_name_holds_only_while_the_register_holds_what_it_came_in_with():
     # is a name no row sets (#510).
     body = lift([("bl", "#0x100", "  ; -> _iso_stub_DefaultTypeTestStub"),
                  ("ldur", "x0, [x5, #7]"), ("ret", "")])
-    assert body == "  var t0;\n  return t0.field_0x8;", body
+    assert body == "  var x5_unknown;\n  return x5_unknown.field_0x8;", body
     body = lift([("bl", "#0x100", "  ; -> _iso_stub_DefaultTypeTestStub"),
                  ("ldur", "x0, [x1, #7]"), ("ldur", "x3, [x2, #7]"),
                  ("add", "x0, x0, x3"), ("ret", "")])
@@ -22749,7 +22748,8 @@ def test_a_name_holds_only_while_the_register_holds_what_it_came_in_with():
                         ("ldur", "x5, [x29, #-8]"), tts], "x5"),
                       ([("mov", "x3, x1"), tts], "x3")):
         body = lift(rows + [("ldur", f"x0, [{reg}, #7]"), ("ret", "")])
-        assert body.endswith("  return t0.field_0x8;") and "  var t0;" in body, body
+        assert body.endswith(f"  return {reg}_unknown.field_0x8;"), body
+        assert f"  var {reg}_unknown;" in body, body
     # A box-or-tag check is lifted down its fast path, and the Mint path it cuts calls a
     # stub whose fast path uses x1 as its temporary (AllocateMintABI::kTempReg), so x1
     # past the join is not `this`.
@@ -24336,13 +24336,13 @@ def test_an_element_access_off_the_data_offset_prints_the_address_it_reads():
     # An access past a call the walk forgets x2 at says nothing about one before it.
     assert lift(("str", "x5, [x2, #0x1f]"), ("bl", "#0x2000"),
                 ("ldr", "x0, [x2, #0x17]")) == (
-        "(x3 + (x4 << 3)).field_0x20 = x5; var t0; sub_0x2000(...); "
-        "return t0.field_0x18;")
+        "(x3 + (x4 << 3)).field_0x20 = x5; var x2_unknown; sub_0x2000(...); "
+        "return x2_unknown.field_0x18;")
     assert " ".join(_lift_rows([
         ("add", "x2, x3, x4, lsl #2"), ("str", "x5, [x2, #0x13]"), ("bl", "#0x2000"),
         ("ldur", "w0, [x2, #0xf]"), ("ret", "")], base=0x1000)) == (
-        "(x3 + (x4 << 2)).field_0x14 = x5; var t0; sub_0x2000(...); "
-        "return t0.field_0x10;")
+        "(x3 + (x4 << 2)).field_0x14 = x5; var x2_unknown; sub_0x2000(...); "
+        "return x2_unknown.field_0x10;")
     ret0 = (("ret", ""),)
     for disp, want in (("#0", "x3[x4]"), ("#0xf", "x3[x4]"), ("#0x17", "x3[x4]"),
                        ("#8", "(x3 + (x4 << 3)).field_0x9"),
@@ -25209,7 +25209,7 @@ def test_an_inline_allocation_makes_an_object_pointer_and_nothing_else_does():
             # a call between the load and the store back may have moved top; x1 past
             # it is the second value the call hands back (#502)
             ([load, bump, ("bl", "#0x1000"), back, tag, store],
-             "t1.$1.field_0x1 = t0;"),
+             "t1.$1.field_0x1 = x2_unknown;"),
             # the start was written before the tag, or tagged with something else
             ([load, bump, back, ("mov", "x0, x7"), tag, store], "x7.field_0x1 = x2;"),
             ([load, bump, back, ("add", "x0, x0, #2"), store], "t0.field_0x2 = x2;"),
@@ -29659,9 +29659,10 @@ def test_a_register_a_loop_wrote_keeps_its_name_in_a_loop_with_a_stack_check():
     # count is a name no row sets (#510).
     got = _lift_485(_FIRST_485 % "mov x2, #7"
                     + _second_485("stur x2, [x8, #0x17]\n", slow="TTS"))
-    assert got[:1] == ["var t3;"] and got[1:8] == ["var t0 = x2;"] + want[1:7]
+    assert got[:1] == ["var x5_unknown;"] and got[1:8] == ["var t0 = x2;"] + want[1:7]
     assert got[8:] == ["var t2 = 0;", "while (true) {", "var t4 = t2;",
-                       "if (SP u<= THR.field_0x48) {", "t4 = t3;", "}", "if (t4 < 1) {",
+                       "if (SP u<= THR.field_0x48) {", "t4 = x5_unknown;", "}",
+                       "if (t4 < 1) {",
                        "x8.field_0x18 = t0;", "} else {", "break;", "}",
                        "t2 = t4 + 1;", "}", "return x0;"], got
     # x12 is one the stub loses. The second loop carries the name the first one set,
@@ -29671,8 +29672,8 @@ def test_a_register_a_loop_wrote_keeps_its_name_in_a_loop_with_a_stack_check():
     assert "var t0 = x12;" in got and "var t2 = t0;" in got, got
     at = got.index("if (SP u<= THR.field_0x48) {")
     assert got[at - 2:at + 4] == ["var t6 = t2;", "var t7 = t3;",
-                                  "if (SP u<= THR.field_0x48) {", "t6 = t4;",
-                                  "t7 = t5;", "}"], got
+                                  "if (SP u<= THR.field_0x48) {", "t6 = x12_unknown;",
+                                  "t7 = x5_unknown;", "}"], got
     assert "x8.field_0x18 = t6;" in got and "x8.field_0x18 = x12;" not in got, got
 
 
@@ -29719,7 +29720,8 @@ def test_a_call_in_a_later_loop_still_takes_the_register_an_earlier_loop_wrote()
         assert "if (SP u<= THR.field_0x48) {" in got[:at], got
         # Past the name the loop carries the call's result out under, which the `ret`
         # reads (#574).
-        lost = [m for m in (re.fullmatch(r"(t\d+) = (t\d+);", ln) for ln in got[at + 1:])
+        lost = [m for m in (re.fullmatch(r"(t\d+) = (x12_unknown);", ln)
+                             for ln in got[at + 1:])
                 if m and f"var {m.group(2)};" in got[:at]]
         assert lost and re.fullmatch(r"return t\d+;", got[-1]), got
         store = next(ln for ln in got if ".field_0x18 = " in ln)
@@ -30058,9 +30060,9 @@ def test_a_loop_count_past_a_type_testing_stub_reads_a_name_no_row_sets():
     no row sets (#510)."""
     got = _lift_485(_checks_485(_count_505(5, row="bl TTS\n")))
     at = got.index("while (true) {")
-    assert got[:2] == ["var t2;", "var t3;"], got
+    assert got[:2] == ["var x5_unknown;", "var x6_unknown;"], got
     assert got[at:at + 4] == ["while (true) {", "if (t0 >= x19) break;",
-                              "t0 = t2 + 1;", "t1 = t3;"], got
+                              "t0 = x5_unknown + 1;", "t1 = x6_unknown;"], got
 
 
 def test_a_loop_count_in_x17_past_a_cut_stack_check_reads_a_name_no_row_sets():
@@ -30069,9 +30071,10 @@ def test_a_loop_count_in_x17_past_a_cut_stack_check_reads_a_name_no_row_sets():
     check read the count from before it: `if (x17 >= x19) {` and `t0 = x17 + 1;`.
     They read a name no row sets now, as past the stub in line (#509)."""
     got = _lift_485(_checks_485(_count_505(17)))
-    assert got[0] == "var t2;" and not any(ln.startswith("t2 = ") for ln in got), got
-    assert "if (t2 >= x19) {" in got and "t0 = t2 + 1;" in got, got
-    assert not any("x17" in ln for ln in got), got
+    assert got[0] == "var x17_unknown;", got
+    assert not any(ln.startswith("x17_unknown = ") for ln in got), got
+    assert "if (x17_unknown >= x19) {" in got and "t0 = x17_unknown + 1;" in got, got
+    assert not any(re.search(r"\bx17\b", ln) for ln in got), got
 
 
 @_gotos_kept
@@ -30161,7 +30164,7 @@ def test_x16_and_x17_do_not_live_through_a_stub_call():
     for reg in ("x16", "x17"):
         for stub in ("SOVF", "WB", "TTS"):
             got = _lift_485(f"mov {reg}, #7\nbl {stub}\nstur {reg}, [x20, #23]\nret\n")
-            assert got == ["var t0;", "x20.field_0x18 = t0;", "return x0;"], (reg, got)
+            assert got == _lost(reg), (reg, got)
     # A register the stub gives back still reads what was set before it.
     assert _lift_485("mov x17, #7\nmov x4, #9\nbl SOVF\nstur x4, [x20, #23]\nret\n") == [
         "x20.field_0x18 = 9;", "return x0;"]
@@ -30172,7 +30175,8 @@ def test_a_double_does_not_live_through_a_stub_that_keeps_no_fpu_register():
     before it is not what d1 holds after it; it printed the field. The write barrier
     keeps them, and there d1 still reads the field (#508)."""
     src = "ldur d1, [x2, #7]\nbl %s\nstur d1, [x20, #23]\nret\n"
-    assert _lift_485(src % "SOVF") == ["var t0;", "x20.field_0x18 = t0;", "return x0;"]
+    assert _lift_485(src % "SOVF") == ["var d1_unknown;", "x20.field_0x18 = d1_unknown;",
+                                       "return x0;"]
     assert _lift_485(src % "WB") == ["x20.field_0x18 = x2.field_0x8;", "return x0;"]
 
 
@@ -30183,10 +30187,11 @@ def test_a_loop_count_in_x17_past_a_write_barrier_reads_a_name_no_row_sets():
     stack check may write x17 as well, so the test under the label reads another such
     name, where it read x17 bare (#509)."""
     got = _lift_485(_checks_485(_count_505(17, row="bl WB\n")))
-    assert "if (t2 >= x19) {" in got and "if (t0 >= x19) break;" not in got, got
-    assert "t0 = t3 + 1;" in got and not any("x17" in ln for ln in got), got
-    assert got[:2] == ["var t2;", "var t3;"], got
-    assert not any(ln.startswith(("t2 = ", "t3 = ")) for ln in got), got
+    assert "if (x17_unknown >= x19) {" in got and "if (t0 >= x19) break;" not in got, got
+    assert "t0 = x17_unknown_2 + 1;" in got, got
+    assert not any(re.search(r"\bx17\b", ln) for ln in got), got
+    assert got[:2] == ["var x17_unknown;", "var x17_unknown_2;"], got
+    assert not any(re.match(r"x17_unknown(_2)? = ", ln) for ln in got), got
     assert "} else {" not in got[:got.index("while (true) {") + 3], got
 
 
@@ -32424,7 +32429,13 @@ def test_a_throw_whose_only_goto_jumps_back_keeps_its_section():
 _CHECK_509 = "ldr x16, [x26, #0x48]\ncmp x15, x16\nb.ls LS\nLB:\n"
 _CUT_509 = "mov x12, #7\n" + _CHECK_509 + "stur x12, [x20, #0x17]\nret\nLS:\n%sb LB\n"
 _KEPT_509 = ["x20.field_0x18 = 7;", "return x0;"]
-_LOST_509 = ["var t0;", "x20.field_0x18 = t0;", "return x0;"]
+
+
+def _lost(reg, ret="x0"):
+    """What a store of `reg` to x20 and a `ret` print where nobody knows `reg`."""
+    return [f"var {reg}_unknown;", f"x20.field_0x18 = {reg}_unknown;", f"return {ret};"]
+
+
 _FRAMED_509 = ("stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nbl %s\nmov x15, x29\n"
                "ldp x29, x30, [x15], #0x10\n")
 _THREAD_509 = "ldr x30, [x26, #0x240]\nblr x30\n"
@@ -32527,7 +32538,7 @@ def test_a_call_through_the_thread_is_cut_only_in_the_rows_a_deferred_unit_has()
     assert "var t1 = THR.field_0x240(...);" in got and _KEPT_509[0] not in got, got
     got = _lift_485(_CUT_509 % _THREAD_509.replace("blr x30", "blr x12"))
     assert "var t1 = 7(...);" in got and _KEPT_509[0] not in got, got
-    for reg, want in (("x17", _LOST_509), ("x30", _LOST_509), ("x12", _KEPT_509)):
+    for reg, want in (("x17", _lost("x17")), ("x30", _lost("x30")), ("x12", _KEPT_509)):
         assert _lift_485(_CUT_509.replace("x12", reg) % _THREAD_509) == want, reg
 
 
@@ -32623,10 +32634,10 @@ def test_a_cut_stack_check_leaves_nothing_known_of_what_its_stub_may_write():
     for reg in ("x16", "x17", "x30"):
         got = _lift_485(f"mov {reg}, #7\n" + _CHECK_509
                         + f"stur {reg}, [x20, #0x17]\nret\n" + slow % "SOVF")
-        assert got == _LOST_509, (reg, got)
+        assert got == _lost(reg), (reg, got)
     # The limit loaded into another register: it is not the 7 from before the check.
     assert _lift_485("mov x5, #7\n" + _CHECK_509.replace("x16", "x5")
-                     + "stur x5, [x20, #0x17]\nret\n" + slow % "SOVF") == _LOST_509
+                     + "stur x5, [x20, #0x17]\nret\n" + slow % "SOVF") == _lost("x5")
     # A d register is left as it was where the stub keeps the FPU registers. Where
     # it keeps none it is lost, as test_a_double_is_lost_at_a_cut_that_keeps_no_fpu has.
     src = "ldur d1, [x2, #7]\n" + _CHECK_509 + "stur d1, [x20, #0x17]\nret\n" + slow
@@ -32635,7 +32646,8 @@ def test_a_cut_stack_check_leaves_nothing_known_of_what_its_stub_may_write():
     got = _lift_485("mov x30, #7\nmov x17, #9\n" + _CHECK_509
                     + "stur x30, [x20, #0x17]\nstur x17, [x20, #0x1f]\nret\nLS:\n"
                     + _FRAMED_509 % "SOVF" + "b LB\n")
-    assert got == ["var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;",
+    assert got == ["var x17_unknown;", "x20.field_0x18 = 7;",
+                   "x20.field_0x20 = x17_unknown;",
                    "return x0;"], got
     # x0 the stub hands back, as it does x12 in the tests above.
     assert _lift_485("mov x0, #7\n" + _CHECK_509 + "ret\n" + slow % "SOVF") == [
@@ -32651,7 +32663,8 @@ def test_a_loop_reads_x17_at_its_head_as_a_stack_check_in_it_may_leave_it():
     got = _lift_485("mov x17, #7\nmov x5, #0\nmov x6, #0\nand x19, x19, #3\nL1:\n"
                     "add x6, x6, x17\ncmp x5, x19\nb.ge LX\n" + _CHECK_509
                     + "add x5, x5, #1\nb L1\nLX:\nmov x0, x6\nret\nLS:\nbl SOVF\nb LB\n")
-    assert got[:2] == ["var t3;", "var t0 = 7;"] and "t0 = t3;" in got, got
+    assert got[:2] == ["var x17_unknown;", "var t0 = 7;"], got
+    assert "t0 = x17_unknown;" in got, got
     assert "var t4 = t2 + t0;" in got and "t2 += t0;" in got, got
     assert not any(ln.startswith("t3 = ") or "7;" in ln for ln in got[2:]), got
 
@@ -32813,15 +32826,18 @@ def test_a_cut_write_barrier_leaves_nothing_known_of_what_its_stub_may_write():
     popped around the call is kept (#509)."""
     got = _lift_485("mov x17, #7\nmov x16, #9\n" + _BARRIER_509 % "bl WB\n"
                     + "stur x17, [x20, #0x17]\nstur x16, [x20, #0x1f]\nret\n")
-    assert got == ["var t0;", "var t1;", "x20.field_0x18 = t1;", "x20.field_0x20 = t0;",
+    assert got == ["var x16_unknown;", "var x17_unknown;",
+                   "x20.field_0x18 = x17_unknown;", "x20.field_0x20 = x16_unknown;",
                    "return x0;"], got
     src = ("mov x30, #7\nmov x17, #9\n" + _BARRIER_509
            + "stur x30, [x20, #0x17]\nstur x17, [x20, #0x1f]\nret\n")
     assert _lift_485(src % "bl WB\n") == [
-        "var t0;", "var t1;", "x20.field_0x18 = t1;", "x20.field_0x20 = t0;",
+        "var x17_unknown;", "var x30_unknown;", "x20.field_0x18 = x30_unknown;",
+        "x20.field_0x20 = x17_unknown;",
         "return x0;"]
     assert _lift_485(src % _SPILL_509) == [
-        "var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;", "return x0;"]
+        "var x17_unknown;", "x20.field_0x18 = 7;", "x20.field_0x20 = x17_unknown;",
+        "return x0;"]
     got = _lift_485("cmp x1, x2\n" + _BARRIER_509 % "bl WB\n"
                     + "csel x0, x3, x4, eq\nret\n")
     assert got == ["csel x0, x3, x4, eq", "return x0;"], got
@@ -32830,7 +32846,8 @@ def test_a_cut_write_barrier_leaves_nothing_known_of_what_its_stub_may_write():
     got = _lift_485("mov x17, #7\nmov x5, #0\nand x19, x19, #3\nL1:\ncmp x5, x19\n"
                     "b.ge LX\nstur x17, [x20, #0x17]\n" + _BARRIER_509 % "bl WB\n"
                     + "add x5, x5, #1\nb L1\nLX:\nret\n")
-    assert got[:2] == ["var t2;", "var t0 = 7;"] and "t0 = t2;" in got, got
+    assert got[:2] == ["var x17_unknown;", "var t0 = 7;"], got
+    assert "t0 = x17_unknown;" in got, got
     assert "x20.field_0x18 = t0;" in got and "x20.field_0x18 = 7;" not in got, got
 
 
@@ -32853,10 +32870,10 @@ def test_a_smi_box_is_cut_only_where_its_fall_through_boxes_a_mint():
     # The Mint allocated and the value stored to another object, and a store more
     # before the target.
     got = _lift_485(_SMI_509 % "bl MINT\nstur x2, [x20, #7]\n" + "ret\n")
-    assert got[1] == test and "x20.field_0x8 = t0;" in got, got
+    assert got[1] == test and "x20.field_0x8 = x2_unknown;" in got, got
     got = _lift_485(_SMI_509 % "bl MINT\nstur x2, [x0, #7]\nstur x1, [x20, #0x17]\n"
                     + "ret\n")
-    assert got[1] == test and "x20.field_0x18 = t0;" in got, got
+    assert got[1] == test and "x20.field_0x18 = x1_unknown;" in got, got
     # `b.ne` past the rows of a box skips them for the integer that does not fit, and
     # a tag in x3 beside a Mint in x0 leaves the integer in two places. Neither is cut.
     box = "bl MINT\nstur x2, [x0, #7]\n"
@@ -32922,7 +32939,7 @@ def test_a_call_through_a_pool_slot_is_cut_only_where_the_slot_holds_the_mint_st
     # The stub that is not a shared one keeps no register, as its `bl` does not.
     src = "mov x12, #7\n" + _SMI_509 % (_POOL_509 + "stur x2, [x0, #7]\n") + _STORE_509
     assert _lift_pooled_509(src, "_iso_stub_AllocateMintStub") == [
-        "var t0;", "x20.field_0x18 = t0;", "return x2;"]
+        "var x12_unknown;", "x20.field_0x18 = x12_unknown;", "return x2;"]
     assert _lift_pooled_509(src) == ["x20.field_0x18 = 7;", "return x2;"]
 
 
@@ -33105,14 +33122,14 @@ def test_a_double_is_lost_at_a_cut_that_keeps_no_fpu():
     written printed as the one loaded before it. Compiled code calls that stub
     where no FPU register is live, so a double read past it is a name no row sets.
     The stub that keeps them leaves it as it was (#509)."""
-    lost, kept = ["var t0;", "x20.field_0x18 = t0;"], ["x20.field_0x18 = x2.field_0x8;"]
+    lost, kept = _lost("d1")[:2], ["x20.field_0x18 = x2.field_0x8;"]
     src = "ldur d1, [x2, #7]\n" + _CHECK_509 + "stur d1, [x20, #0x17]\nret\nLS:\n%sb LB\n"
     for slow, want in (("bl SOVF\n", lost), (_FRAMED_509 % "SOVF", lost),
                        (_THREAD_509, lost), ("bl SOVFF\n", kept),
                        (_FRAMED_509 % "SOVFF", kept),
                        (_THREAD_509.replace("0x240", "0x248"), kept)):
         assert _lift_485(src % slow) == want + ["return x0;"], slow
-    lost, kept = ["var t0;", "x20.field_0x18 = t0;"], ["x20.field_0x18 = x20.field_0x8;"]
+    lost, kept = _lost("d1")[:2], ["x20.field_0x18 = x20.field_0x8;"]
     box = "ldur d1, [x20, #7]\n" + _SMI_509 + "stur d1, [x20, #0x17]\nret\n"
     for slow, want in (("bl MINT\n", lost), (_FRAMED_509 % "MINT", lost),
                        ("bl MINTF\n", kept)):
@@ -33129,7 +33146,7 @@ def test_a_double_is_lost_at_a_cut_that_keeps_no_fpu():
            "b.ls LS\nLB:\nstur d1, [x20, #0x17]\nret\nLX:\nmov x0, #1\ncbz x6, LT\n"
            "fmov d1, d2\nstur d1, [x20, #0x1f]\nret\nLS:\nbl SOVF\nb LB\n")
     got = _lift_485(src)
-    assert "x20.field_0x18 = t1;" in got, got
+    assert "x20.field_0x18 = d1_unknown;" in got, got
     assert "x20.field_0x18 = x2.field_0x8;" not in got, got
 
 
@@ -33246,9 +33263,10 @@ def test_a_cut_smi_box_leaves_nothing_known_of_what_its_mint_path_may_write():
     The walk steps none of those rows, so 7 set in x17 before a box printed as
     stored after it. Each reads a name no row sets past the box, and a register the
     rows hand back reads as it was set (#509)."""
-    lost, kept = ["var t0;", "x20.field_0x18 = t0;"], ["x20.field_0x18 = 7;"]
+    kept = ["x20.field_0x18 = 7;"]
     box = _SMI_509 % "bl MINT\nstur x2, [x0, #7]\n"
-    for reg, want in (("x16", lost), ("x17", lost), ("x30", lost), ("x12", kept)):
+    for reg in ("x16", "x17", "x30", "x12"):
+        want = kept if reg == "x12" else _lost(reg)[:2]
         got = _lift_485(f"mov {reg}, #7\n" + box + f"stur {reg}, [x20, #0x17]\nret\n")
         assert got == want + ["return x2;"], (reg, got)
     # A d register is left as it was, as at a cut stack check: at the shared stub
@@ -33265,31 +33283,35 @@ def test_a_cut_smi_box_leaves_nothing_known_of_what_its_mint_path_may_write():
     src = ("mov x30, #7\nmov x17, #9\n" + _SMI_509
            + "stur x30, [x20, #0x17]\nstur x17, [x20, #0x1f]\nret\n")
     assert _lift_485(src % (_FRAMED_509 % "MINT" + "stur x2, [x0, #7]\n")) == [
-        "var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;", "return x2;"]
+        "var x17_unknown;", "x20.field_0x18 = 7;", "x20.field_0x20 = x17_unknown;",
+        "return x2;"]
     pool = _POOL_509 + "stur x2, [x0, #7]\n"
-    assert _lift_pooled_509(src % pool) == ["var t0;", "var t1;", "x20.field_0x18 = t1;",
-                                            "x20.field_0x20 = t0;", "return x2;"]
+    assert _lift_pooled_509(src % pool) == ["var x17_unknown;", "var x30_unknown;",
+                                            "x20.field_0x18 = x30_unknown;",
+                                            "x20.field_0x20 = x17_unknown;", "return x2;"]
     assert _lift_pooled_509(src.replace("x30", "x12") % pool) == [
-        "var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;", "return x2;"]
+        "var x17_unknown;", "x20.field_0x18 = 7;", "x20.field_0x20 = x17_unknown;",
+        "return x2;"]
     # A stub that is not a shared one keeps nothing.
     got = _lift_485("mov x12, #7\n" + _SMI_509 % "bl MINT1\nstur x2, [x0, #7]\n"
                     + _STORE_509)
-    assert got == lost + ["return x2;"], got
+    assert got == _lost("x12", "x2"), got
     # In line: the temporary, x3; x0, which the slow path's stub hands the Mint back
     # in; and of x4 and x6 the one that slow path does not push.
     for reg in ("x3", "x0", "x17"):
         got = _lift_485(f"mov {reg}, #7\n" + _INLINE_509 % (
             f"stur {reg}, [x20, #0x17]\n", _SAVE_509))
-        assert got == lost + ["return x2;"], (reg, got)
+        assert got == _lost(reg, "x2"), (reg, got)
     got = _lift_485("mov x4, #7\nmov x6, #9\n" + _INLINE_509 % (
         "stur x4, [x20, #0x17]\nstur x6, [x20, #0x1f]\n", _SAVES_509))
-    assert got == ["var t0;", "x20.field_0x18 = 7;", "x20.field_0x20 = t0;",
+    assert got == ["var x6_unknown;", "x20.field_0x18 = 7;",
+                   "x20.field_0x20 = x6_unknown;",
                    "return x2;"], got
     # The temporary is written before the slow path, whatever that path pushes.
     slow = _SAVE_509.replace("str x2, [x15, #-8]!", "stp x3, x2, [x15, #-0x10]!").replace(
         "ldr x2, [x15], #8", "ldp x3, x2, [x15], #0x10")
     got = _lift_485("mov x3, #7\n" + _INLINE_509 % ("stur x3, [x20, #0x17]\n", slow))
-    assert got == lost + ["return x2;"], got
+    assert got == _lost("x3", "x2"), got
 
 
 def test_a_pair_of_fp_and_lr_is_the_frame_s_only_as_its_push_or_its_pop():
@@ -33645,35 +33667,35 @@ def test_a_type_testing_stub_hands_back_four_registers_and_no_other():
     so a value set in x3 before the stub printed as kept after it, a 7 where the CPU
     stores what the stub left. Every such register now reads after the stub as a name
     no row sets (#510)."""
-    lost = ["var t0;", "x20.field_0x18 = t0;", "return x0;"]
     for r in ("x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x12", "x13", "x14",
               "x16", "x17"):
         got = _lift_485(f"mov {r}, #7\nbl TTS\nstur {r}, [x20, #23]\nret\n")
-        assert got == lost, (r, got)
+        assert got == _lost(r), (r, got)
     # Whatever the register held: a sum, a field, a copy of an argument, its own
     # value at the entry.
     for row in ("add x3, x2, #1", "ldur x3, [x2, #7]", "mov x3, x2", ""):
         got = _lift_485(row + "\nbl TTS\nstur x3, [x20, #23]\nret\n")
-        assert got == lost, (row, got)
+        assert got == _lost("x3"), (row, got)
     # The FPU registers go with them: the stub's slow path enters the runtime.
     got = _lift_485("ldur d1, [x2, #7]\nbl TTS\nstur d1, [x20, #23]\nret\n")
-    assert got == lost, got
+    assert got == _lost("d1"), got
     got = _lift_485("scvtf d2, x3\nbl TTS\nfadd d0, d2, d2\nret\n")
-    assert got == ["var t0;", "return t0 + t0;"], got
+    assert got == ["var d2_unknown;", "return d2_unknown + d2_unknown;"], got
     # Two of them are two names.
     got = _lift_485("mov x3, #7\nmov x5, #9\nbl TTS\nstur x3, [x20, #23]\n"
                     "stur x5, [x20, #31]\nret\n")
-    assert got == ["var t0;", "var t1;", "x20.field_0x18 = t0;",
-                   "x20.field_0x20 = t1;", "return x0;"], got
+    assert got == ["var x3_unknown;", "var x5_unknown;", "x20.field_0x18 = x3_unknown;",
+                   "x20.field_0x20 = x5_unknown;", "return x0;"], got
     # The stub on one path only: the name is written where that path joins the other.
     got = _lift_485("mov x3, #7\ncbz x1, L1\nbl TTS\nL1:\nstur x3, [x20, #23]\nret\n")
-    assert got == ["var t0;", "var t1 = 7;", "if (x1 != 0) {", "t1 = t0;", "}",
+    assert got == ["var x3_unknown;", "var t1 = 7;", "if (x1 != 0) {", "t1 = x3_unknown;",
+                   "}",
                    "x20.field_0x18 = t1;", "return x0;"], got
     # Round a loop: the store on the first trip is the 7 and on a later one is not.
     got = _lift_485("and x2, x2, #3\nmov x3, #7\nmov x1, #0\nL1:\ncmp x1, x2\nb.ge L2\n"
                     "stur x3, [x20, #23]\nbl TTS\nadd x1, x1, #1\nb L1\nL2:\nret\n")
     assert "var t1 = 7;" in got and "x20.field_0x18 = t1;" in got, got
-    assert "t1 = t2;" in got and "x20.field_0x18 = 7;" not in got, got
+    assert "t1 = x3_unknown;" in got and "x20.field_0x18 = 7;" not in got, got
 
 
 def test_a_type_testing_stub_keeps_what_it_hands_back_and_no_other_stub_changes():
@@ -33731,19 +33753,21 @@ def test_an_fpu_register_is_lost_at_a_stub_only_where_a_row_reads_it():
                    "t0 = x2.field_0x8;", "}", "x20.field_0x18 = t0;", "return x0;"], got
     # Zeroed on one path and read on the other.
     got = _lift_485(load + "bl TTS\ncbz x1, L1\n" + zero + "L1:\n" + store)
-    assert got == ["var t0;", "var t1 = t0;", "if (x1 != 0) {", "t1 = 0.0;", "}",
+    assert got == ["var d1_unknown;", "var t1 = d1_unknown;", "if (x1 != 0) {",
+                   "t1 = 0.0;", "}",
                    "x20.field_0x18 = t1;", "return x0;"], got
     # Read past a second stub, in a later block, that keeps the FPU registers.
     got = _lift_485(load + "bl TTS\ncbz x1, L1\nmov x5, #1\nL1:\nbl SOVFF\n" + store)
-    assert got == ["var t0;", "x20.field_0x18 = t0;", "return x0;"], got
+    assert got == ["var d1_unknown;", "x20.field_0x18 = d1_unknown;", "return x0;"], got
     # Read by a loop past the stub.
     got = _lift_485(load + "bl TTS\nL1:\ncbz x1, L2\nstur d1, [x20, #23]\nb L1\n"
                     "L2:\nret\n")
-    assert got[0] == "var t0;" and "x20.field_0x18 = t0;" in got, got
+    assert got[0] == "var d1_unknown;" and "x20.field_0x18 = d1_unknown;" in got, got
     assert "x2.field_0x8" not in " ".join(got), got
     # A `ret` that hands back d0 reads it. One that hands back x0 does not, though a
     # path to it goes round the zeroing that liveness takes for a read.
-    assert _lift_485("ldur d0, [x2, #7]\nbl TTS\nret\n") == ["var t0;", "return t0;"]
+    assert _lift_485("ldur d0, [x2, #7]\nbl TTS\nret\n") == ["var d0_unknown;",
+                                                             "return d0_unknown;"]
     got = _lift_485("ldur d0, [x2, #7]\nstur d0, [x20, #31]\ncbz x1, L1\nbl TTS\nL1:\n"
                     "cbz x2, L2\neor v0.16b, v0.16b, v0.16b\nstur d0, [x20, #23]\n"
                     "L2:\nmov x0, x22\nret\n")
@@ -33865,7 +33889,8 @@ def test_the_callers_a_resolver_reads_say_a_call_hands_back_two_values():
     got = _lift_502(src, _pair_502((), {0x9000}))
     assert got == ["x20.field_0x18 = foo(...).$2;", "return NULL;"], got
     got = _lift_502(src, _pair_502((), ()))
-    assert got == ["var t0;", "foo(...);", "x20.field_0x18 = t0;", "return NULL;"], got
+    assert got == ["var x1_unknown;", "foo(...);", "x20.field_0x18 = x1_unknown;",
+                   "return NULL;"], got
     # The second value handed straight to the next call as its argument: that call
     # prints it, and so the first call is named though no row reads x0 or x1.
     rows = [("bl", "#0x9000", "  ; -> foo"), ("bl", "#0xa000", "  ; -> bar"),
@@ -33915,19 +33940,21 @@ def test_guard_a_read_of_x1_that_is_not_a_second_value_reads_as_before():
     """What #502 leaves as it was: a stub's call followed by a read of x1, a call whose
     x1 is written before it is read, and a call whose x1 the next call destroys."""
     got = _lift_502("bl MINT1\nmov x3, x1\nstur x3, [x20, #23]\nret\n")
-    assert got == ["var t0;", "var t1 = new int();", "x20.field_0x18 = t0;",
+    assert got == ["var x1_unknown;", "var t1 = new int();",
+                   "x20.field_0x18 = x1_unknown;",
                    "return t1;"], got
     got = _lift_502("bl CALL\nmov x1, #7\nstur x1, [x20, #23]\nret\n")
     assert got == ["var t0 = foo(...);", "x20.field_0x18 = 7;", "return t0;"], got
     got = _lift_502("bl CALL\nbl MINT1\nstur x1, [x20, #23]\nret\n")
-    assert got == ["foo(...);", "var t0;", "var t1 = new int();",
-                   "x20.field_0x18 = t0;", "return t1;"], got
+    assert got == ["foo(...);", "var x1_unknown;", "var t1 = new int();",
+                   "x20.field_0x18 = x1_unknown;", "return t1;"], got
     # A call whose double is read hands back that double and no second value.
     fp = _pair_502()
     fp.code_d0 = lambda pc: True
     got = _lift_502("bl CALL\nstur d0, [x20, #7]\nstur x1, [x20, #15]\nmov x0, x22\n"
                     "ret\n", fp)
-    assert got == ["var t0;", "x20.field_0x8 = foo(...);", "x20.field_0x10 = t0;",
+    assert got == ["var x1_unknown;", "x20.field_0x8 = foo(...);",
+                   "x20.field_0x10 = x1_unknown;",
                    "return NULL;"], got
 
 
@@ -34118,7 +34145,7 @@ def test_a_dispatch_call_that_hands_back_two_values_reads_the_second_as_a_field(
     got = _lift_noted(_DISPATCH_358 + tail, selectors=Selectors({0x40: "get:value"}))
     assert got == ["x20.field_0x18 = x1.value.$2;", "return NULL;"], got
     got = _lift_noted(_DISPATCH_358 + tail, selectors=Selectors({0x40: "set:value"}))
-    assert got == ["var t0;", "x1.value = ...;", "x20.field_0x18 = t0;",
+    assert got == ["var x1_unknown;", "x1.value = ...;", "x20.field_0x18 = x1_unknown;",
                    "return NULL;"], got
     # A call through the table with no receiver to print.
     got = _lift_noted(_DISPATCH_358[2:] + tail)
@@ -34180,7 +34207,8 @@ def test_a_function_that_hands_on_a_callees_two_values_returns_the_call():
     # that says a callee nothing else speaks for handed it back.
     assert _lift_502("bl CALL\nret\n", _pair_502({0x1000})) == ["return foo(...);"]
     got = _lift_502("bl CALL\nret\n", _pair_502({0x1000}, ()))
-    assert got == ["var t0;", "var t1 = foo(...);", "return (t1, t0);"], got
+    assert got == ["var x1_unknown;", "var t1 = foo(...);",
+                   "return (t1, x1_unknown);"], got
     got = _lift_502("bl CALL\nmov x5, x0\nmov x0, x1\nmov x1, x5\nret\n", both)
     assert got == ["var t0 = foo(...);", "return (t0.$2, t0.$1);"], got
 
@@ -34927,7 +34955,7 @@ def test_a_loop_keeps_its_names_where_a_slow_path_after_a_ret_comes_back():
     assert got[3:8] == ["while (true) {", "if (t0 >= x19) break;", "t0 += 1;",
                         "t1 += 3;", "}"], got
     got = _lift_485(count % (17, 17, 17, 17, 17, "bl SOVF\n"))
-    assert "t0 = t2 + 1;" in got and "t1 += 3;" in got, got
+    assert "t0 = x17_unknown + 1;" in got and "t1 += 3;" in got, got
     assert not any(re.search(r"\bx(17|6)\b", ln) for ln in got), got
 
 
@@ -37926,7 +37954,8 @@ def test_a_double_is_lost_at_a_pool_call_box_that_keeps_no_fpu():
     row sets. The stub that keeps them leaves it as it was (#509)."""
     src = ("ldur d1, [x20, #7]\n" + _SMI_509 % (_POOL_509 + "stur x2, [x0, #7]\n")
            + "stur d1, [x20, #0x17]\nret\n")
-    assert _lift_pooled_509(src) == ["var t0;", "x20.field_0x18 = t0;", "return x2;"]
+    assert _lift_pooled_509(src) == ["var d1_unknown;", "x20.field_0x18 = d1_unknown;",
+                                     "return x2;"]
     assert _lift_pooled_509(src, "_iso_stub_AllocateMintSharedWithFPURegsStub") == [
         "x20.field_0x18 = x20.field_0x8;", "return x2;"]
 
@@ -42601,7 +42630,8 @@ def test_an_async_return_in_a_loop_writes_none_of_the_loop_s_names():
         ("mov", "x0, #1"), ("b", "#0x9000", _RETURN_ASYNC),
         ("add", "x3, x3, #2"), ("mov", "x0, x3"), ("b", "#0x9000", _RETURN_ASYNC)])
     at = got.index("return t2 + 2;")
-    assert got[at - 1] == "if (t1.field_0x8 == 0) {" and got.count("t2 += 1;") == 1, got
+    assert got[at - 1] == "if (x6_unknown.field_0x8 == 0) {", got
+    assert got.count("t2 += 1;") == 1, got
 
 
 def test_a_block_the_machine_enters_by_another_way_does_not_move():
@@ -45097,6 +45127,288 @@ def test_guard_a_register_read_before_the_loop_zeroes_it_is_carried():
     assert "x0.field_0x8.field_0x8 = t0;" in got, got
     assert _def_use("eor", "v1.16b, v1.16b, v2.16b")[1] == {"d1", "d2"}
     assert _def_use("eor", "x1, x1, x2")[1] == {"x1", "x2"}
+
+
+def _ar_571(entry=None, dart=(0x9000,)):
+    """A resolver for _sent_571: `entry` maps a pc to what the function there reads, and
+    `dart` are the pcs of functions; any other target is code no Function owns."""
+    ar = lambda pc: None
+    ar.entry = lambda pc: (entry or {}).get(pc, ((), False, False))
+    ar.owner = lambda pc: 7
+    ar.receiver = lambda pc: True if pc in dart else None
+    ar.convention = "reg"
+    return ar
+
+
+#: A dispatch call through offset 0x40 with its receiver in x1, the class id read last.
+_VIA_571 = [("ldur", "x0, [x1, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14"),
+            ("add", "x30, x0, #0x40"), ("ldr", "x30, [x21, x30, lsl #3]"),
+            ("blr", "x30")]
+#: A call to a Dart function whose result is read from x0, which leaves no argument
+#: register set, and the result as the receiver of the call after it.
+_CALL_571 = [("bl", "#0x9000", "  ; -> foo"), ("mov", "x1, x0")]
+
+
+def _sent_571(rows, via=_VIA_571, alone=None, **kw):
+    """What the dispatch call after `rows` prints between its brackets, `alone` what
+    Selectors.alone holds for its offset."""
+    from jadart.dispatch import Selectors
+    table = Selectors()
+    if alone is not None:
+        table.alone = {0x40: tuple(alone)}
+    kw.setdefault("arity", _ar_571())
+    body = _lift_noted(list(rows) + via + [("mov", "x0, x22"), ("ret", "")],
+                       selectors=table, **kw)
+    got = [ln for ln in body if ".sel_0x40(" in ln]
+    assert len(got) == 1, body
+    return got[0].split(".sel_0x40(", 1)[1].rsplit(")", 1)[0]
+
+
+def test_evaluate_on_the_clean_fixture_passes_the_double_it_loads():
+    """#571 as reported: `evaluate` calls `transform` with a double it has just loaded
+    and printed `(...)`. The call before it took every other register, and d0 is loaded
+    for nothing else. The first call keeps `(...)`: a `handleTapCancel` that reads x3 is
+    placed at its offset beside `get:value`, and nothing says `evaluate` was handed no
+    third argument to pass on."""
+    _needs_capstone()
+    body = [ln.strip() for ln in jadart.decompile(CLEAN, "evaluate")[0]["body"]]
+    assert body == ["var t0 = a1.sel_m0xfec(...);",
+                    "return this.sel_m0x628(t0.field_0x8);"], body
+
+
+def test_a_dispatch_call_lists_what_its_block_wrote_for_it():
+    """#571: a call through the dispatch table printed `(...)` as soon as an argument
+    register was written for it. After a call no register holds anything, so what the
+    block writes and nothing reads is the whole list, where nothing past it is set."""
+    two = [("ldur", "x2, [x1, #7]")]
+    assert _sent_571(_CALL_571 + two) == "t0.field_0x8"
+    assert _sent_571(_CALL_571 + two + [("mov", "x3, #6")]) == "t0.field_0x8, 6"
+    # the last one written says those before it are arguments too
+    assert _sent_571(_CALL_571 + [("add", "x2, x1, #8"), ("ldur", "x3, [x2, #7]")]
+                     ).count(",") == 1
+    # a constant and a value read back from the frame, past an instruction that is not
+    # the allocator's
+    assert _sent_571([("stur", "x2, [x29, #-8]")] + _CALL_571
+                     + [("ldur", "x2, [x29, #-8]")]) == "x2"
+    assert _sent_571(_CALL_571 + [("add", "x2, x22, #0x20")]) == "true"
+    # doubles, counted apart
+    assert _sent_571(_CALL_571 + [("ldur", "d0, [x1, #7]")]) == "t0.field_0x8"
+    # nothing set and nothing written: the receiver alone
+    assert _sent_571(_CALL_571) == ""
+
+
+def test_guard_a_dispatch_call_whose_block_does_not_say_keeps_the_dots():
+    """The other side of #571: a list one short, or with a leftover in it, is worse than
+    `(...)`."""
+    load = ("ldur", "x2, [x1, #7]")
+    # nothing took the registers the function was handed: x3 may be handed on (#573)
+    assert _sent_571([load]) == "..."
+    assert _sent_571([]) == "..."
+    # a copy may be the allocator moving a value out of the way, as `evaluate` does
+    assert _sent_571(_CALL_571 + [("mov", "x2, x0")]) == "..."
+    # x2 has a value and was not written here for this call
+    assert _sent_571(_CALL_571 + [load, ("stur", "x2, [x29, #-8]")]) == "..."
+    # the flags may be what is wanted of it
+    assert _sent_571(_CALL_571 + [("subs", "x2, x0, #8")]) == "..."
+    # an x and a V register: which comes first is not said (#155)
+    assert _sent_571(_CALL_571 + [load, ("ldur", "d0, [x1, #0xf]")]) == "..."
+    # all six: there may be more on the stack
+    fill = [("ldur", f"x{r}, [x1, #{8 * r - 1}]") for r in (2, 3, 5, 6, 7)]
+    assert _sent_571(_CALL_571 + fill[:4]).count(",") == 3
+    assert _sent_571(_CALL_571 + fill) == "..."
+    # before 3.4 a register carries no argument
+    old = _ar_571()
+    old.convention = "stack"
+    assert _sent_571(_CALL_571 + [load], arity=old) == "..."
+    # a register that is set and past the one written: x3 on one way in only is no
+    # argument, on both it may be one
+    arms = lambda one: _CALL_571 + [
+        ("stur", "x1, [x29, #-8]"), ("cbz", "x0, #0x1018"),
+        ("mov", "x3, #1"), ("b", "#0x101c"), one,
+        ("ldur", "x1, [x29, #-8]"), load]
+    assert _sent_571(arms(("nop", ""))) == "t0.field_0x8"
+    assert _sent_571(arms(("mov", "x3, #2"))) == "..."
+
+
+def test_guard_a_move_at_the_start_of_a_block_is_not_an_argument():
+    """#571: the register allocator divides a value's life where a block starts, so a
+    constant or a value read back from the frame that only moves precede may be put in
+    a register there and read by nothing. `flushLayout` puts `false` in x2 so, in front
+    of a call to `get:iterator`. Past any other instruction it is the call's."""
+    head = _CALL_571 + [("stur", "x1, [x29, #-8]"), ("cbz", "x0, #0x1010")]
+    recv = ("ldur", "x1, [x29, #-8]")
+    for row, shown in ((("add", "x2, x22, #0x30"), "false"),
+                       (("ldur", "x2, [x29, #-8]"), "t0")):
+        assert _sent_571(head + [row, recv]) == "...", row
+        assert _sent_571(head + [recv, row]) == "...", row
+        late = _VIA_571[:2] + [row] + _VIA_571[2:]
+        assert _sent_571(head + [recv], via=late) == shown, row
+    # an instruction is one wherever it is
+    assert _sent_571(head + [recv, ("ldur", "x2, [x1, #7]")]) == "t0.field_0x8"
+
+
+def test_guard_only_a_call_that_takes_the_registers_leaves_them_empty():
+    """#571: a stub of the VM may keep every register, and one that tests a type keeps
+    x1 and x2, so past those x3 or x2 may still hold what the function was handed. The
+    double a call hands back is in d0, and may be handed straight on."""
+    after = [("ldur", "x1, [x0, #7]"), ("ldur", "x2, [x1, #7]")]
+    assert _sent_571([("bl", "#0x9000")] + after) == "t0.field_0x8.field_0x8"
+    stub = ("bl", "#0x9000", "  ; -> _iso_stub_WriteBarrierStub")
+    assert _sent_571([stub] + after) == "..."
+    assert _sent_571([("bl", "#0xa000")] + after) == "..."     # owned by no Function
+    assert _sent_571([("ldr", "x9, [x26, #0x258]"), ("blr", "x9")] + after[:1]) == "..."
+    # d0 read first, or neither: it may be the result, and an argument
+    kept = [("stur", "x1, [x29, #-8]"), ("bl", "#0x9000", "  ; -> foo"),
+            ("ldur", "x1, [x29, #-8]")]
+    assert _sent_571(kept) == "..."
+    via = [("ldur", "x9, [x1, #-1]"), ("ubfx", "x9, x9, #0xc, #0x14"),
+           ("add", "x30, x9, #0x40")] + _VIA_571[3:]
+    assert _sent_571(kept, via=via) == "..."
+
+
+def test_a_dispatch_call_whose_offset_takes_the_receiver_alone_lists_nothing():
+    """#571: where every function the table places at the offset is a getter, a call
+    through it hands over the receiver, and printed `(...)` all the same. A function
+    there that takes more is out where the call cannot be to it."""
+    assert _sent_571([], alone=()) == ""
+    assert _sent_571([("mov", "x2, x1")], alone=()) == ""
+    # one that reads a descriptor: the call loaded none
+    assert _sent_571([], alone=(0x500,),
+                     arity=_ar_571({0x500: (("x1", "x2"), True, None)})) == ""
+    # one that reads x3, or d0, which hold nothing at the call
+    late = [("stur", "x1, [x29, #-8]")] + _CALL_571
+    for reads in ((("x1", "x3"), False, False), (("x1",), False, ("d0",))):
+        ar = _ar_571({0x500: reads})
+        assert _sent_571(late + [("mov", "x2, x0")], alone=(0x500,), arity=ar) == ""
+        assert _sent_571([], alone=(0x500,), arity=ar) == "..."
+
+
+def test_guard_an_offset_that_may_take_more_than_the_receiver_keeps_the_dots():
+    """#571: a function at the offset that reads nothing past x1 may still take an
+    argument it ignores, one that is not read says nothing, and what the call's block
+    wrote for it is an argument whatever the table says."""
+    assert _sent_571([], alone=()) == ""
+    assert _sent_571([], alone=(0x500,)) == "..."
+    ar = _ar_571()
+    ar.entry = lambda pc: None
+    assert _sent_571([], alone=(0x500,), arity=ar) == "..."
+    assert _sent_571([("ldur", "x2, [x1, #7]")], alone=()) == "..."
+    assert _sent_571([("ldur", "d0, [x1, #7]")], alone=()) == "..."
+    # pushed words are arguments, and a descriptor counts some
+    assert _sent_571([("stp", "x3, x1, [x15]")], alone=()) == "x3"
+    assert _sent_571([("ldr", "x4, [x27, #0x10]")], alone=()) == "..."
+
+
+def test_the_offsets_that_take_the_receiver_alone_are_the_ones_every_function_says():
+    """#571: Selectors.alone. An offset is in it where a getter, or a method whose kept
+    signature counts no parameter, may be placed, with every other function that may be
+    there beside it. No offset is, where a slot of the table has no Function."""
+    from types import SimpleNamespace as NS
+    from jadart import dispatch as D
+    from jadart.program import _KIND_INDEX as K
+    # A (5) has B (6) and C (7) below it
+    classes = [(1, 0, 1, 0), (2, 0, 5, 101), (3, 0, 6, 102), (4, 0, 7, 102)]
+    GET, REG = K["GetterFunction"], K["RegularFunction"]
+
+    def alone(fns, cells=(), sigs=None, drop=(), abstract=()):
+        """`fns`: (owner, name, offset, kind); a cell is filled for each owner."""
+        cid = {r: c for r, _n, c, _s in classes}
+        fr = NS(classes=classes, types={101: 1, 102: 5},
+                class_state={c: D._ABSTRACT for c in abstract}, patch_class={},
+                names={60 + i: f[1] for i, f in enumerate(fns)},
+                functions=[(50 + i, 60 + i, f[0], f[3]) for i, f in enumerate(fns)
+                           if i not in drop],
+                codes=[(0, 50 + i, i) for i in range(len(fns))],
+                func_code_index={50 + i: i + 1 for i in range(len(fns))},
+                func_signature={50 + i: 90 + i for i in (sigs or {})},
+                ftype_counts={90 + i: c for i, c in (sigs or {}).items()})
+        table = [None] * 40
+        for i, f in enumerate(fns):
+            table[cid[f[0]] + f[2]] = i + 1
+        for at, i in cells:
+            table[at] = i + 1
+        return D.build_selector_map(
+            table, fr, NS(symbol_names={}, pcs=[], first_code=0)).alone
+    b, c = (3, "get:t", 10, GET), (4, "get:t", 10, GET)
+    assert alone([b, c]) == {10: ()}
+    # another function at the offset is named beside it, and its slot is not read here
+    m = (4, "take", 10, REG)
+    assert alone([b, m]) == {10: (1,)}
+    assert alone([m]) == {}
+    # one fixed parameter, the implicit one; two; a type parameter; an optional one; one
+    # that is not implicit
+    assert alone([b, m], sigs={1: (1 | 1 << 2, 0)}) == {10: ()}
+    for counts in ((1 | 2 << 2, 0), (1 | 1 << 2, 1), (1 | 1 << 2 | 1 << 16, 0),
+                   (1 << 2, 0)):
+        assert alone([b, m], sigs={1: counts}) == {10: (1,)}, counts
+    # a dropped Function: nothing says what the slot takes, or where it is
+    assert alone([b, c], drop=(1,)) == {}
+    # A's `take` fits no offset, C's cell in its row being another function's, whose
+    # own `take` was dropped: it may be anywhere its row is full and holds it
+    a = (2, "take", 10, REG)
+    assert alone([b, a, (4, "other", 20, GET)], cells=[(17, 2)])[10] == (1,)
+
+
+def test_the_fixtures_dispatch_calls_agree_with_what_their_offsets_take():
+    """#571 on the binaries: `get:current` and `get:iterator` take the receiver alone,
+    the offset `[]`, `contains` and `moveNext` share does not, and the obfuscated build
+    dropped the Functions that would say."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.dispatch import recover_selectors
+    sel = recover_selectors(*load_instructions(CLEAN))
+    assert sel.alone[-0xfdb] == () and sel.alone[0x975] == ()
+    assert len(sel.alone[-0xfec]) == 1 and -0x1000 not in {
+        off for off, others in sel.alone.items() if not others}
+    assert recover_selectors(*load_instructions(OBF)).alone == {}
+
+
+def test_a_register_read_after_a_call_destroyed_it_is_named_by_it():
+    """A call leaves x4 with a value nobody knows. A read of it printed a temporary no
+    line sets, `var t0; ... return t0;`, and at a join `t1 = t0;`, which reads as a value.
+    The name says which register it is, the same in straight code, at a join and round a
+    loop (#587)."""
+    _needs_capstone()
+    assert _lift_485("bl #0x9000\nmov x0, x4\nret\n") == [
+        "var x4_unknown;", "sub_0x9000(...);", "return x4_unknown;"]
+    body = _lift_485("cbz x1, L1\nbl #0x9000\nb L2\nL1:\nmov x4, #3\nL2:\nmov x0, x4\n"
+                     "ret\n")
+    arm = re.search(r"(t\d+) = x4_unknown;", "\n".join(body))
+    assert arm and f"{arm.group(1)} = 3;" in body, body
+    assert body[-1] == f"return {arm.group(1)};", body
+    body = _lift_485("mov x4, #1\nL:\nstur x4, [x19, #7]\nbl #0x9000\ncbnz x0, L\nret\n")
+    kept = re.search(r"var (t\d+) = 1;", "\n".join(body))
+    assert kept and f"{kept.group(1)} = x4_unknown;" in body, body
+    # a double, and the FPU register's name with it
+    assert "x19.field_0x8 = d3_unknown;" in _lift_485(
+        "bl #0x9000\nstur d3, [x19, #7]\nret\n")
+
+
+def test_what_two_calls_leave_in_one_register_is_two_names():
+    """What the second call leaves in x4 is not what the first one left, so the two reads
+    may not print one name (#587)."""
+    _needs_capstone()
+    body = _lift_485("bl #0x9000\nstur x4, [x19, #7]\nbl #0x9100\nstur x4, [x19, #15]\n"
+                     "ret\n")
+    assert "x19.field_0x8 = x4_unknown;" in body, body
+    assert "x19.field_0x10 = x4_unknown_2;" in body, body
+
+
+def test_guard_only_a_name_no_line_sets_is_spelled_unknown():
+    """A string that spells a temporary is text of the binary and stays, and so does a
+    temporary a line gives a value. A name read out of the snapshot that spells
+    such a register is no value to print, as `t0` is not (#363, #587)."""
+    import jadart.expr as E
+    assert E._name_unknown(["var t0;", 'f("t0", t0, t1);   // x4 holds t0'],
+                              {"t0": "x4"}) == [
+        "var x4_unknown;", 'f("t0", x4_unknown, t1);   // x4 holds x4_unknown']
+    for line in ("t0 = 3;", "var t0 = 3;", "t0 += 8;", "t0 ^= 1;"):
+        assert E._name_unknown([line, "return t0;"], {"t0": "x4"}) == [
+            line, "return t0;"]
+    assert E._name_unknown(["if (t0 == 3) {"], {"t0": "x4"}) == [
+        "if (x4_unknown == 3) {"]
+    assert E._spells_own("x4_unknown") and E._spells_own("d3_unknown_2")
+    assert not E._spells_own("x_unknown") and not E._spells_own("unknown")
 
 
 if __name__ == "__main__":

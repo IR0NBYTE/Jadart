@@ -2106,7 +2106,8 @@ class _Return(Exception):
 
 
 _STMT_DECL = re.compile(r"^var (t\d+) = (.+);$")
-_STMT_BARE_DECL = re.compile(r"^var (t\d+);$")
+#: `x4_unknown` is what a call may have left in x4 (#587): no line sets it.
+_STMT_BARE_DECL = re.compile(r"^var (t\d+|\w+_unknown\w*);$")
 _STMT_ASSIGN = re.compile(
     r"^(x20\.field_0x[0-9a-f]+|t\d+|x(?:3[01]|[12]\d|\d)) ([-+*&|^]?)= (.+);$")
 _STMT_IF = re.compile(r"^if \((.+)\) \{$")

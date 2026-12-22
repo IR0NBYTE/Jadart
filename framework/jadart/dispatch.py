@@ -173,12 +173,16 @@ class Selectors(dict):
     in d0 (recover_selectors). `families` has (offset, name) for each of those
     functions that _one_selector shows to share one selector with the others of that
     name there, and `entries` the entry pcs of each family, smallest first, for
-    peers(). A plain dict to every reader that does not ask."""
+    peers(). `alone` has the offsets, named or not, where a call with no arguments
+    descriptor hands over its receiver and nothing else, if none of the functions whose
+    entry pcs it lists there can be what it calls (_receiver_only). A plain dict to
+    every reader that does not ask."""
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.impls: dict = {}
         self.doubles: frozenset = frozenset()
+        self.alone: dict = {}
         self.families: dict = {}
         self.entries: dict = {}
         self._under = None
@@ -236,17 +240,7 @@ def _placements(fr, rows, func_slot, slot_name, class_cid) -> tuple:
             owned.append((cid, nm, slot, ref))
     out, maybe = defaultdict(list), defaultdict(list)
     for cid, nm, slot, ref in owned:
-        heirs, stack, seen = [], [cid], set()
-        while stack:
-            c = stack.pop()
-            if c in seen:
-                continue
-            seen.add(c)
-            if c != cid and nm and nm in defines[c]:
-                continue                        # defines it again: its own row
-            if c in concrete:
-                heirs.append(c)
-            stack.extend(kids.get(c, ()))
+        heirs = _heirs(cid, nm, defines, kids, concrete)
         if not heirs:
             continue
         # Identical code is shared between functions, so a slot's rows can be several
@@ -260,6 +254,105 @@ def _placements(fr, rows, func_slot, slot_name, class_cid) -> tuple:
             for off in fits:                    # it may be at any of them
                 maybe[off].append((nm, cid, slot, ref))
     return out, maybe, parent, defines
+
+
+def _heirs(cid, nm, defines, kids, concrete) -> list:
+    """The concrete classes whose row holds the function named `nm` that class `cid`
+    defines: those at or below it with no other definition of the name in between."""
+    heirs, stack, seen = [], [cid], set()
+    while stack:
+        c = stack.pop()
+        if c in seen:
+            continue
+        seen.add(c)
+        if c != cid and nm and nm in defines.get(c, ()):
+            continue                            # defines it again: its own row
+        if c in concrete:
+            heirs.append(c)
+        stack.extend(kids.get(c, ()))
+    return heirs
+
+
+def _receiver_only(entries, fr, rows, class_cid, concrete) -> dict:
+    """The selector offsets where some function the table may place takes its receiver
+    and nothing else -> the instructions slots of the others it may place there (#571).
+
+    The first kind is a getter, which the snapshot says each function is or is not, and
+    a method whose kept signature says so (_bare). Where the others are none, or are all
+    seen to read an arguments descriptor, a call through the offset that loads no
+    descriptor hands over the object it is made on and no argument: the compiler loads
+    one for every call of a selector that has a function reading it
+    (DispatchTableCallInstr::EmitNativeCode, `requires_args_descriptor`). Reading their
+    code is for whoever asks (expr.Lifter._sent). Every function at the offset counts,
+    for selectors whose classes never meet share one: the busiest offset of the clean
+    build has `moveNext`, `contains` and some thirty more.
+
+    Which functions may be at an offset is what _placements says, over the slot each
+    Function's own code_index names and not only the one its Code names back: two
+    functions with the same code share a slot, and the Code keeps one of them. One that
+    fits no offset has a class below it whose own definition the snapshot dropped, for
+    `toString` and `==` hundreds of them. Such a class still has a function in its cell,
+    so that one may be at any offset where no cell of its row is empty and one is its
+    own. A function every class that inherits it was dropped with is at none: no object
+    of a class the snapshot does not have can be the receiver.
+
+    A build that drops its Functions, an obfuscated one, leaves slots in the table with
+    no Function at all, 2,511 of 2,563 on the fixture. Nothing says what those take or
+    where they are, so no offset is given there."""
+    from .program import _CLOSURE_KINDS, static_function_refs
+    code = getattr(fr, "func_code_index", None) or {}
+    patched = getattr(fr, "patch_class", None) or {}
+    static = static_function_refs(fr)
+    slots, owned, known = {}, {}, set()
+    for ref, name_ref, owner_ref, kind in fr.functions:
+        slot = code.get(ref, 0) - 1
+        if slot not in rows:
+            continue
+        nm = fr.names.get(name_ref, "")
+        cid = class_cid.get(owner_ref, class_cid.get(patched.get(owner_ref)))
+        if not nm or cid is None:
+            return {}
+        known.add(slot)
+        if ref not in static and (kind & 0x1F) not in _CLOSURE_KINDS:
+            slots[ref] = slot
+            owned[ref] = (nm, cid, _bare(fr, ref, kind))
+    if not known.issuperset(rows):
+        return {}
+    placed, maybe, parent, defines = _placements(fr, rows, slots, {}, class_cid)
+    alone, others, homes = set(), defaultdict(set), set()
+    for where in (placed, maybe):
+        for off, fs in where.items():
+            for _nm, _cid, slot, ref in fs:
+                homes.add(ref)
+                if owned[ref][2]:
+                    alone.add(off)
+                else:
+                    others[off].add(slot)
+    kids = defaultdict(list)
+    for c, p in parent.items():
+        kids[p].append(c)
+    for ref, (nm, cid, bare) in owned.items():
+        if bare or ref in homes:
+            continue
+        heirs = _heirs(cid, nm, defines, kids, concrete)
+        for off in range(-min(heirs), len(entries) - max(heirs)) if heirs else ():
+            if all(entries[off + h] is not None for h in heirs) and any(
+                    entries[off + h] == slots[ref] + 1 for h in heirs):
+                others[off].add(slots[ref])
+    return {off: tuple(sorted(others.get(off, ()))) for off in alone}
+
+
+def _bare(fr, ref, kind) -> bool:
+    """Whether the instance method `ref` is handed its receiver and nothing else: a
+    getter, or one whose kept signature counts one fixed parameter, the implicit one, no
+    optional one and no type parameter (the bits EntryNames.stack describes)."""
+    from .program import _GETTER_KINDS
+    if (kind & 0x1F) in _GETTER_KINDS:
+        return True
+    sig = (getattr(fr, "func_signature", None) or {}).get(ref)
+    counts = (getattr(fr, "ftype_counts", None) or {}).get(sig)
+    return (counts is not None and not counts[1]
+            and counts[0] & 1 == 1 and counts[0] >> 2 == 1)
 
 
 def build_selector_map(entries: list, fr, image,
@@ -387,6 +480,7 @@ def build_selector_map(entries: list, fr, image,
             if len(fs) > 1 and _one_selector(fs, off, entries, parent, kids, concrete,
                                              budget):
                 out.families.update((f[3], (off, name)) for f in fs)
+    out.alone = _receiver_only(entries, fr, rows, class_cid, concrete)
     LAST_AMBIGUOUS = ambiguous
     return out
 
@@ -474,6 +568,8 @@ def recover_selectors(image, fr, hdr, origin: int = ORIGIN_ELEMENT_ARM64) -> dic
     sel = build_selector_map(entries, fr, image)
     out = Selectors({off - origin: nm for off, nm in sel.items()})
     out.doubles = frozenset(off - origin for off in _doubles(image, sel.impls))
+    out.alone = {off - origin: tuple(image.pcs[k] for k in slots)
+                 for off, slots in sel.alone.items()}
     out.families = {f: (off - origin, nm) for f, (off, nm) in sel.families.items()}
     groups = defaultdict(list)
     for f, key in out.families.items():
