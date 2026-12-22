@@ -4,7 +4,8 @@ clean fixture, so that every decompiler reads them and the truth is exact.
   plant.py gen SEED N OUTDIR      N non-throwing programs from gen.py, seed SEED (needs
                                   a clang that assembles arm64 Mach-O, so macOS)
   plant.py replay PROGRAMS OUTDIR the programs of programs/seed_*.json.gz, already
-                                  assembled, planted over the same hosts (any host)
+                                  assembled, planted at the hosts their rows record
+                                  (no clang, so any machine)
   plant.py calib OUTDIR           the calibration plants (calibrate.py reads them)
 
 OUTDIR gets libapp.so (the planted copy) and planted.json: one row per body with the
@@ -61,14 +62,37 @@ def assemble(progs, wd):
         p["code"] = c
 
 
-def plant(progs, outdir):
-    lib = os.path.join(outdir, "libapp.so")
+def _fixture():
+    """(image, its bytes to plant into, where its text starts in them, function names)."""
     image, fr, hdr = load_instructions(FIXTURE)
     data = bytearray(open(FIXTURE, "rb").read())
     text = bytes(image.text)
     base = bytes(data).find(text[:4096])
     assert base > 0 and bytes(data).find(text[:4096], base + 1) < 0, "text not located uniquely"
     named = {ref: fr.names.get(nr, "") for ref, nr, ow, kt in fr.functions}
+    return image, data, base, named
+
+
+def _put(data, base, code, pc, size, callee):
+    """Write `code` over the body at `pc`, each `bl` pointed at `callee`, then brk."""
+    code = bytearray(code)
+    for k in range(0, len(code), 4):
+        if struct.unpack_from("<I", code, k)[0] == BL:
+            delta = (callee - (pc + k)) // 4
+            struct.pack_into("<I", code, k, BL | (delta & 0x03FFFFFF))
+    data[base + pc: base + pc + size] = bytes(code) + BRK * ((size - len(code)) // 4)
+
+
+def _write(outdir, data, planted):
+    os.makedirs(outdir, exist_ok=True)    # a replay that stops makes no folder
+    lib = os.path.join(outdir, "libapp.so")
+    open(lib, "wb").write(data)
+    json.dump(planted, open(os.path.join(outdir, "planted.json"), "w"), indent=0)
+    return lib
+
+
+def plant(progs, outdir):
+    image, data, base, named = _fixture()
     hosts = sorted((cr for ref, cr in image.code_ranges.items() if named.get(ref) and cr.size >= 400),
                    key=lambda c: c.pc_offset)
     callee = min((cr for ref, cr in image.code_ranges.items() if named.get(ref) and 16 <= cr.size <= 64),
@@ -78,21 +102,80 @@ def plant(progs, outdir):
     planted = []
     for i, (p, cr) in enumerate(zip(progs, hosts[::step])):
         assert len(p["code"]) + 4 <= cr.size
-        code = bytearray(p["code"])
-        for k in range(0, len(code), 4):
-            if struct.unpack_from("<I", code, k)[0] == BL:
-                delta = (callee.pc_offset - (cr.pc_offset + k)) // 4
-                struct.pack_into("<I", code, k, BL | (delta & 0x03FFFFFF))
-        body = bytes(code) + BRK * ((cr.size - len(code)) // 4)
-        data[base + cr.pc_offset: base + cr.pc_offset + cr.size] = body
+        _put(data, base, p["code"], cr.pc_offset, cr.size, callee.pc_offset)
         planted.append(dict(id=i, pc=cr.pc_offset, size=cr.size, name=named[cr.owner_ref],
                             owner=cr.owner_ref, src=p["src"], code=p["code"].hex(),
                             label=p.get("label", ""), callee=callee.pc_offset,
                             callee_name=named[callee.owner_ref], text_file_offset=base))
-    open(lib, "wb").write(data)
-    json.dump(planted, open(os.path.join(outdir, "planted.json"), "w"), indent=0)
+    lib = _write(outdir, data, planted)
     print(f"planted {len(planted)} bodies in {lib}; calls go to {callee.pc_offset:#x} {named[callee.owner_ref]}")
     return planted
+
+
+class ReplayError(Exception):
+    """A recorded row whose host is no longer where, or what, the row says."""
+
+
+def replay(rows, outdir):
+    """Plant recorded rows where they say: each at its own pc, size and callee.
+
+    Working the hosts out again, every named range of 400 bytes or more and then every
+    Nth, made any change to the loader that adds, drops or renames one code range move
+    every host after it, and the recorded seeds could not be scored at all (#598). So
+    each host is checked instead: a range of the recorded size, under the recorded
+    name, still starts at the recorded pc of this fixture, and so does the callee. The
+    first row that does not hold is named, and nothing is written. planted.json is the
+    recorded rows themselves."""
+    image, data, base, named = _fixture()
+    starts = {}                      # pc -> {(size, name)}: two functions may share code
+    for cr in image.code_ranges.values():
+        starts.setdefault(cr.pc_offset, set()).add((cr.size, named.get(cr.owner_ref, "")))
+
+    def at(pc, size, name):
+        there = starts.get(pc)
+        if not there:
+            return "no code range starts there"
+        if any(nm == name and size in (None, sz) for sz, nm in there):
+            return None
+        return "the range there is " + ", ".join(f"{nm!r}, {sz} bytes"
+                                                 for sz, nm in sorted(there))
+
+    if not rows:
+        raise ReplayError("no rows to plant")
+    keys = ("id", "name", "pc", "size", "code", "callee", "callee_name",
+            "text_file_offset")
+    planted = {}                     # pc -> id of the row planted there
+    for i, r in enumerate(rows):
+        lost = [k for k in keys if k not in r]
+        if lost:
+            raise ReplayError(f"row {i} of the file has no {', '.join(lost)}")
+        where = f"row {r['id']}: {r['name']!r} at {r['pc']:#x}, {r['size']} bytes"
+        if r["pc"] in planted:
+            raise ReplayError(f"{where}: row {planted[r['pc']]} is planted there too")
+        planted[r["pc"]] = r["id"]
+        if r["text_file_offset"] != base:
+            raise ReplayError(f"{where}: text recorded at file offset "
+                              f"{r['text_file_offset']:#x}, this fixture has it at "
+                              f"{base:#x}")
+        why = at(r["pc"], r["size"], r["name"])
+        if why:
+            raise ReplayError(f"{where}: {why}")
+        why = at(r["callee"], None, r["callee_name"])
+        if why:
+            raise ReplayError(f"{where}: callee {r['callee_name']!r} at "
+                              f"{r['callee']:#x}: {why}")
+        try:
+            code = bytes.fromhex(r["code"])
+        except ValueError:
+            raise ReplayError(f"{where}: its code is not hex") from None
+        if len(code) % 4:
+            raise ReplayError(f"{where}: {len(code)} bytes of code are not whole words")
+        if len(code) + 4 > r["size"]:
+            raise ReplayError(f"{where}: {len(code)} bytes of code do not fit")
+        _put(data, base, code, r["pc"], r["size"], r["callee"])
+    lib = _write(outdir, data, rows)
+    print(f"planted {len(rows)} recorded bodies in {lib}")
+    return rows
 
 
 def main():
@@ -100,12 +183,10 @@ def main():
     if mode == "replay":
         rows = json.load(gzip.open(sys.argv[2], "rt"))
         out = sys.argv[3]
-        os.makedirs(out, exist_ok=True)
-        progs = [dict(src=r["src"], code=bytes.fromhex(r["code"]), label=r.get("label", ""))
-                 for r in rows]
-        got = plant(progs, out)
-        assert [(r["pc"], r["code"]) for r in rows] == [(g["pc"], g["code"]) for g in got], \
-            "the hosts differ from the recorded ones: the fixture or the loader changed"
+        try:
+            replay(rows, out)
+        except ReplayError as e:
+            sys.exit(f"plant.py replay: {e}")
         return
     if mode == "calib":
         out = sys.argv[2]

@@ -43110,6 +43110,96 @@ def test_the_benchmark_counts_a_body_never_printed_as_missing():
     assert t["missing"] == t["total"] > 0
 
 
+def test_a_replay_plants_each_recorded_row_at_its_own_host(tmp_path, monkeypatch):
+    """`plant.py replay` worked the hosts out again, every named range of 400 bytes or
+    more and then every Nth, and stopped on an assert when they differed from the
+    recorded ones: a loader change that adds or drops one range anywhere moved every
+    host after it, and no recorded seed could be scored (#598). It plants each row at
+    the pc, size and callee the row records now, checks that host is still there, and
+    writes the recorded rows back as planted.json. No unicorn and no clang."""
+    import gzip
+    import importlib
+    import json
+    sys.path.insert(0, _BENCH)
+    try:
+        plant = importlib.import_module("plant")
+    finally:
+        sys.path.remove(_BENCH)
+    fixture = open(plant.FIXTURE, "rb").read()
+
+    def replayed(rows, out):
+        plant.replay(rows, str(out))
+        return (json.load(open(out / "planted.json")), (out / "libapp.so").read_bytes())
+
+    for seed in ("seed_20261215", "seed_777"):
+        rows = json.load(gzip.open(os.path.join(_BENCH, "programs", seed + ".json.gz"),
+                                   "rt"))
+        got, lib = replayed(rows, tmp_path / seed)
+        assert got == rows, seed
+        # the fixture's bytes change inside the hosts and nowhere else, and each host
+        # holds its program and then brk to its end
+        base = rows[0]["text_file_offset"]
+        hosts = sorted((base + r["pc"], base + r["pc"] + r["size"], r) for r in rows)
+        at = 0
+        for a, b, r in hosts:
+            assert lib[at:a] == fixture[at:a], (seed, r["id"])
+            n = len(bytes.fromhex(r["code"]))
+            assert lib[a + n:b] == plant.BRK * ((b - a - n) // 4), (seed, r["id"])
+            assert lib[a:a + n] != fixture[a:a + n], (seed, r["id"])
+            at = b
+        assert lib[at:] == fixture[at:] and len(lib) == len(fixture)
+
+    # A loader that drops the first named range of 400 bytes or more after the first
+    # host, one no row uses: the hosts worked out again would all move after it, and
+    # the replay does not.
+    used = {r["pc"] for r in rows} | {r["callee"] for r in rows}
+    real = plant.load_instructions
+
+    def fewer(path):
+        image, fr, hdr = real(path)
+        named = {ref for ref, nr, _o, _k in fr.functions if fr.names.get(nr)}
+        _pc, drop = min((cr.pc_offset, ref) for ref, cr in image.code_ranges.items()
+                        if ref in named and cr.size >= 400
+                        and min(used) < cr.pc_offset and cr.pc_offset not in used)
+        image.code_ranges = {ref: cr for ref, cr in image.code_ranges.items()
+                             if ref != drop}
+        return image, fr, hdr
+
+    monkeypatch.setattr(plant, "load_instructions", fewer)
+    assert replayed(rows, tmp_path / "fewer") == (got, lib)
+    monkeypatch.undo()
+
+    # A row whose host is not what it says is named, and nothing is written.
+    bad = [dict(r) for r in rows]
+    bad[3]["size"] += 4
+    out = tmp_path / "bad"
+    out.mkdir()
+    with pytest.raises(plant.ReplayError) as e:
+        plant.replay(bad, str(out))
+    assert str(e.value).startswith(f"row 3: {rows[3]['name']!r} at {rows[3]['pc']:#x}, ")
+    assert "the range there is" in str(e.value) and not os.listdir(out)
+    bad = [dict(r) for r in rows]
+    bad[7]["callee"] += 4
+    with pytest.raises(plant.ReplayError) as e:
+        plant.replay(bad, str(out))
+    assert str(e.value).startswith("row 7: ") and "callee" in str(e.value)
+
+    # A malformed file is named too, and makes no folder: a row planted twice, code that
+    # is not whole words, a row without a field, no rows at all.
+    out = tmp_path / "malformed"
+    twice = rows + [dict(rows[5], id=len(rows))]
+    part = [dict(r) for r in rows]
+    part[2]["code"] = part[2]["code"][:-2]
+    lost = [dict(r) for r in rows]
+    del lost[4]["callee"]
+    for bad, said in ((twice, f"row {len(rows)}: "), (part, "row 2: "),
+                      (lost, "row 4 of the file has no callee"), ([], "no rows")):
+        with pytest.raises(plant.ReplayError) as e:
+            plant.replay(bad, str(out))
+        assert str(e.value).startswith(said), str(e.value)
+        assert not out.exists()
+
+
 def test_the_benchmark_scores_jadart_on_its_planted_programs(tmp_path):
     score, rows, cache = _bench()
     import subprocess
