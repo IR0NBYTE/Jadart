@@ -60,6 +60,10 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   its pc, and its callee at its own. The first row that does not hold, or is malformed,
   is named and nothing is written. Both seeds plant the same bytes as before (#598).
 
+- A call into the runtime prints as `runtime_0x470(...)`, named by its entry's Thread
+  slot, where it printed `THR.field_0x210(...)`, and `lift -j` lists it under a new
+  kind, `runtime`, where it was `indirect` (#578).
+
 - **`export` into a directory that already holds an export needs `--replace`.** It used
   to write over it, and now exits 2 with an InputError that names what it found and the
   two ways on, before the binary is read. Re-running `export` into the default
@@ -176,6 +180,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   by both files, the release now included, and the spreading itself by a test that
   fails when a parallel export lifts its bodies in the parent, which is how a worker
   that answers nothing would make it slower with nothing else to show.
+
+- **A call into the runtime is named by the entry it calls.** Every such call reads the
+  entry into x5 off the thread, the argument count into x4, and goes through the one
+  CallToRuntime slot, so tier 3 printed all of them as `THR.field_0x210(...)` whatever
+  they called: 98 calls in 88 functions on the clean fixture, to 35 different entries.
+  Each now prints as the Thread slot its entry is read from, `throw runtime_0x470();` in
+  `_indexSizeToHashMask`, with `()` where x4 is 0 and `(...)` where it counts arguments.
+  The slot of the stub comes from each release's own offsets header, so a release with
+  no row, or a call of any other shape, prints as before (#578).
 
 - **A second export into one directory no longer leaves the first one's files.** The
   writers only add files, so exporting the clean fixture and then the obfuscated one into

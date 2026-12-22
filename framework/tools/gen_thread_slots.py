@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate vmstubs.THREAD_SLOTS, the Thread offsets a cut of expr.strip_boilerplate
-reads, from each release's runtime/vm/compiler/runtime_offsets_extracted.h (#509).
+reads, from each release's runtime/vm/compiler/runtime_offsets_extracted.h (#509), and
+the entry of the CallToRuntime stub a call into the runtime goes through (#578).
 
 The header gives every offset per target, per PRODUCT or not and per pointer model,
 as `AOT_Thread_<slot>_offset` constants under preprocessor conditions. Its layout
@@ -32,9 +33,10 @@ SLOTS = {"Thread_stack_overflow_shared_without_fpu_regs_entry_point_offset": "so
          "Thread_end_offset": "end",
          "Thread_field_table_values_offset": "field_table",
          "Thread_object_null_offset": "objects",
-         "Thread_write_barrier_entry_point_offset": "objects_end"}
+         "Thread_write_barrier_entry_point_offset": "objects_end",
+         "Thread_call_to_runtime_entry_point_offset": "call_to_runtime"}
 COLUMNS = ("so_nofpu", "so_fpu", "stack_limit", "top", "end", "field_table", "objects",
-           "objects_end")
+           "objects_end", "call_to_runtime")
 _ROW = re.compile(r"\bAOT_(Thread_\w+_offset) = (0x[0-9a-fA-F]+|\d+);")
 
 
@@ -54,8 +56,8 @@ def _holds(stack, what):
 def parse(text: str) -> dict:
     """The PRODUCT arm64 offsets of `text`, a runtime_offsets_extracted.h, as
     {compressed: (so_nofpu, so_fpu, stack_limit, top, end, field_table, objects,
-    objects_end)}, for each pointer model with all eight. A constant given twice for
-    one model must agree."""
+    objects_end, call_to_runtime)}, for each pointer model with all of COLUMNS. A
+    constant given twice for one model must agree."""
     text = re.sub(r"=\s*\n\s*", "= ", text.replace("\\\n", " "))
     stack, got = [], {}
     for line in text.splitlines():
@@ -94,7 +96,8 @@ def main(argv=None) -> int:
         tags = sorted({e.dart for e in known_epochs()},
                       key=lambda t: [int(x) for x in re.findall(r"\d+", t)])
     print("THREAD_SLOTS: dict[str, tuple] = {")
-    print("    # (" + ", ".join(COLUMNS) + ")")
+    print("    # (" + ", ".join(COLUMNS[:6]) + ",")
+    print("    #  " + ", ".join(COLUMNS[6:]) + ")")
     for tag in tags:
         try:
             rows = parse(fetch(tag, HEADER).decode())
