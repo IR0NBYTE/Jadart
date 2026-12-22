@@ -46750,6 +46750,77 @@ def test_the_resume_stub_says_where_sp_went():
     assert not any(ln.endswith("= SP;") for ln in body), body
 
 
+def _spilled_579(rows, ar=None):
+    """The lines of a body with a slot of 8 bytes at FP - 8 that `rows` works on and that
+    is what it returns (#579)."""
+    frame = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15"),
+             ("sub", "x15, x15, #8")]
+    leave = [("ldur", "x0, [x29, #-8]"), ("mov", "x15, x29"),
+             ("ldp", "x29, x30, [x15], #0x10")]
+    return _lift_358(frame + rows + leave, _pool_358(*_POOL_358),
+                     ar or _callee_358(None, convention="stack"))
+
+
+def test_a_spill_among_a_switchable_calls_pushes_is_kept_and_is_no_argument():
+    """#579: `x9` kept in the slot above two pushes was listed as the call's type
+    arguments where the store was off SP. After that was put right the slot still read
+    raw there, `return (FP - 8).field_0x0`, and off FP, `stur x9, [x29, #-8]`, the same
+    store cost the call its list. Both say what the machine does, wherever the store
+    stands among the pushes."""
+    one, two = ("str", "x1, [x15, #-8]!"), ("str", "x2, [x15, #-8]!")
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        for rows in ([one, two, ("str", "x9, [x15, #0x10]")],
+                     [one, two, ("stur", "x9, [x29, #-8]")],
+                     [one, ("str", "x9, [x15, #8]"), two],
+                     [one, ("stur", "x9, [x29, #-8]"), two],
+                     [("stur", "x9, [x29, #-8]"), one, two]):
+            assert _spilled_579(rows + _SWITCH_RUN_581, ar) == [
+                "pool_0x18(x1, x2);", "return x9;"], rows
+    # A store of half the slot is none of the list either, and the slot reads raw.
+    got = _spilled_579([one, ("stur", "w9, [x29, #-8]"), two] + _SWITCH_RUN_581)
+    assert got[0] == "pool_0x18(x1, x2);" and "return x9;" not in got, got
+
+
+def test_guard_a_spill_a_call_may_write_or_that_is_in_the_list_is_not_kept():
+    """The guards for #579. A store off SP is the slot's only where each call after it is
+    shown to end below: a callee may write the words it is handed. And a store off FP is
+    passed over only where its place against SP is known and outside the list."""
+    push = [("str", "x1, [x15, #-8]!"), ("str", "x2, [x15, #-8]!")]
+    spill, run = ("str", "x9, [x15, #0x10]"), _SWITCH_RUN_581
+    raw = ["var t0 = (FP - 8).field_0x0;", "return t0;"]
+    # A call no row says the list of; one handed the slot itself; pushed first it is
+    # the type-argument vector, and the call's own.
+    for rows in (push + [spill] + run + [("bl", "#0x900")],
+                 push + [spill] + run + [("add", "x15, x15, #8")] + run,
+                 [("str", "x9, [x15]")] + push + run):
+        assert _spilled_579(rows)[-2:] == raw, rows
+    assert _spilled_579([("str", "x9, [x15]")] + push + run)[0] == (
+        "pool_0x18(x9, x1, x2);")
+    # Two blocks on, a call is one the store reaches.
+    got = _spilled_579(push + [spill] + run + [("cbz", "x0, #0x38"), ("cbz", "x3, #0x38"),
+                                               ("bl", "#0x900"), ("nop", "")])
+    assert "return x9;" not in got, got
+    # Off FP: over a word of the list, whole or in part, where an alignment leaves SP
+    # not known against FP, and where x29 holds something else.
+    for rows in (push + [("stur", "x9, [x29, #-0x10]")],
+                 push[:1] + [("stp", "x8, x9, [x29, #-0x10]")] + push[1:],
+                 push + [("stur", "x9, [x29, #-0xc]")],
+                 [("and", "x15, x15, #0xfffffffffffffff0"), push[0],
+                  ("stur", "x9, [x29, #-8]"), push[1]],
+                 [("ldr", "x29, [x3, #7]"), push[0], ("stur", "x9, [x29, #-8]"),
+                  push[1]]):
+        got = _spilled_579(rows + run)
+        assert "pool_0x18(...);" in got, (rows, got)
+    # By itself, (count, lead) with SP `at` below FP at the store between the pushes,
+    # and how much lower it may be: at FP - 16 and FP - 8, x9 is over x1 and above it.
+    from jadart.expr import _call_sites
+    rows = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(
+        push[:1] + [("stur", "x9, [x29, #-8]")] + push[1:] + run)]
+    for places, want in (({4: (-16, 0)}, (2, 0)), ({4: (-8, 0)}, None),
+                         ({4: (-16, 15)}, None), ({4: None}, None), ({}, None)):
+        assert _call_sites(rows, places)[6][4] == want, places
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

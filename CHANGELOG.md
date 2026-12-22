@@ -101,6 +101,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A spill among a switchable call's pushes is kept, and the call keeps its list.** `x9`
+  stored in the frame slot above two pushes printed one of two ways, and neither said all
+  the rows do: stored off SP, the slot read raw after the call, `return (FP -
+  8).field_0x0;`, and stored off FP, the call lost its arguments. Both print
+  `pool_0x18(x1, x2);` and `return x9;` now. A store off FP between the pushes is passed
+  over where its place against SP is known and outside the list. A store off SP is the
+  slot's where each call after it is shown to end its list below. No such store is on
+  either fixture, and their output is the same (#579).
+
 - **A read through SP is a slot only where a row says where SP is.** `add x15, x15, x2`
   and then `ldr x0, [x15]` printed `var t0 = SP.field_0x0;`, as a read before the `add`
   does. The move prints now, `x15 = SP + x2;`, and what goes through x15 after it is off
