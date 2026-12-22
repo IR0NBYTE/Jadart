@@ -24159,6 +24159,39 @@ def test_x29_and_x30_read_as_their_role_again_where_the_frame_chain_gives_it_bac
         "return x0.field_0x9;"]
 
 
+def test_a_pop_of_fp_that_is_not_the_epilogue_leaves_fp_unknown():
+    """`Assembler::LeaveFrame` is `mov SP, FP` and then the pair's pop, which puts the
+    caller's frame pointer back in FP. A pop of the pair with no such move in front of
+    it takes a word some row pushed, and strip_boilerplate blanks it by its shape all
+    the same, so a read of x29 past it printed `return FP;`, the frame pointer the
+    function came in with, where the CPU returns the popped word. It now reads as the
+    register, which nothing printed set, and nothing through it is a frame slot. The
+    epilogue's own pop reads as before (#581)."""
+    from jadart.expr import lift_function
+
+    def lift(rows):
+        return [ln.strip() for ln in lift_function(
+            [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)])]
+    pop = [("mov", "x10, x30"), ("ldp", "x29, x30, [x15], #0x10"), ("mov", "x30, x10")]
+    got = lift(pop + [("mov", "x0, x29"), ("ret", "")])
+    assert got == ["return x29;"], got
+    got = lift(pop + [("ldur", "x0, [x29, #-8]"), ("ret", "")])
+    assert got and not any("FP" in ln for ln in got), got
+    got = lift(pop + [("stur", "x1, [x29, #-8]"), ("ret", "")])
+    assert any("x29" in ln and ln.endswith("= x1;") for ln in got), got
+    assert not any("FP" in ln for ln in got), got
+    # On one way in only: what FP holds past the join is not known either.
+    join = [("cbz", "x1, #0x10")] + pop + [("mov", "x0, x29"), ("ret", "")]
+    assert lift(join) == ["return x29;"], lift(join)
+    # The epilogue's pop reads as before, and so does a frame made after the other pop.
+    end = [("mov", "x15, x29")] + pop[1:]
+    assert lift(pop[:1] + end + [("mov", "x0, x29"), ("ret", "")]) == ["return FP;"]
+    frame = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15")]
+    got = lift(pop + frame + [("ldur", "x1, [x29, #-8]")] + end
+               + [("mov", "x0, x1"), ("ret", "")])
+    assert any("(FP - 8)" in ln for ln in got) and not any("x29" in ln for ln in got), got
+
+
 def test_an_element_access_off_the_data_offset_prints_the_address_it_reads():
     """An element address, `add x2, x3, x4, lsl #3`, is read at the data offset less the
     tag, and only that access is element x4. Tier 3 dropped every displacement, so
