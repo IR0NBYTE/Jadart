@@ -3146,6 +3146,45 @@ _LOST = "x15?"
 _UPPER = V("", P_ATOM)
 
 
+#: A printed line control does not go on from to the line under it.
+_LEAVES_RE = re.compile(r"(?:break|continue|rethrow|goto [^;]+|return\b.*|throw .*);"
+                        r"(?:   //.*)?$")
+
+
+def _leaves_all(lines: list, pad: str) -> bool:
+    """Whether control never runs off the end of `lines`, a printed block indented by
+    `pad`: its last line is a jump, or closes an `if` with an `else` whose arms both end
+    so. Read off the text, and a label further up changes nothing: what runs from it runs
+    into the last line too. A loop at the end may be left by a `break`, and is taken to
+    go on."""
+    todo = [(0, len(lines), pad)]
+    while todo:
+        lo, hi, pad = todo.pop()
+        if hi <= lo:
+            return False
+        last = lines[hi - 1]
+        if last.startswith(pad) and _LEAVES_RE.match(last, len(pad)):
+            continue
+        if last != pad + "}":
+            return False
+        other = pad + "} else {"
+        at = hi - 2
+        while at >= lo and lines[at] != other:
+            # A line of this block's own before an `else`: it closes a loop, or an
+            # `if` with nothing on its other side.
+            if not lines[at].startswith(pad + " "):
+                return False
+            at -= 1
+        top = at - 1
+        while top >= lo and lines[top].startswith(pad + " "):
+            top -= 1
+        if at < lo or top < lo or not lines[top].startswith(pad + "if ("):
+            return False
+        deeper = lines[hi - 2][:len(lines[hi - 2]) - len(lines[hi - 2].lstrip())]
+        todo += [(at + 1, hi - 1, deeper), (top + 1, at, deeper)]
+    return True
+
+
 def _drop_outgoing(st: State):
     """Forget the outgoing-argument area. A call consumes it, and leaving the slots behind
     would let one call's arguments be read back as the next call's."""
@@ -15427,6 +15466,11 @@ class Lifter:
                 drop.add(r)
         # The back edge assigns all of these AT ONCE, so any one that another reads has to
         # be captured before the group runs. See _parallel_copy.
+        # Where no path reaches the end of the body, nothing comes round to read them: the
+        # lines stood after the last `break`, `break; t3 = t8;`, and never ran (#590). The
+        # breaks and gotos inside have written what they leave with (`_carry_out`).
+        if pairs and _leaves_all(blines, pad + indent):
+            pairs = []
         tail = self._parallel_copy(st, pairs, pad + indent)
         # Its lines are this loop's own, a level in, and no walk reads them: a register
         # an inner loop wrote and dropped that one of them spells is on record here, as

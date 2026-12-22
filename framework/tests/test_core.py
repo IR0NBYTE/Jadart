@@ -44252,6 +44252,73 @@ def test_a_chain_of_loops_hands_a_value_down_however_long_it_is():
             assert {r for ln in got for r in re.findall(r"\bx\d+\b", ln)} == {"x0"}, got
 
 
+#: #590's program: a loop whose body leaves by a `break`, a goto or a `return` on every
+#: path, in a loop two gotos make.
+_LEFT_590 = """
+and x24, x25, #3
+L4:
+and x25, x19, #3
+L7:
+cbz x25, L8
+and x19, x6, #3
+L9:
+cbz x3, L13
+ret
+L13:
+ldur x6, [x20, #7]
+tbz w6, #3, L5
+cbz x19, L10
+b L9
+L10:
+b L7
+L8:
+cbz x24, L5
+sub x24, x24, #1
+b L4
+L5:
+ret
+"""
+
+
+def test_a_loop_whose_body_always_leaves_prints_no_write_back():
+    """The names a loop carries were written back at the foot of a body that never
+    reaches it, `break; t3 = t8; t5 = t9;`: lines no run comes to and nothing reads. A
+    block that ends in a jump ends there (#590)."""
+    got = _lift_485(_LEFT_590)
+    jumps = [i for i, ln in enumerate(got)
+             if re.fullmatch(r"(break|continue|goto \w+|return.*);", ln)]
+    assert jumps and any(got[i] == "break;" for i in jumps), got
+    for i in jumps:
+        assert i + 1 == len(got) or re.match(r"\}|L_0x\w+:$", got[i + 1]), (i, got)
+    # A body some path runs off the end of keeps its write-back.
+    got = _lift_485("mov x9, #2\nL1:\nadd x0, x0, #3\nsub x9, x9, #1\ncbnz x9, L1\nret\n")
+    assert "t0 += 3;" in got and got[-1] == "return t0;", got
+
+
+def test_whether_a_printed_block_always_leaves():
+    """`_leaves_all` reads it off the last line, and through an `if` whose arms both
+    leave. Whatever it cannot tell runs on, so a write-back is only dropped where no path
+    comes to it (#590)."""
+    from jadart.expr import _leaves_all
+
+    def leaves(text):
+        return _leaves_all(["  " + ln for ln in text.strip("\n").splitlines()], "  ")
+    for text in ("break;", "continue;", "return;", "return t0 + 1;", "goto L_0x10;",
+                 "goto L_0x10;   // a note", "throw foo(...);", "rethrow;",
+                 "t0 = 1;\nbreak;", "L_0x10:\nbreak;",
+                 "if (a) {\n  break;\n} else {\n  return t0;\n}",
+                 "if (a) {\n  t0 = 1;\n  if (b) {\n    break;\n  } else {\n"
+                 "    return;\n  }\n} else {\n  goto L_0x10;\n}"):
+        assert leaves(text), text
+    for text in ("", "t0 = 1;", "break;\nL_0x10:", "breaker(...);", "if (a) break;",
+                 "if (a) {\n  break;\n}", "while (true) {\n  break;\n}",
+                 "if (a) {\n  t0 = 1;\n} else {\n  break;\n}",
+                 "if (a) {\n  break;\n} else {\n  t0 = 1;\n}",
+                 "if (a) {\n  break;\n} else {\n}",
+                 "if (a) {\n  break;\n} else {\n  break;\n}\nif (b) {\n  break;\n}"):
+        assert not leaves(text), text
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
