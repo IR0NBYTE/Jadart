@@ -46535,6 +46535,295 @@ def test_the_benchmark_reads_jadarts_recorded_text():
         assert texts["pop"].endswith("\n    return NULL;\n  }")
 
 
+# Track B of the open benchmark (bench/track_b/): real functions of real apps. No app is
+# in the repository, so the tests read eight functions of the FluBench fixture, as each
+# tool printed them (bench/samples/track_b/), and the CPU's runs of them, recorded.
+_TRACK_B = os.path.join(_BENCH, "track_b")
+_TRACK_B_SAMPLES = os.path.join(_SAMPLES, "track_b")
+
+
+@contextlib.contextmanager
+def _track_b(unicorn=False):
+    """The modules of track B, with a stand-in for unicorn unless the CPU is to run, and
+    all of them taken out again: they are called `text`, `world` and `draw`."""
+    from unittest import mock
+    if not _capstone_available():
+        _skip("track B decodes the functions, which needs capstone")
+    ours = {"adapters", "core", "ir", "score", "unicorn"} \
+        | {n[:-3] for n in os.listdir(_TRACK_B) if n.endswith(".py")}
+
+    def loaded():
+        return [n for n in sys.modules if n.split(".")[0] in ours]
+
+    path, kept = sys.path[:], {n: sys.modules.pop(n) for n in loaded()}
+    if not unicorn:
+        sys.modules.update({"unicorn": mock.MagicMock(),
+                            "unicorn.arm64_const": mock.MagicMock()})
+    sys.path.insert(0, _TRACK_B)
+    try:
+        import real
+        yield real
+    finally:
+        for n in loaded():
+            del sys.modules[n]
+        sys.modules.update(kept)
+        sys.path[:] = path
+
+
+def _track_b_samples(real, tmp_path, recorded=True):
+    """(rows, the folder the app is in, the recorded runs by id). With `recorded` the
+    scorer is given those runs in place of the CPU's."""
+    import gzip
+    import shutil
+    import record
+    with open(os.path.join(_TRACK_B_SAMPLES, "rows.json")) as f:
+        rows = json.load(f)
+    with gzip.open(os.path.join(_TRACK_B_SAMPLES, "cpu.json.gz"), "rt") as f:
+        kept = json.load(f)
+    os.makedirs(tmp_path / "fixture")
+    shutil.copy(CLEAN, tmp_path / "fixture" / "libapp.so")
+    if recorded:
+        of = {r["pc"]: kept[str(r["id"])] for r in rows}
+        real.machine.runs = lambda app, body, _package: (
+            record.load(app, body, of[body.pc]), [])
+    return rows, str(tmp_path), kept
+
+
+def _short(result):
+    """The labels of one function in the order of its code: "store correct, ret wrong"."""
+    def at(site):
+        kind, pc = site.split("/")
+        return (1, 0) if kind in ("ret", "throw") else (0, int(pc))
+    return ", ".join(f"{s.split('/')[0]} {result['labels'][s]}"
+                     for s in sorted(result["labels"], key=at))
+
+
+def test_track_b_takes_its_apps_by_the_rule_and_draws_fifty_functions_of_each():
+    """The apps and functions were fixed before a tool was run on one, and a change here
+    would be a new benchmark: apps.json is what choose.py takes from the recorded pool,
+    and the draw is 50 functions of 48 to 1024 bytes in each, no code of the SDK or of
+    the framework (#600)."""
+    with _track_b():
+        import choose
+        import draw
+        with open(os.path.join(_TRACK_B, "apps.json")) as f:
+            apps = json.load(f)
+        taken, out = choose.choose(choose.pool()["apps"])
+        assert [dict(a, libapp_sha256=b["libapp_sha256"]) for a, b in zip(taken, apps)] \
+            == apps and len(apps) == choose.APPS == 12
+        assert len(out) == len(choose.pool()["apps"]) - 12
+        for a in apps:
+            assert a["licence"] in choose.LICENCES and a["version"] and a["source"], a
+            assert len(a["sha256"]) == len(a["libapp_sha256"]) == 64, a
+        with open(os.path.join(_TRACK_B, "drawn.json")) as f:
+            rows = json.load(f)
+        assert [r["id"] for r in rows] == list(range(600))
+        for a in apps:
+            mine = [r for r in rows if r["app"] == a["package"]]
+            assert len({r["pc"] for r in mine}) == draw.PER_APP == 50, a["package"]
+        for r in rows:
+            assert draw.SIZE[0] <= r["size"] <= draw.SIZE[1], r
+            assert not r["library"].startswith(("dart:", "package:flutter/")), r
+
+
+def test_track_b_draws_the_same_functions_again(tmp_path):
+    """The draw is by a seed over the functions in address order, so whoever has the app
+    gets the same ones. Here on the fixture, whose own functions are the app's (#600)."""
+    with _track_b() as real:
+        import draw
+        rows, apps, _kept = _track_b_samples(real, tmp_path)
+        app = real.snap.load(os.path.join(apps, "fixture", "libapp.so"))
+        assert set(app.table) == set(app.starts)
+        got = draw.candidates(app)
+        assert got == sorted(got) and len(got) > 100
+        assert draw.draw(app, "fixture", 5) == draw.draw(app, "fixture", 5)
+        assert draw.draw(app, "fixture", 5) != draw.draw(app, "another", 5)
+        assert all(app.names[r["pc"]] == r["name"] and app.starts[r["pc"]] == r["size"]
+                   for r in rows)
+
+
+def test_track_b_scores_what_each_tool_printed_for_real_functions(tmp_path):
+    """The four tools' own text of eight functions of the fixture, against the CPU's
+    recorded runs. The rivals' losses here are read off their text: AOTopsy and
+    flutterdec return the box, not the number in it (111), AOTopsy loses the counter of a
+    loop (1087), dae jumps to a block it never prints (1120), and flutterdec stores a
+    register it never set (162). dae returns the length of 1087 in a box where the code
+    has a Smi: the same number, so it is right (#600)."""
+    with _track_b() as real:
+        rows, apps, _kept = _track_b_samples(real, tmp_path)
+        tools = ["jadart", "aotopsy", "dae", "flutterdec"]
+        per, why, _ = real.score(rows, apps, _TRACK_B_SAMPLES, tools)
+        assert why == {}
+        right = {i: _short(p) for i, p in per["jadart"].items()}
+        assert right == {
+            94: "call correct, ret correct",
+            98: "store correct, store correct, ret correct",
+            103: "call correct, store correct, call correct, ret correct",
+            111: "call correct, ret correct",
+            162: "store correct, store correct, ret correct",
+            286: "store correct, ret correct",
+            1087: "call correct, call correct, ret correct",
+            1120: "call correct, throw correct"}
+        off = {t: {i: _short(p) for i, p in per[t].items() if _short(p) != right[i]}
+               for t in tools[1:]}
+        assert off == {
+            "aotopsy": {111: "call correct, ret wrong",
+                        1087: "call correct, call correct, ret wrong"},
+            "dae": {1120: "call unknown, throw unknown"},
+            "flutterdec": {103: "call correct, store correct, call unknown, ret unknown",
+                           111: "call correct, ret wrong",
+                           162: "store wrong, store wrong, ret correct",
+                           286: "store correct, ret unknown",
+                           1087: "call correct, call missing, ret missing"}}
+        assert all(p["phantom"] == 0 for t in tools for p in per[t].values())
+        # The page of figures is made of these: 21 sites, and an interval over functions.
+        t = real.totals(per["aotopsy"])
+        assert (t["correct"], t["wrong"], t["total"]) == (19, 2, 21)
+        assert t["precision"] == t["recall"] == 19 / 21
+        (lo, hi), _r = real.bootstrap(per["aotopsy"], lambda i: i)
+        assert lo < 19 / 21 < hi == 1.0
+        assert real.bootstrap(per["aotopsy"], lambda i: "one app")[0] == (19 / 21,) * 2
+
+
+def test_track_b_tells_a_wrong_text_from_a_missing_and_an_unknown_one(tmp_path):
+    """One right body, changed by hand in each way a text can be off. A value that is not
+    there is unknown, a line that is not there is missing, and a line too many is a
+    phantom: none of them is taken for another (#600)."""
+    with _track_b() as real:
+        rows, apps, _kept = _track_b_samples(real, tmp_path)
+        [(app, rows)] = real.load(rows, apps)
+        texts = real.spell.BODIES["jadart"](
+            os.path.join(_TRACK_B_SAMPLES, "jadart", "fixture"), rows, app.va)
+
+        def read(i, old, new):
+            row = next(r for r in rows if r["id"] == i)
+            body = real.machine.Body(app, row["pc"])
+            runs = real.machine.runs(app, body, "fixture")[0]
+            text = texts[i]
+            assert text.count(old) == 1, (i, old)
+            got = real.run_tool("jadart", body, runs, text.replace(old, new), "M")
+            labels, phantom, _args, _d = real.label(app, runs, got)
+            return _short(dict(labels={f"{a}/{b}": v for (a, b), v in labels.items()})), \
+                len(phantom)
+
+        fine = "store correct, store correct, ret correct"
+        line = "    t0.field_0xc = a1;\n"
+        assert read(98, line, line) == (fine, 0)
+        assert read(98, line, "") == ("store correct, store missing, ret correct", 0)
+        assert read(98, line, line.replace("a1", "t0")) \
+            == ("store correct, store wrong, ret correct", 0)
+        assert read(98, line, line.replace("a1", "nowhere")) \
+            == ("store correct, store unknown, ret correct", 0)
+        assert read(98, line, line + "    a1.field_0x14 = t0;\n") == (fine, 1)
+        assert read(98, "return t0;", "return a1;") \
+            == ("store correct, store correct, ret wrong", 0)
+        # A branch on a value the text never gives ends the run: the rest is unknown.
+        assert read(98, line, "    if (nowhere) {\n      return NULL;\n    }\n" + line) \
+            == ("store correct, store unknown, ret unknown", 0)
+        # One wrong number, and a branch told another way, which is no fault at all.
+        assert read(162, " / 2.0;\n    var t1", " / 4.0;\n    var t1") \
+            == ("store wrong, store correct, ret correct", 0)
+        assert read(103, "    } else {\n", "    } else if (true) {\n")[0] \
+            == "call correct, store correct, call correct, ret correct"
+
+
+def test_track_b_pairs_the_events_of_a_text_with_the_most_that_are_right():
+    """A text may miss an event and add another. The pairing keeps the order, has as many
+    right pairs as can be, and then as many pairs (#600)."""
+    with _track_b() as real:
+        def cpu(to):
+            return ("call", to, to, {})
+
+        def says(to):
+            return ("call", to, [], 0)
+
+        assert real.align(None, [cpu(1), cpu(2), cpu(3)], [says(1), says(3)]) \
+            == ([("correct", 0), None, ("correct", 1)], [])
+        assert real.align(None, [cpu(1), cpu(2)], [says(9), says(1), says(2)]) \
+            == ([("correct", 1), ("correct", 2)], [0])
+        assert real.align(None, [cpu(1), cpu(2)], [says(1), says(None)]) \
+            == ([("correct", 0), ("unknown", 1)], [])
+        assert real.align(None, [cpu(1), ("throw", 8)], [says(2)]) \
+            == ([("wrong", 0), None], [])
+
+
+def test_track_b_reads_daes_lines_in_the_order_of_the_code():
+    """dae prints a run of register writes by the register's name, folds one into another
+    and ends each line in its address. Read as printed, `d2 = local_m40` came before the
+    `v0_16b = v2_16b` it follows in the code, and dae was charged with a wrong branch.
+    The value from before a register is set anew is taken right before that line (#600)."""
+    with _track_b() as real:
+        at_once, vector = real.spell.at_once, real.spell.vector
+        assert at_once(["d2 = local_m40; // 0x7fc", "v0_16b = v2_16b; // 0x7f8"]) \
+            == ["d0 = d2; // 0x7f8", "d2 = local_m40; // 0x7fc"]
+        assert vector("(v0_16b ^ v0_16b) ^ (v0_16b ^ v0_16b)") == "0.0"
+        assert vector("v1_16b ^ v2_16b") == "d1 ^ d2"
+        # x1 is folded into x2's line, which comes after the one that sets x1 anew.
+        got = at_once(["x1 = x3 + 1; // 0x10", "x2 = x1 + 8; // 0x18"])
+        assert got == ["x1 = x3 + 1; // 0x10", "x2 = x1 + 8; // 0x18"]
+        got = at_once(["w4 = mem(x1, 7); // 0x30", "x0 = mem(x1, 7); // 0x20",
+                       "x1 = 5; // 0x24"])
+        assert got == ["x0 = mem(x1, 7); // 0x20", "var at_1 = x1; // 0x24",
+                       "x1 = 5; // 0x24", "w4 = mem(at_1, 7); // 0x30"]
+        # A run ends where the names start over: the next one is of a later block.
+        assert at_once(["x1 = 2; // 0x20", "x0 = 1; // 0x10"]) \
+            == ["x1 = 2; // 0x20", "x0 = 1; // 0x10"]
+        assert real.spell.signed("(w0 << 1) /* signed */ + 2") == "__signed((w0 << 1)) + 2"
+
+
+def test_track_b_gives_aotopsys_calls_back_the_names_they_lost():
+    """AOTopsy numbers its calls, and a call folded into a store loses its number where
+    later lines still use it: `local_m8 = f();`, then `if (t2 == null)` (#600)."""
+    with _track_b() as real:
+        assert real.spell.results(["final t1 = f();", "local_m8 = g(t1);",
+                                   "if (t2 == null) {", "}"]) \
+            == ["final t1 = f();", "t2 = g(t1);", "local_m8 = t2;",
+                "if (t2 == null) {", "}"]
+        lines = ["final t1 = f();", "local_m8 = g(t1);", "return local_m8;"]
+        assert real.spell.results(lines) == lines
+
+
+def test_track_b_reads_on_past_two_slashes_in_a_string():
+    """`"https://x"` was cut at its `//`, the brace behind it was not counted, and the body
+    ended early or ran into the next one. Every tool lost by it (#600)."""
+    with _track_b():
+        from adapters.extract import _block
+        text = ['  f() {', '    if (a.startsWith("http://")) {', "      g('{');",
+                '    } // }', '    return 1;', '  }', '  h() {', '  }']
+        assert _block(text, 0) == "\n".join(text[:6])
+
+
+def test_track_b_steps_real_functions_on_the_cpu(tmp_path):
+    """The truth of track B, run and not recorded: the CPU does today what the samples
+    say it did, the disassembly read as a text gives every event, and one event in ten
+    made wrong is found wrong and nothing else is (#600)."""
+    if not _unicorn_available():
+        _skip("track B runs the functions on the CPU, which needs unicorn")
+    with _track_b(unicorn=True) as real:
+        import record
+        import sheet
+        rows, apps, kept = _track_b_samples(real, tmp_path, recorded=False)
+        [(app, _rows)] = real.load(rows, apps)
+        for r in rows:
+            body = real.machine.Body(app, r["pc"])
+            now = real.machine.runs(app, body, "fixture")[0]
+            then = record.load(app, body, kept[str(r["id"])])
+            assert [t.events for _w, t in now] == [t.events for _w, t in then], r["name"]
+        per, why, all_ = real.score(rows, apps, _TRACK_B_SAMPLES, ["disasm", "jadart"],
+                                    keep=True)
+        assert why == {}
+        assert all(set(p["labels"].values()) == {"correct"} and not p["phantom"]
+                   for t in per for p in per[t].values())
+        cut = real.score(rows, apps, _TRACK_B_SAMPLES, ["disasm"], mutate=0.5)[0]["disasm"]
+        made = sum(p["nmut"] for p in cut.values())
+        assert made and made == sum(v == "wrong" for p in cut.values()
+                                    for v in p["labels"].values())
+        # The hand check draws the same events for whoever repeats it.
+        drawn = [x[:4] for x in sheet.draw(per, all_, 6, 3)[0]]
+        assert drawn == [x[:4] for x in sheet.draw(per, all_, 6, 3)[0]]
+        assert drawn != [x[:4] for x in sheet.draw(per, all_, 6, 4)[0]]
+
+
 def test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network(tmp_path):
     """bench/rivals/run.sh ran on macOS alone. On Linux it makes a network namespace, and
     where it cannot, or `unshare` leaves the program in the network of the machine, or

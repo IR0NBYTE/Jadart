@@ -1,0 +1,26 @@
+dynamic sub_23223c(dynamic receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
+  dynamic tmp1;
+  dynamic tmp2;
+  dynamic tmp3;
+  dynamic tmp4;
+  dynamic tmp5;
+  dynamic tmp6;
+  dynamic tmp7;
+  dynamic tmp8;
+  dynamic tmp9;
+  dynamic tmp10;
+  dynamic tmp11;
+  dynamic tmp12;
+  dynamic tmp13;
+  dynamic tmp14;
+  dynamic tmp15;
+  dynamic tmp16;
+  dynamic tmp17;
+  dynamic tmp18;
+
+  tmp17 = param2;
+  final t1 = fn_0x232270(receiver, param1, param2, param3);
+  t1.f7 = poolOff[50888];
+  t1.f11 = tmp17;
+  return t1;
+}

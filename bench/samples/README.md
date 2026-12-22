@@ -31,3 +31,21 @@ in jadart_dart/, whose header says `async`.
 events for each of the eight entry states, as `score.cpu_cache` returns them under
 unicorn. With it `score.score_tool` labels every site without a CPU. A body whose text
 holds a raw instruction line would still need one, and none of these does.
+
+## track_b/
+
+The same for track B: eight functions of the repository's own fixture,
+`flubench/artifacts/clean/lib/arm64-v8a/libapp.so` (Dart 3.12.2), so nothing of the
+twelve apps is here. `rows.json` lists them as `functions.json` lists the 600. Each tool's
+folder holds its own text of these eight, whole lines cut around them: Jadart 7a63879,
+AOTopsy 1.6.0, dae 0.1.17 and flutterdec 0.1.0-alpha.4 with its internal backend.
+
+`cpu.json.gz` is what the CPU did in the entry states of each function. With it the
+tests score all four tools without unicorn. It is written by
+
+    python bench/track_b/record.py APPS bench/samples/track_b/rows.json \
+        bench/samples/track_b/cpu.json.gz
+
+where `APPS/fixture/libapp.so` is that fixture. A change of `machine.py` or `world.py`
+that alters what is drawn needs it written anew, and
+`test_track_b_steps_real_functions_on_the_cpu` says so where unicorn is installed.

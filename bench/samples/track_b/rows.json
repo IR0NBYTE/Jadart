@@ -1,0 +1,66 @@
+[
+ {
+  "id": 94,
+  "app": "fixture",
+  "pc": 1567880,
+  "va": 2840328,
+  "size": 60,
+  "name": "removeStatusListener"
+ },
+ {
+  "id": 98,
+  "app": "fixture",
+  "pc": 1030076,
+  "va": 2302524,
+  "size": 52,
+  "name": "createDefaults"
+ },
+ {
+  "id": 103,
+  "app": "fixture",
+  "pc": 217676,
+  "va": 1490124,
+  "size": 164,
+  "name": "set:ellipsis"
+ },
+ {
+  "id": 111,
+  "app": "fixture",
+  "pc": 308604,
+  "va": 1581052,
+  "size": 84,
+  "name": "getArgb"
+ },
+ {
+  "id": 162,
+  "app": "fixture",
+  "pc": 364744,
+  "va": 1637192,
+  "size": 96,
+  "name": "get:center"
+ },
+ {
+  "id": 286,
+  "app": "fixture",
+  "pc": 1483336,
+  "va": 2755784,
+  "size": 120,
+  "name": "_updateCallingAction@56441002"
+ },
+ {
+  "id": 1087,
+  "app": "fixture",
+  "pc": 1438540,
+  "va": 2710988,
+  "size": 172,
+  "name": "get:length"
+ },
+ {
+  "id": 1120,
+  "app": "fixture",
+  "pc": 193576,
+  "va": 1466024,
+  "size": 128,
+  "name": "get:single"
+ }
+]

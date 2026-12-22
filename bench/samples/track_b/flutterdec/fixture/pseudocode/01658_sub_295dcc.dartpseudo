@@ -1,0 +1,16 @@
+dynamic sub_295dcc(dynamic receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
+  dynamic resultTmp1;
+  dynamic tmp2;
+  dynamic tmp3;
+
+  final dispatchTargetFn = reg21.f0;
+  if (sp[-0x10] <= thread.f72) {
+    final t1 = sub_2d5670(receiver, param1, param2, param3);
+    final t2 = dispatchTargetFn(classId(tmp3), tmp3, param2, param3); // indirect via: dispatchTarget
+    resultTmp1 = t2;
+  }
+  else {
+    final t1 = dispatchTargetFn(classId(tmp3), tmp3, param2, param3); // indirect via: dispatchTarget
+    resultTmp1 = t1;
+  }
+}
