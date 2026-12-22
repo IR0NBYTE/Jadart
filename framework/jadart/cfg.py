@@ -582,9 +582,31 @@ _X64_LOGICAL_REL = {"eq": "==", "ne": "!=", "mi": "<", "pl": ">=", "lt": "<",
 
 
 def _x64_regs(text: str) -> set:
-    """The registers `text` names, each as its 64-bit register; xmm registers as named."""
+    """The registers `text` names, each as its 64-bit register; xmm registers as named,
+    and fs and gs, which move the address `fs:[0x28]` names. The other segment registers
+    move none in 64-bit code."""
     return {_X64_FAMILY.get(t, t) for t in _X64_WORD.findall(text)
-            if t in _X64_FAMILY or t.startswith("xmm")}
+            if t in _X64_FAMILY or t.startswith("xmm") or t in ("fs", "gs")}
+
+
+def _x64_writes(m, o) -> tuple:
+    """(registers, whether memory) a row of _X64_KEEPS_FLAGS writes: what its first
+    operand names, and what its text does not show. Those were compared with the writes
+    capstone lists and with the ones a CPU emulator makes, over the encodings of each.
+
+    `push` and `pop` move rsp. `movsd` is two instructions: the SSE move, and with memory
+    on both sides the string move, which steps rdi and rsi past what it copied. Behind an
+    F2 it counts rcx down as well, and capstone prints it with no prefix, so rcx is taken
+    as written. A long `nop` has an operand and writes nothing."""
+    dst, _sep, src = o.partition(",")
+    if m == "nop":
+        return set(), False
+    if m in ("push", "pop"):
+        to = _x64_regs(dst) if m == "pop" and "[" not in dst else set()
+        return to | {"rsp"}, m == "push" or "[" in dst
+    if "[" not in dst:
+        return _x64_regs(dst), False
+    return {"rdi", "rsi", "rcx"} if "[" in src else set(), True
 
 
 def _x64_count(ctx, mn, reg) -> str:
@@ -633,16 +655,9 @@ def _x64_cond(ctx, mn) -> str:
             if m in ("sar", "shr"):
                 return _x64_shifted_out(ctx[k - 1] if k else None, o, cc, regs)
             return _x64_flags_from(m, o, cc, ordered)
-        dst = o.split(",", 1)[0].strip()
-        if m in ("push", "pop"):
-            regs.add("rsp")
-            mem = mem or m == "push" or "[" in dst
-            if m == "pop" and "[" not in dst:
-                regs |= _x64_regs(dst)
-        elif "[" in dst:
-            mem = True
-        else:
-            regs |= _x64_regs(dst)
+        to, stores = _x64_writes(m, o)
+        regs |= to
+        mem = mem or stores
     return "?"
 
 
