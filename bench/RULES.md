@@ -210,3 +210,139 @@ libapp.so, and `choose.py fetch DIR` downloads them again.
 
 No app and no function is dropped once a score has been seen. A drawn function that the
 CPU cannot run by the rules below stays in the table of drawn functions, with its reason.
+
+## How a real body is run
+
+`track_b/machine.py` steps the body's own machine code on unicorn. Nothing outside the
+body runs: every call is answered. What the body reads comes from a `World`
+(`track_b/world.py`) made from a seed, `"track-b-1:<package>:<pc>:<k>"`, and from the
+snapshot, never from a tool's text, so every tool is held to the same runs.
+
+**Stated by the snapshot, and so real:** the code, the object pool and the constants it
+points at (strings, numbers, arrays, instances, types), the class ids, the dispatch table
+as a table of distinct entries, and where each field of each class lies.
+
+**Made up:** the registers and stack slots a caller fills, the arguments descriptor, the
+heap, the static fields, and what a call returns.
+
+- A tagged value is an object 62% of the time, a small non-negative Smi 18%, `null` 8%,
+  `true` or `false` 8% and another integer 4%. An object's memory is drawn word by word in
+  the same way, with a header whose class id is, half of the time, one the body compares.
+- A drawn value that the code then uses as another kind of value is drawn again as that
+  kind, and the run starts over: an object where it is dereferenced, a bool where its bool
+  bit is tested, a double or an integer where 8 bytes are read, an address where the base
+  is not tagged, 0 to 1000 where an integer is made a Smi. After 60 such restarts the
+  state is given up.
+- No Smi drawn into memory is negative. Few texts say whether a 32 bit read is signed.
+- The memory of a new object is all `null`, and no other reference reaches it.
+
+**How a call is answered**, by what it reaches:
+
+| target | answer | an event |
+|---|---|---|
+| a function, by address | x0, x1, d0, d1 drawn anew; every other register but SP, FP and the VM's own is spoiled (Dart has no callee-saved register) | call |
+| the dispatch table, a closure, a switchable call | the same | call, with no callee told |
+| an allocation stub, a number box | a new object | no |
+| a stub that throws, a runtime entry followed by a trap | the run ends | throw |
+| a type test, a write barrier, the stack check | nothing changes | no |
+| `is`, late fields, `await`, type arguments | the result register drawn | no |
+
+A function whose every call site is followed by a trap ends the run, as it does in the app.
+
+**A function is scored in the first 8 entry states that run to their end** (a return or a
+throw, within 6000 steps), out of 40. A function that has none is *not run*. It is so for
+every tool alike, because no text has been looked at. What stops one:
+
+- *two entries*: the code starts with another function's miss handler, and no tool's text
+  says at which of the two entries it starts;
+- *a C function*, *a native call* or *a runtime entry of the thread*: the body calls
+  native code directly, and what that does is not in the snapshot;
+- *a stub the loader has no name for*.
+
+Of the 600 drawn functions **575 are run** and 25 are not: 11 have two entries, 6 call a C
+function, 3 a runtime entry and 5 a stub without a name (`async` bodies of the one app
+built with Dart 3.8.1). RESULTS.md repeats the split. The 575 runs reach 81% of the
+instructions. What they do not reach is not scored.
+
+## Events of a real body
+
+Track A's three events, and a fourth:
+
+1. **store**: a write to an object or a static field, by address, width and value. The
+   frame, the outgoing arguments and the VM's thread are not: a caller cannot see them.
+   Nor is the number inside a box, which is how a value is held and not what it is.
+2. **call**: a call of a function. One made by address is scored on its callee. For one
+   through the dispatch table or a closure only the fact is scored, for no text and no
+   listing says whom it reaches.
+3. **return**: the value handed back, x0 or d0. Where both may be meant either is right.
+4. **throw**: the body ends by throwing.
+
+"Defined events only" is not needed here: the disassembly baseline knows every value, so
+no event is dropped. The argument column is scored at direct calls whose callee reads x1
+before it writes it, and stays out of the headline.
+
+## How a text is run on it
+
+`track_b/text.py` is one interpreter for all tools; `track_b/spell.py` holds how each
+spells its registers, locals, stubs and comments. They were written against functions of a
+fixture that is not one of the 12 apps (Dart 3.12.2, 300 functions drawn with
+`random.Random("fx")`), with the same care for each tool: every group of misses was read
+until what was left was the text's own. They were then checked on 300 other functions of it
+(`random.Random("fx2")`), where every score stayed within 0.07 of the first sample's.
+What follows holds for every tool.
+
+- **Unknown is no guess.** What the text does not say is unknown and spreads. A branch on
+  it, a statement that cannot be read, a jump to a label that is not there or 20000 steps
+  end the run, and what is left of it is unknown, not missing.
+- **A value agrees** with the CPU's when it is equal under the width of the store or
+  register; for a compressed reference, in its low 32 bits. An integer agrees with its Smi
+  and with a box that holds it, a double with its bits and its box, a constant with
+  another object of the same content. Tools differ in which they print.
+- **Memory** is read at the width the CPU used at that address, else the one the body uses
+  at that displacement, else as a compressed reference. A frame slot below the entry SP
+  that the text never wrote is unknown.
+- **`x.name`** is the field of that name in the class of `x`, where the class is known.
+  Else it is whichever field of that name the CPU touched on `x`. More than one candidate:
+  unknown. In a body with calls through the dispatch table `x.name` is a getter's call when
+  the CPU touched no such field of `x`, for Dart spells the two alike. AOTopsy prints such
+  calls as calls, so there it is always a field.
+- **`x[i]`** starts, and scales `i`, as the CPU did on that object in that run. The texts
+  do not say.
+- **A callee** is known by its address where the text gives it, else by its name among the
+  functions the body calls. If two share the name, it is the next of them that the CPU
+  calls. A name the body does not call directly is a call with no callee told: right for a
+  dispatch call, unknown for a direct one. A named callee for a dispatch call is wrong.
+- **A result** is a double when the code reads d0 first.
+- **M and S** as in track A. In both, a text that runs off its end makes no return.
+
+Readings that only one tool needed, each in its favour:
+
+- AOTopsy: `unresolved_Instance_N` is the constant of class N if the pool holds one.
+  `counter`, `flag` and `accumulator` stand for `argN` or `tN`; not yet set, they are the
+  first argument the text does not name. A call of `dispatchTarget` is of the stub that
+  fills in type arguments, and one of `indirectTarget_x9` is a type test. A name that ends
+  in an address is what is at that address.
+- dae: it prints a run of register writes by the name of the register and not in the order
+  of the code. They are put back in order by the address on each line. `/* signed */` is
+  carried out. A jump to an instruction that prints nothing goes to the next.
+- flutterdec: SP against the thread's limit is the stack check. The target in the comment
+  behind an indirect call is used.
+- Jadart: none.
+
+flutterdec runs with its internal backend. The Blutter backend needs a Blutter built for
+each app's Dart release and is not part of track B.
+
+## Counts and intervals
+
+Matching, the four labels, phantoms, precision and recall are track A's. Only the
+alignment is stricter to state: of all pairings in order, one with the most correct pairs,
+and among those one with the most pairs. A drawn function for which a tool prints no text
+is missing in full.
+
+Intervals are 95%, from 2000 resamples (seed 7), twice: over functions, and over apps.
+Functions of one app share its Dart release and its style, so **the interval over apps is
+the one a claim about another app rests on**, and "beats" is judged on it.
+
+Before a table is believed: the baseline must score 1.000 at level M, a 10% mutation of a
+text's right events (seed 11) must turn 10% ± 2 points of the baseline's wrong, and 30
+events drawn at random, checked by hand against the disassembly, must hold at 90%.
