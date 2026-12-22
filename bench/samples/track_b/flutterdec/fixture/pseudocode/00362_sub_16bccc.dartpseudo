@@ -1,0 +1,37 @@
+dynamic sub_16bccc(dynamic receiver, dynamic obj1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
+  dynamic tmp1;
+  dynamic objTmp1;
+
+  final dispatchTargetFn = reg21.f0;
+  objTmp1 = obj1;
+  tmp1 = param2;
+  if (sp[-0x20] <= thread.f72) {
+    final t1 = sub_2d5670(receiver, param2, obj1, param3);
+    final t2 = dispatchTargetFn(classId(obj1.f31), param2, obj1, classId(obj1.f31)); // indirect via: dispatchTarget
+    if (((t2 >> 4) & 1) != 0) {
+      objTmp1.f31 = tmp1;
+      if (sp[-0x20] == thread.f72) {
+        final t3 = sub_16b534(tmp1, objTmp1, obj1, classId(obj1.f31));
+        return null;
+      }
+      final t3 = sub_2d3bd0(tmp1, objTmp1, obj1, classId(obj1.f31));
+    }
+    else {
+      return null;
+    }
+    break;
+  }
+  final t1 = dispatchTargetFn(classId(obj1.f31), param2, obj1, classId(obj1.f31)); // indirect via: dispatchTarget
+  if (((t1 >> 4) & 1) != 0) {
+    objTmp1.f31 = tmp1;
+    if (sp[-0x20] == thread.f72) {
+      final t2 = sub_16b534(tmp1, objTmp1, obj1, classId(obj1.f31));
+      return null;
+    }
+    final t2 = sub_2d3bd0(tmp1, objTmp1, obj1, classId(obj1.f31));
+  }
+  else {
+    return null;
+  }
+  break;
+}

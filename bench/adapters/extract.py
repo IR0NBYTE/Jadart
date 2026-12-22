@@ -9,8 +9,8 @@ def _block(lines, i):
     depth, out = 0, []
     for ln in lines[i:]:
         out.append(ln)
-        code = re.sub(r"//.*", "", ln)
-        code = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", "''", code)
+        # Strings and comments in one pass: `"://"` opens no comment (#600).
+        code = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|//.*", "''", ln)
         depth += code.count("{") - code.count("}")
         if depth <= 0 and len(out) > 0 and "{" in "".join(out):
             break

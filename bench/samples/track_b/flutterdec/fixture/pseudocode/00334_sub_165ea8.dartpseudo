@@ -1,0 +1,45 @@
+dynamic sub_165ea8(dynamic receiver, dynamic obj1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
+  if (sp <= thread.f72) {
+    final t1 = sub_2d5670(receiver, obj1, obj1, param3);
+    if (obj1 != 1) {
+      if (obj1 != 0) {
+        final t2 = fn_0x165f28(obj1.f11, obj1, obj1, param3);
+        final t3 = sub_2d3768(t2, obj1, obj1, param3);
+      }
+      else {
+        final t2 = sub_13e050(obj1.f11, obj1, obj1, param3);
+        final t3 = sub_2d3768(t2, obj1, obj1, param3);
+      }
+    }
+    else {
+      if (0 >= obj1) {
+        final t2 = sub_2d5ba0(obj1, 0, obj1, param3);
+        final t3 = sub_139bd8(t2, 0, obj1, param3);
+        t3.f11 = poolOff[9336];
+        return t3;
+      }
+      return (obj1.f15.f15);
+    }
+    break;
+  }
+  if (obj1 != 1) {
+    if (obj1 != 0) {
+      final t1 = fn_0x165f28(obj1.f11, obj1, obj1, param3);
+      final t2 = sub_2d3768(t1, obj1, obj1, param3);
+    }
+    else {
+      final t1 = sub_13e050(obj1.f11, obj1, obj1, param3);
+      final t2 = sub_2d3768(t1, obj1, obj1, param3);
+    }
+  }
+  else {
+    if (0 >= obj1) {
+      final t1 = sub_2d5ba0(obj1, 0, obj1, param3);
+      final t2 = sub_139bd8(t1, 0, obj1, param3);
+      t2.f11 = poolOff[9336];
+      return t2;
+    }
+    return (obj1.f15.f15);
+  }
+  break;
+}

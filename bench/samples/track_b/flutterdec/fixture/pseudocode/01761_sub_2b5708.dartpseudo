@@ -1,0 +1,12 @@
+dynamic sub_2b5708(dynamic receiver, dynamic obj1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
+  dynamic tmp1;
+  dynamic tmp2;
+
+  if (sp <= thread.f72) {
+    final t1 = sub_2d5670(receiver, obj1, param2, param3);
+    final t2 = sub_18d9f0((obj1.f15), (obj1.f15), param2, param3);
+    return null;
+  }
+  final t1 = sub_18d9f0((obj1.f15), (obj1.f15), param2, param3);
+  return null;
+}

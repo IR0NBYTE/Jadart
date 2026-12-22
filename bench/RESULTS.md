@@ -14,7 +14,8 @@ exactly this distribution, and the rivals have not, so track A favours Jadart by
 construction.
 It checks that the oracle and the adapters work; it is not a fair contest on its own.
 Track B (real functions of real apps, not generated ones) is what removes that bias, and
-no claim of "better" should rest on track A alone.
+no claim of "better" should rest on track A alone. Its results are in the second half of
+this file, "Track B results".
 
 ## Tools
 
@@ -354,3 +355,211 @@ no `missing` site left at 880 (1 on all 1,025), so that sheet is empty.
 - dae prints no call arguments and bare returns (hence levels M and S).
 - Events whose value or path depends on a register the call stub overwrote are dropped for
   every tool (RULES.md change 3); 880 event sites remain (1025 before the change).
+
+# Track B results (2026-12-22)
+
+Rules: RULES.md, from "Track B: real functions of real apps" on. The rule for the apps,
+the 12 apps, the 600 functions and the way a real body is run were each committed before
+a tool's text of any of them was read. The rule, the apps and the functions have not
+changed since. What did change after the first scores is how the tools' texts are read,
+and two faults of the CPU's side were mended. Both sets of scores are below.
+
+## Read this first: what track B is biased towards
+
+- **It is made by Jadart's authors.** The function list and the class layouts are read by
+  Jadart's loader, and the readers were written by people who know Jadart's text best. A
+  fault in the reading of a rival is the likeliest unfairness, so it was looked for and
+  measured (see the audit).
+- **The functions are not the ones Jadart was tuned on**, and neither are the apps. No
+  Jadart row here holds a fix that came from one of them.
+- **The apps are open source ones from F-Droid**, 12 of them, with their names in the
+  snapshot, on releases all four tools support (Dart 2.19.6 to 3.12.2, arm64). An
+  obfuscated app, a newer release or another architecture is not measured.
+- **The functions have 48 to 1024 bytes** and belong to the app or its packages, not to
+  the SDK or to Flutter. In longer ones every tool does worse, Jadart as well.
+- **It scores what a text says happens and nothing else.** Good names, types, short
+  text and speed count for nothing here. Unknown costs recall and not precision, which is
+  kind to a tool that says it does not know.
+
+## Main table: 3,197 event sites in 575 functions of 12 apps
+
+c/w/u/m/ph = correct, wrong, unknown, missing, phantom. "Whole" counts the functions with
+every event right and no phantom. The intervals are over apps, which is what a claim about
+another app rests on.
+
+Level M:
+
+| tool | bodies | c/w/u/m/ph | precision [95% CI] | recall [95% CI] | whole |
+|---|---|---|---|---|---|
+| disasm | 575 | 3197/0/0/0/0 | 1.000 [1.000,1.000] | 1.000 [1.000,1.000] | 575 |
+| Jadart 7a63879 | 575 | 3155/0/42/0/0 | 1.000 [1.000,1.000] | 0.987 [0.978,0.995] | 563 |
+| Jadart 2f1bb69 | 575 | 3155/0/42/0/0 | 1.000 [1.000,1.000] | 0.987 [0.978,0.995] | 563 |
+| AOTopsy 1.6.0 | 575 | 2569/105/359/164/182 | 0.900 [0.866,0.937] | 0.804 [0.767,0.839] | 365 |
+| dae 0.1.17 | 575 | 2851/68/137/141/193 | 0.916 [0.875,0.952] | 0.892 [0.862,0.921] | 445 |
+| flutterdec 0.1.0-alpha.4 | 119 | 265/36/204/2692/47 | 0.761 [0.594,0.938] | 0.083 [0.068,0.097] | 25 |
+
+7a63879 is the commit this work began on; main has the same code as 0908807. 2f1bb69 is a
+later main with the fixes made since, none of them from these functions. It prints 14 of
+the 575 bodies in another way and no label differs. An interval of [1.000,1.000] means
+that no wrong event was found in 3,155, not that there can be none: at that count a rate
+of one in a thousand would show none about one time in 23.
+
+Over functions the intervals are: Jadart recall [0.973,0.996]; AOTopsy precision
+[0.865,0.929], recall [0.765,0.839]; dae [0.890,0.941] and [0.866,0.916]; flutterdec
+[0.632,0.888] and [0.062,0.105].
+
+Level S, where a value only a raw register line gives is unknown: Jadart
+3146/0/51/0/0, recall 0.984 [0.975,0.993], for both commits; dae 2377/48/652/120/193,
+precision 0.908 [0.861,0.948], recall 0.744 [0.713,0.769], for its returns name no value.
+AOTopsy and flutterdec have the same rows as at M.
+
+**Headline.** By RULES.md's test, both intervals over apps wholly above, Jadart is ahead
+of AOTopsy, dae and flutterdec on precision and on recall, at both levels. dae is ahead of
+AOTopsy on recall at M and not on precision; AOTopsy's recall at S is over dae's, with
+intervals that touch.
+
+### By app
+
+Precision / recall at level M, in the order of apps.json.
+
+| app | Dart | run | sites | Jadart | AOTopsy | dae | flutterdec |
+|---|---|---|---|---|---|---|---|
+| krillefear.funwithkanji | 2.19.6 | 49 | 263 | 1.000 / 0.970 | 0.978 / 0.833 | 0.977 / 0.954 | 0.852 / 0.087 |
+| io.gitlab.jrock902.cypherleaf | 3.12.2 | 46 | 229 | 1.000 / 0.996 | 0.953 / 0.886 | 0.982 / 0.952 | 0.944 / 0.074 |
+| space.irex.mobile | 3.2.6 | 50 | 329 | 1.000 / 0.997 | 0.915 / 0.690 | 0.945 / 0.891 | 1.000 / 0.094 |
+| org.tutorlanguage.app | 3.12.2 | 46 | 231 | 1.000 / 0.996 | 0.914 / 0.784 | 0.764 / 0.857 | 1.000 / 0.121 |
+| com.jithware.brethap | 3.11.5 | 47 | 285 | 1.000 / 0.989 | 0.941 / 0.835 | 0.950 / 0.930 | 0.923 / 0.042 |
+| org.digiagriapp | 3.11.5 | 48 | 237 | 1.000 / 0.996 | 0.939 / 0.776 | 0.964 / 0.916 | 0.897 / 0.110 |
+| de.jepfa.personaltasklogger | 3.9.2 | 50 | 276 | 1.000 / 0.975 | 0.814 / 0.728 | 0.790 / 0.775 | 0.839 / 0.094 |
+| com.gpa.calculator.gpa_calculator | 3.9.2 | 48 | 388 | 1.000 / 0.959 | 0.816 / 0.825 | 0.944 / 0.876 | 0.400 / 0.093 |
+| com.impostormx.org | 3.10.9 | 48 | 258 | 1.000 / 0.992 | 0.889 / 0.806 | 0.906 / 0.891 | 0.676 / 0.097 |
+| com.edertech.dj_edertech | 3.3.4 | 50 | 268 | 1.000 / 0.993 | 0.807 / 0.750 | 0.889 / 0.925 | 0.875 / 0.052 |
+| me.ahmetcetinkaya.whph | 3.8.1 | 43 | 163 | 1.000 / 1.000 | 0.974 / 0.908 | 0.951 / 0.957 | 0.944 / 0.104 |
+| org.proninyaroslav.libretrack | 3.6.2 | 50 | 270 | 1.000 / 1.000 | 0.956 / 0.885 | 0.953 / 0.819 | 1.000 / 0.037 |
+
+### By event
+
+Correct of all sites at level M. The argument column is no part of the headline.
+
+| | sites | Jadart | AOTopsy | dae | flutterdec |
+|---|---|---|---|---|---|
+| store | 1390 | 1377 | 1092 | 1224 | 65 |
+| call | 1148 | 1132 | 990 | 1073 | 155 |
+| return | 561 | 552 | 431 | 480 | 35 |
+| throw | 98 | 94 | 56 | 74 | 10 |
+| arguments, right/wrong of 477 calls | | 442/0 | 367/19 | 364/73 | 83/0 |
+
+## Where Jadart is not better, and what it loses
+
+- **42 sites are unknown in Jadart's text**, in 12 functions. 38 of them, in ten
+  functions, come from one gap: a value is read back from a frame slot as
+  `(FP - 8).field_0x0` and no line of the text shows the write to that slot. docs/usage.md
+  documents that form of the read. It is the main reason Jadart leaves a value unknown,
+  and one such read at a branch loses everything behind it (16 sites in function 371).
+- The other 4, in functions 40 and 496, are at `FP[...]`, an argument by its place from
+  the end. Neither the text nor the docs give the scale of that index, so it is unknown.
+- At **35 of the 42** a rival has the right value: dae at 31, AOTopsy at 16. In function
+  371 dae is right nearly throughout and Jadart has nothing.
+- **19 calls are printed as `f(...)`**, with no argument, though the code sets some.
+- **No wrong value was found.** The first scoring said there were 11 and 12 phantoms, in
+  12 functions. Each was a fault of the scorer.
+- **It is the slowest.** On one machine that other work shared Jadart took 68 to 364
+  seconds an app, AOTopsy 47 to 180, flutterdec 17 to 48 and dae 3 to 16, but for the two
+  apps where it writes 4.6 GB. This was no timing run.
+
+What the rivals lose, from the events read in the audit:
+
+- **dae** drops the first write of a register in a block when it takes it for folded,
+  while a later line still reads the register: this is the first fault in 91 functions. It
+  prints `cmp x2, x0, asr #1` as `x2 == x0`, unsigned branches as signed ones, jumps to
+  blocks it never prints, and a block two branches share inside one of them only.
+- **AOTopsy** goes on calling a register by its argument's name after the body has set it
+  anew, loses `sbfx`, `csel` and `sdiv`, returns a box where the code returns the number
+  in it. Most of its 359 unknown sites are values or branches on a name it never sets, or
+  lie behind its own marker that code is left out. Two are the reader's rule: a type
+  argument printed with a bracket too many cannot be read and ends the run (function 476).
+- **flutterdec** prints no body for 456 of the 575 functions, for it finds the starts of
+  functions by itself. In the ones it prints, `true` and `false` are `0x20` and `0x30` and
+  double registers are never set.
+
+Part of the wrong and phantom events of dae come from negative numbers in unsigned tests.
+An app may seldom have such numbers there; the made-up states do.
+
+## How many functions could be run
+
+575 of the 600. The other 25 are not run for any tool, for a reason in the binary alone:
+
+| why | functions |
+|---|---|
+| two entries: another function's miss handler comes before the body | 11 |
+| the body calls a C function | 6 |
+| the body calls a stub the loader has no name for (`async`, the app on Dart 3.8.1) | 5 |
+| the body calls a runtime entry of the thread | 3 |
+
+The runs reach 81% of the instructions of the 575. An event on a path none of the 8 states
+took is not scored.
+
+## The first scores, and what changed
+
+| tool | first (a421e91) c/w/u/m/ph | P | R | final c/w/u/m/ph | P | R |
+|---|---|---|---|---|---|---|
+| Jadart 7a63879 | 3109/11/66/11/12 | 0.993 | 0.972 | 3155/0/42/0/0 | 1.000 | 0.987 |
+| AOTopsy | 2017/127/866/187/223 | 0.852 | 0.631 | 2569/105/359/164/182 | 0.900 | 0.804 |
+| dae | 2633/88/322/154/186 | 0.906 | 0.824 | 2851/68/137/141/193 | 0.916 | 0.892 |
+| flutterdec | 267/66/160/2704/79 | 0.648 | 0.084 | 265/36/204/2692/47 | 0.761 | 0.083 |
+
+The tools' outputs are the same in both. The readers changed: they had been written on a
+fixture of one Dart release, and the apps have nine. Every change is listed in RULES.md,
+"Changes to track B after the first number"; 1 to 6 came first (AOTopsy to 0.848/0.783,
+dae to 0.907/0.876, Jadart to its final row), 7 to 10 out of the audit. Two of them
+concern the truth and not a reader. AOTopsy gained 552 correct sites by them, dae 218,
+Jadart 46, and flutterdec lost 2 correct and 62 wrong and phantom ones. So the first table
+was unfair to the rivals and is not to be quoted.
+
+Track A was not scored again. dae's lines are put in the order of the code here and read
+as printed there, so track A may count dae too low.
+
+## Audit of the readers
+
+RULES.md, "Audit of the readers", says how. A scorer fault is an event whose label is the
+reader's doing and not the text's.
+
+| tool | wrong and phantom events read | faults in the last sample | missing and unknown read | faults |
+|---|---|---|---|---|
+| AOTopsy | 87 | 2 of 60 (3.3%), seed 102 | 40, seed 201 | 1 (2.5%) |
+| dae | 120, and 148 functions | 0 of 60, seed 103 | 40, seed 201 | 0 |
+| flutterdec | 105 | 0 of 60, seed 102 | 40, seed 201 | 0 |
+| Jadart | all there are, 0 | none | all 42 | 0 |
+
+- The first column counts every sample. The one with seed 101 was read in part, for
+  AOTopsy (27 events, 3 faults) and flutterdec (45, 3 faults). For dae every function that
+  was not whole was read instead, up to where its text first leaves the CPU's path.
+- dae's second sample, seed 102, was first counted as 2 faults in 60. A later look found
+  two more in it, boxes counted as wrong for the number they hold (change 10). That made
+  it 4 of 60, so a third was drawn.
+- The faults found in the last samples are mended as well. The rates are those before.
+- The same people wrote the readers and read the samples. A reader from outside would be
+  the better judge, and the sheet for it is one command (README.md).
+
+## Validation
+
+- **Baseline**: 1.000 at levels M and S on all 575 functions.
+- **Mutation** (seed 11): 10% of the baseline's right events altered gives 10.2% wrong,
+  327 of 3,197, within the 2 points allowed. No other label appears.
+- **Hand check**: 30 events drawn at random over all four tools and all labels, seed 600,
+  each read against the disassembly and the CPU's path: **30 of 30 hold**. The draw had 8
+  events of Jadart, 8 of AOTopsy, 4 of dae and 10 of flutterdec; 20 correct, 8 missing and
+  2 unknown. It held no wrong one, which the audit covers. Seven of the missing ones are
+  functions flutterdec has no body for, checked in its output folder.
+
+      python3 bench/track_b/sheet.py APPS OUTS 30 600
+
+- **A text that runs off its end** makes no return. Read as a return instead, dae would
+  score 0.911 and 0.892, flutterdec 0.742 and 0.083, and AOTopsy the same.
+
+## Not checked
+
+- Code the 8 states of a function do not reach, and the 25 functions not run.
+- Whether the made-up states are ones the app would ever be in.
+- Obfuscated apps, Dart 3.13 and later, x86_64, and flutterdec's Blutter backend, which
+  needs a Blutter built for each release.
