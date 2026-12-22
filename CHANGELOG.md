@@ -88,6 +88,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **An object allocated in line is its own `new` through a spill of its pointer.** Where
+  the pointer was stored to a frame slot and read back into another register, a header
+  stored through the copy printed raw, `(t0 - 15).tags = 0x3e19c;`, and the one stored
+  through the pointer itself after it printed as the `new`. The reload now holds the new
+  object as a `mov` copy does, so the first header store is the `new` and the second a
+  store to it. Only a word stored and reloaded off FP is carried, and nothing that may
+  have written the slot or FP may stand between (#576).
+
 - **A call lists the arguments its caller passes on untouched.** A function that hands a
   parameter to a call in the register it came in sets no register for it, and the whole
   list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,

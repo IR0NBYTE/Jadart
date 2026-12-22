@@ -36343,6 +36343,29 @@ def test_the_new_object_is_one_value_however_the_body_reads_it():
     assert body[body.index("THR.field_0x60 += 16;") + 1] == "return new double();", body
 
 
+def test_a_header_stored_through_a_reloaded_spill_is_the_new():
+    """The pointer of an object allocated in line, stored to a frame slot and read
+    back into another register, is the object as a copy made by `mov` is. Its first
+    header store, through the reloaded copy, printed raw, `(t0 - 15).tags =
+    0x3e19c;`, and the second, through the pointer itself, as the `new`. The first
+    is now the `new` and the second a store to it. Where anything may have written
+    the slot between, a store over it, a reload of another slot, a store off a copy
+    of FP or a write of FP, the reload is not the object and nothing changes (#576)."""
+    spill = _BUMPS_360[0] + "\n    stur x2, [x29, #-8]\n    ldur x3, [x29, #-8]"
+    body = _inline_360(bump=spill, store="stur x4, [x3, #-1]\n    stur x4, [x2, #-1]")
+    at = body.index("THR.field_0x60 += 16;") + 1
+    made = re.fullmatch(r"var (t\d+) = new double\(\);", body[at])
+    assert made and body[at + 1] == f"{made.group(1)}.tags = 0x3e19c;", body
+    assert not [ln for ln in body if re.search(r"\(t\d+ - 15\)\.tags", ln)], body
+    for between in ("stur x5, [x29, #-8]", "mov x6, x29\n    stur x5, [x6, #-8]",
+                    "mov x29, x15"):
+        bump = spill.replace("ldur x3", between + "\n    ldur x3")
+        body = _inline_360(bump=bump, store="stur x4, [x3, #-1]")
+        assert sum("new double()" in ln for ln in body) == 1, (between, body)
+    bump = spill.replace("ldur x3, [x29, #-8]", "ldur x3, [x29, #-16]")
+    body = _inline_360(bump=bump, store="stur x4, [x3, #-1]")
+    assert sum("new double()" in ln for ln in body) == 1, body
+
 def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():
     """`removeViewInsets` on the clean fixture boxes a double in line, and printed
     `(t1 - 15).tags = 0x3e19c;   // 127182 if Smi` and `dmb ishst` where the slow
