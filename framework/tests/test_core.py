@@ -44829,6 +44829,20 @@ def test_the_benchmark_reads_flutterdecs_recorded_text():
             146: "ret missing, store/16 correct"}
 
 
+def test_the_benchmark_reads_flutterdecs_text_under_blutters_names():
+    """With its Blutter backend flutterdec names a file after the function, with no
+    address, and the callee is `clone`. The address is read from the disassembly beside
+    it: ids 94, 100, 217 and 361 are `closure_`, `_`, `_handlePointerDown` and
+    `dependOnInheritedElement` there (#599)."""
+    with _bench_without_a_cpu() as score:
+        _texts, sites = _read_a_sample(score, "flutterdec_blutter")
+        assert sites == {
+            94: "ret correct, store/24 correct, store/28 correct, store/32 correct",
+            100: "ret missing, store/12 correct, store/8 correct",
+            217: "ret unknown",
+            361: "call/36 correct, call/76 correct, ret correct"}
+
+
 def test_the_benchmark_reads_jadarts_recorded_text():
     """Jadart's own two spellings, read by the same extractor: the default one, a pair's
     second result as `.$1` (361), and `--dart`, where the header of a body that awaits
@@ -44845,6 +44859,57 @@ def test_the_benchmark_reads_jadarts_recorded_text():
         assert set(texts) == {361, "pop"}
         assert texts["pop"].startswith("  pop() async {")
         assert texts["pop"].endswith("\n    return NULL;\n  }")
+
+
+def test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network(tmp_path):
+    """bench/rivals/run.sh ran on macOS alone. On Linux it makes a network namespace, and
+    where it cannot, or `unshare` leaves the program in the network of the machine, or
+    the system is another one, it runs nothing and exits 126 (#599). `touch` stands in
+    for the rival's binary, and the file it would make says whether it ran."""
+    import shutil
+    import socket
+    import subprocess
+    if os.name == "nt" or not shutil.which("bash"):
+        _skip("  SKIP test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network "
+              "(run.sh needs bash)")
+    wrapper = os.path.join(_BENCH, "rivals", "run.sh")
+    tools, tmp, ran = tmp_path / "bin", tmp_path / "tmp", tmp_path / "ran"
+    tools.mkdir()
+    tmp.mkdir()
+
+    def run(*cmd, **fakes):
+        for name, body in fakes.items():
+            (tools / name).write_text("#!/bin/sh\n" + body + "\n")
+            (tools / name).chmod(0o755)
+        env = dict(os.environ, TMPDIR=str(tmp),
+                   PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        p = subprocess.run(["bash", wrapper, *cmd], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert os.listdir(tmp) == []            # its working folder is gone either way
+        return p
+
+    # `unshare` with its options dropped, as if it had made no namespace
+    in_place = 'while case $1 in -*) ;; *) false ;; esac; do shift; done; exec "$@"'
+    for uname, unshare in (("Linux", "exit 1"), ("Linux", in_place), ("Plan9", in_place)):
+        p = run("touch", str(ran), uname=f"echo {uname}", unshare=unshare)
+        assert p.returncode == 126 and "not running touch" in p.stderr, (uname, p)
+        assert not ran.exists(), (uname, unshare)
+
+    if not sys.platform.startswith("linux"):
+        return
+    for name in ("uname", "unshare"):
+        (tools / name).unlink()
+    probe = ("import socket, sys\n"
+             "try: socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)\n"
+             "except OSError: sys.exit(7)\n")
+    with socket.create_server(("127.0.0.1", 0)) as here:
+        port = str(here.getsockname()[1])
+        cmd = [sys.executable, "-c", probe, port]
+        assert subprocess.run(cmd, timeout=60).returncode == 0
+        p = run(*cmd)
+        # 126 where the machine lets nobody make a namespace, as some CI runners do
+        assert p.returncode in (7, 126), p
+        assert (p.returncode == 126) == ("not running" in p.stderr), p
 
 
 def test_the_benchmark_ends_a_body_at_its_own_brace(tmp_path):

@@ -1,0 +1,21 @@
+dynamic dependOnInheritedElement(int receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
+  if (receiver == param2) {
+    final t1 = clone((receiver + 1), param5, param2, param3);
+  }
+  else {
+    if (receiver == 0) {
+      reg20.f39 = param5;
+      final t1 = clone(receiver, param1, param2, param3);
+    }
+    else {
+      if ((receiver ^ receiver) != 0) {
+        reg20.f39 = (receiver ^ receiver);
+        final t1 = clone(receiver, param1, param2, param3);
+      }
+      else {
+        final t1 = clone(receiver, receiver, param2, param3);
+        return t1;
+      }
+    }
+  }
+}

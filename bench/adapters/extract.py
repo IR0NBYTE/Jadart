@@ -87,6 +87,21 @@ def flutterdec(outdir, rows, text_va):
     return got
 
 
+def flutterdec_blutter(outdir, rows, text_va):
+    """With names from Blutter a file is called `ID_NAME.dartpseudo` and no address is in
+    it. `--emit-asm` writes `asm/ID_NAME.s` too, whose first line starts with one."""
+    want = {p["pc"] + text_va: p["id"] for p in rows}
+    got = {}
+    for f in _files(os.path.join(outdir, "asm"), ".s"):
+        with open(f, errors="replace") as fh:
+            m = re.match(r"0x([0-9a-f]+): ", fh.readline())
+        if m and int(m.group(1), 16) in want:
+            body = os.path.join(outdir, "pseudocode",
+                                os.path.basename(f)[:-2] + ".dartpseudo")
+            got[want[int(m.group(1), 16)]] = open(body, errors="replace").read()
+    return got
+
+
 def disasm(outdir, rows, text_va):
     """The baseline needs no tool output: it is the planted words, disassembled."""
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
@@ -99,4 +114,7 @@ def disasm(outdir, rows, text_va):
     return got
 
 
-TOOLS = dict(jadart=jadart, jadart_dart=jadart, aotopsy=aotopsy, dae=dae, flutterdec=flutterdec, flutterdec_default=flutterdec, disasm=disasm)
+TOOLS = dict(jadart=jadart, jadart_dart=jadart, aotopsy=aotopsy, dae=dae,
+             flutterdec=flutterdec, flutterdec_default=flutterdec,
+             flutterdec_blutter=flutterdec_blutter,
+             flutterdec_blutter_default=flutterdec_blutter, disasm=disasm)
