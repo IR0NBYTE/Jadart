@@ -88,6 +88,69 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call lists the arguments its caller passes on untouched.** A function that hands a
+  parameter to a call in the register it came in sets no register for it, and the whole
+  list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,
+  a2)`. A value whose only reader was such a list was dropped with it, the `if` that picks
+  `ignoreCurrentFocus` in `findFirstFocus` among them. The register is listed now where
+  the callee reads it, or the arguments descriptor counts it, and no way from the entry to
+  the call writes it. On the clean fixture 6,601 calls printed `(...)` and 6,146 do. A
+  block no edge leads to is left out, as a handler comes in with the exception in those
+  registers (#573).
+
+- **A call through a register can hand back two values.** A record of two fields comes
+  back in x0 and x1, and x1 read after a direct call or a dispatch call is its second
+  field, `t0.$2`. After a call through a closure's or an object's entry point the read
+  was left to a name no line sets, `return t1 + t0;`. It reads `return t0.$1 + t0.$2;`
+  now. A stub reached through a Code object off the pool, or through the thread, may give
+  x1 back unchanged, and is left as it was (#583).
+
+- **A value spilled just above a switchable call's arguments is not one of them.** A
+  generic call pushes its type-argument vector first, one word above what the receiver
+  load counts, and any store to that word was read as the vector. One made after the
+  arguments were pushed is a spill to the frame slot there: `pool_0x1dc8(x9, x1, x2)` now
+  reads `pool_0x1dc8(x1, x2)`. No call on either fixture is one (#579).
+
+- **A block nothing reaches that jumps into a loop no longer takes a value from the code
+  after it.** One that comes in past the loop's head was counted as part of the loop, so
+  a register it alone writes was forgotten at the exit: a function that set `t0 = 8`
+  before the loop ended `return x0;`, the value it came in with. The block is printed
+  apart, under its note, and its jump already says the names were not checked for it, so
+  the registers it writes are no longer the loop's. What it may store to the frame still
+  counts, as it may be a handler, and so does a block that jumps to the head (#593).
+
+- **A loop prints no write-back past the jump that leaves it.** Where every path through
+  a loop's body ends in a `break`, a `goto` or a `return`, the names the loop carries
+  were still written back at its foot, `break; t3 = t8; t5 = t9;`, lines that never run
+  and that nothing reads. They are gone where the last line of the body is a jump, or
+  closes an `if` whose arms both end in one. Five functions change on the clean fixture:
+  `print.dart` had seven such lines in a row, `t12 = x10;` to `t18 = x9;`, each spelling
+  a bare register (#590).
+
+- **A value handed down a long chain of loops is carried through all of them.** Loops
+  that each copy what the loop before them set take one more walk per loop to carry,
+  and four was the most a function got. The sixth loop of such a chain read the bare
+  register the first one wrote, `t1 = x2;`, the x2 the function came in with, and the
+  first loop's copy was gone from the text. The walk is asked once for each loop of the
+  function now, and still stops at the first one that carries nothing more, so a body
+  with five or fewer prints as it did. Nothing changes on either fixture (#584).
+
+- **A call's result made in a loop is carried out of the loop.** A loop that called
+  out left the last call's result in x0, and the code after it read x0 bare: `return
+  x0;`, the value the function came in with, where the machine returns what the last
+  call gave back. The body named the result inside the loop and dropped it. A register
+  the loop's own rows write is marked lost at its exit, so a read after the loop is
+  carried under a name on the next walk, and a call's writes were left out of that mark
+  (#208), its result with them. The register a call in the loop names its result in,
+  x0, d0 for a double and x1 too for the second of two values, now counts as the
+  loop's own write, so the result is carried out from the head, the latch, an arm and
+  a break, through a loop around the loop, and starts from the value the function came
+  in with where the loop may not run. Registers a call destroys without returning in
+  them are left as they were (#587). One function changes on each fixture, the same
+  one: `parsePartialString` handed `chunkStringEscapeU` the x0 it came in with after
+  its loop, where the machine holds the receiver the loop never changes, and now
+  hands it `this` (#574).
+
 - **`--dart` keeps the brace of a block as code when it keeps a line whole.** A line
   with no Dart spelling is kept as `verbatim("...")`, and a kept line that opened a
   block took its `{` into the string while the matching `}` stayed outside, so the
@@ -96,6 +159,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   one too, and one that only closes prints as `} verbatim("...");`, so the braces
   pair and `unspell` still gives the printed line back. The printer writes no such
   line today, so neither fixture's export changes (#601).
+- **`summary.txt` of an `export --dart` says how much of the tree is kept as text.** A
+  line the spelling cannot express is kept as `verbatim("...")` and an instruction the
+  lifter does not model as `asm("...")`, and both only showed to a grep of every file
+  (#602). Two lines under `spelling` now count each, and the bodies that hold any:
+  322 `asm` lines in 221 bodies and no `verbatim` line on the clean fixture and on the
+  obfuscated one, the same with any `--jobs`. `export -j` carries the same counts as
+  `kept`, with `--dart` only.
 
 - **`tools/bench.py --check` no longer fails a change on the load of the machine.**
   `export` and `exportobf` run one process per core, so their time follows whatever
