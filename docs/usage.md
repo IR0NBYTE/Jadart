@@ -136,6 +136,9 @@ What the text means is the same in both spellings:
   neither fixture has one. A brace that opens or closes a block stays outside the
   string, `if (verbatim("...")) {` and `} verbatim("...");`, so the braces still pair.
   Anything that reads the default text keeps doing so through it.
+- `summary.txt` says how much of the tree is kept as text rather than spelled: the
+  lines that call `asm(...)` and `verbatim(...)`, and how many bodies hold any, under
+  `spelling`. The numbers are the same whatever `--jobs` is.
 
 Without `--dart` the tree is the same bytes as before. The flag is for tier 3.
 
@@ -416,8 +419,10 @@ times the body calls it, given only where that is more than once. `kind` is `dir
 `NullCastError` and the like), `tail` (the `goto` a body leaves by, under the name the
 body prints: a stub's, a function's, or `sub_0x...` for an address with none), `virtual`
 (a dispatch, named by its selector as printed: `build`, `sel_0xf0a`, a getter `field`, a
-setter `field=`) or `indirect` (a call through a value, named by the expression it calls,
-or by its register in a body printed flat). An entry whose callee is a code range in this
+setter `field=`), `runtime` (a call into the VM runtime through the CallToRuntime stub,
+named `runtime_0x470` by the Thread slot its entry is read from) or `indirect` (a call
+through a value, named by the expression it calls, or by its register in a body printed
+flat). An entry whose callee is a code range in this
 binary also has its `va`, the address `lift` and `disasm` take; a virtual or indirect one
 has none. A call printed with its arguments cut, `Positioned.directional(...)`, counts
 like any other.

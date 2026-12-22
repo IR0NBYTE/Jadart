@@ -3146,6 +3146,45 @@ _LOST = "x15?"
 _UPPER = V("", P_ATOM)
 
 
+#: A printed line control does not go on from to the line under it.
+_LEAVES_RE = re.compile(r"(?:break|continue|rethrow|goto [^;]+|return\b.*|throw .*);"
+                        r"(?:   //.*)?$")
+
+
+def _leaves_all(lines: list, pad: str) -> bool:
+    """Whether control never runs off the end of `lines`, a printed block indented by
+    `pad`: its last line is a jump, or closes an `if` with an `else` whose arms both end
+    so. Read off the text, and a label further up changes nothing: what runs from it runs
+    into the last line too. A loop at the end may be left by a `break`, and is taken to
+    go on."""
+    todo = [(0, len(lines), pad)]
+    while todo:
+        lo, hi, pad = todo.pop()
+        if hi <= lo:
+            return False
+        last = lines[hi - 1]
+        if last.startswith(pad) and _LEAVES_RE.match(last, len(pad)):
+            continue
+        if last != pad + "}":
+            return False
+        other = pad + "} else {"
+        at = hi - 2
+        while at >= lo and lines[at] != other:
+            # A line of this block's own before an `else`: it closes a loop, or an
+            # `if` with nothing on its other side.
+            if not lines[at].startswith(pad + " "):
+                return False
+            at -= 1
+        top = at - 1
+        while top >= lo and lines[top].startswith(pad + " "):
+            top -= 1
+        if at < lo or top < lo or not lines[top].startswith(pad + "if ("):
+            return False
+        deeper = lines[hi - 2][:len(lines[hi - 2]) - len(lines[hi - 2].lstrip())]
+        todo += [(at + 1, hi - 1, deeper), (top + 1, at, deeper)]
+    return True
+
+
 def _drop_outgoing(st: State):
     """Forget the outgoing-argument area. A call consumes it, and leaving the slots behind
     would let one call's arguments be read back as the next call's."""
@@ -5962,6 +6001,8 @@ class Lifter:
         self._read_ahead = None
         #: {call address: _call_plan's answer}, filled a block at a time by _call_reads.
         self._plans: dict = {}
+        #: `_handed_on`'s answer, worked out the first time a call asks (#573).
+        self._xw = None
         #: `_v_written`'s answer, worked out the first time a call lists a double.
         self._vw = None
         #: `_x_pending`'s, the same way.
@@ -6181,6 +6222,7 @@ class Lifter:
         #: Per header and per block, what nested loops ask again for each loop around
         #: them; see _loop_nodes, _written, _accesses and _reload_step (#162).
         self._loops: dict = {}
+        self._apart = None               # `_joined_loop`'s blocks no entry reaches (#593)
         #: per block, what `_exit_slots` asks of every block that can reach it; see
         #: _near_written. And per block, which strongly connected piece of the graph it
         #: is in; see _pieces.
@@ -7113,9 +7155,11 @@ class Lifter:
         type-argument vector where it counts one: a generic call's hidden first
         argument, which heads the list as it does where nothing is named. A
         type_args_len the snapshot does not state is taken as none only where the
-        count pushed says so."""
+        count pushed says so. A register the function has not touched passes on what it
+        was called with (`_handed_on`): the descriptor counts it, so it is an argument
+        though no row here sets it (#573)."""
         n, (tlen, count, size, names), _how = plan
-        regs = [st.reg.get(r) for r in ARG_REGS[:n]]
+        regs = [st.reg.get(r) or self._handed_on(r, st) for r in ARG_REGS[:n]]
         if None in regs or (tlen is None and not count):
             return None
         got, lead = list(pushed or ()), 1 if tlen else 0
@@ -10701,8 +10745,11 @@ class Lifter:
         if how == "switch":
             # a generic call's type-argument vector heads the list, as `_desc_args`
             # lists one: a lead that is no argument, and has no name
+            # ...and -1 a word stored above the list after it, which is no part of it
             count, lead = d
-            return (got, None, lead) if len(got) == count + lead else None
+            if len(got) != count + abs(lead):
+                return None
+            return (got[1:], None, 0) if lead < 0 else (got, None, lead)
         if how == "cached":
             return (got, None, 0) if got and len(got) == d else None
         if how == "all":
@@ -10731,7 +10778,7 @@ class Lifter:
             return None
         # ARG_REGS, not x1..xk: the fourth register argument is in X5, and X4 is
         # ARGS_DESC_REG. Walking x1..xk rendered the arguments descriptor as an argument.
-        regs = [st.reg.get(r) for r in ARG_REGS[:n]]
+        regs = [st.reg.get(r) or self._handed_on(r, st) for r in ARG_REGS[:n]]
         if None in regs:               # the caller did not establish this arg locally
             return None                # not safe to attribute, so fall back
         return regs + (got if how == "six" else []), None, 0
@@ -10801,6 +10848,46 @@ class Lifter:
         for (_a, mn, op, note) in self.blocks[b].insns[:k]:
             out |= _v_defs(mn, op, note)
         return out
+
+    def _handed_on(self, reg: str, st: State):
+        """The value `reg` was called with, where no way from the entry to the row at
+        hand writes it, or None. The walk having nothing for it does not say so alone: a
+        section no edge leads to starts with nothing, and a catch entry has the exception
+        in x0 and the stack trace in x1. So a block no entry reaches counts as writing
+        every register, a stack check's slow path apart, which writes what its stub does
+        and comes back (#573)."""
+        if self._xw is None:
+            gen, inn, where = {}, {}, {}
+            for b, blk in self.blocks.items():
+                g = 0
+                for k, (a, mn, op, note) in enumerate(blk.insns):
+                    where[a] = (b, k)
+                    g |= _stub_kills(note, _def_use_masks(mn, op)[0])
+                gen[b] = g
+                inn[b] = 0 if (b == self.entry or self._preds.get(b)
+                               or b in self.slow_paths) else -1
+            todo = list(self.blocks)
+            while todo:
+                b = todo.pop()
+                out = inn[b] | gen[b]
+                for sc in self.blocks[b].succ:
+                    if sc in inn and out & ~inn[sc]:
+                        inn[sc] |= out
+                        todo.append(sc)
+            self._xw = (inn, where)
+        inn, where = self._xw
+        hit = where.get(self._insns[self._at][0]) if self._insns else None
+        if hit is None:
+            return None
+        b, k = hit
+        if self._idom is None:
+            self._dom_tree()
+        if b not in self._idom or self._root_of.get(b, self.entry) != self.entry:
+            return None
+        wrote = inn[b]
+        for (_a, mn, op, note) in self.blocks[b].insns[:k]:
+            wrote |= _stub_kills(note, _def_use_masks(mn, op)[0])
+        return None if wrote & _reg_mask((reg,)) else self._leaf(reg, st)
 
     def _x_pending(self, addr) -> frozenset:
         """The ARG_REGS some way into the call at `addr` wrote and nothing read since,
@@ -11119,6 +11206,28 @@ class Lifter:
             out.append(_lr())
         return tuple(out)
 
+    def _runtime_call(self, st: State, tgt) -> tuple | None:
+        """(`runtime_0x<slot>`, argument count) for a call into the VM runtime, else None.
+
+        Assembler::CallRuntime loads the entry it calls into x5 off the thread, the
+        argument count into x4, and calls through the CallToRuntime stub's entry
+        (assembler_arm64.cc:1805-1808 at 3.12.2). Every such call printed
+        `THR.field_0x210(...)`, the same text whichever entry it called; on the clean
+        fixture that is 98 calls in 88 functions, with 35 different entries (#578).
+        Only where the call goes through that slot at the offset the snapshot's
+        release has it (vmstubs.THREAD_SLOTS), x5 holds a word read whole off the
+        thread, and x4 a count the body set. The entry is named by its slot, as the
+        slot is all the binary says of it."""
+        at = getattr(self.heap_slots, "call_to_runtime", None)
+        if at is None or tgt is None or tgt.text != f"{_THR}.field_0x{at:x}":
+            return None
+        entry, argc = st.reg.get("x5"), st.reg.get("x4")
+        m = _THR_SLOT.fullmatch(entry.text) if entry is not None else None
+        if m is None or argc is None or not _INT_LITERAL.match(argc.text):
+            return None
+        n = int(argc.text, 0)
+        return (f"runtime_0x{m.group(1)}", n) if n >= 0 else None
+
     def _before_brk(self) -> bool:
         """Whether the row being stepped has one row after it in its block, a `brk`."""
         insns, k = self._insns, self._at
@@ -11385,12 +11494,28 @@ class Lifter:
                                                       callee=eq)]
             # indirect call through an object field / closure: show what we call through
             shown = stack_args if stack_args is not None else "..."
+            runtime = self._runtime_call(st, tgt_val)
+            if runtime is not None:
+                # Named by the entry x5 was read from; `(...)` where x4 counts arguments,
+                # since which of the words pushed before are them is not read (#578).
+                tgt_val, shown = V(runtime[0], P_ATOM), "" if not runtime[1] else "..."
             # `tgt_val` was read off the state before this point, so the callee register is
             # still spelled as the thing being called and not as its post-call garbage.
             # A subtype test cache stub answers in its own register, not x0 (#490).
             res = self._stc_result(tgt)
             pins = self._pin_call(st)
-            pins += self._clobber_call(st, res)
+            # A closure or an object's own entry point is Dart code, and may hand back a
+            # second value as a dispatch call does. A Code object off the pool or a slot
+            # of the thread is a stub's, whose registers are its own (#280): one that
+            # gives x1 back read as a call returning two. A switchable call is a Dart
+            # call through the pool (#583).
+            text = tgt_val.text if tgt_val else ""
+            plan = self._plans.get(addr)
+            two = (res is None and text != tgt
+                   and (not text.startswith(("pool_", "THR."))
+                        or (plan is not None and plan[2] == "switch"))
+                   and self._two(None))
+            pins += self._clobber_call(st, res, two=two)
             # A call with nothing but a `brk` after it never comes back: the compiler
             # puts the trap there because nothing follows the call, and a call that
             # returned would run into it. So it ends its path, as a call to a stub
@@ -11400,14 +11525,14 @@ class Lifter:
             ends = self._before_brk()
             if tgt_val and tgt_val.prec >= P_POST and "DISPATCH" not in tgt_val.text:
                 callee = _wrap(tgt_val, P_POST)
-                self.called.append((callee, "indirect", None))
+                self.called.append((callee, "runtime" if runtime else "indirect", None))
                 if ends:
                     return pins + [f"throw {callee}({shown});"]
-                return pins + self._result(st, f"{callee}({shown})", reg=res)
+                return pins + self._result(st, f"{callee}({shown})", reg=res, two=two)
             self.called.append(("(dynamic call)", "indirect", None))
             if ends:
                 return pins + [f"throw (dynamic call)({shown});"]
-            return pins + self._result(st, f"(dynamic call)({shown})", reg=res)
+            return pins + self._result(st, f"(dynamic call)({shown})", reg=res, two=two)
 
         # stores: object field (side effect) vs stack slot (tracked, no output)
         if _raw_store(mn):
@@ -15276,6 +15401,13 @@ class Lifter:
         # strongly connected set whose every entering edge reaches the header, and
         # Ghidra's `LoopBody` marks the same one off the back edges.
         nodes = self._back_loop(header)
+        # Not a block no path from an entry reaches that jumps into the body past its
+        # head. It may be a handler, so `_back_loop` keeps it for what a trip may do to
+        # the frame, but it is placed apart, and its jump says the names past the label it
+        # leads to were worked out for the ways in above it. Counted here, a register it
+        # alone writes was forgotten at the loop's exit, and the `return` past the loop
+        # read x0 bare where the loop never wrote it (#593).
+        nodes = self._joined_loop(header, nodes)
         carried = self.carried.get(header)
         if carried is None:
             carried = (self._loop_live_in(header, nodes)
@@ -15427,6 +15559,11 @@ class Lifter:
                 drop.add(r)
         # The back edge assigns all of these AT ONCE, so any one that another reads has to
         # be captured before the group runs. See _parallel_copy.
+        # Where no path reaches the end of the body, nothing comes round to read them: the
+        # lines stood after the last `break`, `break; t3 = t8;`, and never ran (#590). The
+        # breaks and gotos inside have written what they leave with (`_carry_out`).
+        if pairs and _leaves_all(blines, pad + indent):
+            pairs = []
         tail = self._parallel_copy(st, pairs, pad + indent)
         # Its lines are this loop's own, a level in, and no walk reads them: a register
         # an inner loop wrote and dropped that one of them spells is on record here, as
@@ -15691,6 +15828,28 @@ class Lifter:
         # a loop now, not once per loop (#129).
         got = self._backloops[header] = nest.closure(header, latches)
         return got
+
+    def _joined_loop(self, header, nodes) -> frozenset:
+        """`nodes`, the body of the loop at `header`, without the blocks no entry reaches
+        (`_dom_tree`) that come into it past its head alone. One that jumps to the head is
+        a way round the loop, as `_back_loop` has it, and stays with what leads to it
+        (#278). So does a stack check's slow path: it is cut from the text, and nothing
+        there says what its stub left behind (#593)."""
+        if self._apart is None:
+            if self._idom is None:
+                self._dom_tree()
+            self._apart = frozenset(b for b in self.blocks if b not in self._idom
+                                    and b not in self.slow_paths)
+        if not self._apart or self._apart.isdisjoint(nodes):
+            return nodes
+        odd = self._apart & nodes
+        kept, stack = set(), [header]
+        while stack:
+            for p in self._preds.get(stack.pop(), ()):
+                if p in odd and p not in kept:
+                    kept.add(p)
+                    stack.append(p)
+        return nodes - (odd - kept)
 
     def _go_nested(self) -> None:
         """Turn on the nest of loops for this function: from here `_back_loop` and
@@ -16650,7 +16809,10 @@ def _switch_site(insns, i, starts):
     are no such words. They must fill exactly SP + 0 to SP + k * 8 as SP stands at
     the receiver load, `lead` 0, or that and one word more, `lead` 1: a generic
     call's type-argument vector, its first argument (dart_entry.h) and so pushed
-    first, above the receiver, and not counted in SizeWithoutTypeArgs."""
+    first, above the receiver, and not counted in SizeWithoutTypeArgs. So that word is
+    the vector only where no store of an argument comes before the store of it. One made
+    after them is a spill to the frame slot that sits just above, and `lead` is -1: a
+    word there that the call does not take (#579)."""
     sp_reg = _sp_reg()
     pp_reg = _PP_REG.get(sp_reg)
     if pp_reg is None:
@@ -16704,6 +16866,8 @@ def _switch_site(insns, i, starts):
         return None
     sp = _reg_mask((sp_reg,))
     slots, delta, blank = set(), 0, False
+    words = set(range(0, (k + 1) * 8, 8))
+    vector = False                      # the last store to that word is seen, and first
     stop = max(-1, j - 2 - _SWITCH_BACK)
     for j in range(j - 2, stop, -1):
         _a, mn, op, _n = insns[j]
@@ -16732,15 +16896,19 @@ def _switch_site(insns, i, starts):
                 or ("x30" in ops[:-1] and not _lr_set(insns, j, stop, starts))):
             return None
         at = delta if m[4] else delta + m[1]
+        seen = (k + 1) * 8 in slots
         slots.update(range(at, at + 8 * (len(ops) - 1), 8))
+        if not seen and (k + 1) * 8 in slots:
+            vector = words <= slots     # read backward: nothing of the list is before it
         if m[4]:
             delta -= m[1]
     else:
         if stop >= 0:
             return None
-    for lead in (0, 1):
-        if slots == set(range(0, (k + 1 + lead) * 8, 8)):
-            return k + 1, lead
+    if slots == words:
+        return k + 1, 0
+    if slots == words | {(k + 1) * 8}:
+        return k + 1, 1 if vector else -1
     return None
 
 
@@ -17982,8 +18150,9 @@ _TMP_RE = re.compile(r"\bt\d+\b")
 _BODY_WORDS = frozenset({"var", "if", "else", "while", "break", "continue", "goto",
                          "return", "new"})
 #: The prefixes of the names this file mints by offset or address: a pool slot, a pool
-#: base, a call target, a selector, a label. A field is `_FIELD_ANY` without its dot.
-_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x")
+#: base, a call target, a selector, a label, a runtime entry by its Thread slot
+#: (`Lifter._runtime_call`). A field is `_FIELD_ANY` without its dot.
+_MINTED_PREFIXES = ("pool_", "sub_0x", "sel_", "L_0x", "runtime_0x")
 
 
 def _own_words():
@@ -19805,8 +19974,10 @@ def _args_kept(blocks, raw, stack) -> bool:
     return True
 
 
-#: How many walks `_lift_function` makes to carry what the walk before it showed a
-#: loop dropped: one for each loop in a chain that hands a register on by a `mov`.
+#: How many walks `_lift_function` makes at least before it stops asking what the walk
+#: before it showed a loop dropped. A chain of loops that hand a register on by a `mov`
+#: takes one walk a loop, so a body with more loops than this is asked once for each:
+#: the sixth of such a chain read the bare register while this was the most (#584).
 _CARRY_WALKS = 4
 
 
@@ -20238,8 +20409,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # record and no walk came to carry it (#507).
         # And that walk's new lines may read what a loop further up dropped, the
         # second of three loops that each set by a `mov` what the next one copies, so
-        # it is asked again, `_CARRY_WALKS` times at most.
-        for _ in range(_CARRY_WALKS):
+        # it is asked again, once a loop at most: a walk that carries nothing more ends
+        # it, and a chain hands one register on a loop further each walk (#584).
+        walks = max(_CARRY_WALKS, len(lifter._unset))
+        for _ in range(walks):
             shown = printed | lifter.lost_reads
             more = {h: carry.get(h, frozenset())
                     | (r & (printed if h in lifter.exit_unsure else shown))
@@ -20257,7 +20430,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # As often as names were carried by the walks above: the one reader of a
         # name may be the write of another this step takes away, the last loop of a
         # chain whose exit copies its register where nothing reads the copy.
-        for _ in range(_CARRY_WALKS):
+        for _ in range(walks):
             dead = _never_read(lines, {n for names in lifter.carry_names.values()
                                        for n in names})
             unread = {h: frozenset(r for n, r in names.items() if n in dead)

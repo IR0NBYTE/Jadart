@@ -591,6 +591,26 @@ _ASM = re.compile(r'^(\s*)(asm|verbatim)\("((?:[^"\\]|\\.)*)"\);$')
 _LABEL = re.compile(r"^(\s*)(\S+):$")
 
 
+#: The helpers a line calls when it is kept as text rather than spelled: an instruction
+#: the lifter does not model, and a line with no spelling. Both parse, and neither means
+#: anything to a Dart tool, so summary.txt says how many lines of each there are (#602).
+KEPT = ("asm", "verbatim")
+
+
+def kept(line: str):
+    """The one of KEPT a line of `spell`'s output calls, or None. Read from its tokens,
+    so a string that holds `asm(` is not a call, and a name of the binary spelled like a
+    helper has `$n$` and is not one either."""
+    code = _split(line)[0]
+    if "asm(" not in code and "verbatim(" not in code:
+        return None
+    toks = [t for k, t in _tokens(code, _DART) if k != "ws"]
+    for i in range(len(toks) - 1):
+        if toks[i] in KEPT and toks[i + 1] == "(":
+            return toks[i]
+    return None
+
+
 def _awaits(line: str) -> bool:
     """Whether a line of a body awaits, which makes the function `async` to Dart."""
     return any(t == ["name", "await"] for t in _tokens(_split(line)[0], _DART))
