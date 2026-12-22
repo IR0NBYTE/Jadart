@@ -2010,8 +2010,8 @@ class State:
         if reg in self.reg:
             return self.reg[reg]
         if self.fpview:
-            got = self.stale_view(reg)
-            if got is not None:
+            got = self.stale_view(reg)      # may take a name: read a set of registers
+            if got is not None:             # sorted, or its hash order numbers them
                 return got
         return _came_in(ROLE.get(reg, reg))
 
@@ -7677,7 +7677,7 @@ class Lifter:
             # The pop counts as a write (`_written_by`), so one that nothing has set says
             # that it holds what the function came in with: a join takes it for lost
             # otherwise and gives it no name.
-            for r in kept - st.lost - st.opaque:
+            for r in sorted(kept - st.lost - st.opaque):
                 st.reg.setdefault(r, _came_in(r))
         return frozenset(kept)
 
@@ -8989,7 +8989,7 @@ class Lifter:
                                  lo + _access_width(insns[i][1], ops[0]) * len(keys))
         values = set(held.values())
         start = {}
-        for r in regs:
+        for r in sorted(regs):          # a read can take a name (`State.get`)
             v = st.get(r)
             if v.text in values:
                 start[r] = v.text
@@ -9513,7 +9513,8 @@ class Lifter:
             # The comparison is of the sources; `subs x1, x0, x2` sets the flags from x0
             # and x2, and naming the x1 it overwrites would be a line nothing reads.
             srcs = regs if dst is None else _regs(ops[1:])
-            vals = {r: self._leaf(r, st) for r in srcs}
+            # sorted: the read of a value nobody knows takes a name (`State.get`).
+            vals = {r: self._leaf(r, st) for r in sorted(srcs)}
             if read and dst in vals:
                 pat = re.compile(rf"\b{re.escape(dst)}\b")
                 for r, v in sorted(vals.items()):
@@ -10614,7 +10615,7 @@ class Lifter:
                 continue
             if _REG_RE.fullmatch(v.text) or not live & _reg_mask((key,)):
                 continue                      # a bare-register copy, or a dead register
-            if any(st.get(q).text != q for q in _slot_regs(v.text)):
+            if any(st.get(q).text != q for q in sorted(_slot_regs(v.text))):
                 continue                      # already names a reassigned register: stale
             if guard_feed and self._feeds_selfref(key, v.text, self._at + 1):
                 continue                      # feeds a later self-referential store
@@ -14231,7 +14232,7 @@ class Lifter:
         where the goto's target had read `t0 << 6`."""
         live = _mask_regs(self._livein.get(addr, 0))
         for header, _names, _copied in self._carrying:
-            for r in live & self._unset.get(header, {}).keys():
+            for r in sorted(live & self._unset.get(header, {}).keys()):
                 if self._is_bare(r, st):
                     self.lost_reads.add(r)
         lost = st.opaque | st.stale
@@ -14288,7 +14289,7 @@ class Lifter:
         # walk does not run into, and no loop this goto leaves had forgotten it.
         if got.opaque:
             hit |= _mask_regs(self._livein.get(addr, 0)) & got.opaque
-        self.lost_reads.update(r for r in hit if self._is_bare(r, got))
+        self.lost_reads.update(r for r in sorted(hit) if self._is_bare(r, got))
 
     def _is_bare(self, r, st: State) -> bool:
         """Whether `r` reads in `st` as its bare name, or as a name an `if` gave it that
@@ -14911,9 +14912,9 @@ class Lifter:
                 kill = (self._goto_kill(addr)[0] if addr not in self.carried
                         else self._join_kill(addr, entry=True)[0]
                         | self._latch_kill(addr)[0])
-                self.lost_reads.update(r for r in live
-                                       if r in kill and st.get(r).text == r)
-        for r in self.join_doubt.get(addr, ()):
+                self.lost_reads.update(r for r in sorted(live & kill)
+                                       if st.get(r).text == r)
+        for r in sorted(self.join_doubt.get(addr, ())):
             if (r not in self.join_firm and r not in self._printed_regs
                     and st.get(r).text == r and not st.get(r).smi
                     and st.reg.get(r) is not _came_in(r)
@@ -16498,7 +16499,7 @@ class Lifter:
                         # Less the roles, which `_join_kill` leaves out of `kill`
                         # whether or not a block between writes one.
                         if left is not None:
-                            for r in live - kill - _SPECIAL:
+                            for r in sorted(live - kill - _SPECIAL):
                                 v = left.reg.get(r)
                                 if v is not None and self._gone:
                                     v = self._untaken(v)
@@ -17419,7 +17420,8 @@ class Lifter:
             for s in self.blocks[n].succ:
                 if s in nodes or left is None:
                     continue
-                for r in (written - carried) & _mask_regs(self._livein.get(s, 0)):
+                for r in sorted((written - carried)
+                                & _mask_regs(self._livein.get(s, 0))):
                     v = left.get(r)
                     if v.text != r or v.smi or any(
                             v is m for m in marks.get(r, ())):

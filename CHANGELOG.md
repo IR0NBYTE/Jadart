@@ -112,6 +112,13 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **The same binary prints the same text in every run.** Two names could swap places
+  between two runs, `if (!(t1 >= t2))` in one and `if (!(t2 >= t1))` in the next, where a
+  comparison read two double registers last loaded as `q0` and `q1`: each took its name at
+  that read, and the two were read in an order Python picks anew for every process. Eight
+  places in the lifter read registers in such an order and all of them go by name now. No
+  function of the fixtures or of the three apps tried has the case (#596).
+
 - **The names no line sets are gone from nearly all code.** `_computeSizes`, as #575
   reports it, was right since #631. A check of every name declared ahead and set on no
   way in found six more causes. A `switch` arm behind a jump table, which no edge

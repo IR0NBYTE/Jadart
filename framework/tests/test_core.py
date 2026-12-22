@@ -47700,6 +47700,138 @@ ret
     assert "x3.field_0x38 = x2;" in got, got
 
 
+def _expr_that_picks_the_order_of_a_set():
+    """A copy of jadart.expr whose loops walk a set of strings in the order `backwards`
+    says, and which lists in `named` each line whose loop over one was open when a name
+    was made. The order such a set has by itself is the hash seed's, one per process."""
+    import ast
+    from jadart import expr
+    copy = types.ModuleType("jadart.expr_in_order")
+    copy.backwards, copy.named, is_open = False, [], []
+
+    def in_order(x, line):
+        if not isinstance(x, (set, frozenset)) or len(x) < 2 or not all(
+                isinstance(e, str) for e in x):
+            yield from x
+            return
+        is_open.append(line)
+        try:
+            yield from sorted(x, reverse=copy.backwards)
+        finally:
+            is_open.remove(line)
+
+    class Loops(ast.NodeTransformer):
+        def loop(self, n):
+            self.generic_visit(n)
+            if isinstance(n.iter, (ast.Name, ast.Attribute, ast.BinOp, ast.Call)):
+                at = n.iter
+                n.iter = ast.fix_missing_locations(ast.copy_location(ast.Call(
+                    ast.Name("_in_order", ast.Load()), [at, ast.Constant(at.lineno)],
+                    []), at))
+            return n
+        visit_For = visit_comprehension = loop
+
+    with open(expr.__file__, encoding="utf-8") as f:
+        tree = Loops().visit(ast.parse(f.read()))
+    copy.__package__, copy._in_order = "jadart", in_order
+    sys.modules[copy.__name__] = copy           # its dataclasses look themselves up
+    try:
+        exec(compile(tree, expr.__file__, "exec"), copy.__dict__)
+    finally:
+        del sys.modules[copy.__name__]
+    mint = copy.Lifter._mint
+
+    def noted(self, *args):
+        copy.named.extend(is_open)
+        return mint(self, *args)
+    copy.Lifter._mint = noted
+    return copy
+
+
+def test_no_name_is_made_in_the_order_of_a_set():
+    # The first read of a value nobody knows gives it a name (`State.get`), so a loop
+    # that reads the registers of a set numbers them in the order of the set, and that
+    # is the hash seed's: one binary printed `if (!(t1 >= t2))` in one run and
+    # `if (!(t2 >= t1))` in the next (#596). Each body reaches one of the loops that did.
+    lift = _expr_that_picks_the_order_of_a_set()
+    compared = """
+ldur q0, [x20, #7]
+ldur q1, [x20, #0x17]
+fcmp d1, d0
+b.ge L
+stur x2, [x20, #0xf]
+L:
+ret
+"""
+    bodies = (compared, """
+fadd d3, d3, d1
+ldur q1, [x20, #7]
+ldur q1, [x20, #0x1f]
+fadd d1, d3, d2
+""", """
+L:
+bl #0x9200
+ldur q0, [x20, #0xf]
+cbnz x24, L
+fcsel d2, d1, d0, lt
+""", """
+bl #0x9200
+stur d1, [x29, #-0x18]
+ldur q2, [x20, #7]
+L:
+bl #0x9400
+cbnz x24, L
+""", """
+L:
+bl #0x9300
+ldur q0, [x29, #-0x10]
+b.gt M
+fsub d0, d2, d3
+b.gt L
+b.lt M
+M:
+stur x2, [x20, #0x17]
+ret
+""", """
+L:
+bl #0x9200
+ldur q1, [x20, #7]
+b.gt M
+cbnz x24, L
+b M
+M:
+fsub d2, d2, d1
+""", """
+L:
+csel x3, x3, x0, eq
+bl #0x9000
+b.lt M
+cbnz x24, L
+ldur q2, [x20, #0x1f]
+M:
+fcmp d2, d1
+fcvt s1, d0
+""", """
+ret
+L:
+fcsel d2, d2, d0, lt
+ldur q3, [x20, #0x1f]
+M:
+fcvt d0, s0
+b.vc M
+fcsel d2, d1, d3, lt
+cbnz x24, L
+""")
+    for asm in bodies:
+        rows, texts = _noted_509(_rows_485(asm), 0x1000), []
+        for lift.backwards in (False, True):
+            texts.append(lift.lift_function(rows))
+            assert not lift.named, (asm, sorted(set(lift.named)))
+        assert texts[0] == texts[1], (asm, texts)
+    assert re.search(r"if \(!\(t\d+ >= t\d+\)\)", "\n".join(
+        lift.lift_function(_noted_509(_rows_485(compared), 0x1000))))
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
