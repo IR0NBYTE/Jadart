@@ -3830,7 +3830,7 @@ _TAG_ROWS, _SIZE_ROWS = 16, 64
 #: no such layout is here (#577).
 _LENGTH_LAYOUT = {"Array": (16, 4, 12, True), "Context": (16, 4, 8, False),
                   "OneByteString": (16, 1, 8, True), "TwoByteString": (16, 2, 8, True)}
-_LENGTH_LAYOUT.update({f"TypedData{n}Array": (24, size, 20, True) for n, size in (
+_LENGTH_LAYOUT.update({"TypedData" + n + "Array": (24, size, 20, True) for n, size in (
     ("Int8", 1), ("Uint8", 1), ("Uint8Clamped", 1), ("Int16", 2), ("Uint16", 2),
     ("Int32", 4), ("Uint32", 4), ("Int64", 8), ("Uint64", 8), ("Float32", 4),
     ("Float64", 8), ("Float32x4", 16), ("Int32x4", 16), ("Float64x2", 16))})
