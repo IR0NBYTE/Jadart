@@ -88,6 +88,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A pop of FP that is not the epilogue leaves FP unknown.** strip_boilerplate blanks a
+  pop of the FP and LR pair off SP by its shape, and every such pop was read as the frame
+  chain, so `mov x10, x30; ldp x29, x30, [x15], #0x10; mov x30, x10; mov x0, x29`
+  printed `return FP;`, the frame pointer the function came in with, where the CPU
+  returns the word it popped. `Assembler::LeaveFrame` moves SP to FP right before its
+  pop, and a pop is now the chain only with that move in front of it, blanked or not, as
+  an FFI frame's already was. Past any other, x29 reads as the register and nothing off
+  it is a frame slot (#581). A write to SP by an amount the rows do not spell is still
+  read past as before.
+
 - **A call lists the arguments its caller passes on untouched.** A function that hands a
   parameter to a call in the register it came in sets no register for it, and the whole
   list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,

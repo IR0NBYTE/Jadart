@@ -2458,7 +2458,12 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
     move just before it (`prev`, the row before in the block), as blutter's leave-frame
     matcher takes it (CodeAnalyzer_arm64.cpp, tryConsumeLeaveFrameRestore): without it,
     a pop off SP puts whatever was pushed in FP. All 2,550 such pops in the clean
-    fixture and the seven app-sweep libraries have the move. A write-back through FP
+    fixture and the seven app-sweep libraries have the move. The epilogue's pair pop
+    is read the same way, blanked or not: `Assembler::LeaveFrame` (assembler_arm64.cc)
+    is `mov SP, FP` and then the pop, so a pop with no such move in front of it pops a
+    word some row pushed, not the caller's frame pointer. strip_boilerplate blanks it
+    by its shape alone, and read as the chain, a read of x29 past it printed `FP`, the
+    frame pointer the function came in with (#581). A write-back through FP
     moves it, which `_frame_plan` follows where FP holds the frame and `_bump` where it
     does not, so it is None too. `_def_use` names arm64 registers only, so on another
     target no row writes FP."""
@@ -2478,8 +2483,6 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
         got = _addr(ops)
         if got is None or got[0][0] != sp:
             return True
-        if blank:
-            return False
         if prev is None:
             return True
         pmn, pop = raw.get(prev[0], prev[1:3]) if prev[1] == "nop" else prev[1:3]
@@ -11183,7 +11186,22 @@ class Lifter:
         out = self._step_row(st, addr, mn, op, note)
         for r in gave:
             st.restore(r)
+        if mn == "nop" and self._fp_taken(addr, mn, op):
+            st.forget(_frame_regs()[1])
         return out
+
+    def _fp_taken(self, addr, mn: str, op: str) -> bool:
+        """Whether the blanked row being stepped put in FP something other than the
+        frame pointer (`_fp_write` True): a pop of the pair that is not the epilogue's.
+        The walk steps no blanked row, so FP would still read as the frame pointer the
+        function came in with, `return FP;` for a word the pop took off the stack. It
+        is forgotten instead and reads as the register, as a value nothing printed set
+        does (#581)."""
+        got = self.raw.get(addr)
+        if got is None or _frame_regs()[1] not in _def_use(*got)[0]:
+            return False
+        prev = self._insns[self._at - 1] if self._at else None
+        return _fp_write(addr, mn, op, self.raw, prev) is True
 
     def _chain_gives(self, addr, mn: str, op: str) -> tuple:
         """The registers the frame chain row being stepped gives back their role: FP
