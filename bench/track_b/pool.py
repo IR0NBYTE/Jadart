@@ -28,7 +28,7 @@ HEADER = re.compile(rb"\xf5\xf5\xdc\xdc.{16}([0-9a-f]{32})([ -~]*)\x00", re.S)
 
 
 def newest_arm64(index):
-    """(package, version, licence, file row) of each package that has an arm64-v8a file."""
+    """(package, version, licence, file row) of each package with an arm64-v8a file."""
     out = []
     for name, p in sorted(index["packages"].items()):
         rows = [v for v in p["versions"].values()

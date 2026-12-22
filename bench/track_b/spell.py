@@ -6,6 +6,7 @@ draw, before any tool was run on an app; later changes are listed in RULES.md.""
 import os
 import re
 import sys
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -84,40 +85,58 @@ def signed(s):
         s = f"{s[:i]}__signed({s[i:m.start()]}){s[m.end():]}"
 
 
+def vector(e):
+    """A whole vector register is the double in it, and one XORed with itself is 0.0."""
+    e = re.sub(r"\bv(\d+)_16b \^ v\1_16b\b|\(v(\d+)_16b\) \^ \(v\2_16b\)", "0.0", e)
+    return re.sub(r"\bv(\d+)_16b\b", r"d\1", re.sub(r"\(0\.0\) \^ \(0\.0\)", "0.0", e))
+
+
 def at_once(lines):
     """dae's text with a run of register writes put back in the order of the code. It
     folds a block's definitions into one another and prints what is left by the name of
     the register (docs/DECOMPILER.md, "Statement order does not follow address order");
     each line ends in its address. A register folded into a later line that way is the one
-    from before the run, which a name on that line cannot say: it gets a name here."""
-    out, run = [], []
+    from before a line between them that sets it anew: that value gets a name here."""
+    out, run, last = [], [], ""
 
     def family(n):
         return f"[{'wx' if n[0] in 'wx' else 'ds'}]{n[1:]}" if n[1:].isdigit() else n
 
     def close():
-        run.sort(key=lambda r: int(r[3], 16))
-        save, body = [], []
+        # The scratch register's constant, set twice, is printed once with the later
+        # address. Where a line reads it that comes before that address but after it in
+        # print, print order is right.
+        at = [int(r[3], 16) for r in run]
+        for k, (_s, n, e, _a) in enumerate(run):
+            reads = [at[j] for j in range(k + 1, len(run))
+                     if at[j] < at[k] and re.search(rf"\b{family(n)}\b", run[j][2])]
+            if reads and n == "BARRIER" and re.fullmatch(r"-?\d\w*", e) and not any(
+                        at[j] < min(reads) for j in range(len(run)) if run[j][1] == n):
+                at[k] = min(reads) - 1
+        run[:] = [run[k] for k in sorted(range(len(run)), key=lambda k: at[k])]
+        save, body = {}, []                  # line of the run -> what is named before it
         for k, (s, n, e, a) in enumerate(run):
             for j in range(k):
                 old = rf"\b{family(run[j][1])}\b"
                 if re.search(old, e) and any(re.search(old, r[2]) and r[2] in e
                                              for r in run[:j + 1] if r[3] != a):
                     name = f"at_{j}"
-                    save.append(f"{s}var {name} = {run[j][1]}; // {run[0][3]}")
+                    save[j] = f"{s}var {name} = {run[j][1]}; // {run[j][3]}"
                     e = re.sub(old, name, e)
             body.append(f"{s}{n} = {e}; // {a}")
-        out.extend(dict.fromkeys(save))
-        out.extend(body)
+        for k, ln in enumerate(body):
+            out.extend([save[k]] if k in save else [])
+            out.append(ln)
         run.clear()
 
     for ln in lines:
-        m = re.fullmatch(r"(\s*)([wxds]\d+|BARRIER|LR|SP|FP) = (.*?);(?: /\*.*\*/ )?"
-                         r"\s*// (0x[0-9a-f]+)\s*", ln)
-        if not m or run and run[-1][1] >= m.group(2):
+        m = re.fullmatch(r"(\s*)([wxds]\d+|v\d+_16b|BARRIER|LR|SP|FP) = (.*?);"
+                         r"(?: /\*.*\*/ )?\s*// (0x[0-9a-f]+)\s*", ln)
+        if not m or run and last >= m.group(2):
             close()
         if m:
-            run.append(m.groups())
+            last = m.group(2)
+            run.append((m.group(1), vector(last), vector(m.group(3)), m.group(4)))
         else:
             out.append(ln)
     close()
@@ -267,6 +286,10 @@ class AotopsyB(Real, Aotopsy):
         lines = text.rstrip().split("\n")[1:-1]
         out = []
         both = {n for t in self.b.callees if "|" in (n := self.app.names.get(t, ""))}
+        # An argument by its place from the end, `add x1, x29, w0, sxtw #2`: the text
+        # says SP for x29 there.
+        counted = any(i.mn == "add" and re.match(r"x\d+, x29, w\d+, sxtw", i.op)
+                      for i in self.b.ins.values())
         for ln in lines:
             st = ln.strip()
             if st.startswith(("// --- code omitted by the structured walk",
@@ -274,6 +297,10 @@ class AotopsyB(Real, Aotopsy):
                 out.append("__abort;")
                 continue
             s = uncomment(ln)[0]
+            if counted:
+                s = re.sub(r"\(SP(?= \+ \(argsDesc|\)\.f)", "(FP", s)
+            # The first field of a new object, where the class has no name for it.
+            s = re.sub(r"(?<=\))\.\.result = ", "..f7 = ", s)
             # SP for the word at SP: only `(SP)` and `(SP + n)` are the address.
             s = re.sub(r"(?<!\()\bSP\b|(?<=\()SP\b(?! [-+]|\)\.f)", "stack_sp", s)
             for n in both:                   # `E | m(` for the callee E|m
@@ -297,6 +324,13 @@ class AotopsyB(Real, Aotopsy):
         self.thread.update(dict.fromkeys(self.ROLES, top))
         named = {int(n) for n in re.findall(r"\barg(\d)\b", text)}
         self.unnamed = f"arg{min(set(range(9)) - named)}"
+        # It drops the library's key from a private name. Of the libraries that have a
+        # `_x`, the one that has most of the text's private names is meant.
+        private = set(re.findall(r"\._\w+", text))
+        votes = Counter(k.split("@")[1] for k in self.app.fields
+                        if "@" in k and "." + k.split("@")[0] in private).most_common(2)
+        self.library = votes[0][0] if votes and (
+            len(votes) < 2 or votes[0][1] > votes[1][1]) else None
 
     def attr(self, f):
         if f == "_tag":
@@ -306,8 +340,16 @@ class AotopsyB(Real, Aotopsy):
 
     def target(self, body, name):
         m = re.search(r"_([0-9a-f]+)$", name)
-        pc = int(m.group(1), 16) if m else None
-        return body.callees.get(pc)
+        if not m:
+            return None
+        pc = int(m.group(1), 16)             # an offset in the code, or an address
+        for at in (pc, pc - self.app.va):
+            if at in body.callees:
+                return body.callees[at]
+            if name.startswith("sub_") and any(i.target == at and at not in body.ins
+                                               for i in body.ins.values()):
+                return called(self.app, at)  # a jump out of the body
+        return None
 
     def slot(self, run, n):
         """The frame offset of a local or outgoing slot, from its name."""
@@ -343,7 +385,7 @@ class AotopsyB(Real, Aotopsy):
         return bool(at)
 
     def offsets(self, run, f):
-        got = super().offsets(run, f)
+        got = self.app.fields.get(f"{f}@{self.library}") or super().offsets(run, f)
         m = re.fullmatch(r"(\w+?)_([0-9a-f]{2,6})", f)
         if m and not got:
             # `height_2a270` is the field the accessor at that address touches: AOTopsy
@@ -398,6 +440,11 @@ class DaeB(Real, Dae):
                 out.append(f"L_{m.group(1)}:")
             if re.match(r"\s*// frame: FP = SP", ln):
                 out.append("__frame();")
+            g = re.match(r"\s*// frame: (\w+), (\w+), mem\(SP(?:, (0x\w+|\d+))?\) ", ln)
+            if g and g.group(1) != "FP":     # `stp x0, x3, [SP]`, a pair of arguments
+                at = int(g.group(3) or "0", 0)
+                out += [f"local_{at + 8 * k:x} = {r};" for k, r in
+                        enumerate(g.groups()[:2]) if at + 8 * k < 0x10]
             ln = re.sub(r'"(?:[^"\\]|\\.)*" /\* pp\+(0x[0-9a-f]+) \*/', r"pool_\1", ln)
             ln = re.sub(r"^(\s*)[\w$]+\(\) /\* (0x[0-9a-f]+) \*/;", r"\1__at(\2);", ln)
             s = uncomment(signed(shifted(ln)))[0]
@@ -414,9 +461,17 @@ class DaeB(Real, Dae):
                 at = int(m.group(1), 16)
                 if at - self.app.va in self.app.starts:
                     out[k] = "return;"      # a jump to the stub an async body ends in
-                elif hex(at + 4) in seen:
-                    out[k] = f"goto L_{at + 4:#x};"
-        return out
+                else:
+                    ins = self.b.ins
+                    while hex(at) not in seen and at - self.app.va in ins \
+                            and not ins[at - self.app.va].target:
+                        at += 4
+                    if hex(at) in seen:
+                        out[k] = f"goto L_{at:#x};"
+        ends = any(i.mn == "b" and i.target not in self.b.ins
+                   and called(self.app, i.target)[0] == "return"
+                   for i in self.b.ins.values())
+        return out + ["return;"] * ends     # an async body's jump to its stub, unprinted
 
     def name(self, run, n):
         m = re.fullmatch(r"w(\d+)", n)

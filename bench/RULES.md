@@ -247,7 +247,8 @@ heap, the static fields, and what a call returns.
 | a type test, a write barrier, the stack check | nothing changes | no |
 | `is`, late fields, `await`, type arguments | the result register drawn | no |
 
-A function whose every call site is followed by a trap ends the run, as it does in the app.
+A function whose every call site is followed by a trap ends the run, as it does in the
+app.
 
 **A function is scored in the first 8 entry states that run to their end** (a return or a
 throw, within 6000 steps), out of 40. A function that has none is *not run*. It is so for
@@ -284,11 +285,11 @@ before it writes it, and stays out of the headline.
 ## How a text is run on it
 
 `track_b/text.py` is one interpreter for all tools; `track_b/spell.py` holds how each
-spells its registers, locals, stubs and comments. They were written against functions of a
-fixture that is not one of the 12 apps (Dart 3.12.2, 300 functions drawn with
+spells its registers, locals, stubs and comments. They were written against functions of
+a fixture that is not one of the 12 apps (Dart 3.12.2, 300 functions drawn with
 `random.Random("fx")`), with the same care for each tool: every group of misses was read
-until what was left was the text's own. They were then checked on 300 other functions of it
-(`random.Random("fx2")`), where every score stayed within 0.07 of the first sample's.
+until what was left was the text's own. They were then checked on 300 other functions of
+it (`random.Random("fx2")`), where every score stayed within 0.07 of the first sample's.
 What follows holds for every tool.
 
 - **Unknown is no guess.** What the text does not say is unknown and spreads. A branch on
@@ -302,10 +303,10 @@ What follows holds for every tool.
   at that displacement, else as a compressed reference. A frame slot below the entry SP
   that the text never wrote is unknown.
 - **`x.name`** is the field of that name in the class of `x`, where the class is known.
-  Else it is whichever field of that name the CPU touched on `x`. More than one candidate:
-  unknown. In a body with calls through the dispatch table `x.name` is a getter's call when
-  the CPU touched no such field of `x`, for Dart spells the two alike. AOTopsy prints such
-  calls as calls, so there it is always a field.
+  Else it is whichever field of that name the CPU touched on `x`. More than one
+  candidate: unknown. In a body with calls through the dispatch table `x.name` is a
+  getter's call when the CPU touched no such field of `x`, for Dart spells the two alike.
+  AOTopsy prints such calls as calls, so there it is always a field.
 - **`x[i]`** starts, and scales `i`, as the CPU did on that object in that run. The texts
   do not say.
 - **A branch on an unknown value** whose two ways meet again with nothing between them but
@@ -316,6 +317,8 @@ What follows holds for every tool.
   dispatch call, unknown for a direct one. A named callee for a dispatch call is wrong.
 - **A result** is a double when the code reads d0 first.
 - **M and S** as in track A. In both, a text that runs off its end makes no return.
+- **A register that carries no argument** (x0, x8 and up, d8 and up) is unknown until the
+  text sets it, in the tools whose names are not registers.
 
 Readings that only one tool needed, each in its favour:
 
@@ -325,11 +328,16 @@ Readings that only one tool needed, each in its favour:
   fills in type arguments, and one of `indirectTarget_x9` is a type test. A name that ends
   in an address is what is at that address. A call folded into a store, `local_m8 = f();`,
   gets back the name `tN` its number in the text gives it, where later lines use that name
-  and none sets it.
+  and none sets it. `SP` is the frame pointer where an argument is found by its place from
+  the end. A private field, printed without its library's key, is the one of the library
+  that has most of the text's private names. `)..result =` right behind an allocation is
+  the field at 7.
 - dae: it prints a run of register writes by the name of the register and not in the order
   of the code. They are put back in order by the address on each line. `/* signed */` is
   carried out. A jump to an instruction that prints nothing goes to the next, and one to
-  the stub an `async` body ends in is a return.
+  the stub an `async` body ends in is a return, printed or not. A compare of a `wN` with a
+  constant is one of 32 bits with sign. `// frame: A, B, mem(SP, N)` is the pair of
+  arguments it describes, and `vA_16b` is the double in it.
 - flutterdec: SP against the thread's limit is the stack check. The target in the comment
   behind an indirect call is used.
 - Jadart: none.
@@ -380,3 +388,29 @@ The readers:
    start of an array of 32 bit numbers, and `"://"` in a string, which was taken for a
    comment and cut the body short. That last one is in `adapters/extract.py`, which track
    A uses: its bodies are the same with it for every tool on both seeds.
+
+The next ones came out of the audit below, after a first full table (RESULTS.md has both):
+
+7. dae: the value a register had before it was set anew is taken right before that line
+   and not at the start of the run; the barrier's scratch register, printed once for two
+   constants; the pair of arguments, the vector registers and their order, the 32 bit
+   compare and the `async` end above.
+8. AOTopsy: a callee named by an address inside the code, or one that a jump out of the
+   body reaches; `SP` for the frame pointer; `..result`; the library of a private field;
+   and its own note that it leaves code out at this point ends the run as unknown, where
+   the run had gone on into the next piece printed.
+9. AOTopsy and flutterdec: a register that carries no argument, above; and the value of a
+   return through the `async` stub where the text shows none, which was read as a value.
+
+## Audit of the readers
+
+The readers were written beside Jadart, by people who know its text best. So a fault in
+the reading of another tool is the likeliest way for this track to be unfair, and it is
+measured. For each of the other tools 60 events labelled wrong or phantom are drawn with
+`random.Random(seed)`, and 40 labelled missing or unknown. Each is read against the
+disassembly, the CPU's path and the path the text took. An event is a *scorer fault* when
+the text, read as its author means it, says what the code does, or says nothing where the
+scorer has it say something wrong. The reader is then mended, whoever it helps, and a
+fresh sample is drawn with the next seed, until one has at most 2 scorer faults in 60. The
+faults of the last sample are mended too, but its rate is published as it was. For Jadart
+every event that is not correct is read.

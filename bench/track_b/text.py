@@ -495,6 +495,11 @@ class Run:
         self.mem = Memory(world)
         self.reg = {f"x{i}": v for i, v in world.regs.items()}
         self.reg.update({f"d{i}": v for i, v in world.fregs.items()})
+        if not dialect.asm and not dialect.registers:
+            # No argument: a text that names one before it sets it has lost its value.
+            for r in (0, *range(8, 15), *range(16, 21), 23, 24, 25):
+                self.reg[f"x{r}"] = None
+            self.reg.update({f"d{r}": None for r in range(8, 32)})
         self.sp = SP0
         if body.frame and not dialect.asm:   # a text starts after the frame is made
             self.reg["x29"] = SP0 - 0x10
@@ -848,7 +853,7 @@ class Run:
         elif kind == "value":
             key = stub_kind(what)[1]
         elif kind == "return":
-            v = vals[0] if vals else self.reg.get("x0")
+            v = vals[0] if vals else self.reg.get("x0") if self.d.registers else None
             self.ev.append(("ret", v if self.d.x0_shown else None, self.at))
             end = True
         else:
@@ -1030,7 +1035,13 @@ class Run:
                 return x
             y = self.truth(self.ev_(b))
             return None if x is None or y is None else y
-        return self.op(op, self.ev_(a), self.ev_(b))
+        x, y = self.ev_(a), self.ev_(b)
+        if self.d.registers and op in ("<", ">", "<=", ">="):
+            # `w2 < 2` compares 32 bits, and with the sign, as `x2 < 2` does of 64.
+            x, y = (v - (1 << 32) & M64 if n[0] == "name" and re.fullmatch(r"w\d+", n[1])
+                    and isinstance(v, int) and v >> 31 == 1 else v
+                    for n, v in ((a, x), (b, y)))
+        return self.op(op, x, y)
 
     def op(self, op, a, b):
         if op in ("==", "!="):
@@ -1205,6 +1216,8 @@ class Run:
             raise Abort("assignment to no place")
 
     def stmt(self, s):
+        if s == "__abort;":
+            raise Abort("the text leaves code out here")
         if s in ("return;", "return"):
             return ("ret", self.reg["x0"] if self.level == "M" else None)
         if re.match(r"return\b", s) and s.endswith(";"):
