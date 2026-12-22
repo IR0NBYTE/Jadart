@@ -6231,6 +6231,10 @@ class Lifter:
         #: (header, {reg: name}, copied) for each loop being walked, innermost last. An
         #: exit inside the body has to write the carried names back itself; see _carry_out.
         self._carrying: list = []
+        #: loop header -> the registers a call inside the loop named its result in: x0,
+        #: d0 for a double, x0 and x1 for a pair. Each loop being walked gets it, the
+        #: ones around an inner loop too. See _result and _render_loop (#574).
+        self._made: dict = {}
         #: Registers `_phi` has written out as a statement. A bare register is normally the
         #: honest spelling for "whatever the machine has there", and for these it is not:
         #: the printed body has assigned that name, so a reader takes it as that value.
@@ -8141,6 +8145,8 @@ class Lifter:
                 self.results.add(name)
                 st.set(reg, V(f"{name}.$1", P_POST))
                 st.set(_T.ret_second, V(f"{name}.$2", P_POST))
+                for h, _n, _c in self._carrying:
+                    self._made.setdefault(h, set()).update((reg, _T.ret_second))
                 return [decl]
         if reg is None:
             fp = self._d0_read(self._insns[self._at][0]) or self._reads_next(_T.ret_fp)
@@ -8155,6 +8161,8 @@ class Lifter:
             if callee is not None:
                 self.result_of[name] = callee
             st.set(reg, V(name, P_ATOM))
+            for h, _n, _c in self._carrying:
+                self._made.setdefault(h, set()).add(reg)
             return [decl]
         st.set(reg, V(reg, P_ATOM))
         return [f"{expr};"]
@@ -15499,6 +15507,13 @@ class Lifter:
         # and those tests are about the value rather than the base. That half wants its
         # own measurement.
         own = self._region_written(header) - (_SPECIAL - {_lr()})
+        # A call's RESULT is no clobber, though: it is the value the loop made, as an
+        # instruction's write is, and after a loop that calls out the machine holds the
+        # last call's result there. Left out with the clobbers, the code after the loop
+        # read x0 bare, `return x0;`, the value the function came in with (#574).
+        made = self._made.get(header)
+        if made:
+            own = own | made
         for r in sorted(written | carried):
             st.forget(r)
             if r in own:

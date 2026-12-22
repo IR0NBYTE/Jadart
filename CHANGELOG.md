@@ -91,6 +91,22 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A call's result made in a loop is carried out of the loop.** A loop that called
+  out left the last call's result in x0, and the code after it read x0 bare: `return
+  x0;`, the value the function came in with, where the machine returns what the last
+  call gave back. The body named the result inside the loop and dropped it. A register
+  the loop's own rows write is marked lost at its exit, so a read after the loop is
+  carried under a name on the next walk, and a call's writes were left out of that mark
+  (#208), its result with them. The register a call in the loop names its result in,
+  x0, d0 for a double and x1 too for the second of two values, now counts as the
+  loop's own write, so the result is carried out from the head, the latch, an arm and
+  a break, through a loop around the loop, and starts from the value the function came
+  in with where the loop may not run. Registers a call destroys without returning in
+  them are left as they were (#587). One function changes on each fixture, the same
+  one: `parsePartialString` handed `chunkStringEscapeU` the x0 it came in with after
+  its loop, where the machine holds the receiver the loop never changes, and now
+  hands it `this` (#574).
+
 - **`--dart` keeps the brace of a block as code when it keeps a line whole.** A line
   with no Dart spelling is kept as `verbatim("...")`, and a kept line that opened a
   block took its `{` into the string while the matching `}` stayed outside, so the
