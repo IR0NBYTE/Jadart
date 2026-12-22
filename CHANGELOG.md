@@ -91,6 +91,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A value spilled just above a switchable call's arguments is not one of them.** A
+  generic call pushes its type-argument vector first, one word above what the receiver
+  load counts, and any store to that word was read as the vector. One made after the
+  arguments were pushed is a spill to the frame slot there: `pool_0x1dc8(x9, x1, x2)` now
+  reads `pool_0x1dc8(x1, x2)`. No call on either fixture is one (#579).
+
 - **A block nothing reaches that jumps into a loop no longer takes a value from the code
   after it.** One that comes in past the loop's head was counted as part of the loop, so
   a register it alone writes was forgotten at the exit: a function that set `t0 = 8`

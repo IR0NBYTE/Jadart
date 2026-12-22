@@ -10741,8 +10741,11 @@ class Lifter:
         if how == "switch":
             # a generic call's type-argument vector heads the list, as `_desc_args`
             # lists one: a lead that is no argument, and has no name
+            # ...and -1 a word stored above the list after it, which is no part of it
             count, lead = d
-            return (got, None, lead) if len(got) == count + lead else None
+            if len(got) != count + abs(lead):
+                return None
+            return (got[1:], None, 0) if lead < 0 else (got, None, lead)
         if how == "cached":
             return (got, None, 0) if got and len(got) == d else None
         if how == "all":
@@ -16724,7 +16727,10 @@ def _switch_site(insns, i, starts):
     are no such words. They must fill exactly SP + 0 to SP + k * 8 as SP stands at
     the receiver load, `lead` 0, or that and one word more, `lead` 1: a generic
     call's type-argument vector, its first argument (dart_entry.h) and so pushed
-    first, above the receiver, and not counted in SizeWithoutTypeArgs."""
+    first, above the receiver, and not counted in SizeWithoutTypeArgs. So that word is
+    the vector only where no store of an argument comes before the store of it. One made
+    after them is a spill to the frame slot that sits just above, and `lead` is -1: a
+    word there that the call does not take (#579)."""
     sp_reg = _sp_reg()
     pp_reg = _PP_REG.get(sp_reg)
     if pp_reg is None:
@@ -16778,6 +16784,8 @@ def _switch_site(insns, i, starts):
         return None
     sp = _reg_mask((sp_reg,))
     slots, delta, blank = set(), 0, False
+    words = set(range(0, (k + 1) * 8, 8))
+    vector = False                      # the last store to that word is seen, and first
     stop = max(-1, j - 2 - _SWITCH_BACK)
     for j in range(j - 2, stop, -1):
         _a, mn, op, _n = insns[j]
@@ -16806,15 +16814,19 @@ def _switch_site(insns, i, starts):
                 or ("x30" in ops[:-1] and not _lr_set(insns, j, stop, starts))):
             return None
         at = delta if m[4] else delta + m[1]
+        seen = (k + 1) * 8 in slots
         slots.update(range(at, at + 8 * (len(ops) - 1), 8))
+        if not seen and (k + 1) * 8 in slots:
+            vector = words <= slots     # read backward: nothing of the list is before it
         if m[4]:
             delta -= m[1]
     else:
         if stop >= 0:
             return None
-    for lead in (0, 1):
-        if slots == set(range(0, (k + 1 + lead) * 8, 8)):
-            return k + 1, lead
+    if slots == words:
+        return k + 1, 0
+    if slots == words | {(k + 1) * 8}:
+        return k + 1, 1 if vector else -1
     return None
 
 

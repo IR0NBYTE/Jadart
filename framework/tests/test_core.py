@@ -44360,6 +44360,32 @@ def test_a_block_nothing_reaches_that_jumps_into_a_loop_is_no_part_of_it():
     assert "t0 += 1;" in got and "return t0;" in got, got
 
 
+def test_a_store_above_a_switchable_calls_pushes_is_not_its_type_arguments():
+    """A generic call pushes its type-argument vector before the arguments, so a store to
+    the word above them made after them is a spill to the frame slot there, and the call
+    does not take it. It was listed first, `pool_0x1dc8(x9, x1, x2)` (#579)."""
+    pool = _pool_358(*_POOL_358)
+    push = [("str", "x1, [x15, #-8]!"), ("str", "x2, [x15, #-8]!")]
+    late = push + [("str", "x9, [x15, #0x10]")]
+    first = [("str", "x9, [x15, #-8]!")] + push
+    both = [("stp", "x1, x9, [x15, #-0x10]!"), push[1]]
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        for rows, args in ((late, "x1, x2"), (first, "x9, x1, x2"),
+                           (both, "x9, x1, x2")):
+            assert _lift_358(rows + _NEW_427[2:], pool, ar)[-1] == (
+                f"return pool_0x1dc8({args});"), rows
+    assert _switch_427(late + _NEW_427[2:]) == [(2, -1)]
+    assert _switch_427(first + _NEW_427[2:]) == [(2, 1)] == _switch_427(
+        both + _NEW_427[2:])
+    # Into room made ahead, as 3.12 does it: by the order of the stores as well.
+    at = {"x9": ("str", "x9, [x15, #0x10]"), "x1": ("str", "x1, [x15, #8]"),
+          "x2": ("str", "x2, [x15]")}
+    for order, lead in (("x9 x1 x2", 1), ("x9 x2 x1", 1), ("x1 x9 x2", -1),
+                        ("x1 x2 x9", -1)):
+        rows = [at[r] for r in order.split()] + _NEW_427[2:]
+        assert _switch_427(rows) == [(2, lead)], order
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
