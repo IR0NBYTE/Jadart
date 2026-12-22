@@ -44386,6 +44386,31 @@ def test_a_store_above_a_switchable_calls_pushes_is_not_its_type_arguments():
         assert _switch_427(rows) == [(2, lead)], order
 
 
+def test_an_indirect_call_that_hands_back_two_values_reads_as_both():
+    """x1 read after a call through a register is the second value the callee hands back,
+    as it is after a direct one (#502) or one through the dispatch table. It printed
+    `return t1 + t0;`, t0 declared and never set. A stub called through a Code object
+    off the pool, or through the thread, keeps registers a Dart function does not, so
+    x1 after one is no second value (#583)."""
+    enter = "stp x29, x30, [x15, #-16]!\nmov x29, x15\n"
+    leave = "mov x15, x29\nldp x29, x30, [x15], #16\nret\n"
+
+    def lift(load, after):
+        return _lift_485(enter + load + "blr x9\n" + after + leave)
+    entry = "ldur x9, [x0, #7]\n"
+    assert lift(entry, "add x0, x0, x1\n") == [
+        "var t0 = x0.field_0x8(...);", "return t0.$1 + t0.$2;"]
+    # The second alone, and past a branch.
+    assert lift(entry, "mov x0, x1\n") == ["return x0.field_0x8(...).$2;"]
+    got = lift(entry, "cbz x0, L1\nmov x0, x1\nL1:\n")
+    assert "$2" in "".join(got) and "var t0;" not in got, got
+    # x1 written before it is read, or never read: one value, as before.
+    for after in ("mov x1, #4\nadd x0, x0, x1\n", "add x0, x0, #1\n", ""):
+        assert not any("$" in ln for ln in lift(entry, after)), after
+    for load in ("ldr x9, [x27, #0x10]\nldur x9, [x9, #7]\n", "ldr x9, [x26, #0x210]\n"):
+        assert not any("$" in ln for ln in lift(load, "add x0, x0, x1\n")), load
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

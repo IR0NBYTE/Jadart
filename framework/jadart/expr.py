@@ -11433,7 +11433,18 @@ class Lifter:
             # A subtype test cache stub answers in its own register, not x0 (#490).
             res = self._stc_result(tgt)
             pins = self._pin_call(st)
-            pins += self._clobber_call(st, res)
+            # A closure or an object's own entry point is Dart code, and may hand back a
+            # second value as a dispatch call does. A Code object off the pool or a slot
+            # of the thread is a stub's, whose registers are its own (#280): one that
+            # gives x1 back read as a call returning two. A switchable call is a Dart
+            # call through the pool (#583).
+            text = tgt_val.text if tgt_val else ""
+            plan = self._plans.get(addr)
+            two = (res is None and text != tgt
+                   and (not text.startswith(("pool_", "THR."))
+                        or (plan is not None and plan[2] == "switch"))
+                   and self._two(None))
+            pins += self._clobber_call(st, res, two=two)
             # A call with nothing but a `brk` after it never comes back: the compiler
             # puts the trap there because nothing follows the call, and a call that
             # returned would run into it. So it ends its path, as a call to a stub
@@ -11446,11 +11457,11 @@ class Lifter:
                 self.called.append((callee, "indirect", None))
                 if ends:
                     return pins + [f"throw {callee}({shown});"]
-                return pins + self._result(st, f"{callee}({shown})", reg=res)
+                return pins + self._result(st, f"{callee}({shown})", reg=res, two=two)
             self.called.append(("(dynamic call)", "indirect", None))
             if ends:
                 return pins + [f"throw (dynamic call)({shown});"]
-            return pins + self._result(st, f"(dynamic call)({shown})", reg=res)
+            return pins + self._result(st, f"(dynamic call)({shown})", reg=res, two=two)
 
         # stores: object field (side effect) vs stack slot (tracked, no output)
         if _raw_store(mn):
