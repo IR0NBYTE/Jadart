@@ -91,6 +91,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A loop prints no write-back past the jump that leaves it.** Where every path through
+  a loop's body ends in a `break`, a `goto` or a `return`, the names the loop carries
+  were still written back at its foot, `break; t3 = t8; t5 = t9;`, lines that never run
+  and that nothing reads. They are gone where the last line of the body is a jump, or
+  closes an `if` whose arms both end in one. Five functions change on the clean fixture:
+  `print.dart` had seven such lines in a row, `t12 = x10;` to `t18 = x9;`, each spelling
+  a bare register (#590).
+
 - **A value handed down a long chain of loops is carried through all of them.** Loops
   that each copy what the loop before them set take one more walk per loop to carry,
   and four was the most a function got. The sixth loop of such a chain read the bare
