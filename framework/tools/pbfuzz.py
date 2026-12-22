@@ -812,7 +812,7 @@ def _census_hooks(expr):
            "sole": 0, "dead": 0}
     saved = {n: getattr(expr.State, n)
              for n in ("note_slot", "record_drop", "forget_slot", "copy",
-                       "stale_on_write")}
+                       "stale_on_write", "take")}
     real_merge, real_reload = expr._merge, expr.Lifter._reload
     real_init, real_reenter = expr.Lifter.__init__, expr.Lifter._reenter
 
@@ -847,6 +847,13 @@ def _census_hooks(expr):
         hist[id(s)] = dict(h(self))
         alive.append(s)
         return s
+
+    def take(self, arm):
+        # The one arm of an `if` that runs on hands over what it knows of the frame, so
+        # what happened on that path goes with it, as in `reenter` below.
+        saved["take"](self, arm)
+        hist[id(self)] = dict(h(arm))
+        alive.append(self)
 
     def merge(dst, a, b):
         real_merge(dst, a, b)
@@ -916,7 +923,7 @@ def _census_hooks(expr):
 
     expr.State.note_slot, expr.State.record_drop = note_slot, record_drop
     expr.State.forget_slot, expr.State.copy = forget_slot, copy
-    expr.State.stale_on_write = stale_on_write
+    expr.State.stale_on_write, expr.State.take = stale_on_write, take
     expr._merge, expr.Lifter._reload, expr.Lifter.__init__ = merge, reload, init
     expr.Lifter._reenter = reenter
 

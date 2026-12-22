@@ -2139,6 +2139,16 @@ class State:
         if self.dropped:
             self.dropped = {k: (v, False) for k, (v, _f) in self.dropped.items()}
 
+    def take(self, arm: "State"):
+        """Hold what `arm` holds: the one arm of an `if` that runs on past it."""
+        self.reg, self.slot, self.elem = arm.reg, arm.slot, arm.elem
+        self.result, self.lost, self.lost_slot = arm.result, arm.lost, arm.lost_slot
+        self.slot_by_reg, self.dropped = arm.slot_by_reg, arm.dropped
+        self.poolbase, self.pair = arm.poolbase, arm.pair
+        self.views, self.fpview, self.fppush = arm.views, arm.fpview, arm.fppush
+        self.opaque, self.stale = arm.opaque, arm.stale
+        self.via = _ways(arm)
+
     def stale_on_write(self, written, keep=()):
         """Drop the slots whose text names a register in `written`, reassigned here on a
         straight-line path (#173). The index gives the candidate keys without a scan; each
@@ -7109,8 +7119,6 @@ class Lifter:
         #: those print outside any loop in it, `_loop_blocks`, made when first asked.
         self._loop_body: dict = {}
         self._loop_printed: dict = {}
-        #: The heads of the loops walked so far that a goto reaches (#504).
-        self._head_joins: list = []
         #: {loop header: the registers it carries that no printed line reads at its head}:
         #: each is carried for an exit that reads it, and its name is set there alone
         #: (`_render_loop`, #504).
@@ -7151,11 +7159,44 @@ class Lifter:
         #: label made, by identity. `join_facts` reads them for `_lift_function`.
         self._join_edges: dict = {}
         self._join_tag: dict = {}
+        #: ...and the block two arms ran on into where `_join_retag` made one, which is
+        #: where `_phi` names it once the label has a name.
+        self._tag_at: dict = {}
         self._printed_seen: frozenset = frozenset()
         #: Pairs `_lift_function` left without a name on a count, not on a walk, and
         #: the ones of them an edge did reach lost, which is the walk agreeing.
         self.join_doubt: dict = {}
         self._join_would: set = set()
+        #: {a name a loop took back: what it stands for} (`_render_loop`, `_untaken`).
+        self._taken_back: dict = {}
+        #: The blocks lifted, in order, and the labels whose ways in left the frame
+        #: different, in order: `_take_arm` asks which of each an arm added. Then where
+        #: in the first a slot was last refused its record.
+        self._order: list = []
+        self._met: list = []
+        self._refused: dict = {}
+        #: `_goto_kill`'s answers, and {a dominator on a cycle: {block: the blocks on a
+        #: cycle with it that does not pass the dominator}}.
+        self._cyclic: dict = {}
+        self._rings: dict = {}
+        #: For `_join_unproved`. Whether the walk spells a value it lost as an unknown,
+        #: which the first one leaves to the next, and how many it has named so.
+        self.spell_lost = False
+        self._lost_num = _LOST_FIRST
+        #: {address: the mask of the registers a printed line of it writes}, this walk's
+        #: and the one before's, and `_silent`'s masks, made from the latter.
+        self._shown_rows: dict = {}
+        self.shown_rows = None
+        self._silent_out = None
+        #: The back edges the walk before took round a loop itself (`_back_edges`), which
+        #: this one has not come to yet at the loop's label.
+        self.back_prior: dict = {}
+        #: The (label, register) pairs the first walk asked a name for on the sweep's
+        #: word alone, and the ones it left bare.
+        self._join_asked: set = set()
+        self.join_bare: set = set()
+        #: The entry the callers of a monomorphic body come in at, by no edge.
+        self.unseen = None
         #: For each block, the mask of the registers written on some path from an
         #: entry to its end (`_written_by`), made the first time an edge asks.
         self._reach = None
@@ -9095,6 +9136,8 @@ class Lifter:
         for r in sorted(defs):
             st.set(r, V(r, P_ATOM))
             self._printed_regs.add(r)
+        self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
+                                        | _reg_mask(defs))
         line = f"{mn} {shown}".rstrip()
         return out + [f"{line}   // {', '.join(held)}" if held else line]
 
@@ -10186,6 +10229,8 @@ class Lifter:
         out.append(self._assign(V(base, P_ATOM), step))
         st.set(base, V(base, P_ATOM))
         self._printed_regs.add(base)
+        self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
+                                        | _reg_mask((base,)))
         return out
 
     def _mint(self, st: State, text=None, pad: str = "") -> tuple:
@@ -14098,8 +14143,11 @@ class Lifter:
         its check goes on (`_mint_box`, `_check_writes`), so what the check's own edge
         writes is the value of both. Nor a latch the walk took back to the head of a loop
         at `addr` as the loop's own back edge: it comes round below the label and the
-        loop's names, and writes no name of the label's (#504)."""
-        return (set(self._preds.get(addr, ())) - self.dead
+        loop's names, and writes no name of the label's (#504).
+
+        At a label in such a section itself, the section's own ways are the ones."""
+        apart = frozenset() if addr in self.dead else self.dead
+        return (set(self._preds.get(addr, ())) - apart
                 - self._back_edges.get(addr, frozenset()))
 
     def _back_edge(self, header, st: State) -> None:
@@ -14192,6 +14240,55 @@ class Lifter:
                                        self._writes_stack(back),
                                        self._writes_heap(back))
         return hit
+
+    def _goto_kill(self, addr) -> tuple:
+        """What `_join_kill` says of the label at `addr`, and what a way back to it that
+        no loop head the walk knows stands on writes too: (registers, the frame through
+        a pointer, heap too).
+
+        `_join_kill` asks of the blocks between the label and its dominator, on a path
+        that does not pass the label again. A cycle two ways in enter at two blocks has a
+        label at one of them that is no loop's head, and what the label's own code writes
+        comes back to it: a counter set to 4 above and counted down under the label read
+        `4 - 1` on every trip. So where a way in is on a cycle with the label, that does
+        not pass the dominator, every block of the cycle counts."""
+        got = self._cyclic.get(addr)
+        if got is None:
+            regs, mem, heap = self._join_kill(addr)
+            mask = self._round_bits(addr)
+            if mask:
+                more = _kill_regs(mask)
+                self._killroles[(addr, False)] = _frame_roles(
+                    more | {_frame_regs()[role == "FP"]
+                            for role in self._killroles[(addr, False)]})
+                regs = frozenset(regs | (more - _SPECIAL))
+                mem = mem or bool(mask & _KILL_STACK)
+                heap = heap or bool(mask & _KILL_HEAP)
+            got = self._cyclic[addr] = regs, mem, heap
+        return got
+
+    def _round_bits(self, addr) -> int:
+        """The mask (`_kill_bits`) of what the blocks on a cycle through `addr` that does
+        not pass its immediate dominator write, or 0 where it is on none."""
+        piece, order = self._pieces()
+        home, preds = piece.get(addr), self._preds.get(addr, ())
+        if home is None or len(order[home]) < 2 and addr not in preds:
+            return 0
+        if self._idom is None:
+            self._dom_tree()
+        ring, d = order[home], self._idom.get(addr)
+        if d is not None and d != addr and piece.get(d) == home:
+            rings = self._rings.get(d)
+            if rings is None:
+                rest = set(ring) - {d}
+                rings = self._rings[d] = {
+                    b: part for part in strong_components(
+                        rest, lambda n: self.blocks[n].succ) for b in part}
+            ring = rings[addr]
+        inside = set(ring)
+        if not any(p in inside for p in preds):
+            return 0
+        return _or_all(map(self._kill_bits, ring))
 
     def _latch_kill(self, header) -> tuple:
         """What `_join_kill` says of a loop head's ways in, said of the latches a goto
@@ -14586,7 +14683,7 @@ class Lifter:
             live = _mask_regs(self._livein.get(addr, 0)) & st.opaque
             if live:
                 # At a loop's head, the meet its label makes (`walk`).
-                kill = (self._join_kill(addr)[0] if addr not in self.carried
+                kill = (self._goto_kill(addr)[0] if addr not in self.carried
                         else self._join_kill(addr, entry=True)[0]
                         | self._latch_kill(addr)[0])
                 self.lost_reads.update(r for r in live
@@ -14634,10 +14731,77 @@ class Lifter:
                         facts.setdefault((j, r), []).append(bare.get(r))
         return facts
 
-    def _join_retag(self, st: State, a: State, b: State):
+    def _untaken(self, v: V) -> V:
+        """`v` with each name a loop took back since read as what that name stood for.
+
+        A loop that never changed a register it was thought to carry prints without its
+        name (`_render_loop`), but the state a block of it left still spells the name,
+        and a label that takes a value from there read one that no line sets."""
+        text = v.text
+        while True:
+            now = _TMP_RE.sub(lambda m: self._taken_back.get(m.group(), m.group()), text)
+            if now == text:
+                break
+            text = now
+        wide = v.wide and self._untaken(v.wide)
+        if text == v.text and wide is v.wide:
+            return v
+        return replace(v, text=text, wide=wide)
+
+    def _take_arm(self, st: State, arm: State, head: int, at: int, met: int) -> None:
+        """Go on past the `if` that block `head` decides, in `st`, as `arm`, the one arm
+        of it that runs on.
+
+        All the arm knows, its marks among them, which are about its registers: what a
+        loop in the arm wrote and its exit dropped (`State.opaque`) and a copy of one
+        written since (`stale`). Left as they were above the `if`, a register the inner
+        loop of an outer one dropped was on no record past it, and the outer loop's back
+        edge copied it bare, `t0 = x11;`, the x11 the function came in with (#504).
+
+        And what it knows of the frame. A slot dropped above the `if` was spelled as it
+        was there past an arm that had stored to it, or whose label a goto reached with
+        something else in it: `return x2;` for a slot holding x2 on neither way in. A
+        loop in the arm keeps no record whatever it does, though, and neither does a
+        label where some way in stored to the frame, whichever slot. So a record from
+        above that is missing is put back where nothing can have stored to its slot
+        since: no block of the arm, the ones lifted from `at` on, and none on a way from
+        `head` to such a label (`_met` from `met` on), by its own address or through a
+        register that may hold one of the frame's. One refused is not asked about again
+        by the `if`s around this one."""
+        above = st.dropped
+        st.take(arm)
+        lost = {k for k in above.keys() - st.dropped.keys() - st.slot.keys()
+                if self._refused.get(k, -1) < at}
+        if not lost:
+            return
+        fp = next((r for r, v in _T.roles.items() if v == "FP"), None)
+        ran = set(self._order[at:])
+        kept = set()
+        if fp is not None:
+            labels, back = self._met[met:], set()
+            stack = list(labels)
+            while stack:
+                b = stack.pop()
+                if b != head and b not in back:
+                    back.add(b)
+                    stack.extend(self._preds.get(b, ()))
+            ran |= back
+            if (all(self._dominates(head, b) for b in labels)
+                    and fp not in self._written(ran)
+                    and not any(self._lends_frame(b) for b in ran)):
+                kept = {k for k in lost if k.startswith(fp)}
+                for b in ran:
+                    gone = self._slot_store(b, fp)
+                    kept = kept - gone if gone is not None else set()
+        for k in kept:
+            st.dropped[k] = (above[k][0], False)
+        self._refused.update(dict.fromkeys(lost - kept, len(self._order)))
+
+    def _join_retag(self, st: State, a: State, b: State, at=None):
         """After an `if` whose arms `_merge` has joined into `st`: a register left
         spelled as itself that a goto-join's label left so on either arm is so for
-        that join still. With a name there, `_phi` names this join too."""
+        that join still. With a name there, `_phi` names this join too, at the block
+        `at` the arms run on into."""
         tag, hit = self._join_tag, {}
         for arm in (a, b):
             for r, v in arm.reg.items():
@@ -14651,6 +14815,7 @@ class Lifter:
                 if got is None or got[1] != pairs:
                     v = st.reg[r] = replace(v)
                     tag[id(v)] = (v, pairs)
+                    self._tag_at[id(v)] = at
 
     def _loop_heads(self) -> frozenset:
         """The heads of the loops `structure` laid out, off the statements (#504)."""
@@ -14675,6 +14840,122 @@ class Lifter:
         st.poolbase.pop(r, None)
         st._unpair(r)
         st.lost.discard(r)
+
+    def _join_unproved(self, addr, st: State) -> None:
+        """Name what the code past the label at `addr` reads and `st` spells bare, once
+        the meet there is made.
+
+        A bare register is the value the function came in with. That is what one holds
+        here where no instruction on a way in writes it, and where a raw line wrote it,
+        that line says what it holds. Any other lost its value on the walk's own way in
+        to a rule that writes no register: a block between pinned it to a name the other
+        ways never set, or a section no edge reaches ran on into the label. Left bare it
+        printed `x6` for the field every way in had loaded, or read one way's value on
+        both. So each way in sets a name for it, as for a register they disagree about,
+        and where one cannot, it prints as a value nobody knows.
+
+        Which rows print raw is known off the walk before, so the first walk records the
+        pairs and leaves them bare (`_lift_function`). One an earlier label left bare is
+        not asked for again where that label's name will reach this one. Not at a proven
+        entry nor the entry callers come in at past a monomorphic one: there the callers
+        are a way in too, and bring the register itself (#278)."""
+        live = self._livein.get(addr, 0)
+        if live & _ALL_FPU:
+            live = self._join_live(addr, live)
+        if addr in self.roots or addr == self.unseen:
+            return
+        phis = self.join_phi.get(addr, frozenset())
+        scout, tag = not self.join_phi, self._join_tag
+        ways = self._ways_in(addr) - self.back_prior.get(addr, frozenset())
+        if addr not in self._unled():
+            ways -= self._unled()
+        for r in sorted(_mask_regs(live) - _SPECIAL):
+            v = st.reg.get(r)
+            if v is None:
+                v = st.get(r)
+                if v.text != r:
+                    continue
+            elif v.text != r or v.smi or v is _came_in(r):
+                continue
+            if not self._written_by(ways, r) or not self._silent(ways, r):
+                continue
+            if r in phis:
+                self._bind_phi(addr, r, st)
+                continue
+            got = tag.get(id(v))
+            at = self._tag_at.get(id(v))
+            if not (got and (at is not None and self._dominates(at, addr)
+                             or all(self._dominates(j, addr) for j, _r in got[1]))):
+                known = self._join_phi_set.setdefault(addr, set())
+                if r not in known:
+                    known.add(r)
+                    if self.shown_rows is None:
+                        self._join_asked.add((addr, r))
+                if scout and not got:
+                    v = st.reg[r] = replace(v)
+                    tag[id(v)] = (v, frozenset(((addr, r),)))
+            if not self.spell_lost:
+                self.join_bare.add((addr, r))
+                continue
+            n = self._lost_num = self._lost_num + 1
+            name = f"t{n}"
+            # Set nowhere, so in scope everywhere: `_name_unknown` declares it.
+            self._anchor[n] = addr
+            self._join_nums.add(n)
+            for names in (self.unknown, self.raw_names, self.hoisted):
+                names.add(name)
+            self.left_in[name] = r
+            st.reg[r] = V(name, P_ATOM)
+            st.lost.discard(r)
+
+    def _silent(self, srcs, r) -> bool:
+        """Whether a write of `r` that no raw line shows may be what it holds at the end
+        of one of the blocks `srcs`: a folded instruction's or a call's. True until a
+        walk has shown which rows print raw. One pass over the graph for the function,
+        as `_written_by` makes, and nothing comes out of a section no entry reaches."""
+        shown = self.shown_rows
+        if shown is None:
+            return True
+        got = self._silent_out
+        if got is None:
+            got, defs, unled = {}, {}, self._unled()
+            for b, blk in self.blocks.items():
+                quiet = wrote = 0
+                kept: dict = {}
+                for i, (a, mn, op, note) in enumerate(blk.insns):
+                    de = _reg_mask(self.cut_writes.get(a, ()))
+                    if mn == "bl" and "_iso_stub_" in note:
+                        de |= _reg_mask(_stub_defs(note, _def_use(mn, op)[0]))
+                    elif mn != "nop":
+                        de |= _def_use_masks(mn, op)[0]
+                    if mn == "bl" and b not in unled:
+                        # What the rows save round the call and give back is not written,
+                        # at the call or at the pop. Where no way in is known, what they
+                        # save is not either.
+                        for k, regs in _saved_round(blk.insns, i).items():
+                            kept[k] = _reg_mask(regs)
+                            de &= ~kept[k]
+                    de &= ~kept.get(i, 0)
+                    quiet = (quiet & ~de) | (de & ~shown.get(a, 0))
+                    wrote |= de
+                got[b], defs[b] = quiet, ~wrote
+            work, queued = sorted(got, reverse=True), set(got)
+            while work:
+                b = work.pop()
+                queued.discard(b)
+                apart = b in unled
+                for s in self.blocks[b].succ:
+                    if s not in got or apart and s not in unled:
+                        continue
+                    new = got[s] | (got[b] & defs[s])
+                    if new != got[s]:
+                        got[s] = new
+                        if s not in queued:
+                            queued.add(s)
+                            work.append(s)
+            self._silent_out = got
+        bit = _reg_mask((r,))
+        return any(got.get(b, bit) & bit for b in srcs)
 
     def _loop_blocks(self, header) -> frozenset:
         """The blocks the loop at `header` prints in its own body, outside any loop
@@ -14730,12 +15011,18 @@ class Lifter:
         if reach is None:
             reach = self._reach = {b: _reg_mask(self._block_defs(b)) for b in self.blocks}
             work, queued = sorted(reach, reverse=True), set(reach)
+            # Nothing comes out of a section no entry reaches: its jump into the body
+            # says the names there were not worked out for it, and what it writes is no
+            # reason to call a register the body never writes lost.
+            unled = self._unled()
             while work:
                 b = work.pop()
                 queued.discard(b)
-                out = reach[b]
+                out, apart = reach[b], b in unled
                 for s in self.blocks[b].succ:
                     got = reach.get(s)
+                    if apart and s not in unled:
+                        continue
                     if got is not None and got | out != got:
                         reach[s] = got | out
                         if s not in queued:
@@ -14747,6 +15034,7 @@ class Lifter:
     def _lift_block(self, addr, st: State):
         """Return (lines, falls_through) for one basic block, mutating `st`."""
         blk = self.blocks[addr]
+        self._order.append(addr)
         self._flags = self._flags_in(addr, st)
         # Both of these are adjacency claims about consecutive instructions, and adjacency
         # does not survive a branch any more than flag provenance does.
@@ -14941,6 +15229,9 @@ class Lifter:
         st.pair.clear()
         if carry is not None:
             st.reg = dict(carry.reg)
+            if self._taken_back:
+                for r, v in carry.reg.items():
+                    st.reg[r] = self._untaken(v)
             cs = carry.slot         # `_slots_of` without its call where it can (#346)
             st.slot = (_Slots(cs) if type(cs) is _Slots and not cs.unnamed and cs.ordered
                        else _slots_of(cs))
@@ -14950,6 +15241,9 @@ class Lifter:
             st.poolbase.update(carry.poolbase)
             st.pair.update(carry.pair)
             st.result = carry.result
+            st.views = {n: set(v) for n, v in carry.views.items()}
+            st.fpview = dict(carry.fpview) if carry.fpview else None
+            st.fppush = dict(carry.fppush) if carry.fppush else None
         else:
             # Dropping to symbolic has to be RECORDED for a register with an entry name,
             # the rule `_merge` states for a join: one left out of the map falls back to
@@ -14964,6 +15258,10 @@ class Lifter:
             st.dropped = {}
             st.slot_by_reg = {}
             st.result = _T.ret_int
+            # What the walk knew of the FP registers under other spellings is of the code
+            # printed above, and named a value none of the ways in here had set.
+            if preds:
+                st.views, st.fpview, st.fppush = {}, None, None
             # Each register is its own name again and no copy of an older value is
             # held, which is where `State.set` gives a mark up. Left standing, the
             # marks of a section printed before this one made a catch entry's call
@@ -15461,11 +15759,12 @@ class Lifter:
         is what the previous version already paid.
 
         Returns {register: name} for the caller to bind after `_merge`, the declarations
-        that go above the `if`, whether a goto enters either arm, and {register: the
-        name as a value} for each name that carries a record of how it is held.
+        that go above the `if`, whether a goto enters either arm, {register: the name as
+        a value} for each name that carries a record of how it is held, and the names
+        the arms alone set.
         """
         pad2 = pad + indent
-        bare, named, decls, held = {}, {}, [], {}
+        bare, named, decls, held, armed = {}, {}, [], {}, []
         # An arm a `goto` jumps into is entered below the declaration, so it cannot leave
         # the name holding what the declaration gave it (#121); it assigns it itself.
         facts = {id(lines): self._arm_facts(lines) for lines in (tlines, elines)}
@@ -15505,7 +15804,11 @@ class Lifter:
             # with, which is the register itself, since anything the map knew before the
             # `if` is in both copies of it.
             ra, rb = a.reg.get(r), b.reg.get(r)
-            va, vb = ra or bare.setdefault(r, V(r, P_ATOM)), rb or bare.setdefault(r, V(r, P_ATOM))
+            # The one object that says so (`_came_in`): one of its own read as a value
+            # the arm had lost where a part of the arm that never reaches its end writes
+            # the register, and a label's name for it was given up.
+            va = ra or bare.setdefault(r, _came_in(r))
+            vb = rb or bare.setdefault(r, _came_in(r))
             if ra is None and a.fpview:
                 # Not the register itself where a write under another spelling left it
                 # holding a value nobody knows, or zero (`State.stale_view`, #591).
@@ -15520,7 +15823,7 @@ class Lifter:
             # A value nobody knows before the `if` is named only where an arm is set to
             # it; elsewhere the name is declared bare, which says the same (#591).
             pre = (st.reg.get(r) or (st.fpview and st.stale_view(r, False))
-                   or bare.setdefault(r, V(r, P_ATOM)))
+                   or bare.setdefault(r, _came_in(r)))
             if va is _UNKNOWN_VIEW or vb is _UNKNOWN_VIEW:
                 # An arm that wrote no spelling of the register holds what it held before
                 # the `if`, and that has its name. A value nobody knows takes none: the
@@ -15666,6 +15969,10 @@ class Lifter:
                     held[r] = nm = V(name, P_ATOM)
                     self._fit[id(nm)] = (nm, max(x[0] for x in got),
                                          max(x[1] for x in got))
+            # Set by the arms alone, so set at the block they run on into and not at the
+            # one that decides: a goto out of an arm may leave before its line.
+            if all(sets):
+                armed.append(name)
             if not all(sets) and (pre.text == r or self._from_bare.get(pre.text) == r):
                 self._from_bare[name] = r
             if name in self.hoist:
@@ -15696,7 +16003,7 @@ class Lifter:
                     # (#507).
                     if arm.opaque or arm.stale:
                         self._lost_text(line, arm.opaque | arm.stale)
-        return named, decls, any(entered.values()), held
+        return named, decls, any(entered.values()), held, armed
 
     def _phi_slots(self, st: State, a: State, b: State, tlines, elines, join, pad,
                    indent, stmts, named, held, decls) -> dict:
@@ -15908,7 +16215,7 @@ class Lifter:
                 # them in this state; killing them here would put the machine register back
                 # into every line of the body.
                 if join:
-                    kill, mem, heap = self._join_kill(s[1])
+                    kill, mem, heap = self._goto_kill(s[1])
                     # A frame register a way in moved: no text naming it is right on
                     # every one of them (#340).
                     for role in self._killroles[(s[1], False)]:
@@ -15936,6 +16243,8 @@ class Lifter:
                         if left is not None:
                             for r in live - kill - _SPECIAL:
                                 v = left.reg.get(r)
+                                if v is not None and self._taken_back:
+                                    v = self._untaken(v)
                                 if v is not None and (r not in st.reg
                                                       or st.reg[r].text == r):
                                     st.reg[r] = v
@@ -15957,46 +16266,11 @@ class Lifter:
                     # rule above kept a register a pin in a block between had renamed, and
                     # it read a name the other paths never declared (#121). What a block
                     # that dominates the join declares is on every path into it.
-                    tag = self._join_tag if scout else None
-                    held = self._carrying[-1][1] if self._carrying else ()
-                    # ...and one a loop carries whose head a goto reaches, where this
-                    # label is on a way back to that head printed past the loop's body:
-                    # dropped here, the goto on hands the head's join a register no way
-                    # names, and the loop starts its count over on that way (#504).
-                    for h in self._head_joins:
-                        if (s[1] in self._back_loop(h)
-                                and s[1] not in self._loop_blocks(h)):
-                            held = {*held, *self.carried.get(h, ())}
-                    named = [(r, v) for r, v in st.reg.items()
-                             if r in live and r not in kill and r in held
-                             and ("t" in v.text or (tag and id(v) in tag))]
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
-                    # One the ways in agree on but spell with a name declared on this
-                    # way alone, a join's on the way the walk fell in by: dropped, it
-                    # reads the machine register, where a loop holds it under its own
-                    # name and moves the register only at its back edge (#425). It is
-                    # named on every way in, as one they disagree about is. The first
-                    # walk has no names yet, and sees the join's tag on the bare value.
-                    # Only a register the loop the label is in carries: elsewhere the
-                    # bare register is the honest answer #121 gives.
-                    for r, v in named:
-                        if st.reg[r].text != r:
-                            continue
-                        if v.text == r and all(self._dominates(j, s[1])
-                                               for j, _r in tag[id(v)][1]):
-                            continue
-                        if r in phis:
-                            self._join_bound.add((s[1], r))
-                            st.reg[r] = V(self._join_named(s[1], r, st), P_ATOM)
-                            st.lost.discard(r)
-                        else:
-                            self._join_phi_set[s[1]].add(r)
-                            if scout:
-                                v = st.reg[r] = replace(st.reg[r])
-                                self._join_tag[id(v)] = (v, frozenset(((s[1], r),)))
                     if mem:
                         st.slot = _Slots()
                         st.dropped.clear()
+                        self._met.append(s[1])
                     else:
                         self._stale_slots(st, kill)
                     if heap:
@@ -16021,6 +16295,7 @@ class Lifter:
                                     self._join_phi_set[s[1]].add(r)
                                 st.forget(r)
                         st.elem.clear()
+                    self._join_unproved(s[1], st)
                 blines, bfalls = self._lift_block(s[1], st)
                 out.extend(pad + ln for ln in blines)
                 alive = bfalls
@@ -16065,6 +16340,7 @@ class Lifter:
                                                            and bit not in cond_txt)
                                else None)
                 a, b = st.copy(), st.copy()
+                at, met = len(self._order), len(self._met)
                 if joined:
                     a.via = _arm_ways(cond, head, True)
                     b.via = _arm_ways(cond, head, False)
@@ -16076,20 +16352,24 @@ class Lifter:
                     live = self._livein.get(joins[i], 0)
                     if live & _ALL_FPU:
                         live = self._join_live(joins[i], live)
-                    named, decls, entered, held = self._phi(
+                    named, decls, entered, held, armed = self._phi(
                         st, a, b, tlines, elines, live, pad,
                         indent, (then, els))
                     if a.slot and b.slot:
                         slots = self._phi_slots(st, a, b, tlines, elines, joins[i], pad,
                                                 indent, (then, els), named, held, decls)
+                        # Set by the arms alone, as `armed` is.
+                        armed += {v.text for v in slots.values()} - set(named.values())
                     self.phi_names.update(named.values())
                     self.phi_minted.update(named.values())
                     out.extend(decls)
                     # Declared above the `if`, at the end of the block that decides it,
                     # and set on every path through it. Where a goto enters an arm, that
                     # arm sets it too, and it is set on every path into the join instead.
-                    at = joins[i] if entered and joins[i] is not None else head
-                    self._anchor.update(dict.fromkeys(range(first, st.tmpc[0]), at))
+                    top = joins[i] if entered and joins[i] is not None else head
+                    self._anchor.update(dict.fromkeys(range(first, st.tmpc[0]), top))
+                    if joins[i] is not None:
+                        self._anchor.update((int(n[1:]), joins[i]) for n in armed)
                 self._arm_take(out, self._render_if(cond_txt, tlines, elines, pad,
                                                     indent, neg_txt), tlines, elines)
                 if tfalls and efalls:
@@ -16112,26 +16392,12 @@ class Lifter:
                         st.slot[k] = v
                         st.note_slot(k, v)
                     if self._join_tag and not self.join_phi:
-                        self._join_retag(st, a, b)
+                        self._join_retag(st, a, b, joins[i])
                     st.via = _ways(a) | _ways(b)
                 elif tfalls:
-                    st.reg, st.slot, st.elem, st.result = a.reg, a.slot, a.elem, a.result
-                    st.lost, st.lost_slot = a.lost, a.lost_slot
-                    st.slot_by_reg = a.slot_by_reg
-                    # ...and its marks, which are about those registers: what a loop in
-                    # the arm wrote and its exit dropped (`State.opaque`) and a copy of
-                    # one written since (`stale`). Left as they were above the `if`, a
-                    # register the inner loop of an outer one dropped was on no record
-                    # past it, and the outer loop's back edge copied it bare, `t0 =
-                    # x11;`, the x11 the function came in with (#504).
-                    st.opaque, st.stale = a.opaque, a.stale
-                    st.via = _ways(a)
+                    self._take_arm(st, a, head, at, met)
                 elif efalls:
-                    st.reg, st.slot, st.elem, st.result = b.reg, b.slot, b.elem, b.result
-                    st.lost, st.lost_slot = b.lost, b.lost_slot
-                    st.slot_by_reg = b.slot_by_reg
-                    st.opaque, st.stale = b.opaque, b.stale
-                    st.via = _ways(b)
+                    self._take_arm(st, b, head, at, met)
                 else:
                     falls = False
                 alive = tfalls or efalls
@@ -16154,7 +16420,6 @@ class Lifter:
                 if alive and (s[1] in self.roots or self._unjustified(s[1], st)):
                     self._reenter(s[1], st)      # the same way in, into a loop head
                 if head_join:
-                    self._head_joins.append(s[1])
                     # The label stands above the loop's names, and a goto to it runs
                     # their lines again from what it hands over: a goto join, its names
                     # written on each way in as at any other (#504). Unnamed, the meet
@@ -16215,6 +16480,7 @@ class Lifter:
                         if heap:
                             st.elem.clear()
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
+                    self._join_unproved(s[1], st)
                 self._loop_exit[s[1]] = joins[i]
                 self._arm_hand(out, self._render_loop(s[1], s[2], st, indent, depth))
                 st.src, st.via = frozenset(self._breakers.get(s[1], ())), None
@@ -16805,7 +17071,7 @@ class Lifter:
                       for ln in blines]
             tail = [pat.sub(lambda m: sub[m.group(1)], ln) for ln in tail]
             for r in drop:
-                names.pop(r)
+                self._taken_back[names.pop(r)] = init[r].text
                 loop_st.reg[r] = init[r]
             # The numbering is NOT compacted afterwards. `State.copy` shares the counter box
             # with the body's walk, so the body has already minted temps above these;
@@ -17081,18 +17347,23 @@ class Lifter:
         got = self._backloops[header] = nest.closure(header, latches)
         return got
 
+    def _unled(self) -> frozenset:
+        """The blocks no path from an entry reaches (`_dom_tree`), a section past a trap
+        among them, less the slow paths cut from the text."""
+        if self._apart is None:
+            if self._idom is None:
+                self._dom_tree()
+            self._apart = frozenset(b for b in self.blocks if b not in self._idom
+                                    and b not in self.slow_paths)
+        return self._apart
+
     def _joined_loop(self, header, nodes) -> frozenset:
         """`nodes`, the body of the loop at `header`, without the blocks no entry reaches
         (`_dom_tree`) that come into it past its head alone. One that jumps to the head is
         a way round the loop, as `_back_loop` has it, and stays with what leads to it
         (#278). So does a stack check's slow path: it is cut from the text, and nothing
         there says what its stub left behind (#593)."""
-        if self._apart is None:
-            if self._idom is None:
-                self._dom_tree()
-            self._apart = frozenset(b for b in self.blocks if b not in self._idom
-                                    and b not in self.slow_paths)
-        if not self._apart or self._apart.isdisjoint(nodes):
+        if self._unled().isdisjoint(nodes):
             return nodes
         odd = self._apart & nodes
         kept, stack = set(), [header]
@@ -17413,6 +17684,13 @@ class Lifter:
         return any(self._through_frame(a, mn, op)
                    for (a, mn, op, _n) in self.blocks[b].insns)
 
+    def _lends_frame(self, b) -> bool:
+        """Whether block `b` stores through a register that may hold a frame address, or
+        calls with one that may still be held."""
+        taint = self._frame_taint()
+        return bool(taint) and (self._thru_block(b) or any(
+            mn in _CALLS and taint.get(a) for (a, mn, _o, _n) in self.blocks[b].insns))
+
     def _calls_in(self, b) -> bool:
         """Whether `b` calls; False for a block the graph does not have, as `_pin_loop`
         asks of a trip, which may hold one."""
@@ -17525,8 +17803,9 @@ class Lifter:
         return self._escaped
 
     def _frame_taint(self) -> dict:
-        """{address of a store: the mask of the registers that may hold a frame address
-        before it}, in a function where one reaches a register (_frame_escaped) (#165).
+        """{address of a store or a call: the mask of the registers that may hold a frame
+        address before it}, in a function where one reaches a register (_frame_escaped)
+        (#165).
 
         A store through such a register may write a slot: `sub x16, x29, #8; str x1,
         [x16]` wrote FP-8 and the slot read as before. A forward analysis: a register
@@ -17558,7 +17837,7 @@ class Lifter:
                 for (a, mn, op, _n) in self.blocks[b].insns:
                     if mn == "nop" and a in raw:
                         mn, op = raw[a]
-                    if mn in _STORES or _raw_store(mn):
+                    if mn in _STORES or _raw_store(mn) or mn in _CALLS:
                         seen[a] = m
                     m = self._taint_step(m, mn, op, frame, clob)
                 if out.get(b) != m:
@@ -19729,6 +20008,11 @@ def _forget_temps(st: State, gone) -> None:
 _TMP_NUM_RE = re.compile(r"\bt(\d+)\b")
 
 
+#: Where the numbers of the values `_join_unproved` lost start: apart from `State`'s, so
+#: one says nothing about how the other temps are numbered; `_name_unknown` renames it.
+_LOST_FIRST = 10 ** 9
+
+
 def _spells_a_temp(st: State) -> bool:
     """Whether anything `_forget_temps` looks at in `st` spells a temp."""
     texts = [v.text for v in st.reg.values()] + [v.text for v in st.slot.values()]
@@ -21534,6 +21818,11 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     #: own anew: the same `t3` is another value there (#486).
     hoist_on = [None]
     slot_more = [frozenset()]
+    #: Whether a walk spells what a label lost as an unknown (`_join_unproved`): from the
+    #: second one on, as the first is what says which registers to name instead.
+    spell = [False]
+    #: What the walk just made showed: the rows it printed raw and the back edges it took.
+    seen_before = [None, {}]
     #: {pair: the pairs an edge held the name of where it would be lost without},
     #: from every walk made so far (`Lifter._join_dep`).
     leans: dict = {}
@@ -21710,6 +21999,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.join_phi = join_phi or {}
         lifter.printed_prior = printed_prior or frozenset()
         lifter.phi_shown = phi_shown or frozenset()
+        lifter.spell_lost, lifter.unseen = spell[0], unseen
+        lifter.shown_rows, lifter.back_prior = seen_before
         lifter.join_firm = frozenset().union(*carry.values()) if carry else frozenset()
         for j, r in doubt:
             lifter.join_doubt.setdefault(j, set()).add(r)
@@ -21738,6 +22029,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
             setattr(lifter, name, got)
         lines, _falls = lifter.walk(stmts, st, indent, depth)
         same.update((name, getattr(lifter, name)) for name in Lifter._SAME_EACH_WALK)
+        seen_before[:] = lifter._shown_rows, lifter._back_edges
         return lifter, lines
 
     lifter, lines = walk(None)
@@ -21834,17 +22126,32 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     # ...and which registers a goto-reached join needs a phi for (#123): each one the
     # ways in disagree about and the code after it reads, where the walk prints every
     # edge into the join, so that every way in writes the name (#414). See _join_write.
-    join_phi = {j: frozenset(rs) for j, rs in lifter._join_phi_set.items()
-                if rs and lifter._join_srcs.get(j, set()) >= lifter._ways_in(j)}
+    # Less the ones asked for only since a label left the register bare, where every write
+    # that reaches it was printed raw: the bare register says what those lines put there.
+    # The rest a label left bare are named, or read as a value nobody knows, by a walk
+    # made for it where nothing else asks for one and a printed line spells one of them.
+    loud = set()
+    if lifter._join_asked or lifter.join_bare:
+        lifter.shown_rows = lifter._shown_rows
+        loud = {(j, r) for j, r in lifter._join_asked | lifter.join_bare
+                if not lifter._silent(lifter._ways_in(j), r)}
+    join_phi = {j: frozenset(r for r in rs if (j, r) not in loud)
+                for j, rs in lifter._join_phi_set.items()
+                if lifter._join_srcs.get(j, set()) >= lifter._ways_in(j)}
+    join_phi = {j: rs for j, rs in join_phi.items() if rs}
+    spell[0] = True
+    bare = {r for _j, r in lifter.join_bare - loud}
+    if bare:
+        bare &= {canon(r) for ln in lines for r in _REG_RE.findall(ln)}
     moved = None
     if hoist and not (keep is not None or carry or join_phi or printed_prior
-                      or phi_shown):
+                      or phi_shown or bare):
         # Nothing but declarations to move: the lines of the walk just made, rewritten.
         moved = hoisted(lifter, lines, hoist)
         if moved is not None:
             lines = moved
     if moved is None and (keep is not None or carry or join_phi or printed_prior
-                          or hoist or phi_shown):
+                          or hoist or phi_shown or bare):
         facts = lifter.join_facts(join_phi) if join_phi else None
         lifter = lines = None               # not held while the second walk runs
         lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist, phi_shown,

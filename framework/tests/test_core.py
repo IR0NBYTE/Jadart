@@ -12309,10 +12309,12 @@ def test_a_check_that_also_branches_into_the_body_is_not_a_proven_entry():
     """Only a check whose taken arm goes back to the miss handler above it is lifted as
     the root of a body. One that also branches into the body dominated, as a root, a join
     the callers reach from +24 without it, and the meet there kept the `mov x4, #5` only
-    the check ran: `return 5 + x2;`. Lifted as a section nothing reaches, it keeps x4
-    (#278). The join at +24 is the one the callers come in at, by no edge the walk
+    the check ran: `return 5 + x2;`. Lifted as a section nothing reaches, it does not
+    say 5 (#278). The join at +24 is the one the callers come in at, by no edge the walk
     prints, so it has no name for x4 where the snapshot says the code has such an
-    entry, and without that word the same rows are a section whose joins have (#414)."""
+    entry, and without that word the same rows are a section whose joins have (#414).
+    Nor does the return say `x4`, the value the callers bring: the goto above it is
+    printed on a way that set x4 to 5. It says that nobody knows which."""
     from jadart.cfg import UNREACHED
     from jadart.expr import MONOMORPHIC_ENTRY
     rows = [("ldr", "x16, [x26, #0x258]"), ("br", "x16"), ("mov", "x4, #5"),
@@ -12322,14 +12324,18 @@ def test_a_check_that_also_branches_into_the_body_is_not_a_proven_entry():
             ("add", "x0, x4, x2"), ("ret", "")]
     body = _lift_rows(rows, 0x1000, mono=0x1008)
     plain = _lift_rows(rows, 0x1000)
-    assert body[2] == "// " + MONOMORPHIC_ENTRY and plain[4] == "// " + UNREACHED
-    assert body[:2] == ["var t0;", "br x16   // x16 holds THR.field_0x258"], body
-    assert body[-8:] == ["t0 = x2 + 1;", "L_0x1034:", "return x4 + t0;", "}", "} else {",
-                         "t0 = x2;", "goto L_0x1034;", "}"], body
+    assert body[3] == "// " + MONOMORPHIC_ENTRY and plain[5] == "// " + UNREACHED
+    assert body[:3] == ["var t0;", "var x4_unknown;",
+                        "br x16   // x16 holds THR.field_0x258"], body
+    assert body[-8:] == ["t0 = x2 + 1;", "L_0x1034:", "return x4_unknown + t0;", "}",
+                         "} else {", "t0 = x2;", "goto L_0x1034;", "}"], body
     assert not [ln for ln in body if ln.endswith("= 5;")], body
-    assert plain[-10:] == ["t1 = x2 + 1;", "t2 = t0;", "L_0x1034:", "return t2 + t1;",
-                           "}", "} else {", "t1 = x2;", "t2 = 5;", "goto L_0x1034;",
+    # The x2 the loop counts up has a name of its own at the head too: read bare there,
+    # the goto back said nothing of the 1 it adds.
+    assert plain[-10:] == ["t2 = t0 + 1;", "t3 = t1;", "L_0x1034:", "return t3 + t2;",
+                           "}", "} else {", "t2 = x2;", "t3 = 5;", "goto L_0x1034;",
                            "}"], plain
+    assert plain[plain.index("goto L_0x1018;") - 1] == "t0 += 1;", plain
 
 
 def test_lone_branches_after_the_normal_entry_read_no_flags_of_the_check():
@@ -15461,15 +15467,20 @@ def test_a_join_reads_no_name_only_some_of_its_paths_set():
     # A name is set on the paths through the place it is set, and only those. A goto join
     # kept every register no block between wrote, and naming a value writes none, so the
     # join read a name only one path had set: `x1.field_0x8 = t10;` in the shape above
-    # (#121). Not knowing x8 there is the honest answer; `x2.field_0x8`, what main says,
-    # is wrong on the path through the `umulh`.
+    # (#121). x8 is what the first row loaded on every path, under one name on the path
+    # through the `umulh`, which writes the x2 it was loaded off, and as
+    # `x2.field_0x8` on the others. So each way in sets a name for it. The bare x8 this
+    # asked for read as the value the function came in with, which is on none of them.
     from jadart.expr import lift_function
 
     def lift(rows):
         return [ln.strip() for ln in lift_function(
             [(i * 4, *r, "") for i, r in enumerate(rows)])]
     body = lift(_FROM_POINTS)
-    assert body[-2] == "x1.field_0x8 = x8;", body
+    name = re.fullmatch(r"x1\.field_0x8 = (t\d+);", body[-2])
+    assert name and "x1.field_0x8 = x8;" not in body, body
+    assert "var t1 = x2.field_0x8;" in body and "= t1;" in " ".join(body), body
+    assert not [ln for ln in body if re.search(r"\bx8\b", ln)], body
     # A loop that opens an arm declares its names inside the arm, not at the `if` above
     # it, so a goto past the arm does not find them set: here the label after the loop
     # read `t1`, set only in the loop.
@@ -15708,6 +15719,7 @@ def test_a_raw_line_survives_a_pinned_name_the_hoist_took():
     lf.raw_names = set()
     lf._decl_leaned = set()
     lf._printed_regs = set()
+    lf._shown_rows, lf._here = {}, 0
     lf._live_after = 0
     lf.alias = {}
     lf._pin = lambda st, r, live=None: [hoisted, "var t8 = x2;"]
@@ -16365,7 +16377,13 @@ def test_a_goto_into_a_loop_head_reads_no_name_the_goto_skipped():
                  ("cbnz", "x5, #0x1c"), ("adcs", "x0, x0, x4"), ("cmp", "x6, x7"),
                  ("b.ge", "#0x28"), ("stur", "x8, [x2, #15]"), ("sub", "x9, x9, #1"),
                  ("tbz", "x9, #63, #0x1c"), ("ret", "")])
-    assert "x2.field_0x10 = x8;" in body and "goto L_0x1c;" in body, body
+    # x8 is x0 - x3 on both ways in, and only the walked one spells it by a name: each
+    # sets the one the loop reads. The bare x8 this asked for was a wrong value on both,
+    # the one the function came in with.
+    assert "x2.field_0x10 = t1;" in body and "goto L_0x1c;" in body, body
+    assert body[body.index("L_0x1c:") - 1] == "t1 = t0;", body
+    assert body[body.index("goto L_0x1c;") - 1] == "t1 = x0 - x3;", body
+    assert "x2.field_0x10 = t0;" not in body, body
     # ...nor a value only the walked way in left in a register: the goto's way in still
     # has the x9 it came with, and main stored the 5 the other way set. Each way in
     # sets the name the store reads, 5 on the one the walk falls in by and x9 on the
@@ -30436,7 +30454,10 @@ def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
     # without the lost one finds the next lost. Three tries end with only what a loop
     # carries named. They were three walks of the whole function and a fourth for the
     # answer; the walk that names every join says which ones lean on which, so the
-    # second and third are counted and three walks are made, at any length (#414).
+    # second and third were counted and three walks made, at any length (#414). It is
+    # four now, at any length still: a join whose way in lost d0 reads a value nobody
+    # knows, which an `if` below names, so the ones the count gave up are not all lost,
+    # and the count that says so is thrown away.
     #
     # The way in that loses d0 pops into it what d1 was saved as, round a stub's call.
     # One that pops d0 itself keeps it. The first join here was
@@ -30474,13 +30495,15 @@ def test_a_run_of_joins_that_each_lose_the_next_is_not_walked_try_by_try():
         (few, small), (many, large) = walks(8), walks(60)
     finally:
         expr.Lifter.__init__ = init
-    assert few == many == 3, (few, many)
-    # No join a goto reaches kept a name for d0: the store at the end reads it bare.
+    assert few == many == 4, (few, many)
+    # No join a goto reaches kept a name for d0, and none reads the d0 the function came
+    # in with, which no way in brings: each says it is not known, and the store at the
+    # end reads the field or that. It read `d0` for all of them.
     assert not [ln for ln in large if re.fullmatch(r"\s*t\d+ = d0;", ln)], large[:30]
-    assert re.fullmatch(r"t\d+\.field_0x18 = d0;", large[-3].strip()), large[-4:]
-    # One fewer each since a declaration nothing reads, `var t4;`, goes with the rest
-    # of what nothing reads (#491).
-    assert len(small) == 107 and len(large) == 627, (len(small), len(large))
+    assert re.fullmatch(r"t\d+\.field_0x18 = t\d+;", large[-3].strip()), large[-4:]
+    lost = [ln for ln in large if re.fullmatch(r"\s*t\d+ = d0_unknown(_\d+)?;", ln)]
+    assert len(lost) == 60, len(lost)
+    assert len(small) == 156 and len(large) == 936, (len(small), len(large))
 
 
 @_gotos_kept
@@ -46819,6 +46842,258 @@ def test_guard_a_spill_a_call_may_write_or_that_is_in_the_list_is_not_kept():
     for places, want in (({4: (-16, 0)}, (2, 0)), ({4: (-8, 0)}, None),
                          ({4: (-16, 15)}, None), ({4: None}, None), ({}, None)):
         assert _call_sites(rows, places)[6][4] == want, places
+
+
+#: A field loaded above the split, and a store on one way to L4 that ends its spelling.
+_LOADED_ABOVE = """
+    ldur x6, [x20, #0xf]
+    cmp x6, x10
+    b.ge L4
+    stur x5, [x20, #%s]
+    cbz x5, L6
+    L4:
+    tbnz x6, #0, L6
+    fadd d3, d2, d1
+    L6:
+    stur d3, [x20, #0x2f]
+    ret
+    """
+
+
+def test_a_value_loaded_above_a_label_is_named_on_each_way_to_it():
+    """Both ways to L4 bring the field loaded into x6 above the split, one as `t0`, as
+    the store on it may write that field, and the other as the field. No instruction
+    writes x6 on the way, so the meet at the label kept it, and it was only then that
+    the name one way never set was dropped: `if (x6 & 1 == 0)`, the x6 the function came
+    in with, on neither way what the CPU tests."""
+    got = _lift_485(_LOADED_ABOVE % "0xf")
+    label = next(ln for ln in got if ln.startswith("L_"))
+    at = got.index(label)
+    assert got[at - 1] == "t1 = t0;" and "if (t1 & 1 == 0) {" in got[at:], got
+    assert got[got.index(f"goto {label[:-1]};") - 1] == "t1 = x20.field_0x10;", got
+    assert "var t0 = x20.field_0x10;" in got, got
+    assert not [ln for ln in got if re.search(r"\bx6\b", ln)], got
+
+
+def test_a_register_no_way_to_a_label_wrote_unseen_stays_bare():
+    """The guard on the test above. A register nothing writes is what the function came
+    in with on every way in, and one only a line printed raw writes is what that line
+    says, so the bare register is right for both and takes no name."""
+    got = _lift_485("""
+        cbz x5, L4
+        stur x6, [x20, #0xf]
+        cbz x4, L6
+        L4:
+        tbnz x6, #0, L6
+        stur x3, [x20, #0x17]
+        L6:
+        stur x6, [x20, #0x1f]
+        ret
+        """)
+    assert "if (x6 & 1 == 0) {" in got and "x20.field_0x20 = x6;" in got, got
+    assert not [ln for ln in got if re.search(r"\bt\d+\b|_unknown", ln)], got
+    got = _lift_485((_LOADED_ABOVE % "0xf").replace("ldur x6, [x20, #0xf]",
+                                                   "umulh x6, x6, x10"))
+    assert "umulh x6, x6, x10" in got and "if (x6 & 1 == 0) {" in got, got
+    assert not [ln for ln in got if "x6_unknown" in ln or ln.endswith("= x6;")], got
+
+
+def test_a_label_on_a_cycle_that_is_no_loop_reads_what_comes_round():
+    """The `b.lt` enters the cycle at L3 and the code above it at L2, so neither is a
+    loop's head. What the code under L3 writes comes back to it by the goto, and was not
+    among what the ways in may differ in, as each passes the label again: x24 was 4 on
+    every trip, `if ((4 - 1) == 0)`."""
+    got = _lift_485("""
+        mov x24, #4
+        cmp x10, x6
+        b.lt L3
+        L2:
+        cmp x3, #0
+        b.gt L3
+        ret
+        L3:
+        sub x24, x24, #1
+        cbnz x24, L2
+        ret
+        """)
+    assert "(4 - 1)" not in " ".join(got), got
+    test = next(m for ln in got for m in [re.fullmatch(r"if \(\((t\d+) - 1\) == 0\) {",
+                                                       ln)] if m)
+    name = test[1]
+    assert f"{name} = 4;" in got, got
+    back = got[next(i for i, ln in enumerate(got) if ln.startswith("goto L_")) - 1]
+    other = re.fullmatch(rf"{name} = (t\d+);", back)
+    assert other and f"{other[1]} = {name} - 1;" in got, got
+
+
+def test_a_label_past_a_loop_reads_no_name_the_loop_took_back():
+    """The `mov` past the first `ret` jumps to the loop's head, so the loop was given a
+    name for x2, and took it back as no trip changes it. The code under a label the loop
+    leaves to had been handed the name before, and read one no line sets: `if (t0 ==
+    x10)`, with `t0` declared and nothing more."""
+    got = _lift_485("""
+        mov x24, #4
+        tbnz x0, #0, L5
+        ret
+        mov x2, x3
+        L5:
+        cmp x1, #0
+        b.le L6
+        cmp x2, x6
+        b.lt L6
+        cbnz x24, L5
+        b L7
+        L6:
+        cmp x2, x10
+        b.ne L7
+        ret
+        L7:
+        mov x0, x7
+        ret
+        """)
+    assert "if (x2 == x10) {" in got, got
+    # ...and in a value worked out from it, at a label with one way in.
+    got = _lift_485("""
+        mov x24, #2
+        b L4
+        sub x9, x7, #2
+        L4:
+        add x10, x9, #1
+        tbnz x2, #1, L5
+        fmov d0, #1.0
+        fcmp d1, #0.0
+        b.vs L5
+        sub x24, x24, #1
+        cbnz x24, L4
+        b L5
+        L5:
+        stur x10, [x20, #0x17]
+        ret
+        """)
+    at = next(i for i, ln in enumerate(got) if ln.startswith("goto L_"))
+    under = got[got.index(got[at][5:-1] + ":") + 1]
+    assert under == "x20.field_0x18 = x9 + 1;", got
+
+
+def test_a_label_does_not_take_an_fp_value_from_the_code_printed_above_it():
+    """The `eor` clears d0 past the loop, on no way to L4, which the loop leaves to. The
+    code under L4 is printed below it, and took from the walk the zero the other
+    spelling of V0 holds there: `return 0.0;` for the d0 the function came in with."""
+    got = _lift_485("""
+        mov x24, #3
+        L1:
+        tbnz x3, #1, L4
+        cbnz x24, L1
+        eor v0.16b, v0.16b, v0.16b
+        cbz x6, L6
+        ret
+        L4:
+        fcmp d0, d3
+        L6:
+        ret
+        """)
+    at = next(i for i, ln in enumerate(got) if ln.startswith("L_"))
+    assert got[at + 1] == "return d0;" and got.count("return 0.0;") == 2, got
+
+
+def test_a_name_two_arms_set_is_not_read_past_a_goto_out_of_one():
+    """Both arms of the `if` set a name for x1 as they end, and the goto out of the loop
+    in the first leaves before it does. The name was taken as set at the block that
+    decides the `if`, which is above the goto, so the label below read it on that way
+    too, `return t1;` with nothing in it."""
+    got = _lift_485("""
+        mov x24, #2
+        ldur x1, [x20, #0x1f]
+        cmp x1, #4
+        b.gt L7
+        b L4
+        b.ls L7
+        L4:
+        stur d1, [x20, #0x37]
+        fcmp d3, d2
+        b.lo L7
+        cbnz x24, L4
+        b.ne L7
+        L7:
+        mov x0, x1
+        ret
+        """)
+    at = next(i for i, ln in enumerate(got) if ln.startswith("goto L_"))
+    label = got.index(got[at][5:-1] + ":")
+    name = re.fullmatch(r"return (t\d+);", got[label + 1])[1]
+    assert got[at - 1] == f"{name} = t0;", got
+    assert got[label - 1].startswith(f"{name} = "), got
+
+
+def test_a_part_of_an_arm_that_leaves_does_not_lose_the_register_it_writes():
+    """The `ldur` writes x6 on a way that jumps on past the test of it. The arm it is in
+    runs on into that test by its other end, where x6 is what the function came in with,
+    and was taken for a value the arm had lost, so the `mov` in the other arm had no name
+    to set: `if (x6 >= x7)`, where the CPU has x2 on that way."""
+    got = _lift_485("""
+        cmp x0, #4
+        b.gt L2
+        cmp x1, x10
+        b.le L6
+        mov x6, x2
+        fcmp d3, d0
+        b.ge L3
+        ret
+        L2:
+        b.hi L5
+        L3:
+        cmp x6, x7
+        b.lt L5
+        ret
+        L5:
+        ldur x6, [x20, #0xf]
+        L6:
+        b.lt L7
+        L7:
+        mov x0, x7
+        ret
+        """)
+    name = next(m[1] for ln in got for m in [re.fullmatch(r"if \((t\d+) >= x7\) {", ln)]
+                if m)
+    assert f"{name} = x2;" in got and f"{name} = x6;" in got, got
+
+
+#: Two ways save different values to one slot, and a goto goes into where they meet.
+_SLOT_MET = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x20
+    stur x2, [x29, #-16]
+    mov x2, x0
+    cbz x4, L2
+    L1:
+    %s
+    cbz x1, L3
+    L2:
+    sub x9, x9, #1
+    cbnz x9, L1
+    L3:
+    ldur x0, [x29, #-16]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    """
+
+
+def test_a_slot_two_ways_to_a_label_fill_is_read_as_the_slot():
+    """The slot holds the x2 the function came in with on one way to the label and x0 on
+    the other. What it held above the `if` was dropped at the label, but only for the arm
+    the label is in, and the code past the `if` went on with the record from above it:
+    `return x2;` on both. It is the slot that is read, and that is all that is known."""
+    got = _lift_485(_SLOT_MET % "stur x2, [x29, #-16]")
+    name = re.fullmatch(r"return (t\d+);", got[-1])
+    assert name and got[-2] == f"var {name[1]} = (FP - 16).field_0x0;", got
+    # So too where the store is through a register that holds the slot's address.
+    got = _lift_485(_SLOT_MET % "sub x7, x29, #16\nstr x5, [x7]")
+    assert "return x2;" not in got and got[-2].endswith(" = (FP - 16).field_0x0;"), got
+    # A store to another slot on the way leaves this one what it was, and it is said.
+    got = _lift_485(_SLOT_MET % "stur x2, [x29, #-24]")
+    assert got[-1] == "return x2;", got
 
 
 if __name__ == "__main__":
