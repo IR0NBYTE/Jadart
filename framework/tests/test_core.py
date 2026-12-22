@@ -33594,23 +33594,27 @@ def test_an_fpu_register_is_lost_at_a_stub_only_where_a_row_reads_it():
 
 def test_the_rows_past_a_stub_are_read_once_however_many_stubs_ask():
     """Each stub that loses an FPU register asks which rows past it read the register.
-    Walked afresh for each one, a crafted function of 4,000 stubs with the zeroing at
-    its end took 173 s where main takes 0.4 s. The rows are read once for the function
-    and the answer kept: the zeroing row is looked at one time, whatever the number of
-    stubs (#510)."""
+    Walked afresh for each one, a crafted function of 4,000 stubs took 173 s where main
+    takes 0.4 s. The rows are read once for the function and the answer kept, whatever
+    the number of stubs (#510). The d1 stored at the end is one they each lose."""
     import jadart.expr as E
-    seen, real = [], E._zeroes
-    E._zeroes = lambda op: (seen.append(op), real(op))[1]
+    passes, real = [], E.Lifter._backward
+
+    def counted(self, step, live_in, init, *a):
+        if "_fpu_read_ahead" in step.__qualname__:
+            passes.append(self)
+        return real(self, step, live_in, init, *a)
+    E.Lifter._backward = counted
     try:
         for n in (50, 300):
-            del seen[:]
+            del passes[:]
             stubs = "".join(f"cbz x1, L{k}\nbl TTS\nL{k}:\n" for k in range(n))
-            got = _lift_485("ldur d1, [x2, #7]\n" + stubs + "eor v1.16b, v1.16b, v1.16b\n"
-                            "stur d1, [x20, #23]\nret\n")
-            assert got == ["x20.field_0x18 = 0.0;", "return x0;"], (n, got[:4])
-            assert len(seen) == 1, (n, len(seen))
+            got = _lift_485("ldur d1, [x2, #7]\n" + stubs + "stur d1, [x20, #23]\nret\n")
+            assert re.fullmatch(r"x20\.field_0x18 = t\d+;", got[-2]), (n, got[-3:])
+            # once for each lift, and this one is lifted again to hoist its names
+            assert 0 < len(passes) == len(set(map(id, passes))) <= 2, (n, len(passes))
     finally:
-        E._zeroes = real
+        E.Lifter._backward = real
 
 
 def test_guard_a_loop_past_a_type_testing_stub_reads_its_names():
@@ -36896,7 +36900,7 @@ def test_a_label_printed_past_a_return_reads_what_its_dominator_left():
 
 
 def test_a_join_names_no_double_only_a_zeroing_past_it_reads():
-    # `eor v2.16b, v2.16b, v2.16b` past the join counts as a read of d2, so d2 took a
+    # `eor v2.16b, v2.16b, v2.16b` past the join counted as a read of d2, so d2 took a
     # phi there, and the arm with the call set it to the call's clobber, a name declared
     # and never set. Nothing past the join reads d2 before writing it. A join of
     # xeonjia printed `t11 = t7;` and `var t12 = t2;` for d2 and d4 this way (#425).
@@ -36908,7 +36912,8 @@ def test_a_join_names_no_double_only_a_zeroing_past_it_reads():
             ("ret", "", "")]
     body = "\n".join(lift_function([(i * 4, *r) for i, r in enumerate(rows)]))
     assert "x1.field_0x8" not in body and "var t0;" not in body, body
-    assert "t3 = 1.0;" in body and "t3 = 0.0;" in body, body
+    one = re.search(r"(t\d+) = 1\.0;", body)
+    assert one and f"{one.group(1)} = 0.0;" in body and "var t3" not in body, body
 
 
 @_gotos_kept
@@ -44809,6 +44814,30 @@ def test_find_first_focus_on_the_clean_fixture_passes_its_named_argument_on():
     body = [ln.strip() for ln in jadart.decompile(CLEAN, "findFirstFocus")[0]["body"]]
     assert 'if (x4.field_0x20 == "ignoreCurrentFocus") {' in body, body
     assert body[-1] == "return _findInitialFocus@86280150(this, x2, t0);", body
+
+
+def test_a_register_a_loop_zeroes_is_not_carried_into_it():
+    """`eor v1.16b, v1.16b, v1.16b`, the 0.0 of compiled code, counted as a read of d1,
+    which kept d1 alive up to the loop's head. The loop then carried it from what the
+    call before left there: `var t0;`, no line that sets it, and `var t1 = t0;` (#575).
+    Nothing reads what d1 held, so there is nothing to carry."""
+    from jadart.expr import _def_use
+    got = _lift_485("bl #0x9000\nL:\neor v1.16b, v1.16b, v1.16b\nb L\n")
+    assert got == ["sub_0x9000(...);", "while (true) {", "}"], got
+    assert _def_use("eor", "v1.16b, v1.16b, v1.16b") == (frozenset({"d1"}), frozenset())
+
+
+def test_guard_a_register_read_before_the_loop_zeroes_it_is_carried():
+    """A guard for #575: here the trip stores d1 first and zeroes it after, so the value
+    from before the loop is read on the first trip and 0.0 on the others. And an `eor`
+    of two registers reads both."""
+    from jadart.expr import _def_use
+    got = _lift_485("mov x9, x0\nL:\nldur x5, [x9, #7]\ncbz x5, E\nstur d1, [x5, #7]\n"
+                    "eor v1.16b, v1.16b, v1.16b\nb L\nE:\nmov x0, x9\nret\n")
+    assert got[0] == "var t0 = d1;" and "t0 = 0.0;" in got, got
+    assert "x0.field_0x8.field_0x8 = t0;" in got, got
+    assert _def_use("eor", "v1.16b, v1.16b, v2.16b")[1] == {"d1", "d2"}
+    assert _def_use("eor", "x1, x1, x2")[1] == {"x1", "x2"}
 
 
 if __name__ == "__main__":
