@@ -24,6 +24,7 @@ generator Jadart's lifter is fuzzed on. Read RESULTS.md before quoting any numbe
 | run_tools.sh | the exact command for every tool |
 | rerun_jadart.sh | Jadart and the baseline on every seed, no rival needed |
 | programs/ | the planted programs of each seed in seeds.txt |
+| samples/ | a few bodies of each tool's recorded output, for the tests that run on CI |
 | rivals/ | the no-network wrapper the rivals run through |
 
 ## Rerun Jadart alone
