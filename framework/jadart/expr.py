@@ -549,6 +549,24 @@ def _classify_stub(name: str):
     return ("keep", base)
 
 
+#: The stubs printed as calls that run nothing of the program's: they copy or make an
+#: object (InitAsync, InitAsyncStar and InitSyncStar the function's own suspend state,
+#: which `_SuspendState` fills in), look a type up, or convert a number.
+_RUNS_NO_DART = re.compile(
+    r"Init(?:Async|AsyncStar|SyncStar)|Clone(?:Context|SuspendState)|DoubleToInteger|"
+    r"InstantiateType\w*|Subtype\d+TestCache")
+
+
+@functools.lru_cache(1024)
+def _runs_dart(name: str) -> bool:
+    """Whether a call to the stub `name` may run code of the program, and so write any
+    field, as a call to a function may. `InitLate*` runs a field's initializer, and over
+    an `await` or a `yield` every other task there is may run. One that is not known to
+    keep the heap as it is counts, as a stub a release adds may do either."""
+    kind, base = _classify_stub(name)
+    return kind == "await" or kind == "keep" and not _RUNS_NO_DART.fullmatch(base)
+
+
 def _jump_name(name: str) -> str:
     """The name of a code address as a jump to it prints it: a VM stub's without the
     `_iso_stub_` and the `Stub` the snapshot wraps it in, which is how a call to one
@@ -8393,8 +8411,10 @@ class Lifter:
         field on each trip, which the machine does not do.
 
         Only the calls `_pin_call` runs for count: a runtime stub keeps or does not touch
-        the heap a spilled read came from. Keys and frame moves are worked out exactly as
-        `_step` does, so a slot this misses is one the walk would not have kept either.
+        the heap a spilled read came from, but for one that runs code of the program
+        (`_runs_dart`), as `InitLateFinalStaticField` and `Await` do. Keys and frame
+        moves are worked out exactly as `_step` does, so a slot this misses is one the
+        walk would not have kept either.
         """
         if self._crossings is not None:
             return self._crossings
@@ -8417,7 +8437,8 @@ class Lifter:
             for i, (a, mn, op, note) in enumerate(blk.insns):
                 if mn in _CALLS:
                     name = note.split("-> ", 1)[1].strip() if "-> " in note else None
-                    if not (mn == "bl" and name and "_iso_stub_" in name):
+                    if not (mn == "bl" and name and "_iso_stub_" in name) or (
+                            _runs_dart(name)):
                         ev.append(("call", a, 0))
                     continue
                 got = frame.get(i)
@@ -12781,7 +12802,8 @@ class Lifter:
                 # context are in registers the stub is free to destroy.
                 made = (self._closure_args(st, name)
                         if kind == "alloc" and label == "Closure" else "")
-                pre = self._clobber_call(st, kept=kept)
+                pre = self._pin_call(st) if _runs_dart(name) else []
+                pre += self._clobber_call(st, kept=kept)
                 if allocs:
                     pre = self._pin_stub(st) + pre
                 if kind == "throw":

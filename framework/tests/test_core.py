@@ -47832,6 +47832,57 @@ cbnz x24, L
         lift.lift_function(_noted_509(_rows_485(compared), 0x1000))))
 
 
+def test_a_field_read_before_a_stub_that_runs_dart_code_is_printed_before_it():
+    """A late field's initializer, and whatever runs over an `await` or a `yield`, may
+    write any field. One read before such a stub and spilled round it printed after it,
+    `t0.field_0x28 = x1.field_0x18 * d0;` below the call, where the machine stores the
+    value the field had. A stub that runs nothing of the program's still costs no name,
+    and one nobody knows counts as a call (#589)."""
+    from jadart.expr import _runs_dart, lift_function
+    asm = """
+stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x10
+ldur d3, [x1, #0x17]
+fmul d3, d3, d0
+stur d3, [x29, #-0x10]
+bl #0x9000
+ldur d0, [x29, #-0x10]
+stur d0, [x0, #0x27]
+mov x15, x29
+ldp x29, x30, [x15], #0x10
+ret
+"""
+    rows = _noted_509(_rows_485(asm), 0x1000)
+
+    def lift(callee):
+        return [ln.strip() for ln in lift_function(
+            [(a, mn, op, f"  ; -> {callee}" if mn == "bl" else "")
+             for a, mn, op, _n in rows])]
+    runs = ("InitLateStaticField", "InitLateFinalStaticField", "InitLateInstanceField",
+            "InitSharedLateStaticField", "InitLateFinalInstanceField", "YieldAsyncStar",
+            "SuspendSyncStarAtYield", "SuspendSyncStarAtStart", "CallClosureNoSuchMethod",
+            "SomeStubOfALaterRelease")
+    for name in (*runs, "Await", "AwaitWithTypeCheck"):
+        stub = f"_iso_stub_{name}Stub"
+        got = lift(stub)
+        call = "await ..." if name[:5] == "Await" else name + "(...)"
+        assert got[-4:] == ["var t0 = x1.field_0x18 * d0;", f"var t1 = {call};",
+                            "t1.field_0x28 = t0;", "return t1;"], (name, got)
+        assert _runs_dart(stub)
+    for name in ("InitAsync", "CloneContext", "AllocateContext", "AllocateArray"):
+        stub = f"_iso_stub_{name}Stub"
+        got = lift(stub)
+        assert got[-2:] == ["t0.field_0x28 = x1.field_0x18 * d0;", "return t0;"], got
+        assert not _runs_dart(stub)
+    for name in ("StackOverflowSharedWithoutFPURegs", "ArrayWriteBarrier", "Throw",
+                 "DefaultTypeTest", "RangeErrorSharedWithFPURegs", "CloneSuspendState",
+                 "InitSyncStar", "InitAsyncStar", "DoubleToInteger",
+                 "InstantiateTypeArguments", "Subtype2TestCache"):
+        assert not _runs_dart(f"_iso_stub_{name}Stub"), name
+
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188

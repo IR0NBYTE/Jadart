@@ -112,6 +112,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A field read before an `await`, a `yield` or a late field's initializer is printed
+  before it.** The value was spilled over the call and its text, `x1.field_0x18 * d0`,
+  printed where the slot is read back, below the call. That call runs code of the
+  program, which may write the field, so the line could say another value than the
+  machine holds. It has a name now, set above the call, as over a call to any function.
+  A stub that allocates, checks or throws runs none of it and costs no name, as before;
+  one that is not known to counts as a call. Found while building #589.
+
 - **The same binary prints the same text in every run.** Two names could swap places
   between two runs, `if (!(t1 >= t2))` in one and `if (!(t2 >= t1))` in the next, where a
   comparison read two double registers last loaded as `q0` and `q1`: each took its name at
