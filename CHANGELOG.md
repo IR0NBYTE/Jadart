@@ -61,6 +61,17 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **Tier 3 takes another 7 to 11% less CPU, and prints the same.** What an operand or a
+  mnemonic says was worked out once and then fetched through a function 18 million times
+  a lift; it is a plain lookup now, and a lift of the clean fixture makes a third fewer
+  Python calls. What a function reads first is followed from its entry and no longer
+  read off the liveness of its whole graph, a call asks only the registers that are live
+  after it, and four analyses of a whole body are left out where the body has nothing
+  for them to find. Peak memory is 2 to 3% lower. With the entry before this one that is
+  about 0.85 of the CPU, so `lift` is still more than three times what it was on 1.1.0.
+  No single step is behind that: no line of the lifter is over 1.5% of the time, and
+  what each check costs is in the pull request (#596).
+
 - **`bench/plant.py replay` plants each program at the host its row records.** It
   worked the hosts out again, every named code range of 400 bytes or more and then
   every Nth, and stopped on an assert when they were not the recorded ones, so a
