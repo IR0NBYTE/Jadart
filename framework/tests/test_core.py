@@ -16285,8 +16285,11 @@ def test_a_write_to_any_view_of_a_simd_register_reaches_the_double_in_it():
     for mid in ((4, "ins", "v0.d[0], x3", ""), (4, "movi", "v0.2d, #0xff", "")):
         assert lift(mid) == [f"{mid[1]} {mid[2]}", "DISPATCH.field_0x7 = d0;",
                              "return d0;"], mid
-    for mid in ((4, "ldr", "q0, [x22, #0x10]", ""),
-                (4, "eor", "v0.16b, v0.16b, v1.16b", "")):
+    # ...as an `eor` of two registers is, which printed no line at all (#575)
+    assert lift((4, "eor", "v0.16b, v0.16b, v1.16b", "")) == [
+        "eor v0.16b, v0.16b, v1.16b   // d0 holds x20.field_0x8",
+        "DISPATCH.field_0x7 = d0;", "return d0;"]
+    for mid in ((4, "ldr", "q0, [x22, #0x10]", ""),):
         got = lift(mid)
         t = got[0][4:-1]
         assert re.fullmatch(r"t\d+", t) and got == [
@@ -47381,6 +47384,251 @@ def test_a_slot_two_ways_to_a_label_fill_is_read_as_the_slot():
     # A store to another slot on the way leaves this one what it was, and it is said.
     got = _lift_485(_SLOT_MET % "stur x2, [x29, #-24]")
     assert got[-1] == "return x2;", got
+
+
+def _arms_575(second, said="d0"):
+    """Tier 3 of a body that jumps through a register, as a `switch` with a jump table
+    does, into two arms no edge reaches. The second calls `foo` at 0x100, which hands its
+    result back in `said`, writes x0 and goes on with the rows `second`."""
+    from jadart.expr import lift_function
+    rows = [("mov", "x9, x1"), ("br", "x3"), ("mov", "x0, #9"), ("ret", ""),
+            ("bl", "#0x100", "  ; -> foo"), ("mov", "x0, x22")] + second + [("ret", "")]
+    says = {0x100: said, 0x200: "d0"}
+    return [ln.strip() for ln in lift_function(_noted_509(rows), returns=says.get)]
+
+
+def test_a_double_spilled_in_code_no_edge_reaches_is_the_call_s():
+    """#575: a `switch` arm behind a jump table is printed though no edge reaches it, and
+    which calls have their double read was worked out over the reached code alone.
+    `get:textScaleFactor` in such an arm of the fixture lost its result, and the compare
+    past the next call read a name no line sets: `var t10;`, `t10 != t11`."""
+    _needs_capstone()
+    spill = [("stur", "d0, [x29, #-0x18]"), ("bl", "#0x200", "  ; -> bar"),
+             ("mov", "v1.16b, v0.16b"), ("ldur", "d0, [x29, #-0x18]"),
+             ("fsub", "d2, d0, d1"), ("stur", "d2, [x19, #7]"), ("mov", "x0, x22")]
+    body = _arms_575(spill)
+    assert body[-4:] == ["var t0 = foo(...);", "var t1 = bar(...);",
+                         "x19.field_0x8 = t0 - t1;", "return NULL;"], body
+
+
+def test_a_call_no_edge_reaches_keeps_no_name_where_its_double_is_not_read():
+    """A guard for #575: in the same arm, a double written over before the read is not the
+    call's, and a call to a function nothing says returns d0 is not given one."""
+    _needs_capstone()
+    over = _arms_575([("fmov", "d0, #1.0"), ("stur", "d0, [x19, #7]")])
+    assert "foo(...);" in over and "x19.field_0x8 = 1.0;" in over, over
+    for said in ("x0", None):
+        body = _arms_575([("stur", "d0, [x19, #7]")], said)
+        assert "foo(...);" in body, body
+
+
+def test_a_write_barrier_called_through_the_thread_keeps_what_its_stub_keeps():
+    """#575: a deferred unit reaches the barrier stubs by the entry the thread holds,
+    `ldr x30, [x26, #0x208]; blr x30` for the array's at 3.12.2. That was a call, which
+    destroys x2, and the list `pm` of tsdm_client fills read as `x2_unknown` after the
+    first store. At either entry of the release it is the barrier it is by `bl`."""
+    src = "mov x2, #7\n" + _BARRIER_509 + _STORE_509.replace("x12", "x2")
+    for dart, slots in (("3.12.2", (0x200, 0x208)), ("3.10.9", (0x1f8, 0x200))):
+        for off in slots:
+            got = _lift_485(src % f"ldr x30, [x26, #{off:#x}]\nblr x30\n", dart=dart)
+            assert got == _KEPT_509, (dart, off, got)
+
+
+def test_a_call_through_another_slot_of_the_thread_is_no_write_barrier():
+    """A guard for #575. A slot next to the two entries, a barrier entry of another
+    release, rows of a release nobody knows, a load the call does not go through, and a
+    branch to anywhere but past the call are code. And what the stub may write, x16 and
+    x17, and the LR of the call are lost as they are at a `bl` to it (#509)."""
+    src = "mov x2, #7\n" + _BARRIER_509 + _STORE_509.replace("x12", "x2")
+    via = "ldr x30, [x26, #%s]\nblr x30\n"
+    for rows, dart in ((via % "0x1f8", "3.12.2"), (via % "0x210", "3.12.2"),
+                       (via % "0x208", "3.10.9"), (via % "0x208", None),
+                       ("ldr x30, [x26, #0x208]\nblr x9\n", "3.12.2"),
+                       ("ldr x30, [x26, #0x208]!\nblr x30\n", "3.12.2")):
+        got = _lift_485(src % rows, dart=dart)
+        assert "if ((x16 & (HEAP >>> 32)) != 0) {" in got, (rows, dart, got)
+        assert "x2_unknown" in " ".join(got), (rows, dart, got)
+    far = _lift_485("mov x2, #7\ntst x16, x28, lsr #32\nb.eq LF\n" + via % "0x208"
+                    + "stur x2, [x20, #0x17]\nLF:\nret\n")
+    assert "if ((x16 & (HEAP >>> 32)) != 0) {" in far, far
+    for reg in ("x16", "x17", "x30"):
+        got = _lift_485(f"mov {reg}, #7\n" + _BARRIER_509 % (via % "0x208")
+                        + f"stur {reg}, [x20, #0x17]\nret\n")
+        assert got == _lost(reg), got
+
+
+#: A setter that puts a double constant in d0 no row reads and NULL in x0 at each `ret`.
+_SETTER_575 = """cbz x2, L1
+fmov d0, #1.0
+cbz x3, L2
+stur x3, [x1, #7]
+L2:
+mov x0, x22
+ret
+L1:
+mov x0, x22
+ret
+"""
+
+
+def test_a_double_no_row_reads_is_not_returned_over_an_x0_set_for_each_ret():
+    """#575: `set:gridDelegate` of tsdm_client puts 1.0 in d0 ahead of a branch, reads it
+    on neither arm, and sets x0 to NULL before each `ret`. An unread write to d0 was
+    proof that d0 comes back, and the way out before it printed `return d0_unknown;`."""
+    _needs_capstone()
+    got = _lift_485(_SETTER_575)
+    assert got.count("return NULL;") == 2 and not any("d0" in ln for ln in got), got
+
+
+def test_a_double_is_still_returned_where_x0_is_not_set_for_each_ret():
+    """A guard for #575: d0 comes back where x0 is on one way out what the function came
+    in with, a call's, one a row reads, or one a slow path gives back, and where the
+    callers read d0 whatever x0 holds."""
+    from jadart import cfg
+    from jadart.expr import _return_registers
+    _needs_capstone()
+
+    def rets(src, said=None):
+        blocks, entry = cfg.build_cfg(_noted_509(_rows_485(src), 0x1000))
+        return set(_return_registers(blocks, entry, lambda: said).values())
+    assert rets(_SETTER_575) == {"x0"}
+    assert rets(_SETTER_575, "d0") == {"d0"}
+    last = "L1:\nmov x0, x22\n"
+    assert last in _SETTER_575
+    for rows in ("L1:\n", "L1:\nmov x0, x22\nstur x0, [x1, #0xf]\n",
+                 "L1:\nldp x0, x1, [x15], #0x10\n"):
+        assert "d0" in rets(_SETTER_575.replace(last, rows)), rows
+    assert "d0" in rets(_SETTER_575.replace("L2:\nmov x0, x22\n", "L2:\n"))
+
+
+def _vector_575(rows):
+    """Tier 3 of `rows` between a load of q0 and q1 and a store of q2."""
+    return _lift_485("ldur q0, [x1, #7]\nldur q1, [x2, #7]\n" + rows
+                     + "stur q2, [x20, #7]\nmov x0, x22\nret\n")
+
+
+def test_a_lane_wise_row_of_an_integer_mnemonic_prints_as_it_is():
+    """#575: `add v2.4s, v0.4s, v1.4s` is no integer `add`. Read as one it printed no
+    line, and the store of q2 past it stored a name no line sets: Int32x4's `+` and `-`,
+    and the masks of `dart:_http`'s `_unmask` and `createFrame` in fluffychat. It prints
+    raw, as `fadd v2.4s` does, and so does an insert into any lane."""
+    _needs_capstone()
+    for row in ("add v2.4s, v0.4s, v1.4s", "sub v2.4s, v0.4s, v1.4s",
+                "eor v2.16b, v1.16b, v0.16b", "fadd v2.4s, v0.4s, v1.4s"):
+        got = _vector_575(row + "\n")
+        at = got.index(row)
+        assert got[at + 1:] == ["x20.field16_0x8 = q2;", "return NULL;"], (row, got)
+    got = _vector_575("".join(f"mov v2.s[{k}], w3\n" for k in range(4)))
+    assert [ln.split("   //")[0] for ln in got[-6:-1]] == [
+        f"mov v2.s[{k}], w3" for k in range(4)] + ["x20.field16_0x8 = q2;"], got
+
+
+def test_a_scalar_row_of_the_same_mnemonics_is_still_followed():
+    """A guard for #575: an integer `add`, a move of the low doubleword lane, which is
+    dN, a copy of a whole register, and the `eor` that makes 0.0 print no row."""
+    _needs_capstone()
+    got = _lift_485("add x4, x1, x2\nmov v3.d[0], x4\nmov v5.16b, v3.16b\n"
+                    "eor v6.16b, v6.16b, v6.16b\nstur d5, [x20, #7]\n"
+                    "stur d6, [x20, #0xf]\nmov x0, x22\nret\n")
+    assert got == ["x20.field_0x8 = x1 + x2;", "x20.field_0x10 = 0.0;",
+                   "return NULL;"], got
+
+
+#: A loop that keeps x5 in a slot and takes it back each trip, left by a jump through a
+#: register and from its head for code that reads the slot and not x5.
+_KEPT_575 = """stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x20
+mov x4, #0
+mov x5, %s
+LH:
+stur x5, [x29, #-0x10]
+stur x4, [x29, #-8]
+cmp x4, #9
+b.eq LO
+ldr x6, [x1, x4, lsl #3]
+cbz x6, LJ
+%sldur x4, [x29, #-8]
+ldur x5, [x29, #-0x10]
+LT:
+add x4, x4, #1
+b LH
+LJ:
+br x3
+%sLO:
+cbz x2, LP
+ldur x0, [x29, #-0x10]
+stur x0, [x1, #7]
+LP:
+mov x0, x22
+mov x15, x29
+ldp x29, x30, [x15], #0x10
+ret
+"""
+
+
+def test_a_slot_holding_a_name_the_loop_gave_up_reads_as_what_it_stood_for():
+    """#575: a name for a register no trip changes goes from the loop's lines once the
+    body is walked, and the state its way out had left with still spelled it. `parseJson`
+    of lottie's LayerParser printed `var t13;`, which no line sets, and read it."""
+    _needs_capstone()
+    for came, said in (("x22", "NULL"), ("#7", "7"), ("x2", "x2")):
+        got = _lift_485(_KEPT_575 % (came, "", ""))
+        assert f"x1.field_0x8 = {said};" in got, (came, got)
+        assert not any(re.fullmatch(r"var t\d+;", ln) for ln in got), got
+
+
+def test_a_slot_holding_such_a_name_reads_as_memory_where_its_value_is_not_known():
+    """A guard for #575: where a block no edge reaches writes x5 and jumps into the body,
+    and where the loop writes the register x5 came from, the slot past the loop is not
+    known to hold what x5 came in with."""
+    _needs_capstone()
+    arm = "mov x5, x2\nldur x4, [x29, #-8]\nb LT\n"
+    for rows in (("x22", "", arm), ("x2", "mov x2, x6\n", "")):
+        got = _lift_485(_KEPT_575 % rows)
+        at = next(i for i, ln in enumerate(got) if "(FP - 16).field_0x0;" in ln)
+        name = got[at].split()[1]
+        assert got[at + 1] == f"x1.field_0x8 = {name};", got
+
+
+def test_a_block_with_one_way_in_has_lost_what_that_way_had_lost_and_no_more():
+    """#575: the walk takes the state of the one way into a block for it, and kept the
+    marks of the loop printed since, whose exit drops what the loop writes. A way out
+    from the loop's head, where x4 is `this` read back from its slot, stored to a name
+    no line sets: `t67.field_0x20 = NULL;` in `visitSelector` of jsdict."""
+    _needs_capstone()
+    got = _lift_485("""\
+stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x18
+stur x1, [x29, #-8]
+LH:
+ldur x0, [x1, #7]
+cmp x0, x2
+b.ne LC
+ldur x4, [x29, #-8]
+ldur x0, [x4, #0x17]
+cmp x0, x3
+b.ge LO
+ldur x4, [x4, #0xf]
+stur x4, [x1, #7]
+ldur x1, [x29, #-8]
+b LH
+LC:
+stur x2, [x3, #0x37]
+mov x0, x3
+b LR
+LO:
+stur w22, [x4, #0x1f]
+mov x0, x22
+b LR
+LR:
+mov x15, x29
+ldp x29, x30, [x15], #0x10
+ret
+""")
+    assert "x1.field_0x20 = NULL;" in got, got
+    assert "x3.field_0x38 = x2;" in got, got
 
 
 if __name__ == "__main__":
