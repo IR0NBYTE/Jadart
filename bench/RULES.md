@@ -340,7 +340,10 @@ Readings that only one tool needed, each in its favour:
   arguments it describes, and `vA_16b` is the double in it.
 - flutterdec: SP against the thread's limit is the stack check. The target in the comment
   behind an indirect call is used.
-- Jadart: none.
+- Jadart: a parameter in its header that the caller passes on the stack is read from the
+  slot it has there, and `this` of a function that lists none from the receiver's. An
+  array constant printed with its place in the pool is that constant. An instruction it
+  leaves as one (`ldar x0, [x17]`) is carried out as written.
 
 flutterdec runs with its internal backend. The Blutter backend needs a Blutter built for
 each app's Dart release and is not part of track B.
@@ -401,6 +404,9 @@ The next ones came out of the audit below, after a first full table (RESULTS.md 
    the run had gone on into the next piece printed.
 9. AOTopsy and flutterdec: a register that carries no argument, above; and the value of a
    return through the `async` stub where the text shows none, which was read as a value.
+10. All: a number box that a text makes itself agrees with the number in it, as above. The
+    code makes one only for a number that is no Smi; dae prints that test wrong and so
+    makes one every time, which was counted as a wrong value 16 times.
 
 ## Audit of the readers
 

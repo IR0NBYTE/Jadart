@@ -430,8 +430,15 @@ def content(world, v):
     return o[:2] if o[0] in ("string", "int", "double") else None
 
 
+class Box(int):
+    """A number box of the text's own, as a value it hands out: `held` is the number."""
+
+
 def same(world, t, v):
     """Whether the value `v` of a text is the CPU's `t` (machine.Trace.value)."""
+    held = getattr(v, "held", None)
+    if held is not None and same(world, t, held):
+        return True
     raw, size = t["raw"], t["size"]
     mask = (1 << 8 * size) - 1
     if isinstance(v, float):
@@ -585,6 +592,18 @@ class Run:
             return (raw ^ top) - top & M64
         return raw
 
+    def out(self, v):
+        """A value as an event shows it: a number box with what is in it by now. The code
+        makes one only where the number is no Smi; a text that lost that test makes it
+        every time, and the number is the same."""
+        if isinstance(v, int) and not isinstance(v, bool):
+            at = H | v & 0xFFFFFFFF
+            if at in self.w.box and v >> 32 in (0, HEAP):
+                box = Box(v)
+                box.held = self.load(at, 7, 8)
+                return box
+        return v
+
     def store(self, base, off, val, width=None):
         base = raw_of(base)
         if base is None:
@@ -599,7 +618,7 @@ class Run:
             if size == 8:
                 self.slots[at] = val
         elif observable(self.w, at):
-            self.ev.append(("store", at, size, val, self.at))
+            self.ev.append(("store", at, size, self.out(val), self.at))
         raw = raw_of(val, size)
         if raw is None:
             self.unk.update(range(at, at + size))
@@ -820,7 +839,8 @@ class Run:
         place of the real one (the mutation check)."""
         end = False
         first = self.reg.get("x1") if self.d.registers else None
-        vals = [None if a[0] == "dots" else self.ev_(a) for a in args if a[0] != "named"]
+        vals = [None if a[0] == "dots" else self.out(self.ev_(a))
+                for a in args if a[0] != "named"]
         if any(a[0] == "dots" for a in args) or not args:
             vals = [first] if self.d.registers and self.level == "M" else None
         if kind == "call":
@@ -854,7 +874,7 @@ class Run:
             key = stub_kind(what)[1]
         elif kind == "return":
             v = vals[0] if vals else self.reg.get("x0") if self.d.registers else None
-            self.ev.append(("ret", v if self.d.x0_shown else None, self.at))
+            self.ev.append(("ret", self.out(v) if self.d.x0_shown else None, self.at))
             end = True
         else:
             raise Abort(f"a call with no rule: {what}")
@@ -1397,7 +1417,7 @@ def run_text(dialect, compiled, body, world, trace, level, budget=20000, path=No
                     path.append(op[1].split("\0")[0].strip())
                 out = r.stmt(op[1])
                 if out:
-                    r.ev.append(("ret", out[1], pc))
+                    r.ev.append(("ret", r.out(out[1]), pc))
                     return r.ev, None
             elif op[0] == "abort":
                 raise Abort(op[1])
