@@ -32,7 +32,8 @@ def load(app, body, kept):
     import world
     out = []
     for seed, w, t in kept:
-        state, trace = world.World(app, seed, sorted(body.hints)), object.__new__(machine.Trace)
+        state = world.World(app, seed, sorted(body.hints))
+        trace = object.__new__(machine.Trace)
         for to, values in (state, w), (trace, t):
             for k, v in values.items():
                 setattr(to, k, set() if v == "set()" else ast.literal_eval(v))

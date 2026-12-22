@@ -6,8 +6,8 @@ version code is looked at over HTTP range requests: the archive's directory says
 lib/arm64-v8a/libapp.so and libflutter.so are in it, and the start of libapp.so holds the
 Dart snapshot header, whose 32 hex digits name the Dart release. No tool is run and no
 APK is downloaded whole. The requests go to mirrors the index itself lists, because
-f-droid.org slows a client down after a few of them; fetch.py checks the sha256 of every
-file it keeps, so which host sent it does not matter."""
+f-droid.org slows a client down after a few of them; `choose.py fetch` checks the sha256
+of every file it keeps, so which host sent it does not matter."""
 import concurrent.futures as cf
 import json
 import re

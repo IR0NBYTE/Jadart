@@ -7,8 +7,10 @@ is compared with what the CPU (unicorn) does with the same instructions. RULES.m
 how a text is read and how a site is labelled; RESULTS.md has the numbers, the bias
 section first.
 
-Track A (this folder) favours Jadart by construction: the programs come from the
-generator Jadart's lifter is fuzzed on. Read RESULTS.md before quoting any number.
+That is track A, and it favours Jadart by construction: the programs come from the
+generator Jadart's lifter is fuzzed on. Track B (`track_b/`) scores the same tools in the
+same way on 600 real functions of 12 released apps, with nothing planted. Read RESULTS.md
+before quoting any number.
 
 ## Files
 
@@ -25,6 +27,7 @@ generator Jadart's lifter is fuzzed on. Read RESULTS.md before quoting any numbe
 | rerun_jadart.sh | Jadart and the baseline on every seed, no rival needed |
 | programs/ | the planted programs of each seed in seeds.txt |
 | samples/ | a few bodies of each tool's recorded output, for the tests that run on CI |
+| track_b/ | track B: its apps, its functions and its scorer (below) |
 | rivals/ | the no-network wrapper the rivals run through |
 | apk.py | packs a planted library into an APK, for flutterdec's Blutter backend |
 
@@ -39,6 +42,54 @@ no network and no rival is needed. RESULTS.md was made with Jadart 1.5.0, and th
 that adds bench/ gives the same rows exactly; a later Jadart may move them. Four tests in
 `framework/tests/test_core.py` (`test_the_benchmark_...`) run the harness on ten
 programs in a few seconds.
+
+## Track B
+
+| file in track_b/ | what it does |
+|---|---|
+| pool.py, pool.json.gz | the Flutter apps of F-Droid, with what the choice needs of each |
+| choose.py, apps.json | takes the 12 apps by the rule, and downloads them |
+| draw.py, drawn.json | draws the 50 functions of each app |
+| snap.py | what a snapshot states: names, constants, class layouts, call targets |
+| world.py, machine.py | the made-up entry states, and the CPU stepping a real body in them |
+| text.py, spell.py | runs a tool's text in the same states; how each tool spells things |
+| real.py | the scorer, with the intervals and the mutation check |
+| sheet.py | draws events at random and prints what a hand check needs |
+| record.py | records the CPU's runs for the tests that run on CI |
+
+No app is in this repository. apps.json has the version, licence, source and sha256 of
+each. To repeat the run, in a new folder W given as an absolute path:
+
+    python3 -m pip install capstone unicorn
+    python3 bench/track_b/choose.py fetch "$W/apps"
+    for app in $(ls "$W/apps"); do
+      for tool in jadart aotopsy dae flutterdec; do
+        bench/run_tools.sh $tool "$W/apps/$app/libapp.so" "$W/outs/$tool/$app" all
+      done
+    done
+    python3 bench/track_b/real.py "$W/apps" "$W/outs" --level M
+    python3 bench/track_b/real.py "$W/apps" "$W/outs" --level S
+    python3 bench/track_b/real.py "$W/apps" "$W/outs" --mutate 0.1 --tools disasm
+    python3 bench/track_b/sheet.py "$W/apps" "$W/outs" 30 600
+
+`choose.py apps` and `draw.py` make apps.json and drawn.json again, byte for byte. Set
+`JADART_FW` to the `framework/` of another checkout to export with that Jadart. The apps
+are untrusted files: the tools read them and nothing runs them.
+
+- **Time**, on 4 cores of a Linux x86_64 machine that other work shared: Jadart 1 to 6
+  minutes an app, AOTopsy 1 to 3, flutterdec 17 to 48 seconds, dae 3 to 16 seconds but for
+  two apps. `real.py` with all tools takes 9 minutes.
+- **dae** writes one library of `com.edertech.dj_edertech` and `space.irex.mobile`,
+  `package:characters`, as 4.6 GB of text. Leave 10 GB of disk for the two and run dae
+  alone: beside other programs it was killed once for lack of memory.
+- **flutterdec** stops with `adapter not installed for hash` until its adapter is
+  installed for the snapshot hash of each app, `dart_hash` in apps.json. In the
+  `rivals/fd-home` described below, once per hash and with no network:
+
+      rivals/run.sh /bin/sh -c "cd rivals/fd-home &&
+        rivals/flutterdec-alpha.4/flutterdec adapter install --dart-hash HASH"
+
+  with absolute paths, as run.sh starts in a folder of its own.
 
 ## Rivals
 
