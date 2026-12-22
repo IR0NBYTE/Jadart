@@ -1784,6 +1784,45 @@ def test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads():
         assert mu.reg_read(a64.UC_ARM64_REG_X0) == 21
 
 
+#: #572's shape: a loop counts in x3 and stores it to a frame slot at the top of each
+#: trip, and the code after it returns the slot. `{top}` runs at the top of the trip.
+_SLOT_572 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x3, #0
+L1:
+{top}
+ldur x1, [x1, #0xf]
+cbz x1, L2
+add x3, x3, #1
+b L1
+L2:
+ldur x0, [x29, #-8]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+
+
+def test_a_slot_a_loop_leaves_holding_its_counter_reads_as_the_counter():
+    """A loop that counts in a register and stores it to a frame slot each trip leaves
+    the slot holding the count, and the code after it returns the slot. The loop
+    drops every slot it stores to, so the return printed the memory, `(FP -
+    8).field_0x0`, where the counter has a name, and the body never said what it
+    returned. Where every way out of the loop last stored the slot from the counter
+    and did not write the counter after, the slot holds its name. Not where the
+    counter moves on between the store and the way out, or one way round the trip
+    does not store it (#572)."""
+    lines = _lift_485(_SLOT_572.format(top="stur x3, [x29, #-8]"))
+    made = [m.group(1) for m in map(re.compile(r"var (t\d+) = 0;").fullmatch, lines)
+            if m]
+    assert len(made) == 1 and lines[-1] == f"return {made[0]};", lines
+    for top in ("stur x3, [x29, #-8]\nadd x3, x3, #2",
+                "cbz x2, L3\nstur x3, [x29, #-8]\nL3:"):
+        lines = _lift_485(_SLOT_572.format(top=top))
+        assert "FP - 8" in lines[-1] or "FP - 8" in lines[-2], (top, lines)
+
 #: A store to the frame as the lifter prints one it does not keep as a spill (#582).
 _CELL_STORE_582 = re.compile(r"FP\b[^=;]*\.field\w* [-+*&|^]?= ")
 

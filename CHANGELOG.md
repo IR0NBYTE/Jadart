@@ -88,6 +88,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A slot a loop leaves holding its counter reads as the counter.** A loop that counts in
+  a register and stores it to a frame slot each trip leaves the slot holding the count,
+  and the code after it reads the slot. Every slot the loop stores to was dropped at its
+  exit, so the read printed the memory: `get:length` ended `var t5 = (FP -
+  8).field_0x0; return t5;` where its loop counts in `t3`, and the body never said what
+  it returned. Where every way out of the loop last stored the slot from a register the
+  loop names, and did not write that register after, the slot now holds the name, so
+  the read after the loop is that name. A slot stored from two registers, or on one way
+  round the trip only, or a loop that moves the frame, is left as it was (#572).
+
 - **A call lists the arguments its caller passes on untouched.** A function that hands a
   parameter to a call in the register it came in sets no register for it, and the whole
   list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,
