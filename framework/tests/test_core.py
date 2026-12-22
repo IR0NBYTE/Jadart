@@ -15772,10 +15772,11 @@ def test_a_copy_of_thr_is_the_thread_only_while_every_way_in_holds_it():
                             "return x0;"], got
     # ...and the section after a trap, falling into a join a goto also reaches, hands it
     # nothing (#237's arrival guard): the copy at 0x8 never reaches the read at 0xc.
+    # `subs` keeps the loop's last two tests apart, and the way out to 0xc a goto (#592).
     got = lift([("cbz", "x1, #0x18"), ("brk", "#0"), ("mov", "x25, x26"),
                 ("ldr", "x9, [x25, #0x7d0]"), ("stur", "x9, [x19, #7]"), ("ret", ""),
                 ("mul", "x5, x6, x12"), ("cbz", "x8, #0xc"), ("cbz", "x9, #0x2c"),
-                ("sub", "x7, x7, #1"), ("cbnz", "x7, #0x18"), ("add", "x4, x4, #2"),
+                ("subs", "x7, x7, #1"), ("cbnz", "x7, #0x18"), ("add", "x4, x4, #2"),
                 ("ret", "")])
     assert "x19.field_0x8 = x25.field_0x7d1;" in got, got
     assert not [ln for ln in got if "THR" in ln], got
@@ -18530,7 +18531,9 @@ def test_a_function_that_hands_back_its_double_argument_returns_d0():
         assert [size[p] for p in pcs] == sorted(size[p] for p in pcs), pcs
     assert jadart.decompile(CLEAN, "0x28a6c4")[0]["body"] == ["return d0;"]
     body = [ln.strip() for ln in jadart.decompile(CLEAN, "0x177bdc")[0]["body"]]
-    assert body[-1] == "return d0;", body                # Curve.transform
+    # Curve.transform, whose two compares are one condition (#592)
+    assert body == ["if (d0 != 0.0 && d0 != 1.0) {", "return transform(this);",
+                    "} else {", "return d0;", "}"], body
 
 
 def test_returns_in_d0_ignores_a_ret_only_a_traps_fall_through_reaches():
@@ -20904,12 +20907,15 @@ def test_the_section_after_a_trap_does_not_feed_the_join_below_it():
     # hold a block no path from the entry reaches. The guard is `_reenter` asked on
     # arrival. The section is still placed either way, which is the point: Ghidra and
     # Hex-Rays answer this by deleting the block, and a catch entry is one of these.
+    #
+    # `subs` and not `sub`, which no fold may step inside a condition, so the loop's two
+    # tests stay apart and the way out to 0xc stays a goto (#592).
     from jadart.cfg import build_cfg, structure
     from jadart.expr import lift_function
     rows = [("cbz", "x1, #0x14"), ("brk", "#0"), ("add", "x2, x9, #0x1b"),
             ("orr", "x0, x2, x11"), ("ret", ""),
             ("mul", "x5, x6, x12"), ("cbz", "x8, #0xc"), ("cbz", "x9, #0x28"),
-            ("sub", "x7, x7, #1"), ("cbnz", "x7, #0x14"),
+            ("subs", "x7, x7, #1"), ("cbnz", "x7, #0x14"),
             ("add", "x4, x4, #2"), ("ret", "")]
     ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
     blocks, entry = build_cfg(ann)
@@ -21006,7 +21012,7 @@ def test_a_join_a_section_falls_into_still_binds_its_phi_name():
     # edge binds, and the section's own edge binds it to the bare register, since that
     # value is the one no way in justifies. With the record wrong it read `x2`, which on
     # the `x10 == 0` path is the value the function came in with and not the `x9 + 1` the
-    # machine has.
+    # machine has. `subs` keeps the loop's last two tests apart, as above (#592).
     import re
     from jadart.cfg import build_cfg
     from jadart.expr import lift_function
@@ -21015,7 +21021,7 @@ def test_a_join_a_section_falls_into_still_binds_its_phi_name():
             ("cbz", "x10, #0x20"), ("clz", "x2, x9"), ("b", "#0x24"),
             ("add", "x2, x9, #1"),
             ("cbz", "x8, #0xc"), ("cbz", "x12, #0x34"),
-            ("sub", "x7, x7, #1"), ("cbnz", "x7, #0x14"),
+            ("subs", "x7, x7, #1"), ("cbnz", "x7, #0x14"),
             ("add", "x4, x4, #2"), ("ret", "")]
     ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
     blocks, _entry = build_cfg(ann)
@@ -37686,10 +37692,11 @@ def test_a_join_on_a_way_back_to_a_loop_s_head_names_the_count():
     kept the count's first value: the printed body ran on forever in 27 of 40 entry
     states where an arm64 CPU returns, as on main. At a join on a way back to the head
     of a loop a goto reaches, a register that loop carries is named on every way in,
-    as one the loop around the join carries is (#425, #504)."""
+    as one the loop around the join carries is (#425, #504). The store keeps the two
+    tests at L16 apart, which no fold may step inside a condition (#592)."""
     got = _lift_485("and x19, x6, #3\nL1:\ncbz x19, LX\nsub x19, x19, #1\n"
                     "add x5, x5, x6\nL9:\ncbnz x5, L15\nmov x0, x5\nret\nL15:\n"
-                    "cmp x6, #2\nb.ge L16\nb L11\nL16:\ncbz x6, L17\nmov x3, #9\n"
+                    "cmp x6, #2\nb.ge L16\nb L11\nL16:\ncbz x6, L17\nstur x3, [x20, #7]\n"
                     "cbz x5, L18\nL17:\nadd x4, x6, #2\nL18:\nb L3\nL11:\ncbz x25, L10\n"
                     "b L9\nL10:\nL3:\nb L1\nLX:\nstur x5, [x20, #0xf]\n"
                     "stur x4, [x20, #0x17]\nmov x0, #0\nret\n")
@@ -40181,12 +40188,143 @@ def test_guard_a_test_whose_rows_write_an_argument_register_is_not_joined():
     """A guard for #425: the class id goes into x1, and the shared way out calls a
     function the liveness here says reads nothing, while what a call prints reads its
     argument registers. Joined, the call would be spelled from the loaded x1 on the
-    way the load never ran, so a row that writes an argument register is not carried."""
+    way the load never ran, so a row that writes an argument register a call past the
+    way out may print is not carried (#592)."""
     got = _lift_485("tbz w0, #0, LT\nldur x1, [x0, #-1]\nubfx x1, x1, #0xc, #0x14\n"
                     "cmp x1, #0x44\nb.ne LT\nstur x5, [x3, #0xf]\nret\nLT:\n"
                     "bl #0x2000\nret\n")
     assert got[:2] == ["if (x0 & 1 != 0) {",
                        "if (((x0.tags >> 12) & 0xfffff) == 0x44) {"], got
+
+
+def test_tests_out_of_a_loop_join_over_an_argument_register_and_fp_compares():
+    """The rows of the issue: two tests leave a loop to one place, and the second writes
+    x0 first. No row past the loop reads x0, and the condition split into `if (t0 < 5) {
+    if ((t0 + t0) >= x4) break; } else { break; }` all the same, where x9 for x0 printed
+    one. A second test that is an `fcmp` split the same way (#592)."""
+    loop = ("L1:\ncmp x3, #5\nb.ge L2\n%s\nb.ge L2\nadd x3, x3, #1\nb L1\nL2:\n"
+            "mov x0, x3\nret\n")
+    for rows, second in (("add x0, x3, x3\ncmp x0, x4", "(t0 + t0) >= x4"),
+                         ("add x9, x3, x3\ncmp x9, x4", "(t0 + t0) >= x4"),
+                         ("fcmp d0, d1", "d0 >= d1")):
+        got = _lift_485(loop % rows)
+        assert got == ["var t0 = x3;", "while (true) {",
+                       f"if (t0 >= 5 || {second}) break;", "t0 += 1;", "}",
+                       "return t0;"], got
+
+
+#: A null test and a second test, `%s` its rows and its branch to LT, then what the shared
+#: way out LT runs.
+_CARRY_592 = ("cbz x2, LT\n%s\nstur x5, [x3, #0xf]\nmov x0, x5\nfmov d0, d7\nret\nLT:\n"
+              "%s\n")
+
+
+def test_a_joined_test_carries_loads_and_arithmetic_on_doubles():
+    """A double loaded and added to in front of an `fcmp` is a value as an integer's is,
+    and its rows step inside the condition (#592)."""
+    got = _lift_485(_CARRY_592 % (
+        "ldur d1, [x2, #7]\nfadd d1, d1, d0\nfcmp d1, d2\nb.lt LT",
+        "stur x5, [x3, #0x17]\nmov x0, x5\nret"))
+    assert got[0] == "if (x2 != 0 && (x2.field_0x8 + d0) >= d2) {", got
+
+
+def test_joined_double_tests_are_right_of_a_nan_on_either_side():
+    """`b.lt` after `fcmp` is taken of a NaN and `b.mi` is not, so the negation of `d0 <
+    d1` is `!(d0 < d1)` and never `d0 >= d1`. De Morgan's turns over both sides of a
+    joined test, and each printed condition is asked here for every condition code and
+    every pair of values, a NaN among them, what the branches do (#592)."""
+    import math
+    nan = math.nan
+    flags = lambda a, b: ((0, 0, 1, 1) if a != a or b != b else (0, 1, 1, 0) if a == b
+                          else (1, 0, 0, 0) if a < b else (0, 0, 1, 0))
+    taken = {"eq": lambda n, z, c, v: z, "ne": lambda n, z, c, v: not z,
+             "mi": lambda n, z, c, v: n, "pl": lambda n, z, c, v: not n,
+             "hs": lambda n, z, c, v: c, "lo": lambda n, z, c, v: not c,
+             "hi": lambda n, z, c, v: c and not z, "ls": lambda n, z, c, v: not c or z,
+             "ge": lambda n, z, c, v: n == v, "lt": lambda n, z, c, v: n != v,
+             "gt": lambda n, z, c, v: not z and n == v,
+             "le": lambda n, z, c, v: z or n != v,
+             "vs": lambda n, z, c, v: v, "vc": lambda n, z, c, v: not v}
+    values = [(a, b) for a in (nan, 0.0, 1.0) for b in (nan, 0.0, 1.0)]
+
+    def holds(line, regs):
+        text = line[len("if ("):-len(") {")]
+        for old, new in (("&&", " and "), ("||", " or "), ("!(", " not ("),
+                         ("isNaN", "math.isnan")):
+            text = text.replace(old, new)
+        return bool(eval(text, {"math": math}, regs))
+
+    for one, f in taken.items():
+        for two, g in taken.items():
+            # Out where either is taken, and out where the second alone is.
+            for near, leaves in (("LT", lambda x, y: x or y),
+                                 ("LS", lambda x, y: not x and y)):
+                src = (f"fcmp d0, d1\nb.{one} {near}\nfcmp d2, d3\nb.{two} LT\nLS:\n"
+                       "stur x5, [x3, #0xf]\nret\nLT:\nstur x5, [x3, #0x17]\nret\n")
+                got = _lift_485(src)
+                assert sum(ln.startswith("if (") for ln in got) == 1, (src, got)
+                stays = got[1] == "x3.field_0x10 = x5;"
+                for a, b in values:
+                    for c, d in values:
+                        out = bool(leaves(f(*flags(a, b)), g(*flags(c, d))))
+                        regs = {"d0": a, "d1": b, "d2": c, "d3": d}
+                        assert holds(got[0], regs) == (out != stays), (src, regs, got[0])
+
+
+def test_guard_a_joined_test_does_not_write_what_is_printed_past_its_way_out():
+    """A guard for #592: on the way the first test takes out, the rows of the second never
+    ran, so what they write must not be printed there. Each way out here reads x1, x0 or
+    d0: a call that lists it, a stub and a jump out, which the machine's liveness does not
+    know of, and a `ret` that hands it back and a raw line, which it does. The tests stay
+    apart, and where the way out writes the register first they are one."""
+    from jadart.expr import lift_function
+    x1 = "ldur x1, [x2, #7]\ncmp x1, #4\nb.ne LT"
+    x0, d0 = x1.replace("x1", "x0"), "ldur d0, [x2, #7]\nfcmp d0, d1\nb.ne LT"
+    lists = _callee_358(1, ("x1",))
+    out = "ldr x16, [x26, #0x280]\nbr x16"
+    for rows, past, ar, after in (
+            (x1, "bl #0x2000\nmov x0, x22\nret", lists, "mov x1, x6\n"),
+            (x0, "ret", None, "mov x0, x6\n"),
+            (d0, "ret", None, "fadd d0, d2, d3\n"),
+            (x1, "bl TTS\nmov x0, x22\nret", None, None),
+            (x1, out, None, None),
+            (d0, "fmaxnm d5, d0, d1\nstur d5, [x3, #7]\nmov x0, x22\nret", None,
+             "fmov d0, d2\n")):
+        for first in ("", after):
+            if first is None:
+                continue        # everything is read there, whatever the rows before write
+            src = _CARRY_592 % (rows, first + past)
+            got = [ln.strip() for ln in lift_function(
+                _slots_509(_noted_509(_rows_485(src), 0x1000)), arity=ar)]
+            ifs = [ln for ln in got if ln.startswith("if (")]
+            assert len(ifs) == (1 if first else 2), (src, got)
+            assert ifs[0].startswith("if (x2 != 0" + (" && " if first else ") {")), got
+
+
+def test_a_joined_condition_keeps_its_way_out_when_it_is_negated():
+    """The lifter asks what is read past the way out two joined tests share, and an `if`
+    printed the other way round holds the negation of the condition (#592)."""
+    from jadart.cfg import Joined
+    j = Joined(" || ", Joined(" || ", "x0 == 0", 8, "x1 == 0", 32), 16, "x2 == 0", 32)
+    n = j.negated()
+    assert (n.out, n.left.out, n.op, n.negated()) == (32, 32, " && ", j), n
+    assert n.negated().out == 32
+
+
+def test_a_double_made_an_integer_is_boxed_past_one_condition_on_the_fixture():
+    """`round` at 0x2cc314 on the clean fixture makes a double an integer, unless it is a
+    NaN or out of a Smi's range, where it calls the runtime. The second test converts into
+    x0, and the call was reached by `goto L_0x195908;` from the first (#592). The
+    condition at isolate+0x19660, one before this, stays one."""
+    _needs_capstone()
+    lift = lambda at: [ln.strip() for f in jadart.decompile(CLEAN, at)
+                       for ln in f["body"]]
+    body = lift("0x2cc314")
+    assert not [ln for ln in body if ln.startswith(("goto L_", "L_0x"))], body
+    assert ("if (!(isNaN(t0)) && (t0.toInt() >> 30) == (t0.toInt() >> 63)) {"
+            in body), body
+    body = lift("isolate+0x19660")
+    assert "if (t0 & 1 != 0 && (((t0.tags >> 12) & 0xfffff) - 60) u> 1) {" in body, body
 
 
 def test_the_class_checks_at_isolate_0x88_print_as_one_condition():
@@ -41785,7 +41923,8 @@ def test_a_label_only_dead_code_still_names_does_not_end_the_body():
     """The jump out at LT has a copy at each way in from the body, and a test nothing
     leads to, the last row, branches to it as well. Kept for that one, its label stood in
     mid body, and the goto back to the head of the outer loop, past it, wrote none of the
-    names that loop carries: its counter went and it never ended (#425)."""
+    names that loop carries: its counter went and it never ended (#425). The store keeps
+    the two ways to L3 apart, which no fold may step inside a condition (#592)."""
     got = _lift_485("""
         cbz x24, L5
         b L3
@@ -41800,7 +41939,7 @@ def test_a_label_only_dead_code_still_names_does_not_end_the_body():
         cbz x23, LN
         sub x23, x23, #1
         cbz x3, L3
-        ldur x6, [x20, #39]
+        stur x6, [x20, #39]
         cbz x3, L3
         b LI
         LN:
@@ -41921,10 +42060,12 @@ def test_a_short_value_two_branches_share_prints_in_each():
     """`x is Foo` ends in two blocks that set its answer, and the null test, the Smi test
     and the class id test all lead to `false`: tier 3 printed it once, under a label in
     the arm that came first, with a `goto` from the other. Two branches into one tail
-    print without one (#425)."""
-    got = _lift_485("""
+    print without one (#425). With no store between them the tests are one condition now,
+    and `false` prints once (#592)."""
+    rows = """
         cbz x1, LF
         tbz w1, #0, LF
+        %s
         ldur x3, [x1, #-1]
         ubfx x3, x3, #0xc, #0x14
         cmp x3, #0x373
@@ -41939,10 +42080,18 @@ def test_a_short_value_two_branches_share_prints_in_each():
         LJ:
         stur x0, [x2, #7]
         ret
-        """)
+        """
+    got = _lift_485(rows % "stur x5, [x2, #0xf]")
     assert _no_gotos_425(got), got
     assert sum(ln.endswith(" = false;") for ln in got) == 2, got
     assert sum(ln.endswith(" = true;") for ln in got) == 1, got
+    got = _lift_485(rows % "")
+    cid = "((x1.tags >> 12) & 0xfffff)"
+    assert got == [
+        "var t0;",
+        f"if (x1 != 0 && x1 & 1 != 0 && ({cid} == 0x373 || {cid} == 0x55f)) {{",
+        "t0 = true;", "} else {", "t0 = false;", "}", "x2.field_0x8 = t0;",
+        "return t0;"], got
 
 
 #: A test, a store and a second test that both leave to LF, whose rows are `tail`.
@@ -42175,13 +42324,14 @@ def test_a_return_out_of_a_loop_moves_to_the_goto_where_it_is_short():
 def test_a_label_past_a_boxed_value_names_it_and_asks_nothing_of_the_slow_path():
     """x0 is x3 tagged at LJ, on the way through LB and on the copy of LB in the loop. The
     path that allocates a Mint leads to LJ too. It is never printed, and while the label
-    waited for it to write its name x0 was printed as it is: `t7 = x0;` (#425)."""
+    waited for it to write its name x0 was printed as it is: `t7 = x0;` (#425). The store
+    keeps the first two ways to LB apart (#592)."""
     got = _lift_485("""
         LH:
         cmp x5, x6
         b.ge LX
         cbnz x7, LB
-        ldur x1, [x20, #7]
+        stur x9, [x20, #7]
         cmp x6, #3
         b.le LB
         stur x1, [x20, #15]

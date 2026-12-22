@@ -212,18 +212,21 @@ class Joined(str):
 
     `left` is spelled from the flags of the block before the `if`, and `right` from the
     flags of `at`, whose rows are a compare and no more (`short_circuits`). Either side
-    can be a Joined itself, a chain of three tests or more. As a str it is the whole
-    condition at register level, which is what tier 2 and a test read."""
+    can be a Joined itself, a chain of three tests or more. `out` is the block both
+    sides lead to where `left` settles it, reached from there without the rows of `at`
+    (#592). As a str it is the whole condition at register level, which is what tier 2
+    and a test read."""
 
-    def __new__(cls, op, left, at, right):
+    def __new__(cls, op, left, at, right, out=None):
         self = super().__new__(cls, op.join((_side(left, op), _side(right, op))))
-        self.op, self.left, self.at, self.right = op, left, at, right
+        self.op, self.left, self.at, self.right, self.out = op, left, at, right, out
         return self
 
     def negated(self):
         """De Morgan's: `!(a || b)` is `!a && !b`, with each block where it was."""
         dual = " && " if self.op == " || " else " || "
-        return Joined(dual, negate_cond(self.left), self.at, negate_cond(self.right))
+        return Joined(dual, negate_cond(self.left), self.at, negate_cond(self.right),
+                      self.out)
 
     def blocks(self) -> list:
         """The blocks whose rows the condition holds, in the order they run."""
@@ -1373,7 +1376,7 @@ def short_circuits(blocks, entry, keep=frozenset(), carry=None) -> dict:
             on = by.succ[1 - j]
             b = by.cond if j == 0 else negate_cond(by.cond)
             nb = Block(**{f: getattr(bx, f) for f in bx.__dataclass_fields__})
-            nb.cond, nb.succ = Joined(" || ", a, y, b), [out, on]
+            nb.cond, nb.succ = Joined(" || ", a, y, b, out), [out, on]
             view[x] = nb
             del view[y]
             preds[on] = [x if p == y else p for p in preds[on]]

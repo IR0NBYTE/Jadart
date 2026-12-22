@@ -92,6 +92,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **Two tests join over an argument register or an `fcmp`.** Tests with one way out print
+  as one condition, but not where a row between them wrote an argument or FP register, nor
+  where the second compared doubles: `round` tested for a NaN, then for a value too large
+  for a Smi, and reached the call for either with a `goto`. It prints `if (!(isNaN(t0)) &&
+  (t0.toInt() >> 30) == (t0.toInt() >> 63)) {` now. What such a row writes must not be
+  printed where the first test already left, so what the body prints there is asked, a
+  call's list, a `return`, a stub and a jump out among it, and the tests stay apart where
+  it may be. The clean fixture goes from 1,190 gotos to 1,036 and the obfuscated one from
+  1,191 to 1,039, with no condition split that was one before (#592).
+
 - A register read after a call destroyed it is named by it. A call leaves x4 with a value
   nobody knows, and a read of it printed `var t0;` and `return t0;`, a name no line sets,
   which looks like a lifting fault, or at a join `t1 = t0;`, which looks like a value. It
