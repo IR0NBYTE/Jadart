@@ -94,12 +94,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 - **A call lists the arguments its caller passes on untouched.** A function that hands a
   parameter to a call in the register it came in sets no register for it, and the whole
   list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,
-  a2)`. A value whose only reader was such a list was dropped with it, the `if` that
-  picks `ignoreCurrentFocus` in `findFirstFocus` among them. The register is listed now
-  where the callee reads it, or the arguments descriptor counts it, and no way from the
-  entry to the call writes it. On the clean fixture 7,479 calls printed `(...)` and 7,039
-  do. A block no edge leads to is left out, as a handler comes in with the exception in
-  those registers (#573).
+  a2)`. A value whose only reader was such a list was dropped with it, the `if` that picks
+  `ignoreCurrentFocus` in `findFirstFocus` among them. The register is listed now where
+  the callee reads it, or the arguments descriptor counts it, and no way from the entry to
+  the call writes it. On the clean fixture 6,601 calls printed `(...)` and 6,146 do. A
+  block no edge leads to is left out, as a handler comes in with the exception in those
+  registers (#573).
 
 - **A call through a register can hand back two values.** A record of two fields comes
   back in x0 and x1, and x1 read after a direct call or a dispatch call is its second
