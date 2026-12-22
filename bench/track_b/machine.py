@@ -180,6 +180,20 @@ class Body:
                 return True, 0x10 + i.ops[2]
         return True, 0x10
 
+    @functools.cached_property
+    def receiver(self):
+        """The FP offset the receiver is read at, for a body that reads x1 nowhere before
+        writing it and the stack above its frame: a field's initializer and `==`,
+        `toString` and `hashCode` take it there in every release. Else None."""
+        for k in sorted(self.ins):
+            i = self.ins[k]
+            if "x1" in i.uses:
+                return None
+            if "x1" in i.defs or i.mn in ("b", "bl", "blr", "ret", "br"):
+                break
+        return max((i.mem[2] for i in self.ins.values() if i.mem and i.mem[0] == "x29"
+                    and not i.mem[1] and i.mem[2] >= 0x10), default=None)
+
     def noreturn(self, pc):
         """The call at `pc` does not come back: nothing, or a trap, is after it."""
         nxt = self.ins.get(pc + 4)
@@ -423,6 +437,7 @@ class Trace:
         self.was = {}
         self.dfresh = False                # d0 written and not read since
         self.last, self.isfp = None, {}    # a call's key: whether its double was read
+        self.recent, self.xset = None, True  # the last call's key, x0 written since
 
     # --- drawing a value again
     def redraw(self, org, what):
@@ -462,7 +477,7 @@ class Trace:
         if i.mem and i.mem[0] not in ("x15", "x29", "x26", "x27", "x28", "x21", "x22"):
             base, ix, disp = i.mem
             v = c.x(int(base[1:]))
-            if not disp & 1 and not ix and (v & 1 or not 1 << 32 <= v < TEXT):
+            if not disp & 1 and (v & 1 and not ix or not 1 << 32 <= v < TEXT):
                 self.redraw(self.org.get(base), "address")
             if disp & 1 and base in self.held:   # an element: what it is an element of
                 b, _s, o = self.held[base]
@@ -617,6 +632,7 @@ class Trace:
                     self.live = self.live - i.defs
                 if "d0" in i.uses:
                     self.dfresh = False
+                self.xset = self.xset or "x0" in i.defs
                 if "d0" in i.defs:
                     self.dfresh = True
                 size, k = access(i) if i.mem else (0, "")
@@ -639,7 +655,8 @@ class Trace:
         if self.last and self.live == {"d0"}:
             self.isfp[self.last] = True
         alts = [self.value(self.cpu.x(0), smi=self.smi.get("x0", False))]
-        if self.dfresh:
+        if self.dfresh or self.recent in self.isfp and self.isfp[self.recent] \
+                and not self.xset:           # a call's double, handed on after a look
             alts.append(self.value(self.cpu.uc.reg_read(DREG[0]), fp=True))
         self.events.append(("ret", -1, alts))
 
@@ -676,6 +693,7 @@ class Trace:
                 self.put(part, w.result(key, n, part), ("result", key, n, part))
             self.dfresh = False
             self.last, self.live = (key, n), {"x0", "d0"}
+            self.recent, self.xset = (key, n), False
             if end:                            # it does not come back
                 return None
         if kind == "throw":

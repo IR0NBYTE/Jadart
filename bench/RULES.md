@@ -308,6 +308,8 @@ What follows holds for every tool.
   calls as calls, so there it is always a field.
 - **`x[i]`** starts, and scales `i`, as the CPU did on that object in that run. The texts
   do not say.
+- **A branch on an unknown value** whose two ways meet again with nothing between them but
+  a write barrier is no stop: either way leads to the same.
 - **A callee** is known by its address where the text gives it, else by its name among the
   functions the body calls. If two share the name, it is the next of them that the CPU
   calls. A name the body does not call directly is a call with no callee told: right for a
@@ -321,10 +323,13 @@ Readings that only one tool needed, each in its favour:
   `counter`, `flag` and `accumulator` stand for `argN` or `tN`; not yet set, they are the
   first argument the text does not name. A call of `dispatchTarget` is of the stub that
   fills in type arguments, and one of `indirectTarget_x9` is a type test. A name that ends
-  in an address is what is at that address.
+  in an address is what is at that address. A call folded into a store, `local_m8 = f();`,
+  gets back the name `tN` its number in the text gives it, where later lines use that name
+  and none sets it.
 - dae: it prints a run of register writes by the name of the register and not in the order
   of the code. They are put back in order by the address on each line. `/* signed */` is
-  carried out. A jump to an instruction that prints nothing goes to the next.
+  carried out. A jump to an instruction that prints nothing goes to the next, and one to
+  the stub an `async` body ends in is a return.
 - flutterdec: SP against the thread's limit is the stack check. The target in the comment
   behind an indirect call is used.
 - Jadart: none.
@@ -346,3 +351,32 @@ the one a claim about another app rests on**, and "beats" is judged on it.
 Before a table is believed: the baseline must score 1.000 at level M, a 10% mutation of a
 text's right events (seed 11) must turn 10% ± 2 points of the baseline's wrong, and 30
 events drawn at random, checked by hand against the disassembly, must hold at 90%.
+
+## Changes to track B after the first number
+
+The rule, the apps and the 600 functions have not changed. The readers had met one Dart
+release before the first scores on the twelve apps. Those showed what the readers did not
+know of the others, and two faults of the truth. Each was found by reading events against
+the disassembly.
+
+The truth (`machine.py`):
+
+1. A double that a call returned and the body looked at before handing it on was compared
+   as x0 only. d0 is accepted too.
+2. A raw address used with an index is now drawn as an address. An integer near 2^64 made
+   the emulator report a read elsewhere than where the code reads.
+
+The readers:
+
+3. AOTopsy: `sentinel`, `THR.object_sentinel` and `THR.empty_array`, a callee printed
+   `E | m(`, and the lost `tN` above.
+4. dae: putting its lines in order could rename a register the run had already set. Also
+   jumps to the return stub, and bodies whose first instruction is folded away, which
+   were counted as not printed. A line is cut short when it is huge: dae writes one
+   library of two apps as 4.6 GB, and no drawn function is in it.
+5. Jadart: `this` of a function that lists no parameter and has it on the stack, and an
+   array constant printed with its place in the pool.
+6. All: the barrier's branch above, an allocation of `_X` where `X` is allocated too, the
+   start of an array of 32 bit numbers, and `"://"` in a string, which was taken for a
+   comment and cut the body short. That last one is in `adapters/extract.py`, which track
+   A uses: its bodies are the same with it for every tool on both seeds.

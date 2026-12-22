@@ -17,10 +17,10 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import ir  # noqa: E402
 from ir import Abort, Undecidable, s64  # noqa: E402
-from machine import (DREG, LOST, XREG, Cpu, Unmodelled, alloc_key,  # noqa: E402
+from machine import (DREG, LOST, XREG, Cpu, Unmodelled, alloc_key, called,  # noqa: E402
                      observable, stub_kind)
 from unicorn import arm64_const as A  # noqa: E402
-from world import (CONST, DISPATCH, ENTRY, FALSE, H, HEAP, M64, NULL,  # noqa: E402
+from world import (CONST, DISPATCH, ENTRY, FALSE, H, HEAP, M64, NULL, POOL,  # noqa: E402
                    SP0, STACK, STATIC, TEXT, THREAD, TRUE, Memory, bits)
 
 # ---------------------------------------------------------------- the parser
@@ -231,14 +231,27 @@ class P:
                 self.eat("}")
                 return ("const", name, tuple(fields), whole)
             return self.after(("name", name))
+        size = at = None
         while self.peek() == "[" and self.kind(1) == "num":
+            size = int(self.peek(1), 0)
             self.close("[", "]")
-        if self.peek() == "@":
+        if self.peek() == "@":               # `@0x3b48`, the slot of the pool it is in
             self.eat()
-            self.eat()
+            at = self.eat()
+            at = int(at, 0) if at[:1].isdigit() else None
+        items, whole = [], True
         if self.peek() in ("{", "["):
-            self.close(self.peek(), {"{": "}", "[": "]"}[self.peek()])
-        return ("unk",)
+            end = {"{": "}", "[": "]"}[self.eat()]
+            while self.peek() != end:
+                if self.peek() == "...":
+                    self.eat()
+                    whole = False
+                else:
+                    items.append(self.part())
+                if self.peek() == ",":
+                    self.eat()
+            self.eat(end)
+        return ("list_of", size, at, tuple(items), whole)
 
     def part(self):
         """A field of a printed constant."""
@@ -455,6 +468,13 @@ class Ended(Exception):
     """The text reached the end of the function: a throw, or a call that never returns."""
 
 
+def added(ix):
+    """The constant an index adds, `i + 2`, or is."""
+    if ix[0] == "bin" and ix[1] == "+":
+        ix = ix[3] if ix[3][0] == "num" else ix[2]
+    return ix[1] if ix[0] == "num" else 0
+
+
 def plain(name):
     """A function's name as every tool can print it: no privacy key, no accessor colon,
     operators by one spelling."""
@@ -484,6 +504,7 @@ class Run:
         self.count, self.ev = {}, []
         self.at, self.nzcv, self.cpu, self.dirty = -1, 0, None, None
         slot = {n: o for o, n in self.app.stacked.get(body.pc, {}).items()}.get("this")
+        slot = body.receiver if slot is None else slot
         self.this = world.regs[1] if slot is None else \
             self.mem.read(SP0 - 0x10 + slot, 8)
         self.next = 0                        # the CPU's next call, for a shared name
@@ -609,17 +630,17 @@ class Run:
                 return self.app.of_class.get(key[1])
         return None
 
-    def element(self, base, ix):
+    def element(self, base, ix, plus=0):
         """The address `base[ix]` is. Neither the stride nor where the elements begin is
         in such a text: they are what the CPU used on that base in this run, else what
-        the body's element accesses have in common."""
+        the body's element accesses have in common. `plus`: the constant in the index."""
         b, i = raw_of(base), raw_of(ix)
         if b is None or i is None:
             return None
         frame = STACK[0] <= b < STACK[1]
         forms = self.t.elems.get(b) \
             or {(s, d) for fr, s, d in self.b.forms if fr == frame}
-        got = {(s, self.start_of(b, s, [d for z, d in forms if z == s]))
+        got = {(s, self.start_of(b, s, [d for z, d in forms if z == s], plus))
                for s, _d in forms}
         if len(got) != 1:
             return None
@@ -632,14 +653,15 @@ class Run:
         return b + (i << s) + start & M64
 
     @staticmethod
-    def start_of(b, s, ds):
+    def start_of(b, s, ds, plus):
         """Where the elements begin off the base: 0 for a raw address, 0xf for a list of
         references or a string, 0x17 for typed data. A constant part of an index is
-        folded into the displacement, so it is the lowest start the code allows."""
+        folded into the displacement, so of words it is a list's where the text adds
+        that constant, else what the code has."""
         if STACK[0] <= b < STACK[1] or not any(d & 1 for d in ds):
             return 0
         low = min(d for d in ds if d & 1)
-        return 0x17 if low >= 0x17 and s != 2 else 0xF
+        return 0x17 if low >= 0x17 and (s != 2 or 0xF + (plus << 2) not in ds) else 0xF
 
     # --- constants
     def constant(self, want):
@@ -679,6 +701,11 @@ class Run:
                 if not any(self.part(o, off, sub) for off in offs):
                     return False
             return True
+        if k == "list_of":
+            _k, size, _at, items, whole = node
+            return o[0] == "array" and len(o[1]) in (size, None if size else len(o[1])) \
+                and (len(items) == len(o[1]) or not whole and len(items) < len(o[1])) \
+                and all(self.fits(r, n) for r, n in zip(o[1], items))
         if k == "str":
             return o == ("string", node[1])
         if k in ("num", "flt"):
@@ -738,14 +765,16 @@ class Run:
             hit = [t for t, n in zip(hit, bare) if n == name.rsplit(".", 1)[-1]] or hit
         if hit:
             return "call", tuple(hit)
-        return self.made(nm) or self.stub(name, owner)
+        return self.made(name) or self.stub(name, owner)
 
-    def made(self, nm):
-        """An allocation by the name of its class."""
-        for t, (k, what) in self.b.callees.items():
-            if k == "allocate" and not isinstance(what, str) \
-                    and plain(self.app.allocates.get(what, "")) == nm:
-                return "allocate", what
+    def made(self, name):
+        """An allocation by the name of its class: as printed, else without the privacy
+        key, else without the underscore, for `_ValueNotifier` is not `ValueNotifier`."""
+        for form in (str, lambda n: re.sub(r"@\d+", "", n), plain):
+            for k, what in self.b.callees.values():
+                if k == "allocate" and not isinstance(what, str) \
+                        and form(self.app.allocates.get(what, "")) == form(name):
+                    return "allocate", what
         return None
 
     def stub(self, name, owner=""):
@@ -900,6 +929,12 @@ class Run:
         got = self.constant(lambda r: self.fits(r, ("const", name, fields, whole)))
         return Thing(name) if got is False else got
 
+    def e_list_of(self, size, at, items, whole):
+        if at is not None and self.app.pool.get(at, "x")[0] == "ref":
+            return self.load(POOL, at, 8)
+        got = self.constant(lambda r: self.fits(r, ("list_of", size, at, items, whole)))
+        return Thing("array") if got is False else got
+
     def e_await(self, v):
         self.ev_(v)
         return self.invoke("value", "Await", [])
@@ -917,7 +952,7 @@ class Run:
             val = self.ev_(val)
             if ix is not None:
                 base_ = self.member(base, f)
-                at = self.element(base_, self.ev_(ix))
+                at = self.element(base_, self.ev_(ix), added(ix))
                 self.store(at, 0, val)
                 continue
             self.assign_field(base, f, val)
@@ -972,7 +1007,7 @@ class Run:
         got = self.d.index(self, base, ix)
         if got is not NotImplemented:
             return got
-        return self.load(self.element(self.ev_(base), self.ev_(ix)), 0)
+        return self.load(self.element(self.ev_(base), self.ev_(ix), added(ix)), 0)
 
     def e_tern(self, c, a, b):
         c = self.truth(self.ev_(c))
@@ -1065,7 +1100,7 @@ class Run:
             stub = {"List": "AllocateArray", "double": "BoxDouble", "int": "BoxMint"}
             return self.invoke("allocate", stub.get(name, "Allocate" + name), [])
         cls, _, ctor = name.partition(".")
-        got = self.made(plain(name)) if not ctor else None
+        got = self.made(name) if not ctor else None
         if got:
             for a in args:
                 self.ev_(a)
@@ -1161,7 +1196,8 @@ class Run:
         elif k == "idx":
             base = self.d.index_at(self, lhs[1], lhs[2])
             if base is NotImplemented:
-                base = self.element(self.ev_(lhs[1]), self.ev_(lhs[2]))
+                base = self.element(self.ev_(lhs[1]), self.ev_(lhs[2]),
+                                    added(lhs[2]))
             self.store(base, 0, val)
         elif k == "deref":
             self.store(self.ev_(lhs[1]), 0, val)
@@ -1299,6 +1335,36 @@ def numeric(v, name):
             }[name](v)
 
 
+def idle(r, s):
+    """Whether a statement only calls a write barrier: nothing a run can show."""
+    m = re.fullmatch(r"(?:\w+ )?(?:\w+ = )?(\w+)\((.*)\);", s.split("\0")[0].strip())
+    if not m:
+        return False
+    at = re.search(r"0x([0-9a-f]+)$", m.group(1) if m.group(1) != "__at" else m.group(2))
+    if at:
+        return called(r.app, int(at.group(1), 16) - r.app.va)[0] == "nothing"
+    return "WriteBarrier" in m.group(1)
+
+
+def meet(r, ops, labels, *ways):
+    """Where the two ways out of a branch meet with nothing done on either but a write
+    barrier, or None. Every tool prints that barrier's test, and half of them lose the
+    register it reads; a run goes on past it, for either way leads to the same."""
+    ends = []
+    for at in ways:
+        for _ in range(12):
+            if at is None or at >= len(ops):
+                break
+            if ops[at][0] == "jump":
+                at = labels.get(ops[at][1])
+            elif ops[at][0] == "label" or ops[at][0] == "stmt" and idle(r, ops[at][1]):
+                at += 1
+            else:
+                break
+        ends.append(at)
+    return ends[0] if ends[0] == ends[1] else None
+
+
 def run_text(dialect, compiled, body, world, trace, level, budget=20000, path=None):
     """(events, why the run stopped early or None) of a text in one World."""
     r = Run(dialect, body, world, trace, level)
@@ -1332,6 +1398,10 @@ def run_text(dialect, compiled, body, world, trace, level, budget=20000, path=No
                     if path is not None:
                         path.append(f"[{op[1].strip()}] = {c}")
                     if c is None:
+                        met = meet(r, ops, labels, pc + 1, labels.get(op[2]))
+                        if met is not None:
+                            pc = met
+                            continue
                         raise Abort("branch on unknown: " + op[1].strip()[:80])
                     go = c if op[0] == "jnz" else not c
                 if go:

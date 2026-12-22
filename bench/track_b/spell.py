@@ -102,7 +102,7 @@ def at_once(lines):
             for j in range(k):
                 old = rf"\b{family(run[j][1])}\b"
                 if re.search(old, e) and any(re.search(old, r[2]) and r[2] in e
-                                             for r in run[:k] if r[3] != a):
+                                             for r in run[:j + 1] if r[3] != a):
                     name = f"at_{j}"
                     save.append(f"{s}var {name} = {run[j][1]}; // {run[0][3]}")
                     e = re.sub(old, name, e)
@@ -121,6 +121,27 @@ def at_once(lines):
         else:
             out.append(ln)
     close()
+    return out
+
+
+def results(lines):
+    """AOTopsy's text with the names it lost. It numbers the calls of a text t1, t2 and
+    on; a call it folds into a store, `local_m8 = f();`, keeps its number in what comes
+    after, `if (t1 == null)`, and is called t1 nowhere. It is here."""
+    text = "\n".join(lines)
+    lost = set(re.findall(r"\bt\d+\b", text)) - set(re.findall(r"\b(t\d+) = ", text))
+    out, n = [], 0
+    for ln in lines:
+        m = re.fullmatch(r"(?:final )?(?:[\w<>, ?]+ )?(.+?) = ([^=].*\));", ln.strip())
+        if not m or not re.search(r"[\w>]\(", m.group(2)) or m.group(2)[0] == "(":
+            out.append(ln)
+            continue
+        k = re.fullmatch(r"t(\d+)", m.group(1))
+        n = int(k.group(1)) if k else n + 1
+        if not k and f"t{n}" in lost:
+            out += [f"t{n} = {m.group(2)};", f"{m.group(1)} = t{n};"]
+        else:
+            out.append(ln)
     return out
 
 
@@ -190,11 +211,13 @@ class JadartB(Real, Jadart):
     def start(self, text):
         head = text.split("\n", 1)[0]
         names = re.search(r"\((.*)\) (?:async )?\{", head)
-        listed = [x.strip() for x in names.group(1).split(",")] if names else []
+        listed = [x.strip() for x in names.group(1).split(",") if x] if names else []
         slots = self.app.stacked.get(self.b.pc, {})
         self.slots = {n: o for o, n in slots.items()} \
             if listed == [n for o, n in sorted(slots.items(), reverse=True)
                           if n != "this"] and slots else {}
+        if self.b.receiver is not None and not listed:
+            self.slots.setdefault("this", self.b.receiver)
 
     def body_lines(self, text):
         out = []
@@ -243,6 +266,7 @@ class AotopsyB(Real, Aotopsy):
     def body_lines(self, text):
         lines = text.rstrip().split("\n")[1:-1]
         out = []
+        both = {n for t in self.b.callees if "|" in (n := self.app.names.get(t, ""))}
         for ln in lines:
             st = ln.strip()
             if st.startswith(("// --- code omitted by the structured walk",
@@ -252,8 +276,10 @@ class AotopsyB(Real, Aotopsy):
             s = uncomment(ln)[0]
             # SP for the word at SP: only `(SP)` and `(SP + n)` are the address.
             s = re.sub(r"(?<!\()\bSP\b|(?<=\()SP\b(?! [-+]|\)\.f)", "stack_sp", s)
+            for n in both:                   # `E | m(` for the callee E|m
+                s = s.replace(n.replace("|", " | ") + "(", n + "(")
             out.append("__abort;" if re.search(r"\b_block_\d+\(\)", s) else s)
-        return out
+        return results(out)
 
     def start(self, text):
         old = tuple(int(x) for x in self.app.dart.split(".")[:2])
@@ -261,6 +287,10 @@ class AotopsyB(Real, Aotopsy):
             else (0x60, 0x78)
         self.thread = {"top": top, "end": top + 8, "field_table_values": ft,
                        "shared_field_table_values": ft + 8}
+        # The objects a thread holds, from AOTopsy's own table (vmtables/thrfields.go).
+        null = 0x70 if old < (3, 5) else 0x78 if old < (3, 10) else 0x88
+        self.thread.update(object_sentinel=null + 8,
+                           empty_array=null + (0x20 if old >= (3, 11) else 0x18))
         # A name by its use stands for `argN` or `tN` (compare/ident_stats.go), and the
         # rename catches THR.top, too. Not yet set, it is the first argument that the
         # text does not name.
@@ -295,6 +325,8 @@ class AotopsyB(Real, Aotopsy):
             return run.load(*at, 8)
         if n in self.ROLES:
             return run.lookup(self.unnamed)
+        if n == "sentinel":                  # a base object of every snapshot
+            return run.constant(lambda r: run.app.objects[r] == ("base", 2)) or None
         if n.startswith("unresolved_") and "_Instance_" not in n:
             return None
         m = re.fullmatch(r"unresolved_Instance_(\d+)", n)
@@ -378,8 +410,12 @@ class DaeB(Real, Dae):
                        "__abort;" if s.startswith("gotoLabel(") else s)
         for k, s in enumerate(out):         # a jump to an instruction that prints nothing
             m = re.fullmatch(r"goto L_(0x[0-9a-f]+);", s)
-            if m and m.group(1) not in seen and hex(int(m.group(1), 16) + 4) in seen:
-                out[k] = f"goto L_{int(m.group(1), 16) + 4:#x};"
+            if m and m.group(1) not in seen:
+                at = int(m.group(1), 16)
+                if at - self.app.va in self.app.starts:
+                    out[k] = "return;"      # a jump to the stub an async body ends in
+                elif hex(at + 4) in seen:
+                    out[k] = f"goto L_{at + 4:#x};"
         return out
 
     def name(self, run, n):
@@ -552,14 +588,31 @@ class DisasmB(Real, Jadart):
         return None
 
 
+def short_lines(path, most=1 << 20):
+    """The lines of a file, each cut at a megabyte: dae writes 4.6 GB for one library of
+    two apps (package:characters, breaks.dart), in single lines of nested expressions. No
+    drawn function of those apps is in it, and no body scored has a line cut."""
+    out = []
+    with open(path, errors="replace") as f:
+        while True:
+            ln = f.readline(most)
+            if not ln:
+                return out
+            rest = ln
+            while len(rest) == most and not rest.endswith("\n"):
+                rest = f.readline(most)
+            out.append(ln.rstrip("\n"))
+
+
 def dae_bodies(outdir, rows, va):
-    """dae's bodies by the addresses it tags their lines with: a body belongs to the
-    function its lowest tag starts. (Track A pairs bodies with raw listings by name, and
-    names that differ between the two, `dyn:+` and the like, lose theirs.)"""
+    """dae's bodies by the first address of the raw listing it prints right before each,
+    else by the lowest address a line of the body is tagged with, which is a later one
+    where the first instruction was folded away. (Track A pairs bodies with listings by
+    name, and names that differ between the two, `dyn:+` and the like, lose theirs.)"""
     want = {p["pc"] + va: p["id"] for p in rows}
     got = {}
     for f in extract._files(outdir, ".dart"):
-        lines = open(f, errors="replace").read().split("\n")
+        lines = short_lines(f)
         for i, ln in enumerate(lines):
             if not re.match(r"^dynamic .*\) \{$", ln):
                 continue
@@ -568,6 +621,11 @@ def dae_bodies(outdir, rows, va):
                 j += 1
             block = "\n".join(lines[i:j + 1])
             tags = [int(x, 16) for x in re.findall(r"// (0x[0-9a-f]+)\s*$", block, re.M)]
+            k = i - 1
+            while k > 0 and lines[k].startswith("//"):
+                m = re.match(r"//  (0x[0-9a-f]+): ", lines[k])
+                tags += [int(m.group(1), 16)] if m else []
+                k -= 1
             if tags and min(tags) in want:
                 got.setdefault(want[min(tags)], block)
     return got
