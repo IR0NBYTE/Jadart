@@ -6403,6 +6403,9 @@ class Lifter:
         self._dead_carried: dict = {}
         #: {loop header: the block printed after its loop, where a `break` goes} (#504).
         self._loop_exit: dict = {}
+        #: {loop header: {frame slot: the loop's names it holds on every way out printed
+        #: so far}}, for the code after the loop; see _leave_slots.
+        self._slot_left: dict = {}
         #: Input to the second walk, as `carry_more` is: join addr -> registers to phi.
         self.join_phi: dict = {}
         #: (join addr, register) -> the name its phi is bound to, minted once and written
@@ -12710,6 +12713,8 @@ class Lifter:
                     keep = _mask_regs(self._livein.get(after, 0))
                     spelled = {names[r]: r for r, _v in here if r not in keep}
                     here = [(r, v) for r, v in here if r in keep]
+        if leaving and (brk or target is not None):
+            self._leave_slots(st, here, brk, target)
         pins = ([] if target is None else
                 self._arrive(target, st, {names[r]: r for r, _v in here}, pad,
                              spelled))
@@ -15600,6 +15605,7 @@ class Lifter:
             if dead:
                 self._dead_carried[header] = dead
         dead = dead or frozenset()
+        self._slot_left.pop(header, None)
         self._carrying.append((header, names, set()))
         try:
             blines, _f = self.walk(body, loop_st, indent, depth + 1, header)
@@ -15799,11 +15805,45 @@ class Lifter:
         # removal fires for it (#199).
         st.dropped.clear()
         self._exit_slots(st, header)
-        # A slot every way out of the loop last stored a named register to, which the
-        # trip did not write again before leaving, holds that name (#572).
-        for k, r in sorted(self._slots_carried(header, names).items()):
-            st.slot[k] = V(names[r], P_ATOM)
+        # A frame slot the loop stored to that holds one of its names on every way out
+        # (`_leave_slots`) reads as that name: `get:length` keeps its count in a register
+        # and in a slot, a call takes the register, and the reload after the loop printed
+        # the memory, `var t5 = (FP - 8).field_0x0; return t5;` (#572).
+        left, kept = self._slot_left.pop(header, None), set(names.values())
+        for k in sorted(left or ()):
+            said = left[k] & kept
+            if said and k not in st.slot:
+                st.slot[k] = V(min(said, key=lambda n: (len(n), n)), P_ATOM)
         return out
+
+    def _leave_slots(self, st: State, here, brk: bool, target) -> None:
+        """Note, for the code after a loop, the names of it each frame slot holds on the
+        way out being printed, where `_carry_out` writes the values `here` to theirs.
+
+        A slot is known by what the walk holds for it, as a reload on this way out would
+        print it: the text of a name this way leaves alone, or the value one is given
+        here. What every way out agrees on is what the slot holds after the loop. A
+        name `_carry_out` leaves behind the register, as nothing after reads the
+        register, is not what a slot stored from that register holds: a loop that adds
+        one, stores and tests returned the count of the trip before (#572). A goto out
+        of an inner loop to where an outer one ends sets none of the outer's names, so
+        the outer loop is told nothing."""
+        fp, inner = self._fp_reg, self._carrying[-1]
+        for frame in (inner,) if brk else self._carrying:
+            header, names, _copied = frame
+            if not brk and target != self._loop_exit.get(header):
+                continue
+            left: dict = {}
+            if frame is inner:
+                wrote = {names[r] for r, _v in here}
+                said = {n: {n} for n in names.values() if n not in wrote}
+                for r, v in here:
+                    said.setdefault(v.text, set()).add(names[r])
+                left = {k: said[v.text] for k, v in st.slot.items()
+                        if v.text in said and not v.smi and k.startswith(fp)}
+            was = self._slot_left.get(header)
+            self._slot_left[header] = left if was is None else {
+                k: n & was[k] for k, n in left.items() if k in was}
 
     def _sp_balanced(self, header, trip) -> bool:
         """Whether every path round the loop at `header`, through `trip`, its blocks,
@@ -16171,94 +16211,6 @@ class Lifter:
                 del st.slot[k]
         written, unsafe = self._near_written(header)
         self._stale_slots(st, written, unsafe=unsafe)
-
-    def _slots_carried(self, header, names) -> dict:
-        """{frame slot: register of `names`} for each slot the loop at `header` leaves
-        holding what that register holds on every way out of it (#572).
-
-        A loop that keeps a counter in a register and stores it to a frame slot each
-        trip is left with the slot holding the counter, and the code after it reads
-        the slot. `_exit_slots` drops every slot the loop stores to, so that read
-        printed the slot, `var t5 = (FP - 8).field_0x0; return t5;` in a getter whose
-        loop counts in `t3`, and the body never said what it returned. A carried
-        register holds its name at every way out of the loop, which is what setting it
-        to the name after the loop already rests on (`_carry_out` assigns it at an exit
-        past a write of it). So where the slot holds the register at every way out,
-        it holds the name.
-
-        A must-analysis over the loop's blocks, one slot at a time: a slot holds `r`
-        after a store of all 8 bytes of it from `r`, `str` or `stur`, and stops at a
-        write of `r`, a call included, or a store over any byte of it. The way in from
-        before the loop holds nothing, so on every way from the header to an exit the
-        trip must store the slot and not write the register after. A slot stored from
-        two registers, any store the frame cannot place or that moves FP, a store
-        `_frame_meets` found may land in the frame, a frame whose address escapes,
-        and a loop that writes FP, give nothing. A stack check's slow path, cut away
-        with its check, is no way through the loop."""
-        fp = next((r for r, v in _T.roles.items() if v == "FP"), None)
-        if fp is None or not names or self._frame_escaped():
-            return {}
-        quiet, loop = self._quiet_blocks(), self._back_loop(header)
-        if fp in self._written(loop):
-            return {}
-        body = [b for b in sorted(loop) if b in self.blocks and b not in quiet]
-        rows, stored = {}, {}
-        for b in body:
-            out = []
-            for (a, mn, op, n) in self.blocks[b].insns:
-                defs = (_stub_defs(n, _def_use(mn, op)[0])
-                        if mn == "bl" and "_iso_stub_" in n else _def_use(mn, op)[0])
-                if a in self.frame_moves:
-                    defs = defs | self._moved_regs(a)
-                if a in self.cut_writes:
-                    defs = defs | self.cut_writes[a]
-                put = None
-                if a in self.frame_meets:
-                    return {}
-                if mn in _STORES or _raw_store(mn):
-                    got = _frame_access(mn, op)
-                    if got is not None:
-                        keys, delta, ops = got
-                        if delta or not keys:
-                            return {}
-                        lo = int(keys[0][len(fp):])
-                        w = _access_width(mn, ops[0])
-                        src = (canon(ops[0]) if mn in ("str", "stur") and w == 8
-                               and ops[0].strip()[:1] == "x" else None)
-                        put = (lo, lo + w * len(keys), src)
-                        if src in names:
-                            stored.setdefault(lo, set()).add(src)
-                out.append((defs, put))
-            rows[b] = out
-        inside = set(body)
-        preds = {b: [p for p in self._preds.get(b, ()) if p not in quiet] for b in body}
-        got = {}
-        for lo, regs in sorted(stored.items()):
-            if len(regs) != 1:
-                continue
-            r = next(iter(regs))
-
-            def through(b, held):
-                for defs, put in rows[b]:
-                    if put is not None and put[0] < lo + 8 and lo < put[1]:
-                        held = put == (lo, lo + 8, r)
-                    if r in defs:
-                        held = False
-                return held
-            end = {b: b != header for b in body}       # optimistic, but the header
-            changed = True
-            while changed:
-                changed = False
-                for b in body:
-                    held = b != header and bool(preds[b]) and all(
-                        p in inside and end[p] for p in preds[b])
-                    new = through(b, held)
-                    if new != end[b]:
-                        end[b], changed = new, True
-            if all(end[b] for b in body for t in self.blocks[b].succ
-                   if t in self.blocks and t not in inside and t not in quiet):
-                got[f"{fp}{lo:+d}"] = r
-        return got
 
     def _exit_walk(self, st: State, body, fp, sp) -> bool:
         """`_exit_slots` up to `_near_written` for a loop by itself, block by block, as
@@ -19387,8 +19339,8 @@ class _Uncarried(Exception):
     `lift_function` lifts the function again with the test left out of what `_carries`
     folds, nested as it was before #425. Which loads the walk names, a reload of a stack
     slot or a value it keeps from a later store, only the walk knows, and the clean
-    fixture holds two such tests, `var t28 = (FP - 56).field_0x0;` at 0x8c34 and a
-    string's byte at 0xd618; dropped, the names they declare were read undeclared."""
+    fixture holds one such test, a string's byte at 0xd618, and held another, a slot
+    at 0x8c34 (#572); dropped, the names they declare were read with nothing in them."""
 
     def __init__(self, at):
         super().__init__(f"joined test at {at:#x} printed a line")
