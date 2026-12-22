@@ -16650,7 +16650,9 @@ def test_a_dispatch_offset_other_selectors_share_is_not_named():
              build_pool_map(fr)),
         build_pool_map(fr), receiver={"x1": "this"}, arity=make_arity_resolver(image),
         selectors=sel))
-    assert ".sel_m0xfeb(...) >> 4" in body and "textScaleFactor" not in body, body
+    # Every function at the offset is a getter, so the call hands over no argument; it
+    # printed `(...)` while the table was not asked (#571).
+    assert ".sel_m0xfeb() >> 4" in body and "textScaleFactor" not in body, body
 
 
 def test_a_stub_that_returns_a_value_is_a_call_to_the_return_rule():
@@ -44959,6 +44961,240 @@ def test_guard_a_register_read_before_the_loop_zeroes_it_is_carried():
     assert "x0.field_0x8.field_0x8 = t0;" in got, got
     assert _def_use("eor", "v1.16b, v1.16b, v2.16b")[1] == {"d1", "d2"}
     assert _def_use("eor", "x1, x1, x2")[1] == {"x1", "x2"}
+
+
+def _ar_571(entry=None, dart=(0x9000,)):
+    """A resolver for _sent_571: `entry` maps a pc to what the function there reads, and
+    `dart` are the pcs of functions; any other target is code no Function owns."""
+    ar = lambda pc: None
+    ar.entry = lambda pc: (entry or {}).get(pc, ((), False, False))
+    ar.owner = lambda pc: 7
+    ar.receiver = lambda pc: True if pc in dart else None
+    ar.convention = "reg"
+    return ar
+
+
+#: A dispatch call through offset 0x40 with its receiver in x1, the class id read last.
+_VIA_571 = [("ldur", "x0, [x1, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14"),
+            ("add", "x30, x0, #0x40"), ("ldr", "x30, [x21, x30, lsl #3]"),
+            ("blr", "x30")]
+#: A call to a Dart function whose result is read from x0, which leaves no argument
+#: register set, and the result as the receiver of the call after it.
+_CALL_571 = [("bl", "#0x9000", "  ; -> foo"), ("mov", "x1, x0")]
+
+
+def _sent_571(rows, via=_VIA_571, alone=None, **kw):
+    """What the dispatch call after `rows` prints between its brackets, `alone` what
+    Selectors.alone holds for its offset."""
+    from jadart.dispatch import Selectors
+    table = Selectors()
+    if alone is not None:
+        table.alone = {0x40: tuple(alone)}
+    kw.setdefault("arity", _ar_571())
+    body = _lift_noted(list(rows) + via + [("mov", "x0, x22"), ("ret", "")],
+                       selectors=table, **kw)
+    got = [ln for ln in body if ".sel_0x40(" in ln]
+    assert len(got) == 1, body
+    return got[0].split(".sel_0x40(", 1)[1].rsplit(")", 1)[0]
+
+
+def test_evaluate_on_the_clean_fixture_passes_the_double_it_loads():
+    """#571 as reported: `evaluate` calls `transform` with a double it has just loaded
+    and printed `(...)`. The call before it took every other register, and d0 is loaded
+    for nothing else. The first call keeps `(...)`: a `handleTapCancel` that reads x3 is
+    placed at its offset beside `get:value`, and nothing says `evaluate` was handed no
+    third argument to pass on."""
+    _needs_capstone()
+    body = [ln.strip() for ln in jadart.decompile(CLEAN, "evaluate")[0]["body"]]
+    assert body == ["var t0 = a1.sel_m0xfec(...);",
+                    "return this.sel_m0x628(t0.field_0x8);"], body
+
+
+def test_a_dispatch_call_lists_what_its_block_wrote_for_it():
+    """#571: a call through the dispatch table printed `(...)` as soon as an argument
+    register was written for it. After a call no register holds anything, so what the
+    block writes and nothing reads is the whole list, where nothing past it is set."""
+    two = [("ldur", "x2, [x1, #7]")]
+    assert _sent_571(_CALL_571 + two) == "t0.field_0x8"
+    assert _sent_571(_CALL_571 + two + [("mov", "x3, #6")]) == "t0.field_0x8, 6"
+    # the last one written says those before it are arguments too
+    assert _sent_571(_CALL_571 + [("add", "x2, x1, #8"), ("ldur", "x3, [x2, #7]")]
+                     ).count(",") == 1
+    # a constant and a value read back from the frame, past an instruction that is not
+    # the allocator's
+    assert _sent_571([("stur", "x2, [x29, #-8]")] + _CALL_571
+                     + [("ldur", "x2, [x29, #-8]")]) == "x2"
+    assert _sent_571(_CALL_571 + [("add", "x2, x22, #0x20")]) == "true"
+    # doubles, counted apart
+    assert _sent_571(_CALL_571 + [("ldur", "d0, [x1, #7]")]) == "t0.field_0x8"
+    # nothing set and nothing written: the receiver alone
+    assert _sent_571(_CALL_571) == ""
+
+
+def test_guard_a_dispatch_call_whose_block_does_not_say_keeps_the_dots():
+    """The other side of #571: a list one short, or with a leftover in it, is worse than
+    `(...)`."""
+    load = ("ldur", "x2, [x1, #7]")
+    # nothing took the registers the function was handed: x3 may be handed on (#573)
+    assert _sent_571([load]) == "..."
+    assert _sent_571([]) == "..."
+    # a copy may be the allocator moving a value out of the way, as `evaluate` does
+    assert _sent_571(_CALL_571 + [("mov", "x2, x0")]) == "..."
+    # x2 has a value and was not written here for this call
+    assert _sent_571(_CALL_571 + [load, ("stur", "x2, [x29, #-8]")]) == "..."
+    # the flags may be what is wanted of it
+    assert _sent_571(_CALL_571 + [("subs", "x2, x0, #8")]) == "..."
+    # an x and a V register: which comes first is not said (#155)
+    assert _sent_571(_CALL_571 + [load, ("ldur", "d0, [x1, #0xf]")]) == "..."
+    # all six: there may be more on the stack
+    fill = [("ldur", f"x{r}, [x1, #{8 * r - 1}]") for r in (2, 3, 5, 6, 7)]
+    assert _sent_571(_CALL_571 + fill[:4]).count(",") == 3
+    assert _sent_571(_CALL_571 + fill) == "..."
+    # before 3.4 a register carries no argument
+    old = _ar_571()
+    old.convention = "stack"
+    assert _sent_571(_CALL_571 + [load], arity=old) == "..."
+    # a register that is set and past the one written: x3 on one way in only is no
+    # argument, on both it may be one
+    arms = lambda one: _CALL_571 + [
+        ("stur", "x1, [x29, #-8]"), ("cbz", "x0, #0x1018"),
+        ("mov", "x3, #1"), ("b", "#0x101c"), one,
+        ("ldur", "x1, [x29, #-8]"), load]
+    assert _sent_571(arms(("nop", ""))) == "t0.field_0x8"
+    assert _sent_571(arms(("mov", "x3, #2"))) == "..."
+
+
+def test_guard_a_move_at_the_start_of_a_block_is_not_an_argument():
+    """#571: the register allocator divides a value's life where a block starts, so a
+    constant or a value read back from the frame that only moves precede may be put in
+    a register there and read by nothing. `flushLayout` puts `false` in x2 so, in front
+    of a call to `get:iterator`. Past any other instruction it is the call's."""
+    head = _CALL_571 + [("stur", "x1, [x29, #-8]"), ("cbz", "x0, #0x1010")]
+    recv = ("ldur", "x1, [x29, #-8]")
+    for row, shown in ((("add", "x2, x22, #0x30"), "false"),
+                       (("ldur", "x2, [x29, #-8]"), "t0")):
+        assert _sent_571(head + [row, recv]) == "...", row
+        assert _sent_571(head + [recv, row]) == "...", row
+        late = _VIA_571[:2] + [row] + _VIA_571[2:]
+        assert _sent_571(head + [recv], via=late) == shown, row
+    # an instruction is one wherever it is
+    assert _sent_571(head + [recv, ("ldur", "x2, [x1, #7]")]) == "t0.field_0x8"
+
+
+def test_guard_only_a_call_that_takes_the_registers_leaves_them_empty():
+    """#571: a stub of the VM may keep every register, and one that tests a type keeps
+    x1 and x2, so past those x3 or x2 may still hold what the function was handed. The
+    double a call hands back is in d0, and may be handed straight on."""
+    after = [("ldur", "x1, [x0, #7]"), ("ldur", "x2, [x1, #7]")]
+    assert _sent_571([("bl", "#0x9000")] + after) == "t0.field_0x8.field_0x8"
+    stub = ("bl", "#0x9000", "  ; -> _iso_stub_WriteBarrierStub")
+    assert _sent_571([stub] + after) == "..."
+    assert _sent_571([("bl", "#0xa000")] + after) == "..."     # owned by no Function
+    assert _sent_571([("ldr", "x9, [x26, #0x258]"), ("blr", "x9")] + after[:1]) == "..."
+    # d0 read first, or neither: it may be the result, and an argument
+    kept = [("stur", "x1, [x29, #-8]"), ("bl", "#0x9000", "  ; -> foo"),
+            ("ldur", "x1, [x29, #-8]")]
+    assert _sent_571(kept) == "..."
+    via = [("ldur", "x9, [x1, #-1]"), ("ubfx", "x9, x9, #0xc, #0x14"),
+           ("add", "x30, x9, #0x40")] + _VIA_571[3:]
+    assert _sent_571(kept, via=via) == "..."
+
+
+def test_a_dispatch_call_whose_offset_takes_the_receiver_alone_lists_nothing():
+    """#571: where every function the table places at the offset is a getter, a call
+    through it hands over the receiver, and printed `(...)` all the same. A function
+    there that takes more is out where the call cannot be to it."""
+    assert _sent_571([], alone=()) == ""
+    assert _sent_571([("mov", "x2, x1")], alone=()) == ""
+    # one that reads a descriptor: the call loaded none
+    assert _sent_571([], alone=(0x500,),
+                     arity=_ar_571({0x500: (("x1", "x2"), True, None)})) == ""
+    # one that reads x3, or d0, which hold nothing at the call
+    late = [("stur", "x1, [x29, #-8]")] + _CALL_571
+    for reads in ((("x1", "x3"), False, False), (("x1",), False, ("d0",))):
+        ar = _ar_571({0x500: reads})
+        assert _sent_571(late + [("mov", "x2, x0")], alone=(0x500,), arity=ar) == ""
+        assert _sent_571([], alone=(0x500,), arity=ar) == "..."
+
+
+def test_guard_an_offset_that_may_take_more_than_the_receiver_keeps_the_dots():
+    """#571: a function at the offset that reads nothing past x1 may still take an
+    argument it ignores, one that is not read says nothing, and what the call's block
+    wrote for it is an argument whatever the table says."""
+    assert _sent_571([], alone=()) == ""
+    assert _sent_571([], alone=(0x500,)) == "..."
+    ar = _ar_571()
+    ar.entry = lambda pc: None
+    assert _sent_571([], alone=(0x500,), arity=ar) == "..."
+    assert _sent_571([("ldur", "x2, [x1, #7]")], alone=()) == "..."
+    assert _sent_571([("ldur", "d0, [x1, #7]")], alone=()) == "..."
+    # pushed words are arguments, and a descriptor counts some
+    assert _sent_571([("stp", "x3, x1, [x15]")], alone=()) == "x3"
+    assert _sent_571([("ldr", "x4, [x27, #0x10]")], alone=()) == "..."
+
+
+def test_the_offsets_that_take_the_receiver_alone_are_the_ones_every_function_says():
+    """#571: Selectors.alone. An offset is in it where a getter, or a method whose kept
+    signature counts no parameter, may be placed, with every other function that may be
+    there beside it. No offset is, where a slot of the table has no Function."""
+    from types import SimpleNamespace as NS
+    from jadart import dispatch as D
+    from jadart.program import _KIND_INDEX as K
+    # A (5) has B (6) and C (7) below it
+    classes = [(1, 0, 1, 0), (2, 0, 5, 101), (3, 0, 6, 102), (4, 0, 7, 102)]
+    GET, REG = K["GetterFunction"], K["RegularFunction"]
+
+    def alone(fns, cells=(), sigs=None, drop=(), abstract=()):
+        """`fns`: (owner, name, offset, kind); a cell is filled for each owner."""
+        cid = {r: c for r, _n, c, _s in classes}
+        fr = NS(classes=classes, types={101: 1, 102: 5},
+                class_state={c: D._ABSTRACT for c in abstract}, patch_class={},
+                names={60 + i: f[1] for i, f in enumerate(fns)},
+                functions=[(50 + i, 60 + i, f[0], f[3]) for i, f in enumerate(fns)
+                           if i not in drop],
+                codes=[(0, 50 + i, i) for i in range(len(fns))],
+                func_code_index={50 + i: i + 1 for i in range(len(fns))},
+                func_signature={50 + i: 90 + i for i in (sigs or {})},
+                ftype_counts={90 + i: c for i, c in (sigs or {}).items()})
+        table = [None] * 40
+        for i, f in enumerate(fns):
+            table[cid[f[0]] + f[2]] = i + 1
+        for at, i in cells:
+            table[at] = i + 1
+        return D.build_selector_map(
+            table, fr, NS(symbol_names={}, pcs=[], first_code=0)).alone
+    b, c = (3, "get:t", 10, GET), (4, "get:t", 10, GET)
+    assert alone([b, c]) == {10: ()}
+    # another function at the offset is named beside it, and its slot is not read here
+    m = (4, "take", 10, REG)
+    assert alone([b, m]) == {10: (1,)}
+    assert alone([m]) == {}
+    # one fixed parameter, the implicit one; two; a type parameter; an optional one; one
+    # that is not implicit
+    assert alone([b, m], sigs={1: (1 | 1 << 2, 0)}) == {10: ()}
+    for counts in ((1 | 2 << 2, 0), (1 | 1 << 2, 1), (1 | 1 << 2 | 1 << 16, 0),
+                   (1 << 2, 0)):
+        assert alone([b, m], sigs={1: counts}) == {10: (1,)}, counts
+    # a dropped Function: nothing says what the slot takes, or where it is
+    assert alone([b, c], drop=(1,)) == {}
+    # A's `take` fits no offset, C's cell in its row being another function's, whose
+    # own `take` was dropped: it may be anywhere its row is full and holds it
+    a = (2, "take", 10, REG)
+    assert alone([b, a, (4, "other", 20, GET)], cells=[(17, 2)])[10] == (1,)
+
+
+def test_the_fixtures_dispatch_calls_agree_with_what_their_offsets_take():
+    """#571 on the binaries: `get:current` and `get:iterator` take the receiver alone,
+    the offset `[]`, `contains` and `moveNext` share does not, and the obfuscated build
+    dropped the Functions that would say."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.dispatch import recover_selectors
+    sel = recover_selectors(*load_instructions(CLEAN))
+    assert sel.alone[-0xfdb] == () and sel.alone[0x975] == ()
+    assert len(sel.alone[-0xfec]) == 1 and -0x1000 not in {
+        off for off, others in sel.alone.items() if not others}
+    assert recover_selectors(*load_instructions(OBF)).alone == {}
 
 
 if __name__ == "__main__":
