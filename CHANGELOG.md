@@ -13,6 +13,15 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Added
 
+- **`bench/` has a second flutterdec row, fed by Blutter and an APK.** The first row used
+  the backend that recovers no names. With Blutter it prints 281 of the 500 planted
+  functions where it printed 156, and recall is 0.286 against 0.160 (0.286 against 0.138
+  on seed 777) at a precision that is not told apart. The 219 it misses are in `dart:`
+  libraries, which Blutter leaves out of the dump flutterdec reads. The rivals now run on
+  Linux too, in a network namespace, and `bench/rivals/run.sh` runs nothing where it
+  cannot deny the network. AOTopsy, dae and flutterdec built for Linux score exactly what
+  the macOS binaries did. (#599)
+
 - **`export --dart` and `lift --dart` print text that parses as Dart.** Tier 3 is
   pseudo-Dart, and `f(...)`, `name@123`, `a u< b`, `goto L;` and a label before a
   closing brace stop a Dart parser: `dart format` took 1,581 of the clean fixture's

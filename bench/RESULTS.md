@@ -24,6 +24,7 @@ no claim of "better" should rest on track A alone.
 | AOTopsy | 1.6.0 |
 | dae | 0.1.17, dae-macOS-arm64 |
 | flutterdec | 0.1.0-alpha.4, internal backend |
+| flutterdec + Blutter | 0.1.0-alpha.4, Blutter backend (Blutter 4a60ac6), on an APK; added 2026-12-22, run on Linux |
 | disasm | baseline: the planted instructions, run under the same interpreter |
 
 README.md gives each rival's source, sha256 and exact command; every rival ran through
@@ -48,7 +49,7 @@ network.
 ## Main table: 880 defined event sites over 500 programs (RULES.md change 3)
 
 c/w/u/m/ph = correct, wrong, unknown, missing, phantom. Level M runs raw register lines;
-level S marks them unknown. flutterdec's row is `--function-scope all` (see the note
+level S marks them unknown. Both flutterdec rows are `--function-scope all` (see the note
 below).
 
 Level M:
@@ -60,10 +61,11 @@ Level M:
 | AOTopsy | 500 | 434/53/393/0/15 | 0.865 [0.828,0.899] | 0.493 [0.454,0.534] |
 | dae | 500 | 498/95/78/209/26 | 0.805 [0.769,0.839] | 0.566 [0.528,0.606] |
 | flutterdec | 156 | 141/10/38/691/9 | 0.881 [0.828,0.932] | 0.160 [0.128,0.193] |
+| flutterdec + Blutter | 281 | 252/15/59/554/12 | 0.903 [0.860,0.943] | 0.286 [0.250,0.323] |
 
 Level S: only dae changes (329/37/320/194/26, precision 0.839 [0.797,0.881], recall
-0.374 [0.342,0.408]). Jadart, AOTopsy and flutterdec print no raw register line that
-decides a site, so their S rows equal their M rows; the baseline is not scored at S.
+0.374 [0.342,0.408]). Jadart, AOTopsy and both flutterdec rows print no raw register line
+that decides a site, so their S rows equal their M rows; the baseline is not scored at S.
 
 ## Every site: all 1,025 event sites (change 3 not applied)
 
@@ -76,6 +78,7 @@ Level M:
 | AOTopsy | 401/59/564/1/15 | 0.844 [0.807,0.879] | 0.391 [0.358,0.430] |
 | dae | 464/121/188/252/26 | 0.759 [0.720,0.798] | 0.453 [0.417,0.492] |
 | flutterdec | 130/13/64/818/9 | 0.855 [0.794,0.915] | 0.127 [0.101,0.154] |
+| flutterdec + Blutter | 230/18/114/663/12 | 0.885 [0.839,0.930] | 0.224 [0.195,0.254] |
 
 Level S: again only dae changes (322/40/428/235/26, precision 0.830 [0.785,0.873],
 recall 0.314 [0.285,0.345]).
@@ -85,9 +88,10 @@ register the call stub had overwritten (0xdead... values). No text can be right 
 site, so change 3 keeps only the 880 sites whose value the disassembly baseline itself
 reproduces. The baseline gets only 0.763 recall on all 1,025, which is the size of that
 effect. **Change 3 lifts Jadart's recall more than the rivals'**: Jadart +0.235 (0.762 to
-0.997), dae +0.113, AOTopsy +0.102, flutterdec +0.033 (level M). Jadart sits almost
-exactly on the baseline, so it gains everything the baseline gains. Both tables are
-printed so the reader can judge; the order of the tools is the same in both.
+0.997), dae +0.113, AOTopsy +0.102, flutterdec +0.033, with Blutter +0.062 (level M).
+Jadart sits almost exactly on the baseline, so it gains everything the baseline gains.
+Both tables are printed so the reader can judge; the order of the tools is the same in
+both.
 
 ## Call arguments (a separate column, not in the headline)
 
@@ -103,6 +107,7 @@ register x1 as it stands at the call (RULES.md change 5).
 | AOTopsy | 46/3/30/0 | 0.582 | 46/3/30/0 | 0.582 |
 | dae | 51/7/4/17 | 0.646 | 0/0/5/74 | 0.000 |
 | flutterdec | 16/0/1/62 | 0.203 | 16/0/1/62 | 0.203 |
+| flutterdec + Blutter | 27/1/6/45 | 0.342 | 27/1/6/45 | 0.342 |
 
 Jadart's 7 calls printed as `clone(...)` with no argument become 1 correct, 4 wrong and
 2 unknown at M. dae prints every call as `Matrix4_clone()` and leaves arguments in
@@ -121,16 +126,18 @@ with no backward branch, 126 sites (880 rule), level M:
 | AOTopsy | 111/14/1/0 | 0.888 [0.824,0.942] | 0.881 [0.818,0.935] |
 | dae | 108/5/1/12 | 0.956 [0.906,0.992] | 0.857 [0.775,0.924] |
 | flutterdec | 30/1/0/95 | 0.968 [0.893,1.000] | 0.238 [0.138,0.345] |
+| flutterdec + Blutter | 55/0/0/71 | 1.000 [1.000,1.000] | 0.437 [0.310,0.560] |
 
 At S dae falls to 70/1/44/11 (precision 0.986, recall 0.556). On all 1,025 sites (150 in
-these programs) recall is Jadart 0.793, AOTopsy 0.713, dae 0.687, flutterdec 0.193, with
-the baseline at 0.787. Without loops, AOTopsy and dae come much closer to Jadart on
-recall, and Jadart's recall is not separated from AOTopsy's on all sites (CIs overlap).
+these programs) recall is Jadart 0.793, AOTopsy 0.713, dae 0.687, flutterdec 0.193 and
+0.347 with Blutter, with the baseline at 0.787. Without loops, AOTopsy and dae come much
+closer to Jadart on recall, and Jadart's recall is not separated from AOTopsy's on all
+sites (CIs overlap).
 
 ## flutterdec
 
-The row is `--function-scope all`, which its README documents (lines 240 to 246). Its
-default scope decompiles nothing on this library (`Error: no functions matched
+The first row is `--function-scope all`, which its README documents (lines 240 to 246).
+Its default scope decompiles nothing on this library (`Error: no functions matched
 --function-scope app-unknown. try --function-scope all`). `--function-scope all` writes
 1681 files and exits non-zero on its own quality gate ("placeholder if-count exceeded
 threshold"); run_tools.sh also relaxes the gates (`--max-placeholder-ifs 999999
@@ -140,8 +147,51 @@ which adds no bodies and changes only the exit status.
 Recall over the bodies it printed: 141/280 (0.504; 130/330 on all sites). Of its 691
 missing sites, 600 are in the 344 programs it printed no body for, and none of those 344
 functions starts any of its 1681 functions: their addresses appear only as call targets
-or inside a neighbour's assembly. Its backend never finds them. The other 91 missing sites
-are inside bodies it printed.
+or inside a neighbour's assembly. Its internal backend never finds them. The other 91
+missing sites are inside bodies it printed.
+
+### With the Blutter backend
+
+flutterdec's README says its internal backend recovers no function names and its Blutter
+backend exact ones, so the first row was not the most it can do (#599). The second row is
+the same options with `--adapter-backend blutter`, on the planted library packed into an
+APK with the engine it belongs to (`apk.py`; README.md has the versions, sources and
+command). Blutter reads both planted libraries: it lists the same 4,018 functions in
+`asm/` as on the untouched fixture. Its own analysis, which flutterdec does not read,
+reports an error on one planted body of seed 20261215 and goes on.
+
+It is the better row. It prints a body for 281 of the 500 planted functions against 156,
+and recall goes from 0.160 to 0.286 (0.138 to 0.286 on seed 777), with the intervals
+apart. The precision intervals overlap.
+
+The planted hosts are the same 500 functions on both seeds, so the ids found are the same
+too: 0, 1, 38, 50-56, 66, 67, 69-71, 74-78, 81-100, 102, 104, 107, 108, 110, 111,
+114-116, 118-122, 126, 127, 129-139, 145, 146, 148, 149, 151, 155, 157-162, 164, 165,
+167, 170-187, 190-198, 201-214, 216-227, 256, 262-268, 285, 297-303, 305-314, 317-351,
+353, 356, 357, 359, 361, 368-379, 382-387, 390, 392, 393, 398-401, 403, 404, 407, 416,
+421, 430-434, 437-442, 445-448, 450, 451, 453-456, 461-476, 478-482, 490-496, 498.
+
+- The 219 it has no body for are the 219 planted in libraries with a `dart:` address.
+  Blutter finds those functions, and its IDA script names all 219. It leaves such
+  libraries out of `asm/`, and `asm/` is where flutterdec's adapter takes its functions
+  from. Most are Dart's own code (dart:core, dart:ui, dart:typed_data), which someone
+  reading an app may not ask for. 28 are not: `dart:mixin_deduplication` is where the
+  compiler puts mixin classes, Flutter's here. These 219 hold 354 of the 554 missing
+  sites. Over the 281 it printed, recall is 252/526 (0.479).
+- 97 of the 281 are among the internal backend's 156. On those the two print the same
+  text, apart from the names and unused `tmp` declarations, so what the second row gains
+  is functions and not better bodies. The other 59 of the 156 are in `dart:` libraries.
+- With its default scope and gates it prints 333 functions, 29 of them planted, and exits
+  non-zero on its gate for placeholder ifs: 35/1/3/841/0, precision 0.972 [0.903,1.000],
+  recall 0.040 [0.023,0.061] (seed 777: 22/0/7/869/1, 0.957 and 0.024). The default scope
+  leaves out `package:flutter`, where 261 of the 281 are.
+- None of this changes a body: an APK with the app's manifest and the engine's Java code
+  in it, the engine library before it is stripped, Blutter's `--no-analysis`, or
+  `--adapter-backend auto`. The APK with the internal backend gives the first row's
+  bodies, so the gain is Blutter's.
+- Not tried: its third backend, r2flutter, which its README says reads the names from the
+  instruction table and which `auto` tries first. It is another download, and it may find
+  functions Blutter's dump leaves out.
 
 ## Second seed (777)
 
@@ -156,6 +206,17 @@ sites, level M only). Generated and run during that review
 | AOTopsy | 500 | 440/38/416/4/13 | 0.896 [0.866,0.925] | 0.490 [0.451,0.535] |
 | dae | 500 | 490/91/65/252/25 | 0.809 [0.771,0.846] | 0.546 [0.507,0.588] |
 | flutterdec | 156 | 124/3/33/738/6 | 0.932 [0.874,0.984] | 0.138 [0.108,0.171] |
+| flutterdec + Blutter | 281 | 257/12/76/553/16 | 0.902 [0.856,0.942] | 0.286 [0.247,0.324] |
+
+The last row was also scored at level S, where it is the same.
+
+## The rivals on Linux
+
+Every rival row but the ones with Blutter was made with a macOS arm64 binary. On
+2026-12-22 AOTopsy, dae and flutterdec were built for Linux x86_64 from the same tags and
+run on both replayed seeds through the Linux side of `rivals/run.sh`. Every count,
+interval and argument column recorded above came out the same: 880 and 1,025 sites at M
+and S, the programs with no loop, and seed 777. No recorded row was replaced.
 
 ## AOTopsy sensitivities (not the headline)
 
@@ -172,13 +233,14 @@ sites, level M only). Generated and run during that review
 - No rival is ahead of another rival on both, on either seed. The single-measure
   separations do not hold across seeds: AOTopsy's precision lies above dae's on all sites
   (0.807 > 0.798) and on seed 777 (0.866 > 0.846) but not at 880 on seed 20261215;
-  flutterdec's precision lies above dae's only on seed 777; AOTopsy's recall lies above
+  flutterdec's precision lies above dae's only on seed 777, and with Blutter on both at
+  level M (0.860 > 0.839, 0.856 > 0.846) but not at S; AOTopsy's recall lies above
   dae's only at level S (0.454 > 0.408), which seed 777 did not measure. The one stable
-  rival ordering is that flutterdec has the lowest recall.
+  rival ordering is that flutterdec has the lowest recall, with either backend.
 - Programs with no loop, 880 rule: Jadart is ahead of AOTopsy and dae on both; against
-  flutterdec only recall separates (flutterdec's precision interval reaches 1.000). On all
-  sites Jadart's recall (0.718 lower bound) is not separated from AOTopsy's (0.791 upper)
-  or dae's (0.765 upper).
+  flutterdec, with either backend, only recall separates (its precision interval reaches
+  1.000). On all sites Jadart's recall (0.718 lower bound) is not separated from
+  AOTopsy's (0.791 upper) or dae's (0.765 upper).
 
 ## Where Jadart loses
 
@@ -212,6 +274,9 @@ single runs:
 | dae | 0.248 s | 0.252 s |
 | flutterdec | 3.932 s | 3.942 s |
 
+flutterdec with Blutter was timed on another machine, the Linux one, where it took 12.9 s
+(all cores) and flutterdec's first row 6.1 s; its parse rate was not measured.
+
 On one thread Jadart is the slowest by a factor of 3 over AOTopsy and about 100 over dae.
 
 ## Validation
@@ -227,6 +292,7 @@ On one thread Jadart is the slowest by a factor of 3 over AOTopsy and about 100 
 | AOTopsy | 30/30 hold (redone) | none left at 880 sites | 30/30 agree (redone) |
 | dae | 30/30 hold | 30/30 hold | 30/30 hold |
 | flutterdec | 10/10 hold (all that exist) | 30/30 hold | 30/30 hold |
+| flutterdec + Blutter | 15/15 hold (all that exist) | 30/30 hold, of the 200 inside printed bodies | 30/30 hold |
 
 What was found: dae and AOTopsy drop loop countdowns, return from a stale register, and
 return before a call or reload; dae falls off the end of a function after an empty
