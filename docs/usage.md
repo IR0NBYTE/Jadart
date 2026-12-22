@@ -133,7 +133,8 @@ What the text means is the same in both spellings:
   `spell(lines)` printed, character for character, for every body of both fixtures.
   `spell` checks that of every line of a body as it writes it. A line that would not
   read back is kept whole, as `verbatim("...")`: the printer writes no such line, and
-  neither fixture has one.
+  neither fixture has one. A brace that opens or closes a block stays outside the
+  string, `if (verbatim("...")) {` and `} verbatim("...");`, so the braces still pair.
   Anything that reads the default text keeps doing so through it.
 
 Without `--dart` the tree is the same bytes as before. The flag is for tier 3.

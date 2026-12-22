@@ -43369,9 +43369,12 @@ def test_export_with_dart_parses(tmp_path):
     body = ["f(a1) {  // 0x0, 4 bytes", *("  " + ln for ln in _DART_KEYWORD_NAMES), "}"]
     (tmp_path / "names.dart").write_text(
         "\n".join([*dartspell.PREAMBLE, *dartspell.spell(body)]))
-    p = subprocess.run([dart, "format", "-o", "none", str(tmp_path / "names.dart")],
-                       capture_output=True, text=True, timeout=600)
-    assert p.returncode == 0, (p.stdout + p.stderr)[-2000:]
+    (tmp_path / "kept.dart").write_text(            # lines kept whole, braces as code
+        "\n".join([*dartspell.PREAMBLE, *dartspell.spell(_DART_KEPT_BLOCKS)]))
+    for name in ("names.dart", "kept.dart"):
+        p = subprocess.run([dart, "format", "-o", "none", str(tmp_path / name)],
+                           capture_output=True, text=True, timeout=600)
+        assert p.returncode == 0, (name, (p.stdout + p.stderr)[-2000:])
 
 
 def test_lift_with_dart_prints_a_function_the_default_reads_back_from(capsys):
@@ -43565,6 +43568,51 @@ def test_a_line_with_no_spelling_is_kept_whole_and_reads_back():
         "  var t12 = t11.$1 + $$1 + verbatim$n$(a1);"]
     assert dartspell.unspell(dart) == default
     assert not _dart_tokens_left(dart)
+
+
+#: A body whose lines have no spelling and open or close a block: each is kept whole,
+#: and its brace has to stay code for the braces of the body to pair.
+_DART_KEPT_BLOCKS = ("f(x0, x1) {  // 0x100, 40 bytes",
+                     "  if (x0 == [...a]) {",
+                     "    return x0;",
+                     "  } else if (x1 == [...a]) {  // why",
+                     '    x = "a\\$b" + [...a];',
+                     "  } else {",
+                     "    while (x0 [...a]) {",
+                     "      x0 = x1;",
+                     "    } x = [...a];",
+                     "  }",
+                     "  return x1;",
+                     "}")
+
+
+def test_a_kept_line_that_opens_or_closes_a_block_keeps_its_brace_as_code():
+    """A kept line went into `verbatim("...")` whole, braces and all, so the `{` of
+    `if (x0 == [...a]) {` was inside the string and its `}` outside, and the Dart
+    parser refused the file (#601). The brace stays code now, the braces of every
+    body pair, and the text still reads back as printed."""
+    from jadart import dartspell
+    default = list(_DART_KEPT_BLOCKS)
+    dart = dartspell.spell(default)
+    assert dart[1] == '  if (verbatim("if (x0 == [...a]) ")) {', dart[1]
+    assert dart[3] == ('  } if (verbatim(" else if (x1 == [...a]) ")) {  // why'), dart[3]
+    assert dart[8] == '    } verbatim(" x = [...a];");', dart[8]
+    assert dartspell.unspell(dart) == default
+    assert not _dart_tokens_left(dart)
+
+    def depth(lines):
+        n = 0
+        for ln in lines:
+            code = dartspell._split(ln)[0]
+            toks = [t for k, t in dartspell._tokens(code, dartspell._DART) if k != "str"]
+            for t in toks:
+                n += (t == "{") - (t == "}")
+                assert n >= 0, ln
+        return n
+    assert depth(default) == 0 and depth(dart) == 0
+    for ln in dart[1:-1]:                   # no brace left inside a kept string
+        for k, t in dartspell._tokens(dartspell._split(ln)[0], dartspell._DART):
+            assert not (k == "str" and t.rstrip('"').endswith("{")), ln
 
 
 def test_the_benchmark_scores_the_dart_spelling_as_the_default_text(tmp_path):
