@@ -25544,8 +25544,9 @@ def test_a_store_finds_the_spellings_it_covers_as_its_pattern_did():
 #: its block that name x1 say. #417 adds 160: a 32-bit compare asks what bounds its
 #: operands' names keep, and a loop-carried register is checked once per loop. #418
 #: adds 56: a shift left by one asks whether it tags a value proved small. 58,312 until
-#: a register's spelling came to be folded to its bit once.
-_CALLS_346 = 53632
+#: a register's spelling came to be folded to its bit once, and 53,744 until what a row
+#: reads and writes came to be kept with its masks (#596).
+_CALLS_346 = 52064
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
@@ -45421,6 +45422,289 @@ def test_guard_only_a_name_no_line_sets_is_spelled_unknown():
         "if (x4_unknown == 3) {"]
     assert E._spells_own("x4_unknown") and E._spells_own("d3_unknown_2")
     assert not E._spells_own("x_unknown") and not E._spells_own("unknown")
+
+
+def _as_capstone_596(code, addr, limit):
+    """The rows capstone prints for `code` at `addr`, asked of capstone alone."""
+    from jadart.disasm import _decoder
+    return [(a, mn, op) for (a, _s, mn, op)
+            in _decoder("arm64").disasm_lite(code, addr, limit)]
+
+
+def test_an_arm64_word_is_decoded_once_however_often_its_range_is_read():
+    """Tier 3 reads a range when it lifts it, for what a call to it reads, and after
+    each call in it: 1.46 million rows on the clean fixture for 457,622 instructions.
+    Each word is handed to capstone the first time and put together from what it
+    printed after that, the target of a branch from the word (#596)."""
+    _needs_capstone()
+    from jadart import disasm
+    from jadart.disasm import CodeRange, disassemble_range
+    ret, nop = 0xD65F03C0, 0xD503201F
+    words = [0xAA0103E0, 0x94000002, 0xB4000040, 0x54FFFFC1, 0x37180041, nop,
+             0x17FFFFFA, ret]             # mov, bl, cbz, b.ne, tbnz, nop, b, ret
+    # the same words at another place, so every branch names another target
+    image, _all = _image_of(words + [nop] * 3 + words)
+    first, second = CodeRange(0, 32, -1), CodeRange(44, 32, -1)
+    asked = []
+    disasm._decoder("arm64")
+    real = disasm._MD["arm64"]
+
+    class Counted:
+        def disasm_lite(self, code, *rest):
+            asked.append(len(code))
+            return real.disasm_lite(code, *rest)
+
+    disasm._A64_TEXT.clear()
+    disasm._A64_BRANCH.clear()
+    disasm._MD["arm64"] = Counted()
+    try:
+        got = disassemble_range(image, first)
+        assert asked, "capstone was not asked for words it never saw"
+        del asked[:]
+        again, moved = disassemble_range(image, first), disassemble_range(image, second)
+        assert asked == []
+    finally:
+        disasm._MD["arm64"] = real
+    text = image.text
+    assert got == again == _as_capstone_596(text[:32], 0, 8)
+    assert moved == _as_capstone_596(text[44:76], 44, 8)
+    assert [r[2] for r in moved[1:3]] == ["#0x38", "x0, #0x3c"]
+    # Each answer is a list of its own: one a caller writes to is not the next one's.
+    again[0] = None
+    again.append(None)
+    assert disassemble_range(image, first) == got
+
+
+def test_rows_put_together_from_words_are_the_rows_capstone_prints():
+    """Every class of word that names an address by its own place, at places where
+    capstone spells the target in decimal, in hex and as a negative number, and words
+    drawn at random, junk among them: what is put together the second time is what
+    capstone prints, whatever `max_insns` and wherever the range starts (#596)."""
+    _needs_capstone()
+    from jadart import disasm
+    from jadart.disasm import CodeRange, disassemble_range
+    rng = random.Random(596)
+    near = [0x17FFFFFF, 0x97FFFFFE, 0x54FFFFE0, 0x54FFFFCE, 0xB4FFFFE1, 0x35FFFFA2,
+            0x36FFFFE3, 0xB7FFFF84, 0x14000001, 0x94000002, 0x5400002F, 0x34000025,
+            0x10000040, 0x90000001, 0x58000042, 0x18FFFFE3, 0x98000044, 0xD8000020]
+    pick = lambda: rng.choice(near) if rng.random() < 0.4 else (            # noqa: E731
+        rng.choice((0x91, 0xD2, 0xF9, 0xAA, 0x8B, 0x14, 0x97, 0x54, 0xB4, 0x36)) << 24
+        | rng.getrandbits(24)) if rng.random() < 0.95 else rng.getrandbits(32)
+    disasm._A64_TEXT.clear()
+    disasm._A64_BRANCH.clear()
+    junk = 0
+    for _ in range(300):
+        words = [pick() for _ in range(rng.randrange(1, 9))]
+        image, _all = _image_of([0] * 4 + words)
+        for start in (0, 16):
+            cr = CodeRange(start, 16 + 4 * len(words) - start, -1)
+            for most in (1, 3, 5000):
+                want, at = [], start
+                while at < len(image.text) and len(want) < most:
+                    want += _as_capstone_596(image.text[at:], at, most - len(want))
+                    at = start + 4 * len(want)
+                    if at < len(image.text) and len(want) < most:
+                        w = int.from_bytes(image.text[at:at + 4], "little")
+                        want.append((at, ".word", f"0x{w:08x}"))
+                        at, junk = at + 4, junk + 1
+                for _again in range(2):
+                    assert disassemble_range(image, cr, most) == want, words
+        kept = [w for w in words if w in disasm._A64_TEXT]
+        for w in kept:
+            for at in (0, 0x1234):
+                assert [disasm._A64_TEXT[w]] == [r[1:] for r in _as_capstone_596(
+                    w.to_bytes(4, "little"), at, 1)]
+    assert junk and disasm._A64_TEXT and len(disasm._A64_BRANCH) > 8
+    # `adr`, `adrp` and the literal loads print an address no rule here makes
+    assert not {0x10000040, 0x90000001, 0x58000042} & set(disasm._A64_TEXT)
+
+
+def test_the_words_kept_are_bounded():
+    _needs_capstone()
+    from jadart import disasm
+    from jadart.disasm import CodeRange, disassemble_range
+    was = disasm._A64_TEXT_MAX
+    disasm._A64_TEXT.clear()
+    disasm._A64_TEXT_MAX = 8
+    try:
+        for i in range(40):
+            image, _all = _image_of([0xD2800000 | (i * 4 + k) << 5 for k in range(4)])
+            for _again in range(2):
+                rows = disassemble_range(image, CodeRange(0, 16, -1))
+                assert rows == _as_capstone_596(image.text, 0, 4)
+            assert 0 < len(disasm._A64_TEXT) <= 8
+    finally:
+        disasm._A64_TEXT_MAX = was
+
+
+def test_what_a_stub_reads_is_worked_out_once_for_all_who_call_it():
+    """`forwards` asks what a callee reads, and for a stub it decoded the stub and built
+    its graph at every call it came to: 186 stubs 2,740 times on the clean fixture. It
+    is a property of the stub alone, so it is asked once (#596)."""
+    _needs_capstone()
+    from jadart import expr
+    from jadart.disasm import CodeRange
+    ret, mov = 0xD65F03C0, 0xAA0203E0                       # mov x0, x2
+    bl = lambda frm, to: 0x94000000 | (to - frm) // 4 & 0x3FFFFFF           # noqa: E731
+    words = [mov, ret]
+    for k in range(6):                                      # six callers of the stub
+        words += [bl(8 + 8 * k, 0), ret]
+    image, _all = _image_of(words)
+    image.all_ranges = [CodeRange(8 * k, 8, -1) for k in range(7)]
+    real, asked = expr._handed_on, []
+
+    def counted(rows, reads, stub=False):
+        asked.append((rows[0][0], stub))
+        return real(rows, reads, stub)
+
+    expr._handed_on = counted
+    try:
+        arity = expr.make_arity_resolver(image)
+        got = [arity.forwards(8 + 8 * k) for k in range(6)]
+    finally:
+        expr._handed_on = real
+    assert got == [("x2", "d0")] * 6            # a `ret` reads d0 as well as x0
+    assert [a for a in asked if a[1]] == [(0, True)], asked
+
+
+def _two_walks_596():
+    """A body walked twice: a read saved to a slot whose field is stored to before the
+    reload (#481), after a call that takes an argument and before a loop."""
+    rows = [("stp", "x29, x30, [x15, #-0x10]!"), ("mov", "x29, x15"),
+            ("sub", "x15, x15, #0x20"), ("mov", "x1, x2"), ("bl", "#0x9000"),
+            ("ldur", "x7, [x0, #7]"), ("stur", "x7, [x29, #-8]"),
+            ("stur", "x0, [x0, #7]"), ("cmp", "x0, #3"), ("b.eq", "#0x30"),
+            ("ldur", "x3, [x29, #-8]"), ("stur", "x3, [x0, #0xf]"),
+            ("add", "x0, x0, #1"), ("cmp", "x0, #9"), ("b.lt", "#0x30"),
+            ("mov", "x15, x29"), ("ldp", "x29, x30, [x15], #0x10"), ("ret", "")]
+    return [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
+
+
+def test_a_second_walk_asks_nothing_of_the_graph_again():
+    """What a walk works out from the graph alone, its liveness and what each call
+    lists, the slots read past a call, the dominators, is the same for the next walk of
+    it, and 346 functions of the clean fixture are walked again. It is worked out once
+    and handed on (`Lifter._SAME_EACH_WALK`, #596)."""
+    from jadart import expr
+    made = {"walks": 0}
+    names = ("_call_reads", "_slot_flow", "_dom_tree", "_postorder")
+    was = {n: getattr(expr.Lifter, n) for n in names + ("__init__",)}
+
+    def counting(name, key):
+        real = was[name]
+
+        def call(self, *args, **kw):
+            made[key] = made.get(key, 0) + 1
+            return real(self, *args, **kw)
+        return call
+
+    rows = _two_walks_596()
+    for n in names:
+        setattr(expr.Lifter, n, counting(n, n))
+    expr.Lifter.__init__ = counting("__init__", "walks")
+    try:
+        got = expr.lift_function(rows, arity=_callee_358(1, ("x1",)))
+    finally:
+        for n, fn in was.items():
+            setattr(expr.Lifter, n, fn)
+    assert made["walks"] == 2, made
+    blocks = len(expr.tier3_graph(rows).blocks)
+    assert made["_call_reads"] == blocks and made["_slot_flow"] == 1, made
+    assert made.get("_dom_tree", 0) <= 1 and made["_postorder"] == 1, made
+    assert "  var t1 = t0.field_0x8;" in got, got           # what the second walk names
+
+
+def test_no_walk_changes_what_the_next_is_handed():
+    """The other half of it: each fact a walk hands on is as it was when the walk made
+    it, whatever the walks after it did, and a walk that works them all out itself
+    prints the same lines. A dict may gain an answer for a row not asked about before
+    and loses or changes none (#596)."""
+    import copy
+    from jadart import expr
+    facts, real = expr.Lifter._SAME_EACH_WALK, expr.Lifter.walk
+    seen, deep = [], [0]
+
+    def walk(self, *args, **kw):
+        deep[0] += 1
+        try:
+            return real(self, *args, **kw)
+        finally:
+            deep[0] -= 1
+            if not deep[0]:
+                seen.append((self.blocks, {n: getattr(self, n) for n in facts},
+                             copy.deepcopy({n: getattr(self, n) for n in facts})))
+
+    def kept(was, now):
+        if isinstance(was, dict) and isinstance(now, dict):
+            return all(k in now and now[k] == v for k, v in was.items())
+        return was == now
+
+    def lift(body):
+        return _lift_485(body) if isinstance(body, str) else expr.lift_function(
+            body, arity=_callee_358(1, ("x1",)))
+
+    # Six walks and more for a chain of loops, each to carry one more register.
+    bodies = [_two_walks_596(), _chain_584(6, "mov x%d, x%d"),
+              _chain_584(5, "add x%d, x%d, #3"), _LEFT_590]
+    again = 0
+    expr.Lifter.walk = walk
+    try:
+        for rows in bodies:
+            del seen[:]
+            out = lift(rows)
+            for (blocks, live, was), (then, later, _w) in zip(seen, seen[1:]):
+                if blocks is not then:
+                    continue
+                again += 1
+                for n in facts:
+                    assert kept(was[n], live[n]), (n, was[n], live[n])
+                    assert was[n] is None or later[n] is live[n], n
+            expr.Lifter._SAME_EACH_WALK = ()
+            try:
+                assert lift(rows) == out
+            finally:
+                expr.Lifter._SAME_EACH_WALK = facts
+    finally:
+        expr.Lifter.walk = real
+    assert again >= 10, again
+
+
+def test_a_row_s_registers_and_its_masks_say_the_same():
+    """`_def_use` keeps the masks and the registers `_lift_block` names a value ahead
+    of beside each pair of sets, one for every row that reads and writes the same. They
+    are what the sets say, on arm64 and after a turn as arm32, whose own registers are
+    others (#596)."""
+    from jadart import expr
+    rows = {(mn, op) for i in range(20) for _a, mn, op, _n in _ordinary_346(i)}
+    rows |= {("bl", "#0x40"), ("ret", ""), ("ldr", "x1, [x2, x3, lsl #3]"),
+             ("mov", "x30, x15"), ("ldp", "q0, q1, [x15], #0x20"), ("nop", "")}
+
+    def check():
+        for mn, op in sorted(rows):
+            pair = expr._def_use(mn, op)
+            assert pair == expr._def_use_uncached(mn, op)
+            assert expr._def_use_masks(mn, op) == tuple(map(expr._reg_mask, pair))
+            named, mask = pair.named
+            regs = sorted(set(pair[0]) - (expr._SPECIAL - {expr._lr()}))
+            assert named == tuple((r, expr._reg_mask((r,))) for r in regs), (mn, op)
+            assert mask == expr._reg_mask(regs)
+
+    check()
+    with expr.use_target(expr.ARM32):
+        for mn, op in (("mov", "r0, r1"), ("ldr", "lr, [sp]"), ("mov", "r15, r1")):
+            named = [r for r, _b in expr._def_use(mn, op).named[0]]
+            assert named == sorted(set(expr._def_use(mn, op)[0])
+                                   - (expr._SPECIAL - {expr._lr()})), (mn, op)
+    check()
+
+
+def test_the_temporaries_of_a_line_are_kept_for_so_many_lines():
+    from jadart import expr
+    expr._LINE_TEMPS.clear()
+    for i in range(expr._LINE_TEMPS_MAX + 5):
+        assert expr._temps_in(f"t{i} = xt1 + t{i}.t2; // t3") == (
+            f"t{i}", f"t{i}", "t2", "t3")
+    assert 0 < len(expr._LINE_TEMPS) <= expr._LINE_TEMPS_MAX
 
 
 if __name__ == "__main__":

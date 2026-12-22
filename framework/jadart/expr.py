@@ -76,7 +76,7 @@ _MEM_CACHE: dict = {}
 _DEFUSE_CACHE: dict = {}          # mnemonic -> operand string -> (defs, uses)
 _AF_ROW_CACHE: dict = {}          # mnemonic -> operand string -> `_af_row`'s answer
 _REGSET_INTERN: dict = {}         # frozenset -> the one copy of it
-_DEFUSE_INTERN: dict = {}         # (defs, uses) -> the one copy of it
+_DEFUSE_INTERN: dict = {}         # (defs, uses) -> the one _DefUse of it
 _USE_RE: dict = {}                # register name -> a word-boundary matcher for it
 
 
@@ -3928,6 +3928,21 @@ _NAMES_X1 = re.compile(r"\b[xw]1\b").search
 _NO_LIVE = object()
 
 
+class _DefUse(tuple):
+    """`_def_use`'s (defs, uses), and what is made of them for nearly every row there
+    is: `masks`, the two as bitmasks (`_def_use_masks`), and `named`, the registers of
+    defs `_lift_block` names a value ahead of, each with its bit, in order, and their
+    mask. Rows share one of these for each distinct pair, about 1,500 of them, so each
+    is worked out once and not once a row and a pass (#596)."""
+
+    def __new__(cls, pair):
+        self = tuple.__new__(cls, pair)
+        self.masks = (_reg_mask(pair[0]), _reg_mask(pair[1]))
+        regs = sorted(pair[0] - (_SPECIAL - {_lr()}))
+        self.named = tuple((r, _reg_mask((r,))) for r in regs), _reg_mask(regs)
+        return self
+
+
 def _def_use(mn: str, op: str):
     """(defs, uses) canonical register sets for one instruction (approximate but sound
     enough for loop liveness: a store defines no register, a compare defines none)."""
@@ -3938,8 +3953,11 @@ def _def_use(mn: str, op: str):
         hit = by_op.get(op)
         if hit is not None:
             return hit
-    out = _def_use_uncached(mn, op)
-    by_op[op] = out = _DEFUSE_INTERN.setdefault(out, out)
+    pair = _def_use_uncached(mn, op)
+    out = _DEFUSE_INTERN.get(pair)
+    if out is None:
+        out = _DEFUSE_INTERN[pair] = _DefUse(pair)
+    by_op[op] = out
     return out
 
 
@@ -4086,17 +4104,11 @@ def _mask_regs(m: int) -> frozenset:
     return frozenset(r for i, r in enumerate(_BIT_REG) if m >> i & 1)
 
 
-#: (defs, uses) -> the same thing as bitmasks. Keyed on the interned _def_use result, so
-#: this holds one entry per distinct pair (about 1,500), not one per instruction.
-_DEFUSE_MASKS: dict = {}
-
-
 def _def_use_masks(mn: str, op: str):
-    du = _def_use(mn, op)
-    hit = _DEFUSE_MASKS.get(du)
-    if hit is None:
-        _DEFUSE_MASKS[du] = hit = (_reg_mask(du[0]), _reg_mask(du[1]))
-    return hit
+    """`_def_use`'s two sets as bitmasks."""
+    by_op = _DEFUSE_CACHE.get(mn)
+    hit = by_op.get(op) if by_op is not None else None
+    return (hit if hit is not None else _def_use(mn, op)).masks
 
 
 def _liveness(blocks) -> tuple:
@@ -6066,7 +6078,7 @@ class Lifter:
         #: (call reads, live in, live out) per block; see _printed_liveness.
         self._printed = None
         #: Row address -> what a row past it reads; see _fpu_read_ahead.
-        self._read_ahead = None
+        self._read_ahead = self._read_in = None
         #: {call address: _call_plan's answer}, filled a block at a time by _call_reads.
         self._plans: dict = {}
         #: `_handed_on`'s answer, worked out the first time a call asks (#573).
@@ -6196,6 +6208,9 @@ class Lifter:
         self._taint = None
         #: (address, slot) of the frame stores that name their value; see _slot_crossings.
         self._crossings = None
+        #: What `_slot_crossings` made it, `_slot_live` and `_slot_events` of, less
+        #: `slot_more`: the same for every walk of the graph.
+        self._slot_marks = None
         #: The stores a walk before this one found a store to memory overwrite the read
         #: of while their slot is still to be reloaded, which name their value too; the
         #: ones this walk found; {(slot, text): the stores that put the text there}; and
@@ -6475,6 +6490,19 @@ class Lifter:
         self.pair = None
         self._pair = False
         self._table_two: dict = {}      # callee -> `_tabled`'s answer
+
+    #: What a walk works out from the graph and the resolvers alone, and never from the
+    #: values it carries: the next walk of the same graph would work out the same, so it
+    #: is handed them (`_lift_function.walk_once`). 346 functions of the clean fixture
+    #: are walked more than once, the long ones among them, and 18% of the rows walked
+    #: are walked again (#596). Nothing writes to one of these once it is made, but to add
+    #: the answer for a block, a row or a callee not asked about before. `_crossings`
+    #: is not one, as it holds `slot_more`, which grows from walk to walk.
+    _SAME_EACH_WALK = (
+        "_printed", "_plans", "_rank", "_ret_regs", "_d0_calls", "_table_two",
+        "_read_ahead", "_read_in", "_xw", "_vw", "_xp", "_us", "_vo", "_idom", "_dnum",
+        "_root_of", "_escaped", "_taint", "_wide", "_ended", "_ridom", "_rnum",
+        "_spills", "_slot_marks", "_slot_rows", "_slot_after")
 
     def _pairs(self) -> bool:
         """Whether this function's `ret` hands back x1 beside x0 (#502). Asked at every
@@ -7430,6 +7458,15 @@ class Lifter:
         """
         if self._crossings is not None:
             return self._crossings
+        if self._slot_marks is None:
+            self._slot_marks = self._slot_flow()
+        found, self._slot_live, self._slot_events = self._slot_marks
+        self._crossings = found | self.slot_more
+        return self._crossings
+
+    def _slot_flow(self) -> tuple:
+        """`_slot_crossings`' dataflow: (the stores it finds, ({slot: bit}, {block: (live,
+        crossing) masks}), {block: its slot events})."""
         bit: dict = {}
         events = {}
         reads = live_out = None
@@ -7482,7 +7519,6 @@ class Lifter:
                     ev.append(("kill", a, 0))
             if ev:
                 events[b] = ev
-        self._slot_events = events
 
         def back(b, live, cross, hits=None):
             for e in reversed(events.get(b, ())):
@@ -7514,9 +7550,7 @@ class Lifter:
             self._backward(lambda b: back(b, *out_of(b)), live_in, (0, 0))
             for b in events:
                 back(b, *out_of(b), found)
-        self._crossings = frozenset(found) | self.slot_more
-        self._slot_live = (bit, live_in)
-        return self._crossings
+        return frozenset(found), (bit, live_in), events
 
     def _slot_live_after(self, key: str) -> bool:
         """Whether frame slot `key` is reloaded, and the register it fills read, on some
@@ -14010,9 +14044,9 @@ class Lifter:
                 # Not a conditional select either (`csel`, `cset`, ..): it reads the flags
                 # to render, and pinning before it would clear a comparison that names the
                 # register it sets, leaving the select itself with no flags and raw.
-                defs, uses = _def_use(mn, op)
-                wq = set(defs) - (_SPECIAL - {_lr()})
-                plive = self._live_after & ~_reg_mask(wq)
+                pair = _def_use(mn, op)
+                uses, (named, wmask) = pair[1], pair.named
+                plive = self._live_after & ~wmask
                 # A load reassigns to an unrelated value, pinned wherever the stale
                 # expression is still live. A move or a computed result is pinned too, but
                 # not where it would disturb a self-referential store, which is right on
@@ -14027,8 +14061,8 @@ class Lifter:
                 # expressions naming it (`x4 + 214 - x4`), which a pin breaks. A load's
                 # result is a fresh value, not a text of its operands, so none applies.
                 carried = 0 if mn in _LOADS else join_live
-                for q in sorted(wq):
-                    if _reg_mask((q,)) & carried:
+                for q, bit in named:
+                    if bit & carried:
                         continue
                     look = st.peek if st.fpview else st.get
                     if mn not in _LOADS and any(_use_re(q).search(look(s).text)
@@ -17022,8 +17056,7 @@ def _call_sites(insns) -> dict:
         # that calls, and a Python call for each is what #346 counts.
         hit = _DEFUSE_CACHE.get(mn)
         hit = hit.get(op) if hit is not None else None
-        hit = _DEFUSE_MASKS.get(hit) if hit is not None else None
-        de, us = hit or _def_use_masks(mn, op)
+        de, us = hit.masks if hit is not None else _def_use_masks(mn, op)
         unread &= ~us
         if mn in _CALLS:
             switch = None
@@ -17702,6 +17735,9 @@ def make_arity_resolver(image):
         return None
 
     handed: dict = {}
+    #: What each stub reads, whoever calls it: 186 of them were read 2,740 times over
+    #: on the clean fixture, once for every call to one `forwards` came to (#596).
+    operands: dict = {}
 
     def rows_of(pc):
         i = bisect.bisect_right(starts, pc) - 1
@@ -17720,8 +17756,11 @@ def make_arity_resolver(image):
         if e is None:
             return None
         if of.receiver(pc) is None:
-            rows = rows_of(pc)
-            return None if rows is None else _handed_on(rows, lambda t: (), stub=True)
+            if pc not in operands:
+                rows = rows_of(pc)
+                operands[pc] = (None if rows is None else
+                                _handed_on(rows, lambda t: (), stub=True))
+            return operands[pc]
         v = e[2] if e[2].__class__ is tuple else (FPU_ARG_REGS if e[2] else ())
         return tuple(e[0]) + tuple(v) + (forwards(pc, depth + 1) if depth < 3 else ())
 
@@ -18489,6 +18528,32 @@ def _hoist_lines(lines: list, names) -> list | None:
         out.append(ln)
     return None if left else out
 _TMP_RE = re.compile(r"\bt\d+\b")
+#: Line -> `_temps_in`'s answer. Emptied at _LINE_TEMPS_MAX lines: only the body in hand
+#: asks for a line again.
+_LINE_TEMPS: dict = {}
+_LINE_TEMPS_MAX = 4096
+
+
+def _temps_in(ln: str) -> tuple:
+    """The temporaries line `ln` spells, one entry a use. The passes over a printed body
+    each ask it of every line, and most lines go from one pass to the next as they are:
+    1.5 million times for 180,825 lines on the clean fixture (#596)."""
+    got = _LINE_TEMPS.get(ln)
+    if got is None:
+        if len(_LINE_TEMPS) >= _LINE_TEMPS_MAX:
+            _LINE_TEMPS.clear()
+        got = _LINE_TEMPS[ln] = tuple(_TMP_RE.findall(ln))
+    return got
+
+
+def _temp_counts(lines: list) -> dict:
+    """{temporary: how many times `lines` spell it}."""
+    counts: dict = {}
+    for ln in lines:
+        for n in _temps_in(ln):
+            counts[n] = counts.get(n, 0) + 1
+    return counts
+
 
 #: The words a body prints as its own syntax, beside the ones the targets' tables and
 #: `_NORETURN` already name: the statement heads cfg.py and this file print.
@@ -18659,10 +18724,7 @@ def _inline_single_use(lines: list, names: set, wrap=frozenset()) -> list:
     brackets unless it is one term: `t0 * 2` with `t0 = a + b` is `(a + b) * 2`."""
     if not names:
         return lines
-    counts: dict = {}
-    for ln in lines:
-        for m in _TMP_RE.finditer(ln):
-            counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    counts = _temp_counts(lines)
     out, skip = [], -1
     for i, ln in enumerate(lines):
         if i <= skip:
@@ -18908,7 +18970,8 @@ def _never_read(lines: list, names) -> set:
     read = set()
     for ln in lines:
         m = _SET_RE.match(ln)
-        read.update(n for n in _TMP_RE.findall(ln[m.end():] if m else ln) if n in names)
+        read.update(n for n in (_TMP_RE.findall(ln[m.end():]) if m else _temps_in(ln))
+                    if n in names)
     return set(names) - read
 
 
@@ -18921,10 +18984,7 @@ def _drop_unread(lines: list, names: set) -> list:
     (#118). Reading a field or a register has no side effect to keep."""
     if not names:
         return lines
-    counts: dict = {}
-    for ln in lines:
-        for m in _TMP_RE.finditer(ln):
-            counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    counts = _temp_counts(lines)
     drop = {}                              # {line index: the name it declares}
     for i, ln in enumerate(lines):
         m = _DECL_RE.match(ln) or _BARE_DECL_RE.match(ln)
@@ -18990,10 +19050,7 @@ def _unread(lines: list, names: set) -> set:
     one pass, where a pass per name would cost lines times names."""
     if not names:
         return set()
-    counts: dict = {}
-    for ln in lines:
-        for m in _TMP_RE.finditer(ln):
-            counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+    counts = _temp_counts(lines)
     out = set()
     for ln in reversed(lines):
         m = _DECL_RE.match(ln)
@@ -19039,7 +19096,7 @@ def _out_of_scope(lines: list, hits=None) -> set:
 
     Linear in the lines, not in lines times live names: the live set is a count per name,
     decremented when its scope pops, because both the line count and the nesting come
-    from the input (CLAUDE.md puts resource exhaustion on hostile input first).
+    from the input, and hostile input must not be able to exhaust the reader.
     """
     live: dict = {}
     scopes: list = [[]]
@@ -19065,7 +19122,7 @@ def _out_of_scope(lines: list, hits=None) -> set:
         if m:
             scopes[-1].append(m.group(1))
             live[m.group(1)] = live.get(m.group(1), 0) + 1
-        for name in _TMP_RE.findall(t):
+        for name in _temps_in(ln) if cut < 0 else _TMP_RE.findall(t):
             if not (m and name == m.group(1)) and name not in live:
                 bad.add(name)
                 if hits is not None:
@@ -19083,7 +19140,8 @@ def _unbound(lines: list) -> set:
     counts and requires to be zero (#205). Bound is read the same way the census reads it,
     `_SET_RE`, a declaration or an assignment, so the two cannot drift apart."""
     bound = {m.group(1) for m in (_SET_RE.match(ln) for ln in lines) if m}
-    read = {n for ln in lines for n in _TMP_RE.findall(ln.split("   //")[0])}
+    read = {n for ln in lines for n in (
+        _TMP_RE.findall(ln.split("   //")[0]) if "   //" in ln else _temps_in(ln))}
     return read - bound
 
 
@@ -19139,7 +19197,7 @@ def _drop_dead_phis(lines: list, names: set) -> list:
     reads, lines_of, left = [], {}, {}
     for i, ln in enumerate(lines):
         m = _SET_RE.match(ln)
-        reads.append(_TMP_RE.findall(ln[m.end():] if m else ln))
+        reads.append(_TMP_RE.findall(ln[m.end():]) if m else _temps_in(ln))
         for n in reads[-1]:
             left[n] = left.get(n, 0) + 1
         if m and m.group(1) in names:
@@ -19544,6 +19602,7 @@ def use_target(tgt: Target):
     _CANON_CACHE.clear()
     _MEM_CACHE.clear()
     _DEFUSE_CACHE.clear()
+    _DEFUSE_INTERN.clear()              # `named` leaves out this target's own registers
     _AF_ROW_CACHE.clear()
     _SPELLED_BIT.clear()
     try:
@@ -19557,6 +19616,7 @@ def use_target(tgt: Target):
         _MEM_CACHE.update(mem)
         _DEFUSE_CACHE.clear()
         _DEFUSE_CACHE.update(defuse)
+        _DEFUSE_INTERN.clear()
         _AF_ROW_CACHE.clear()
         _AF_ROW_CACHE.update(af_rows)
         _SPELLED_BIT.clear()
@@ -20658,6 +20718,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                     counted = was
         return lifter, lines
 
+    #: What the last walk worked out of the graph alone, for the next (#596).
+    same: dict = {}
     known_pair: list = []
 
     def pairs():
@@ -20741,7 +20803,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         st.hoist, st.spilled, st.hoisted = lifter.hoist, lifter.spilled, lifter.hoisted
         st.tmpc = t = _Temps(st.tmpc)
         t.lifter, t.nofp = weakref.ref(lifter), False
+        for name, got in same.items():
+            setattr(lifter, name, got)
         lines, _falls = lifter.walk(stmts, st, indent, depth)
+        same.update((name, getattr(lifter, name)) for name in Lifter._SAME_EACH_WALK)
         return lifter, lines
 
     lifter, lines = walk(None)
@@ -20763,10 +20828,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # once the body is printed. One nothing read still took a temporary's number, so
         # the walk runs again writing out only those that were read, and every other name
         # is numbered as it would have been without them.
-        counts: dict = {}
-        for ln in lines:
-            for m in _TMP_RE.finditer(ln):
-                counts[m.group(0)] = counts.get(m.group(0), 0) + 1
+        counts = _temp_counts(lines)
         read = frozenset(at for n, at in lifter.pins.items() if counts.get(n, 0) > 1)
         if len(read) < len(lifter.pins):
             keep = read

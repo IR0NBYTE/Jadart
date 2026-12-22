@@ -38,7 +38,8 @@ except Exception as exc:                       # noqa: BLE001 - reported, not sw
     _CAPSTONE_IMPORT_ERROR = exc
 
 from .macho import open_container
-from .branches import code_target, printed_number
+from .branches import B54, CALL, CJUMP, CLASS, JUMP, NONE
+from .branches import code_target, printed_number, word_target
 from .branches import UNDECODABLE_BYTE as _UNDECODABLE_BYTE
 from .objstore import stub_names
 from .vmstubs import thread_slots, vm_stub_names
@@ -487,6 +488,82 @@ _WORD = 4
 UNDECODABLE = ".word"
 
 
+#: What capstone prints for each arm64 word seen, (mnemonic, operands), where the word
+#: names no address of its own. Tier 3 decodes a range when it lifts it, again for what a
+#: call to it reads, and again after each call in it for where its result is read: 1.46
+#: million rows on the clean fixture for 457,622 instructions, which are 22,369 distinct
+#: words but for the branches (#596). The text of a word is its own but for the classes
+#: `branches.CLASS` names, checked there over all 2^32 words of one capstone build, and
+#: here for each word kept, which is decoded at a second address and has to print alike.
+_A64_TEXT: dict = {}
+#: The same for a branch, by its word less the offset: (mnemonic, operands up to the
+#: target). `branches.word_target` says where the target is.
+_A64_BRANCH: dict = {}
+#: How many words `_A64_TEXT` holds before it is emptied, about 6 MB of them.
+_A64_TEXT_MAX = 32768
+_A64_CLASS = CLASS["arm64"]
+_A64_JUMPS = frozenset({JUMP, CALL, CJUMP, B54})
+_U64 = 0xFFFFFFFFFFFFFFFF
+
+
+def _branch_key(w: int, cls: int) -> int:
+    """The arm64 branch `w` of class `cls` with its offset field cleared."""
+    if cls == JUMP or cls == CALL:
+        return w & 0xFC000000
+    if cls == CJUMP and w & 0x02000000:                    # TBZ / TBNZ
+        return w & 0xFFF8001F
+    return w & 0xFF00001F                                  # B.cond, CBZ / CBNZ
+
+
+def _printed_target(t: int) -> str:
+    """A branch target as capstone prints it: decimal below 10 (branches._NUMBER)."""
+    t &= _U64
+    return str(t) if t < 10 else hex(t)
+
+
+def _known_rows(code: bytes, addr: int, limit: int):
+    """The rows of the arm64 words in `code`, `limit` at most, put together from what
+    capstone printed for each before, or None where it has not seen one of them."""
+    n = min(len(code) // _WORD, limit)
+    words = struct.unpack_from(f"<{n}I", code)
+    rows = [*map(_A64_TEXT.get, words)]
+    for i, got in enumerate(rows):
+        if got is None:
+            w = words[i]
+            cls = _A64_CLASS[w >> 24]
+            if cls not in _A64_JUMPS:
+                return None
+            got = _A64_BRANCH.get(_branch_key(w, cls))
+            if got is None:
+                return None
+            t = word_target("arm64", w, addr + i * _WORD, cls)
+            rows[i] = got[0], got[1] + _printed_target(t)
+    return [(a, mn, op) for a, (mn, op)
+            in zip(range(addr, addr + n * _WORD, _WORD), rows)]
+
+
+def _keep_words(md, code: bytes, rows: list) -> None:
+    """Keep what capstone printed for each arm64 word of `code`, `rows` its answer, for
+    `_known_rows`. A row that would not come back as it was printed is not kept."""
+    new = {}
+    for (a, mn, op), w in zip(rows, struct.unpack_from(f"<{len(rows)}I", code)):
+        cls = _A64_CLASS[w >> 24]
+        if cls == NONE:
+            if w not in _A64_TEXT and len(new) < _A64_TEXT_MAX:
+                new[w] = mn, op
+        elif cls in _A64_JUMPS and _branch_key(w, cls) not in _A64_BRANCH:
+            t = _printed_target(word_target("arm64", w, a, cls))
+            if op.endswith("#" + t):
+                _A64_BRANCH[_branch_key(w, cls)] = mn, op[:-len(t)]
+    if len(_A64_TEXT) + len(new) > _A64_TEXT_MAX:
+        _A64_TEXT.clear()
+    away = (rows[0][0] if rows else 0) + 0x5A5A5A54      # another page and offset
+    twice = md.disasm_lite(struct.pack(f"<{len(new)}I", *new), away) if new else ()
+    for (w, text), (_a, _sz, mn, op) in zip(new.items(), twice):
+        if text == (mn, op):
+            _A64_TEXT[w] = text
+
+
 def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INSNS):
     """Disassemble one CodeRange (used for full-image coverage, incl. anonymous
     obfuscation-discarded functions where owner_ref is -1).
@@ -513,7 +590,15 @@ def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INS
             # the whole image: 457,622 instructions on the clean corpus binary, of which
             # the lifter reads exactly the three fields below and never the operand
             # detail. Same tuples, measured identical over all 457,622; 1.93x faster.
-            got = [(a, mn, op) for (a, _sz, mn, op) in md.disasm_lite(buf, addr, limit)]
+            # Only for the whole range: past a word capstone rejects, `buf` is all that
+            # is left of it, and reading that at each of many such words is quadratic.
+            whole = arch_name == "arm64" and addr == cr.pc_offset and limit > 0
+            got = _known_rows(buf, addr, limit) if whole else None
+            if got is None:
+                got = [(a, mn, op) for (a, _sz, mn, op)
+                       in md.disasm_lite(buf, addr, limit)]
+                if whole:
+                    _keep_words(md, buf, got)
         else:
             got = [(i.address, i.mnemonic, i.op_str) for i in md.disasm(buf, addr)][:limit]
         return got, len(got) * _WORD
