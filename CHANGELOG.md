@@ -91,6 +91,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A block nothing reaches that jumps into a loop no longer takes a value from the code
+  after it.** One that comes in past the loop's head was counted as part of the loop, so
+  a register it alone writes was forgotten at the exit: a function that set `t0 = 8`
+  before the loop ended `return x0;`, the value it came in with. The block is printed
+  apart, under its note, and its jump already says the names were not checked for it, so
+  the registers it writes are no longer the loop's. What it may store to the frame still
+  counts, as it may be a handler, and so does a block that jumps to the head (#593).
+
 - **A loop prints no write-back past the jump that leaves it.** Where every path through
   a loop's body ends in a `break`, a `goto` or a `return`, the names the loop carries
   were still written back at its foot, `break; t3 = t8; t5 = t9;`, lines that never run
