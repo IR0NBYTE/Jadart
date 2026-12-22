@@ -101,6 +101,14 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A string move is seen to change rdi and rsi.** On x86_64 tier 2 reads a condition past
+  the rows that write no flag, and `?` where one of them wrote what the compare named.
+  `movsd dword ptr [rdi], dword ptr [rsi]` shares its name with the SSE move and does not
+  say it steps both registers, so `cmp rdi, rsi`, that row and `je` printed `if (rdi ==
+  rsi)`, a test of the new values. It prints `?` now, as does a compare through `fs:` past
+  a write to fs. A long `nop` no longer costs a compare against memory its condition. The
+  flubench builds hold no such case and print as they did.
+
 - Tier 2 ends a block at the x86_64 branches Dart is not known to write as well.
   `jrcxz`, `loop`, a jump behind `bnd` or `notrack`, `repz ret`, a far return and `iretq`
   ran on into the code after them, and `functions` and `xrefs` did not count a `bnd call`.

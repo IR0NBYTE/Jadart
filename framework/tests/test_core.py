@@ -46233,6 +46233,89 @@ def test_x64_every_command_reads_a_prefixed_branch_alike(tmp_path):
         "goto benchFirstOrDefault;"], out[k:k + 16]
 
 
+def test_x64_tier2_reads_no_compare_past_a_string_move_that_steps_its_registers():
+    """`movsd` is the SSE move and, with memory on both sides, the string move, which
+    steps rdi and rsi and says so nowhere in its text. `cmp rdi, rsi; movsd dword ptr
+    [rdi], dword ptr [rsi]; je` printed `rdi == rsi`, of the registers after the step.
+    Behind an F2 it counts rcx down too, and capstone prints no prefix for it. What it
+    does not write keeps its condition, and so does a compare past the SSE move."""
+    _needs_capstone()
+    for rows, want in (
+            (("4839f7", "a5", "74"), "?"),                     # cmp rdi, rsi; movsd
+            (("4839fa", "a5", "7c"), "?"),                     # cmp rdx, rdi
+            (("39ce", "a5", "74"), "?"),                       # cmp esi, ecx
+            (("4839f7", "67a5", "74"), "?"),                   # movsd [edi], [esi]
+            (("4839d1", "f2a5", "74"), "?"),                   # cmp rcx, rdx; F2 movsd
+            (("48395608", "a5", "74"), "?"),                   # cmp [rsi + 8], rdx
+            (("48395308", "a5", "74"), "?"),                   # cmp [rbx + 8], rdx
+            (("4839d0", "a5", "74"), "rax == rdx"),            # cmp rax, rdx
+            (("4839d0", "f2a5", "74"), "rax == rdx"),
+            (("4839f7", "f20f1007", "74"), "rdi == rsi"),      # movsd xmm0, [rdi]
+            (("4839f7", "f20f1107", "74"), "rdi == rsi")):     # movsd [rdi], xmm0
+        assert _x64_conds(*rows) == [want], rows
+    # ...past a jump, and beside the decrement of a `loope`
+    assert _x64_conds("4839f7", "7c", "a5", "74") == ["rdi < rsi", "?"]
+    assert _x64_conds("4839f7", "a5", "e100") == ["--rcx != 0 && ?"]
+
+
+def test_x64_tier2_steps_over_a_row_by_what_it_writes():
+    """A compare through fs names an address that a write to fs moves, and a long `nop`
+    has an operand and writes nothing. Every other row that writes a register its text
+    leaves out, or steps a string, is in no list of rows to step over, so past it the
+    condition is `?`, not the compare before it."""
+    _needs_capstone()
+    fs = "6448390425280000" "00"                    # cmp qword ptr fs:[0x28], rax
+    assert _x64_conds(fs, "74") == ["fs:[0x28] == rax"]
+    assert _x64_conds(fs, "8ee0", "74") == ["?"]                        # mov fs, eax
+    assert _x64_conds(fs, "0fa1", "74") == ["?"]                        # pop fs
+    assert _x64_conds(fs, "8ee8", "74") == ["fs:[0x28] == rax"]         # mov gs, eax
+    # cmp rsp, qword ptr [r14 + 0x48]; nop dword ptr [rax]; jbe
+    assert _x64_conds("493b6648", "0f1f00", "76") == ["rsp u<= [r14 + 0x48]"]
+    assert _x64_conds("4839d0", "0f1fc0", "74") == ["rax == rdx"]       # nop eax
+    for row in ("a4 66a5 48a5 a6 a7 48a7 aa ab 48ab ac ad 48ad ae af 48af "    # strings
+                "f3a4 f3a5 f348a5 f2a4 f3a6 f2a7 f3aa f348ab f3ac f2ae f3af "
+                "4887f7 4893 480fc1f7 99 4899 98 4898 48f7e2 48f7ea 48f7f1 "
+                "c9 c8100000 e800000000 0fa2 0f31 f20fc2c100 0fc8").split():
+        assert _x64_conds("4839f7", row, "74") == ["?"], row
+
+
+def test_x64_rows_stepped_over_write_what_capstone_says_they_write():
+    """`_x64_writes` against capstone's own list of the registers written, over the
+    encodings of every row the flag reader steps over: none writes a register it does not
+    count, or a flag, or memory it does not count. Left out are the registers no
+    condition can name: control, debug and MMX, and the segments that move no address in
+    64-bit code. capstone lists no memory write for a `movups` store, so what is counted
+    past its list is no failure."""
+    _needs_capstone()
+    import capstone
+    from jadart.cfg import _x64_writes, _X64_FAMILY, _X64_KEEPS_FLAGS
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    md.detail = True
+    unnamed = re.compile(r"(?:cr|dr|mm)\d+|[cdes]s")
+    seen, strings = set(), 0
+    for pre in (b"", b"\x66", b"\x67", b"\xf2", b"\xf3", b"\x64", b"\x48", b"\x4d",
+                b"\x66\x48", b"\xf2\x48", b"\xf3\x48", b"\x67\xf2"):
+        for op in [bytes([a]) for a in range(256)] + [b"\x0f" + bytes([a])
+                                                      for a in range(256)]:
+            for modrm in (0x00, 0x07, 0x44, 0xc1, 0xe0, 0xe8, 0xf7, 0xc4):
+                code = pre + op + bytes([modrm, 0x18, 0x10]) + b"\0" * 8
+                i = next(md.disasm(code, 0), None)
+                if i is None or i.mnemonic not in _X64_KEEPS_FLAGS:
+                    continue
+                seen.add(i.mnemonic)
+                regs, mem = _x64_writes(i.mnemonic, i.op_str)
+                wrote = {_X64_FAMILY.get(n, n) for n in
+                         map(i.reg_name, i.regs_access()[1])}
+                wrote = {n for n in wrote if not unnamed.fullmatch(n)}
+                what = (i.bytes.hex(), i.mnemonic, i.op_str, wrote, regs)
+                assert wrote <= regs, what
+                stores = any(o.type == capstone.CS_OP_MEM and
+                             o.access & capstone.CS_AC_WRITE for o in i.operands)
+                assert mem or not stores, what
+                strings += i.op_str.count("[") > 1
+    assert seen == _X64_KEEPS_FLAGS and strings, _X64_KEEPS_FLAGS - seen
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
