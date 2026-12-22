@@ -16511,8 +16511,9 @@ def test_a_value_read_only_as_a_call_argument_is_live_up_to_the_call():
     # arm that calls leaves the name the call declares for it and the join takes a phi
     # over the two. Main passed x6 where the callee may have left anything (#176).
     # The inner join has a name of its own now, so the arm ends holding that (#409).
+    # The call in the first arm is handed the x2 the function came in with (#573).
     head = ["var t3;", "var t4 = x6;", "if (x3 != 0) {", "var t0;",
-            "var t1 = sub_0x500(...);", "t3 = t1;", "t4 = t0;", "} else {"]
+            "var t1 = sub_0x500(x6, x2);", "t3 = t1;", "t4 = t0;", "} else {"]
     tail = ["t3 = t2;", "}", "return sub_0x200(t4, t3);"]
     both = ["var t2;", "if (x4 != 0) {", "t2 = x5.field_0x8;", "} else {",
             "t2 = x5.field_0x10;", "}"]
@@ -44409,6 +44410,58 @@ def test_an_indirect_call_that_hands_back_two_values_reads_as_both():
         assert not any("$" in ln for ln in lift(entry, after)), after
     for load in ("ldr x9, [x27, #0x10]\nldur x9, [x9, #7]\n", "ldr x9, [x26, #0x210]\n"):
         assert not any("$" in ln for ln in lift(load, "add x0, x0, x1\n")), load
+
+
+def _pass_573(rows, n=2):
+    """Tier 3 of `rows`, each call to a function that reads its first `n` registers."""
+    return _lift_rows(rows, arity=lambda pc: n)
+
+
+def test_a_register_handed_straight_on_is_an_argument_of_the_call():
+    """A call printed `(...)` where the caller never set one of the registers its callee
+    reads, though what the function was called with is still in it: `f(...)` in place of
+    `f(x1, x2)`. It is listed where no way from the entry to the call writes it (#573)."""
+    call = ("bl", "#0x200")
+    assert _pass_573([call, ("ret", "")]) == ["return sub_0x200(x1, x2);"]
+    assert _pass_573([("mov", "x2, #4"), call, ("ret", "")]) == [
+        "return sub_0x200(x1, 4);"]
+    # Past a branch neither arm of which writes it.
+    got = _pass_573([("cbz", "x3, #0xc"), ("mov", "x2, #4"), ("b", "#0x10"),
+                     ("mov", "x2, #5"), call, ("ret", "")])
+    assert got[-1] == "return sub_0x200(x1, t0);", got
+    # And in a loop that leaves it alone: x19 is kept by the call, x1 is not.
+    got = _pass_573([("mov", "x19, #3"), ("sub", "x19, x19, #1"),
+                     ("cbnz", "x19, #0x4"), call, ("ret", "")])
+    assert got[-1] == "return sub_0x200(x1, x2);", got
+
+
+def test_guard_a_register_some_way_in_wrote_is_not_handed_on():
+    """What a register held on entry is an argument only where nothing wrote it on any
+    way to the call: not after a call, which destroys it, and not on the first trip of a
+    loop a call further down goes round (#573)."""
+    call = ("bl", "#0x200")
+    got = _pass_573([call, call, ("ret", "")])
+    assert got[0] == "sub_0x200(x1, x2);" and "(x1" not in got[-1], got
+    got = _pass_573([("mov", "x19, #3"), call, ("sub", "x19, x19, #1"),
+                     ("cbnz", "x19, #0x4"), ("ret", "")])
+    assert not any("sub_0x200(x1, x2)" in ln for ln in got), got
+    # One arm calls out: past the join x1 is what either left.
+    got = _pass_573([("cbz", "x3, #0x8"), ("bl", "#0x300"), call, ("ret", "")])
+    assert "sub_0x200(x1, x2)" not in got[-1], got
+    # A block no edge leads to may be a handler, which has the exception and the stack
+    # trace in its registers and not what the function was called with.
+    got = _pass_573([("ret", ""), call, ("ret", "")])
+    assert not any("sub_0x200(x1, x2)" in ln for ln in got), got
+
+
+def test_find_first_focus_on_the_clean_fixture_passes_its_named_argument_on():
+    """#573 as reported: `findFirstFocus` reads `ignoreCurrentFocus` off the frame into
+    x3 and calls with x1 and x2 as it got them. The list was `(...)`, and with no reader
+    left the whole `if` that picks the value went too."""
+    _needs_capstone()
+    body = [ln.strip() for ln in jadart.decompile(CLEAN, "findFirstFocus")[0]["body"]]
+    assert 'if (x4.field_0x20 == "ignoreCurrentFocus") {' in body, body
+    assert body[-1] == "return _findInitialFocus@86280150(this, x2, t0);", body
 
 
 if __name__ == "__main__":

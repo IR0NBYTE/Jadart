@@ -6001,6 +6001,8 @@ class Lifter:
         self._read_ahead = None
         #: {call address: _call_plan's answer}, filled a block at a time by _call_reads.
         self._plans: dict = {}
+        #: `_handed_on`'s answer, worked out the first time a call asks (#573).
+        self._xw = None
         #: `_v_written`'s answer, worked out the first time a call lists a double.
         self._vw = None
         #: `_x_pending`'s, the same way.
@@ -7153,9 +7155,11 @@ class Lifter:
         type-argument vector where it counts one: a generic call's hidden first
         argument, which heads the list as it does where nothing is named. A
         type_args_len the snapshot does not state is taken as none only where the
-        count pushed says so."""
+        count pushed says so. A register the function has not touched passes on what it
+        was called with (`_handed_on`): the descriptor counts it, so it is an argument
+        though no row here sets it (#573)."""
         n, (tlen, count, size, names), _how = plan
-        regs = [st.reg.get(r) for r in ARG_REGS[:n]]
+        regs = [st.reg.get(r) or self._handed_on(r, st) for r in ARG_REGS[:n]]
         if None in regs or (tlen is None and not count):
             return None
         got, lead = list(pushed or ()), 1 if tlen else 0
@@ -10774,7 +10778,7 @@ class Lifter:
             return None
         # ARG_REGS, not x1..xk: the fourth register argument is in X5, and X4 is
         # ARGS_DESC_REG. Walking x1..xk rendered the arguments descriptor as an argument.
-        regs = [st.reg.get(r) for r in ARG_REGS[:n]]
+        regs = [st.reg.get(r) or self._handed_on(r, st) for r in ARG_REGS[:n]]
         if None in regs:               # the caller did not establish this arg locally
             return None                # not safe to attribute, so fall back
         return regs + (got if how == "six" else []), None, 0
@@ -10844,6 +10848,46 @@ class Lifter:
         for (_a, mn, op, note) in self.blocks[b].insns[:k]:
             out |= _v_defs(mn, op, note)
         return out
+
+    def _handed_on(self, reg: str, st: State):
+        """The value `reg` was called with, where no way from the entry to the row at
+        hand writes it, or None. The walk having nothing for it does not say so alone: a
+        section no edge leads to starts with nothing, and a catch entry has the exception
+        in x0 and the stack trace in x1. So a block no entry reaches counts as writing
+        every register, a stack check's slow path apart, which writes what its stub does
+        and comes back (#573)."""
+        if self._xw is None:
+            gen, inn, where = {}, {}, {}
+            for b, blk in self.blocks.items():
+                g = 0
+                for k, (a, mn, op, note) in enumerate(blk.insns):
+                    where[a] = (b, k)
+                    g |= _stub_kills(note, _def_use_masks(mn, op)[0])
+                gen[b] = g
+                inn[b] = 0 if (b == self.entry or self._preds.get(b)
+                               or b in self.slow_paths) else -1
+            todo = list(self.blocks)
+            while todo:
+                b = todo.pop()
+                out = inn[b] | gen[b]
+                for sc in self.blocks[b].succ:
+                    if sc in inn and out & ~inn[sc]:
+                        inn[sc] |= out
+                        todo.append(sc)
+            self._xw = (inn, where)
+        inn, where = self._xw
+        hit = where.get(self._insns[self._at][0]) if self._insns else None
+        if hit is None:
+            return None
+        b, k = hit
+        if self._idom is None:
+            self._dom_tree()
+        if b not in self._idom or self._root_of.get(b, self.entry) != self.entry:
+            return None
+        wrote = inn[b]
+        for (_a, mn, op, note) in self.blocks[b].insns[:k]:
+            wrote |= _stub_kills(note, _def_use_masks(mn, op)[0])
+        return None if wrote & _reg_mask((reg,)) else self._leaf(reg, st)
 
     def _x_pending(self, addr) -> frozenset:
         """The ARG_REGS some way into the call at `addr` wrote and nothing read since,
