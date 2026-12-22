@@ -308,7 +308,7 @@ class Declined(Undecidable):
 
 
 DECL = re.compile(r"^\s*var (t\d+) = (.+);$")
-BARE = re.compile(r"^\s*var (t\d+);$")
+BARE = re.compile(r"^\s*var (t\d+|\w+_unknown\w*);$")
 REGA = re.compile(r"^\s*(x(?:3[01]|[12]\d|\d)) ([-+*&|^]?)= (.+);$")
 FLDA = re.compile(r"^\s*(.+)\.field_(-?0x[0-9a-fA-F]+) ([-+*&|^]?)= (.+);$")
 RETL = re.compile(r"^\s*return (.+);$")
@@ -929,8 +929,8 @@ def _census_hooks(expr):
     return restore, tot, walk, hist, alive
 
 
-_DECLARES = re.compile(r"(?:var )?(t\d+)\s*(?:=[^=]|;)")
-_NAME = re.compile(r"\bt\d+\b")
+_DECLARES = re.compile(r"(?:var )?(t\d+|\w+_unknown\w*)\s*(?:=[^=]|;)")
+_NAME = re.compile(r"\b(?:t\d+|\w+_unknown\w*)\b")
 #: A statement no path runs past, as the printed body spells it. `return` and `goto` are
 #: left out on purpose: the structurer places a label or a brace after those, and anything
 #: it places after a THROW is code the machine cannot reach (#234).
