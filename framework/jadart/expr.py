@@ -19805,8 +19805,10 @@ def _args_kept(blocks, raw, stack) -> bool:
     return True
 
 
-#: How many walks `_lift_function` makes to carry what the walk before it showed a
-#: loop dropped: one for each loop in a chain that hands a register on by a `mov`.
+#: How many walks `_lift_function` makes at least before it stops asking what the walk
+#: before it showed a loop dropped. A chain of loops that hand a register on by a `mov`
+#: takes one walk a loop, so a body with more loops than this is asked once for each:
+#: the sixth of such a chain read the bare register while this was the most (#584).
 _CARRY_WALKS = 4
 
 
@@ -20238,8 +20240,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # record and no walk came to carry it (#507).
         # And that walk's new lines may read what a loop further up dropped, the
         # second of three loops that each set by a `mov` what the next one copies, so
-        # it is asked again, `_CARRY_WALKS` times at most.
-        for _ in range(_CARRY_WALKS):
+        # it is asked again, once a loop at most: a walk that carries nothing more ends
+        # it, and a chain hands one register on a loop further each walk (#584).
+        walks = max(_CARRY_WALKS, len(lifter._unset))
+        for _ in range(walks):
             shown = printed | lifter.lost_reads
             more = {h: carry.get(h, frozenset())
                     | (r & (printed if h in lifter.exit_unsure else shown))
@@ -20257,7 +20261,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # As often as names were carried by the walks above: the one reader of a
         # name may be the write of another this step takes away, the last loop of a
         # chain whose exit copies its register where nothing reads the copy.
-        for _ in range(_CARRY_WALKS):
+        for _ in range(walks):
             dead = _never_read(lines, {n for names in lifter.carry_names.values()
                                        for n in names})
             unread = {h: frozenset(r for n, r in names.items() if n in dead)
