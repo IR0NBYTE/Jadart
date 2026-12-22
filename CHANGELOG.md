@@ -92,6 +92,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- Tier 2 ends a block at the x86_64 branches Dart is not known to write as well.
+  `jrcxz`, `loop`, a jump behind `bnd` or `notrack`, `repz ret`, a far return and `iretq`
+  ran on into the code after them, and `functions` and `xrefs` did not count a `bnd call`.
+  `loop` takes one off rcx before it tests it, so it prints `if (--rcx == 0) {`. Nothing
+  changes in the flubench builds, which hold none of them. (#589)
+
 - **An allocation stub's header store names the object it makes.** The stubs and string
   intrinsics that allocate an object of a size they work out built its header from that
   size, and printed a raw `csel` and `(t1 + 1).tags = x2 | 0x5e09c;`. The store is

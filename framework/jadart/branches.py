@@ -78,12 +78,28 @@ KINDS = {JUMP: "jump", CJUMP: "cjump", CALL: "call", CCALL: "ccall"}
 #: x86_64 has no word to read a class off, so its branches are read from the first opcode
 #: byte, as the SDK emits them (assembler_x64.cc): `E8` call and `E9` jump with a rel32,
 #: `EB` jump and `70` to `7F` conditional jumps with a rel8, `0F 80` to `0F 8F`
-#: conditional jumps with a rel32. A REX byte may sit in front and changes none of them.
-#: Any other prefix does (`66` makes the displacement 16 bits on some machines), and
-#: the Dart assembler writes none in front of a branch, so such a row is no branch
-#: here (#448).
-_X64_REL8 = {0xEB: JUMP, **{b: CJUMP for b in range(0x70, 0x80)}}
+#: conditional jumps with a rel32. The SDK is not known to write `E0` to `E3`, the
+#: `loopne`, `loope`, `loop` and `jrcxz` that test the count register, all with a rel8,
+#: and they are conditional jumps too (#589).
+_X64_REL8 = {0xEB: JUMP, **{b: CJUMP for b in (*range(0x70, 0x80), *range(0xE0, 0xE4))}}
 _X64_REL32 = {0xE8: CALL, 0xE9: JUMP}
+
+#: The prefixes that may sit in front of a branch and change neither what it is nor
+#: where it goes: `F2` (`bnd`), `F3` (the `repz` of `repz ret`), `3E` (`notrack`), the
+#: other segment prefixes, `67`, which only says which count register `loop` and `jrcxz`
+#: read (disasm.Rows.ecx), and a REX byte. `66` is not one: it makes the displacement 16
+#: bits on some machines, so a branch behind it is no branch here (#448, #589).
+_X64_PREFIX = frozenset({0xF2, 0xF3, 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x67,
+                         *range(0x40, 0x50)})
+
+
+def _x64_opcode(text, pc: int) -> int:
+    """Where the opcode of the x86_64 instruction at `pc` is, past its prefixes. No
+    instruction is longer than 15 bytes, so no more than 14 are read as prefixes."""
+    i = pc
+    while i < pc + 14 and text[i] in _X64_PREFIX:
+        i += 1
+    return i
 
 
 #: The mnemonic of a row disasm prints for a byte of x86_64 it could not place, one per
@@ -95,7 +111,7 @@ UNDECODABLE_BYTE = ".byte"
 def x64_branch(text, pc: int):
     """(class, target pc_offset) of the x86_64 instruction at `pc`, or (NONE, None)."""
     try:
-        i = pc + (0x40 <= text[pc] <= 0x4F)
+        i = _x64_opcode(text, pc)
         op = text[i]
         if op in _X64_REL32:
             return _X64_REL32[op], i + 5 + struct.unpack_from("<i", text, i + 1)[0]
@@ -136,10 +152,14 @@ def indirect_call(image, pc: int, mn: str = "") -> bool:
     if mn == UNDECODABLE_BYTE:
         return False
     if arch_name(image) == "x64":
-        # FF /2, call through a register or memory, after an optional REX byte (#448).
-        t = image.text
-        i = pc + (0 <= pc < len(t) and 0x40 <= t[pc] <= 0x4F)
-        return i + 1 < len(t) and t[i] == 0xFF and (t[i + 1] >> 3) & 7 == 2
+        # FF /2, call through a register or memory, and FF /3, a far one through memory,
+        # after any prefixes: `bnd call rax` and `notrack call rax` are calls (#448,
+        # #589).
+        try:
+            i = _x64_opcode(image.text, pc) if pc >= 0 else len(image.text)
+            return image.text[i] == 0xFF and (image.text[i + 1] >> 3) & 7 in (2, 3)
+        except IndexError:
+            return False
     try:
         w = _U32(image.text, pc)[0]
     except struct.error:

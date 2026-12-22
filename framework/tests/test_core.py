@@ -45929,6 +45929,245 @@ def test_the_stubs_that_allocate_name_what_they_make():
         assert "dmb ishst" in text, (name, body)
 
 
+def _x64_tier2_589(code):
+    """(rows, kinds, blocks, tier 2 lines) of `code`, hex, as `decompile -t 2` has it."""
+    from jadart.branches import row_kinds
+    from jadart.cfg import build_cfg, render_function
+    from jadart.disasm import CodeRange, annotate, disassemble_range
+    code = bytes.fromhex(code)
+    img = _x64_image(code)
+    dis = disassemble_range(img, CodeRange(pc_offset=0, size=len(code), owner_ref=-1))
+    kinds = row_kinds(img, dis)
+    ann = annotate(dis, {}, {}, kinds=kinds)
+    blocks, _entry = build_cfg(ann, tier2=True)
+    return dis, kinds, blocks, [ln.strip() for ln in render_function(ann, show=None)]
+
+
+def test_x64_a_branch_behind_a_prefix_is_read_as_the_branch_it_is():
+    """`bnd` (F2), the `repz` of `repz ret` (F3), `notrack` (3E) and the other segment
+    prefixes, `67` and a REX byte change neither what a branch is nor where it goes, and
+    `E0` to `E3` are jumps. Read as no branch, a `bnd call` was missing from the call
+    graph and its target printed as an offset into the image. `66` is refused as it was:
+    on some machines it cuts the displacement to 16 bits (#589)."""
+    from jadart.branches import x64_branch, indirect_call, CJUMP, CALL, JUMP, NONE
+    for code, want in (("f2e810000000", (CALL, 0x16)), ("f2e910000000", (JUMP, 0x16)),
+                       ("f2eb10", (JUMP, 0x13)), ("f27410", (CJUMP, 0x13)),
+                       ("f20f8410000000", (CJUMP, 0x17)), ("3ee910000000", (JUMP, 0x16)),
+                       ("f3eb10", (JUMP, 0x13)), ("3ef2eb10", (JUMP, 0x14)),
+                       ("e310", (CJUMP, 0x12)), ("67e310", (CJUMP, 0x13)),
+                       ("e2fe", (CJUMP, 0)), ("e110", (CJUMP, 0x12)),
+                       ("e010", (CJUMP, 0x12)), ("f248e210", (CJUMP, 0x14)),
+                       ("66e910000000", (NONE, None)), ("66e310", (NONE, None)),
+                       ("f266eb10", (NONE, None)), ("f3c3", (NONE, None)),
+                       # no instruction has 15 prefixes, and one needs an opcode
+                       ("2e" * 15 + "eb10", (NONE, None)), ("2e" * 8, (NONE, None))):
+        assert x64_branch(bytes.fromhex(code), 0) == want, code
+    assert x64_branch(b"\x2e" * 13 + b"\xeb\x10", 0) == (JUMP, 0x1f)
+    for code, want in (("f2ffd0", True), ("3effd0", True), ("3ef2ff10", True),
+                       ("f341ffd3", True), ("ff18", True), ("48ff18", True),
+                       ("f2ffe0", False), ("3effe0", False), ("ff28", False),
+                       ("ff", False), ("f2", False)):
+        assert indirect_call(_x64_image(bytes.fromhex(code)), 0) is want, code
+
+
+def test_x64_branches_behind_every_prefix_agree_with_capstone():
+    """Over every run of up to two prefixes in front of each branch opcode, the class and
+    target read off the bytes are the ones capstone decodes, and tier 2 ends the block at
+    each branch, return and trap, with an edge to the target and one past a conditional
+    (#589)."""
+    _needs_capstone()
+    import itertools
+    import capstone
+    from capstone import x86
+    from jadart.branches import x64_branch, indirect_call, CALL, CJUMP, JUMP, NONE
+    from jadart.cfg import build_cfg, _is_cond
+    from jadart.disasm import CodeRange, disassemble_range
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    md.detail = True
+    ops = [bytes([b, 2]) for b in (*range(0x70, 0x80), 0xE0, 0xE1, 0xE2, 0xE3, 0xEB)]
+    ops += [bytes.fromhex(h) for h in (
+        "e802000000 e902000000 0f8402000000 ffd0 ff10 ff18 ffe0 ff20 ff28 "
+        "c3 c20800 cb ca0800 cf cc f4 0f0b").split()]
+    pre, seen = [0xF2, 0xF3, 0x3E, 0x2E, 0x64, 0x67, 0x48, 0x41], set()
+    for n in range(3):
+        for ps, op in itertools.product(itertools.product(pre, repeat=n), ops):
+            code = bytes(ps) + op + b"\x90\x90\xc3"
+            i = next(md.disasm(code, 0))
+            seen.add(i.mnemonic)
+            size, far = len(code) - 3, len(code) - 1
+            assert i.size == size, code.hex()
+            call = i.group(capstone.CS_GRP_CALL)
+            near = i.group(capstone.CS_GRP_BRANCH_RELATIVE)
+            want = (NONE if not near else CALL if call else
+                    JUMP if i.id == x86.X86_INS_JMP else CJUMP)
+            assert x64_branch(code, 0) == (want, far if near else None), code.hex()
+            img = _x64_image(code)
+            assert indirect_call(img, 0) is (call and not near), code.hex()
+            dis = disassemble_range(img, CodeRange(pc_offset=0, size=len(code),
+                                                   owner_ref=-1))
+            rows = [(*r, "") for r in dis]
+            blk = build_cfg(type(dis)(rows, dis.end, ecx=dis.ecx), tier2=True)[0][0]
+            assert len(blk.insns) == (3 if call else 1) + bool(call), (i.mnemonic, blk)
+            succ = {CJUMP: [far, size], JUMP: [far]}.get(want, [])
+            assert blk.succ == succ and _is_cond(blk.term) == (want == CJUMP), blk
+    assert {"bnd jmp", "bnd je", "bnd call", "bnd ret", "notrack jmp", "notrack call",
+            "bnd notrack jmp", "repz ret", "bnd retf", "jrcxz", "jecxz", "bnd jrcxz",
+            "loop", "loope", "loopne", "ljmp", "retfq", "iretq", "iretd"} <= seen, seen
+
+
+def test_x64_jumps_on_the_count_register_say_what_they_test():
+    """`jrcxz` tests rcx. `loop` takes one off it, writing no flag, and goes on while it
+    is not 0, so the condition is `--rcx != 0`, the write in it: the row itself is not
+    printed. A `67` prefix makes it ecx, which capstone's text does not say of a `loop`,
+    nor of `jrcxz` with a `66` beside it. Checked against a CPU emulator (#589)."""
+    _needs_capstone()
+    for code, want in (("e300c3", "rcx == 0"), ("67e300c3", "ecx == 0"),
+                       ("6667e300c3", "ecx == 0"), ("f2e300c3", "rcx == 0"),
+                       ("66e300c3", "rcx == 0"), ("e200c3", "--rcx != 0"),
+                       ("67e200c3", "--ecx != 0"), ("f248e200c3", "--rcx != 0")):
+        assert _x64_tier2_589(code)[2][0].cond == want, code
+    # mov rax, rcx; L: inc rax; loop L; ret
+    assert _x64_tier2_589("4889c848ffc0e2fbc3")[3] == [
+        "mov rax, rcx", "while (true) {", "inc rax", "if (--rcx == 0) {", "break;", "}",
+        "}", "return;"]
+    # jrcxz L; mov rax, rcx; L: ret
+    assert _x64_tier2_589("e3034889c8c3")[3] == [
+        "if (rcx != 0) {", "mov rax, rcx", "}", "return;"]
+    # loop to the next row: nothing is left of it but the decrement, which stays
+    assert _x64_tier2_589("e200c3")[3] == ["if (--rcx == 0) {", "}", "return;"]
+
+
+def test_x64_loope_reads_the_compare_and_not_the_rcx_it_changed():
+    """`loope` and `loopne` also ask for ZF, which the compare before them left. One that
+    named rcx read it before the decrement, and so did a jump past a `loop` that reads
+    the same compare: named there, rcx would be the new value, and it is `?` (#589)."""
+    _needs_capstone()
+
+    def conds(code):
+        return [b.cond for _a, b in sorted(_x64_tier2_589(code)[2].items()) if b.cond]
+    assert conds("4839d0e100c3") == ["--rcx != 0 && rax == rdx"]      # cmp rax, rdx
+    assert conds("4839d0e000c3") == ["--rcx != 0 && rax != rdx"]
+    assert conds("e100c3") == ["--rcx != 0 && ?"]                     # no compare
+    assert conds("4839d1e100c3") == ["--rcx != 0 && ?"]               # cmp rcx, rdx
+    assert conds("80f905e000c3") == ["--rcx != 0 && ?"]               # cmp cl, 5
+    assert conds("483901e100c3") == ["--rcx != 0 && ?"]               # cmp [rcx], rax
+    # comisd xmm0, xmm1: an `||` inside is kept apart
+    assert conds("660f2fc1e100c3") == [
+        "--rcx != 0 && (xmm0 == xmm1 || isNaN(xmm0) || isNaN(xmm1))"]
+    # cmp; loop; je: `loop` wrote no flag, and rcx
+    assert conds("4839d0e2007400c3") == ["--rcx != 0", "?"]           # two ways in
+    assert conds("4839d0e2027400c3") == ["--rcx != 0", "rax == rdx"]
+    assert conds("4839d1e2027400c3") == ["--rcx != 0", "?"]
+    assert conds("4839d1e3027400c3") == ["rcx == 0", "rcx == rdx"]    # jrcxz writes none
+    # ...and past a `bnd jp` neither side is a NaN, as past a `jp`
+    assert conds("660f2fc1f27a027200c3")[1] == "xmm0 < xmm1"
+    assert _x64_tier2_589("4839d0e1034889c8c3")[3][1] == (
+        "if (--rcx == 0 || rax != rdx) {")
+
+
+def test_x64_rare_returns_and_traps_end_their_block():
+    """Nothing runs on past a far return, an `iretq`, a `sysret`, a far jump, `ud1` or a
+    return behind a prefix. Each printed the code after it as running next. Only a near
+    return reads `return;`: the others put back more than an address, and stay as
+    they are (#589)."""
+    _needs_capstone()
+    for code, line in (("f3c3", "return;"), ("f2c3", "return;"), ("f3c20800", "return;"),
+                       ("cb", "retf"), ("ca0800", "retf 8"), ("48cb", "retfq"),
+                       ("cf", "iretd"), ("48cf", "iretq"), ("0f07", "sysret"),
+                       ("480f35", "sysexitq"), ("48ff28", "ljmp [rax]"),
+                       ("ff28", "jmp ptr [rax]"), ("f2ffe0", "bnd jmp rax"),
+                       ("3effe0", "notrack jmp rax"), ("f3cc", "int3"), ("66f4", "hlt"),
+                       ("f30f0b", "ud2"), ("0fb9", "ud1"), ("0fff", "ud0")):
+        _dis, _k, blocks, lines = _x64_tier2_589(code + "90c3")
+        assert len(blocks[0].insns) == 1 and blocks[0].succ == [], code
+        assert lines[0] == line and lines[1].startswith("// reached by no edge"), lines
+    # a syscall and an `int` come back, and a call is no end behind a prefix either
+    for code in ("0f05", "cd80", "f2ffd0", "3effd0", "ff18", "f2e800000000"):
+        blocks = _x64_tier2_589(code + "90c3")[2]
+        assert list(blocks) == [0], code
+
+
+def test_x64_branch_names_are_no_arm_instruction():
+    """The names tier 2 ends an x86_64 block at are read off the mnemonic alone on every
+    machine, so none may be an instruction of arm64 or arm32 that goes on: past the ones
+    they share, `ret` and `hlt`, capstone has none of them there, and no arm mnemonic has
+    the space a prefix is read by (#589)."""
+    _needs_capstone()
+    import capstone
+    from jadart.cfg import _LEAVES, _X64_CC, _X64_COUNT, TRAPS
+    ours = (_LEAVES | TRAPS | set(_X64_CC) | set(_X64_COUNT) | {"jmp"}) - {
+        "ret", "br", "bx", "hlt", "brk", "udf", "bkpt", "trap"}
+    x64 = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    names = lambda md: {md.insn_name(i) for i in range(1, 4000)} - {None}
+    assert ours <= names(x64), ours - names(x64)
+    for arch in (capstone.CS_ARCH_ARM64, capstone.CS_ARCH_ARM):
+        arm = names(capstone.Cs(arch, capstone.CS_MODE_ARM))
+        assert len(arm) > 400 and not arm & ours, arm & ours
+        assert not [n for n in arm if " " in n]
+
+
+def test_x64_every_command_reads_a_prefixed_branch_alike(tmp_path):
+    """The flubench library with `benchWithdraw` written over by a `bnd call`, a
+    `notrack call`, a `bnd je`, a `repz ret`, a `loop` and a `bnd jmp` out: `disasm` and
+    its `-j` give each target as an address and name the callee, `xrefs` lists the call,
+    and the graph and tier 2 have the same blocks (#589)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    import json
+    import struct
+    from jadart import cli
+    from jadart.disasm import named_ranges, va_of
+    image, fr, _hdr = _x64_fixture()
+    (_n, me), = named_ranges(image, fr, "benchWithdraw")
+    (_n, to), = named_ranges(image, fr, "benchFirstOrDefault")
+
+    def rel(at):
+        return struct.pack("<i", to.pc_offset - (me.pc_offset + at))
+    code = (b"\xf2\xe8" + rel(6)                    # 0: bnd call benchFirstOrDefault
+            + b"\x3e\xff\xd0"                       # 6: notrack call rax
+            + b"\x48\x39\xd0\xf2\x74\x02"           # 9: cmp rax, rdx; 12: bnd je 17
+            + b"\xf3\xc3"                           # 15: repz ret
+            + b"\x48\xff\xc0\xe2\xfb"               # 17: inc rax; 20: loop 17
+            + b"\xf2\xe9" + rel(28))                # 22: bnd jmp benchFirstOrDefault
+    code += b"\xcc" * (me.size - len(code))
+    with open(CLEAN_X64, "rb") as f:
+        data = f.read()
+    at = data.index(image.text[me.pc_offset:me.pc_offset + me.size])
+    lib = str(tmp_path / "libapp.so")
+    with open(lib, "wb") as f:
+        f.write(data[:at] + code + data[at + me.size:])
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert cli.main(list(argv)) == 0, argv
+        return out.getvalue()
+    va, callee = va_of(image, me.pc_offset), va_of(image, to.pc_offset)
+    rows = {r["addr"] - me.pc_offset: r for r in json.loads(
+        run("-j", "disasm", lib, "benchWithdraw"))["functions"][0]["instructions"]}
+    assert {k: r["target_va"] for k, r in rows.items() if r["target_va"]} == {
+        0: callee, 12: va + 17, 20: va + 17, 22: callee}, rows
+    assert rows[0]["note"] == rows[22]["note"] == "-> benchFirstOrDefault", rows
+    text = run("disasm", lib, "benchWithdraw")
+    assert f"bnd call 0x{callee:x}  ; -> benchFirstOrDefault" in text, text
+    assert "benchWithdraw" in run("xrefs", lib, "function", "benchFirstOrDefault")
+    fn = json.loads(run("-j", "disasm", "--graph", lib, "benchWithdraw"))
+    fn = fn["functions"][0]
+    assert [(b["start"] - va, b["end"] - va) for b in fn["blocks"]][:4] == [
+        (0, 15), (15, 17), (17, 22), (22, 28)], fn
+    assert [(e["from"] - va, e["to"] - va, e["kind"]) for e in fn["edges"]][:4] == [
+        (0, 17, "taken"), (0, 15, "fall"), (17, 17, "taken"), (17, 22, "fall")], fn
+    out = [ln.strip() for ln in run("decompile", "-t", "2", lib, "BenchAccount")
+           .splitlines()]
+    k = next(i for i, ln in enumerate(out) if ln.startswith("benchWithdraw("))
+    assert out[k + 1:k + 14] == [
+        "call benchFirstOrDefault();", "notrack call rax", "cmp rax, rdx",
+        "if (rax != rdx) {", "return;", "} else {", "while (true) {", "inc rax",
+        "if (--rcx == 0) {", "break;", "}", "}",
+        "goto benchFirstOrDefault;"], out[k:k + 16]
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
