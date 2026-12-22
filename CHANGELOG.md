@@ -72,11 +72,8 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   code range of the clean fixture took 6.1 s on 1.2.0 and 18.4 s on 1.3.0, and no single
   change tripped the check. `--check` now also holds the run to
   `flubench/bench/release.json`, the same workloads measured on 1.5.0 and retaken only
-  when a release is cut, with the same limits, whatever baseline `--file` names, on the
-  workloads that run in one process: `export` spreads over every core and swings too
-  much with the rest of the machine for a number taken once, and the work it spreads is
-  `lift`'s. It judges only on the machine and Python that file names, and says so
-  elsewhere.
+  when a release is cut, with the same limits, whatever baseline `--file` names. It
+  judges only on the machine and Python that file names, and says so elsewhere.
 
 - **Stable Dart 3.14.0 to 3.14.3 is named as supported.** The 3.14 entry was registered
   from the beta Flutter 3.50.0-0.4.pre ships (#449), and the stable releases were only
@@ -169,6 +166,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   322 `asm` lines in 221 bodies and no `verbatim` line on the clean fixture and on the
   obfuscated one, the same with any `--jobs`. `export -j` carries the same counts as
   `kept`, with `--dart` only.
+
+- **`tools/bench.py --check` no longer fails a change on the load of the machine.**
+  `export` and `exportobf` run one process per core, so their time follows whatever
+  else runs: a change to README.md alone failed at 2.4 and 3.1 times the baseline while
+  tests ran beside it (#603). Their time is still measured and printed, and is now
+  judged against neither the baseline nor the release. What it stood for is held
+  elsewhere: the work they spread by `lift`, which runs in one process, their peak RSS
+  by both files, the release now included, and the spreading itself by a test that
+  fails when a parallel export lifts its bodies in the parent, which is how a worker
+  that answers nothing would make it slower with nothing else to show.
 
 - **A second export into one directory no longer leaves the first one's files.** The
   writers only add files, so exporting the clean fixture and then the obfuscated one into

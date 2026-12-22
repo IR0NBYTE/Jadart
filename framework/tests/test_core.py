@@ -10143,6 +10143,33 @@ def test_bench_compare_fails_only_past_the_tolerance_and_the_floor():
     assert failures == [] and rows[1][3] == ["skip"]
 
 
+def test_bench_check_does_not_judge_the_time_of_a_workload_spread_over_every_core():
+    # `export` and `exportobf` run one process per core, so their time follows whatever
+    # else the machine runs: a change to README.md alone failed --check at 2.4x and 3.1x
+    # while test loops ran beside it (#603). Their time is no verdict now, their memory
+    # still is, and `lift`, which does the same work in one process, is still held.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    assert set(bench.SPREAD) == {"export", "exportobf"} <= set(bench.GUARDED)
+    assert "lift" in bench.GUARDED and "lift" not in bench.SPREAD
+    base = {"workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
+                          "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0},
+                          "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}}
+    loaded = {"export": {"median_s": 4.72 * 3.1, "peak_rss_mb": 80.0},
+              "exportobf": {"median_s": 4.25 * 2.4, "peak_rss_mb": 67.0},
+              "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}
+    rows, failures = bench.compare(base, loaded)
+    assert failures == [] and [t for _n, _b, _g, t in rows] == [["ok"]] * 3
+    # memory is the one process's own, and load does not move it
+    bigger = dict(loaded, export={"median_s": 4.72, "peak_rss_mb": 120.0})
+    _rows, failures = bench.compare(base, bigger)
+    assert len(failures) == 1 and "export peak RSS" in failures[0], failures
+    # and work that got slower still fails, through lift
+    slower = dict(loaded, lift={"median_s": 23.73 * 1.6, "peak_rss_mb": 113.0})
+    _rows, failures = bench.compare(base, slower)
+    assert len(failures) == 1 and failures[0].startswith("bench: lift median"), failures
+
+
 def test_guard_bench_holds_a_run_to_the_last_release():
     # The per change baseline is retaken by every change that moves a number, so ten
     # steps of 1.3x each pass it and `lift` went 6.1 s to 18.4 s between two releases.
@@ -44192,6 +44219,56 @@ def test_guard_586_a_cut_of_a_value_that_may_be_wider_stays():
     assert got[-1] == "return t0.toUnsigned(32);", got
 
 
+_EXPORT_SPREAD = r"""import os, sys
+from jadart import expr
+from jadart.export import export
+so, out = sys.argv[1:]
+lift, here = expr.lift_function, []
+
+def noting(ann, *a, **kw):
+    here.append(ann[0][0])
+    return lift(ann, *a, **kw)
+
+expr.lift_function = noting
+export(so, out, max_methods=1, jobs=3)
+lifted = 0
+for d, _dirs, files in os.walk(os.path.join(out, "sources")):
+    for f in files:
+        with open(os.path.join(d, f)) as fh:
+            lifted += fh.read().count("\n")
+assert lifted > 10000, lifted
+assert here == [], len(here)
+print("ok")
+"""
+
+
+def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
+    # bench --check no longer judges the time of `export` (#603), and `lift` holds
+    # the work it spreads only body by body. What is left is the spreading: a worker
+    # that answers nothing hands its piece back to the parent, which lifts it alone,
+    # writes the same tree and is only slower. So the parent here lifts no body.
+    if not _capstone_available():
+        _skip("  SKIP test_guard_a_parallel_export_... (no capstone)")
+    _run_forking(_EXPORT_SPREAD, CLEAN, str(tmp_path / "out"))
+
+
+def test_bench_the_release_holds_the_memory_of_a_workload_spread_over_every_core():
+    # Load moves the time of `export` and not its peak RSS, so the release file holds
+    # that as it holds lift's: growth that adds up across a release fails there too.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    here = {"cpu": "Test CPU", "arch": "arm64", "system": "x"}
+    release = {"jadart": "1.5.0", "python": "3.14.7", "machine": dict(here),
+               "workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
+                             "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0}}}
+    loaded = {"export": {"median_s": 14.6, "peak_rss_mb": 80.0},
+              "exportobf": {"median_s": 10.2, "peak_rss_mb": 67.0}}
+    assert bench.compare_release(release, loaded, here, "3.14.7") == ([], None)
+    bigger = dict(loaded, exportobf={"median_s": 4.25, "peak_rss_mb": 90.0})
+    failures, note = bench.compare_release(release, bigger, here, "3.14.7")
+    assert note is None and len(failures) == 1, failures
+    assert failures[0].startswith("bench: exportobf peak RSS"), failures
+    assert "release 1.5.0" in failures[0], failures
 #: A loop that calls out three times, and leaves at its head (#574).
 _LOOP_574 = "mov x19, #3\nL1:\ncbz x19, L2\nsub x19, x19, #1\nbl CALL\nb L1\nL2:\n"
 

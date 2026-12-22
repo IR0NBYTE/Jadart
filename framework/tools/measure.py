@@ -115,7 +115,7 @@ def perf_block(baseline_path: str = None) -> str:
     baseline that exists but does not load raises BaselineError."""
     import textwrap
     sys.path.insert(0, HERE)
-    from bench import load_baseline, TIME_TOLERANCE, RSS_TOLERANCE
+    from bench import load_baseline, SPREAD, TIME_TOLERANCE, RSS_TOLERANCE
     path = baseline_path or BASELINE
     if not os.path.exists(path):
         return ""
@@ -129,10 +129,14 @@ def perf_block(baseline_path: str = None) -> str:
         f"Median of {b['repetitions']} fresh processes on the FluBench fixtures (clean "
         f"{fx['clean']} MB, obf {fx['obf']} MB), {m['cpu']}, Python {b['python']}, jadart "
         f"{b['jadart']}, taken {b['taken']} with `tools/bench.py --baseline`.", 92)]
+    spread = " and ".join(f"`{n}`" for n in SPREAD)
     rows += ["", textwrap.fill(
         f"`./check.sh --full` reruns these against the same file and fails when a median "
         f"grows past {TIME_TOLERANCE}x its baseline or peak RSS past {RSS_TOLERANCE}x, so "
-        f"the table cannot go stale quietly.", 92)]
+        f"the table cannot go stale quietly. The medians of {spread} are the exception: "
+        f"they run one process per core and follow the machine's load, so `lift`, which "
+        f"does the same work in one process, stands for them, with a test that the work "
+        f"is still spread.", 92)]
     return "\n".join(rows)
 
 
