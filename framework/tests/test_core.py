@@ -10143,6 +10143,33 @@ def test_bench_compare_fails_only_past_the_tolerance_and_the_floor():
     assert failures == [] and rows[1][3] == ["skip"]
 
 
+def test_bench_check_does_not_judge_the_time_of_a_workload_spread_over_every_core():
+    # `export` and `exportobf` run one process per core, so their time follows whatever
+    # else the machine runs: a change to README.md alone failed --check at 2.4x and 3.1x
+    # while test loops ran beside it (#603). Their time is no verdict now, their memory
+    # still is, and `lift`, which does the same work in one process, is still held.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    assert set(bench.SPREAD) == {"export", "exportobf"} <= set(bench.GUARDED)
+    assert "lift" in bench.GUARDED and "lift" not in bench.SPREAD
+    base = {"workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
+                          "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0},
+                          "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}}
+    loaded = {"export": {"median_s": 4.72 * 3.1, "peak_rss_mb": 80.0},
+              "exportobf": {"median_s": 4.25 * 2.4, "peak_rss_mb": 67.0},
+              "lift": {"median_s": 23.73, "peak_rss_mb": 113.0}}
+    rows, failures = bench.compare(base, loaded)
+    assert failures == [] and [t for _n, _b, _g, t in rows] == [["ok"]] * 3
+    # memory is the one process's own, and load does not move it
+    bigger = dict(loaded, export={"median_s": 4.72, "peak_rss_mb": 120.0})
+    _rows, failures = bench.compare(base, bigger)
+    assert len(failures) == 1 and "export peak RSS" in failures[0], failures
+    # and work that got slower still fails, through lift
+    slower = dict(loaded, lift={"median_s": 23.73 * 1.6, "peak_rss_mb": 113.0})
+    _rows, failures = bench.compare(base, slower)
+    assert len(failures) == 1 and failures[0].startswith("bench: lift median"), failures
+
+
 def test_guard_bench_holds_a_run_to_the_last_release():
     # The per change baseline is retaken by every change that moves a number, so ten
     # steps of 1.3x each pass it and `lift` went 6.1 s to 18.4 s between two releases.
@@ -16511,8 +16538,9 @@ def test_a_value_read_only_as_a_call_argument_is_live_up_to_the_call():
     # arm that calls leaves the name the call declares for it and the join takes a phi
     # over the two. Main passed x6 where the callee may have left anything (#176).
     # The inner join has a name of its own now, so the arm ends holding that (#409).
+    # The call in the first arm is handed the x2 the function came in with (#573).
     head = ["var t3;", "var t4 = x6;", "if (x3 != 0) {", "var t0;",
-            "var t1 = sub_0x500(...);", "t3 = t1;", "t4 = t0;", "} else {"]
+            "var t1 = sub_0x500(x6, x2);", "t3 = t1;", "t4 = t0;", "} else {"]
     tail = ["t3 = t2;", "}", "return sub_0x200(t4, t3);"]
     both = ["var t2;", "if (x4 != 0) {", "t2 = x5.field_0x8;", "} else {",
             "t2 = x5.field_0x10;", "}"]
@@ -16661,12 +16689,14 @@ def test_a_loop_carries_a_register_it_reads_only_as_a_call_argument():
         [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)], arity=lambda pc: 2)]
     # The call declares what it left in x1, which the loop carries, so its own result
     # takes the number after that. The latch said `t1 = x6;` on main, the entry x6 on
-    # every trip, where the callee may have left anything in x1 (#176).
-    assert body[:3] == ["var t0 = 0;", "var t1 = x6;", "while (true) {"], body
-    clob = re.fullmatch(r"var (t\d+);", body[3])
-    res = re.fullmatch(r"var (t\d+) = sub_0x200\(t1, t0\);", body[4])
+    # every trip, where the callee may have left anything in x1 (#176). The `ret` reads
+    # the call's result, which the loop carries out as `t0` (#574).
+    assert body[:4] == ["var t0;", "var t1 = 0;", "var t2 = x6;", "while (true) {"], body
+    clob = re.fullmatch(r"var (t\d+);", body[4])
+    res = re.fullmatch(r"var (t\d+) = sub_0x200\(t2, t1\);", body[5])
     assert clob and res, body
-    assert f"t0 = {res.group(1)};" in body and f"t1 = {clob.group(1)};" in body, body
+    assert f"t1 = {res.group(1)};" in body and f"t2 = {clob.group(1)};" in body, body
+    assert f"t0 = {res.group(1)};" in body and body[-1] == "return t0;", body
 
 
 def test_a_function_that_reads_its_arguments_off_the_stack_has_no_register_arity():
@@ -17528,12 +17558,17 @@ def test_a_phi_name_nothing_reads_is_dropped():
     # are left over once the carries go are `_drop_unread`'s pass order, which its last
     # call already names and does not fix outside `blind_named`.
     assert any(re.fullmatch(r"var t\d+ = sub_0x200\(\.\.\.\);", ln) for ln in out), out
-    assert not any(ln.startswith("var t0") or ln == "t0 = x1;" for ln in out), out
+    assert not any(re.fullmatch(r"(var )?t\d+ = x1;", ln) for ln in out), out
+    # The one name left is the call's result, which the `ret` reads past the loop
+    # (#574).
+    assert out[0] == "var t0;" and out[-1] == "return t0;", out
     assert not any(re.search(r"\{\s*\}", ln) for ln in out)
     # a loop whose carry is read keeps it
     out = lift([("mov", "x19, x1"), "top", ("bl", "#0x100"), ("add", "x19, x19, #1"),
                 ("cbnz", "x20, @top"), ("stur", "x19, [x2, #7]")])
-    assert "var t0 = x1;" in out and "x2.field_0x8 = t0;" in out, out
+    # (t1, after the call's result the `ret` reads, `var t0;`, #574)
+    assert "var t1 = x1;" in out and "x2.field_0x8 = t1;" in out, out
+    assert out[0] == "var t0;" and out[-1] == "return t0;", out
 
     # and the if-join phi `_phi` binds: `values` on the clean fixture leaves a value NULL
     # unless a field is set, then nothing reads it, `var t = NULL; if (..) { t = ..; }`.
@@ -17976,8 +18011,10 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     # itself worked out, the low half of the slot's 5 (#468).
     body = reload([("ldur", "x2, [x29, #-8]"), ("mov", "w6, w2")], ("bl", "#0x100"),
                   whole=True)
-    # At the foot alone: the `break` goes to a `ret` that reads no x6 (#504).
-    assert body[-2] == "t1.field_0x60 = t2;" and body.count("t2 = 5;") == 1, body
+    # At the foot alone: the `break` goes to a `ret` that reads no x6 (#504). Both
+    # `ret`s read the call's result, which the loop carries out as `t0` (#574).
+    assert body[-2] == "t2.field_0x60 = t3;" and body.count("t3 = 5;") == 1, body
+    assert body[-1] == "return t0;" and "t0 = t4;" in body, body
     for mid in ([("ldr", "q6, [x29, #-0x20]")], [("ldur", "q6, [x29, #-0x20]")],
                 [("ldp", "q6, q7, [x29, #-0x40]")], [("ldr", "d6, [x29, #-0x20]")]):
         assert declined(mid, ("nop", ""), double, "d6"), mid
@@ -18009,9 +18046,13 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     # The loop names it all the same (#468): `t1 + 1` on the way in, on the x6 the
     # call left, and from each trip the slot's `x6 + 1`, on the x6 the function came in
     # with.
-    # At the foot alone: the `break` goes to a `ret` that reads no x7 (#504).
-    assert "var t4 = t1 + 1;" in body and body.count("t4 = x6 + 1;") == 1, body
-    assert body[-3:] == ["L_0x30:", "x2.field_0x60 = t4;", "return x0;"], body
+    # At the foot alone: the `break` goes to a `ret` that reads no x7 (#504). The
+    # `ret`s read the last call's result, the loop's or the one before it, under the
+    # name the loop carries it out as, where they read the x0 the function came in
+    # with (#574).
+    assert "var t5 = t1 + 1;" in body and body.count("t5 = x6 + 1;") == 1, body
+    assert body[-3:] == ["L_0x30:", "x2.field_0x60 = t5;", "return t3;"], body
+    assert "var t3 = t2;" in body and body.count("t3 = t7;") == 2, body
     # Not where the slot holds a read of memory and a trip stores to memory. A store
     # to the field read names the read where it is saved, before the loop (#481), so
     # the trip here stores to another field of the object, which the exit counts all
@@ -20359,7 +20400,7 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
                  ("cmp", "x19, #1"), ("b.eq", "@out"), ("bl", "#0x100"),
                  ("ldur", "x6, [x29, #-8]"), ("sub", "x19, x19, #1"),
                  ("tbz", "x19, #63, @top"), ("ret", ""), "out",
-                 ("stur", "x6, [x2, #95]")])[-2] == "x2.field_0x60 = t1;"
+                 ("stur", "x6, [x2, #95]")])[-2] == "x2.field_0x60 = t2;"   # (#574)
     # q1 of a pair sits 16 bytes on, and 8 bytes into q0 is no slot, so the load names
     # the read rather than keeping d3 (#198).
     assert lift([("stp", "q0, q1, [x29, #-0x20]"), ("ldur", "d3, [x29, #-0x18]"),
@@ -20483,8 +20524,9 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
                 ("cbnz", "x4, @top"), ("stur", "x30, [x2, #15]")])
     # The latch says the name the call declares for what it left in LR, where it said a
     # bare x30 that read as the LR the function was entered with (#176).
-    assert "var t1 = LR;" in out, out
-    m = re.search(r"\bt1 = (t\d+);", "\n".join(out))
+    # (t2, after the call's result the `ret` reads, `var t0;`, #574)
+    assert "var t2 = LR;" in out and out[-1] == "return t0;", out
+    m = re.search(r"\bt2 = (t\d+);", "\n".join(out))
     assert m and f"var {m.group(1)};" in out, out
     got = lift([("stur", "x0, [x29, #-8]"), "top", load, *keep,
                  ("sturb", "w1, [x29, #-5]"), ("cbnz", "x4, @top")])
@@ -20507,7 +20549,7 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
                       "top", ("cbz", "x9, @out"), ("bl", "#0x200"),
                       ("str", "x7, [x15, #8]"), ("ldur", "x6, [x29, #-8]"),
                       ("cbnz", "x4, @top"), ("ret", ""), "out",
-                      ("stur", "x6, [x2, #7]")))[-2] == "x2.field_0x8 = t0;"
+                      ("stur", "x6, [x2, #7]")))[-2] == "x2.field_0x8 = t1;"   # (#574)
     # A slot that starts below a push and ends in it; and what a call takes off the stack
     # before a loop, which a call in the loop takes, as `_drop_outgoing` has it.
     got = lift(frame(0x10, ("stur", "x0, [x29, #-0x14]"), ("str", "x1, [x15]"),
@@ -23420,6 +23462,18 @@ def test_nested_loop_bodies_and_what_they_hold_answer_what_the_walks_did():
             folded = getattr(self, "_loop_live_in", None)       # #332's, not on main
             if folded is not None:
                 assert folded(header, self._back_loop(header)) == live, header
+            # What the loop carries leaves out a block no entry reaches that comes in
+            # past the head: one no walk back from the head finds through others (#593).
+            lone = {b for b in nodes if b not in self._idom and b not in self.slow_paths}
+            round_ = {header}
+            while more := {p for b in round_ for p in self._preds.get(b, ())
+                           if p in lone} - round_:
+                round_ |= more
+            if lone - round_:
+                nodes = nodes - (lone - round_)
+                live = expr._live_in_header(self.blocks, nodes, header, self._preds,
+                                            self._printed_liveness()[0])
+                seen["lone"] = seen.get("lone", 0) + 1
             want = ((live & written(self, nodes)) - special) | self.carry_more.get(
                 header, frozenset())
             assert self.carried[header] == want, (header, self.carried[header], want)
@@ -23468,6 +23522,7 @@ def test_nested_loop_bodies_and_what_they_hold_answer_what_the_walks_did():
             setattr(L, name, fn)
     assert seen["bodies"] > 2000 and seen["nested"] > 500 and seen["trips"] > 1000, seen
     assert seen["live"] > 500 and seen["slots"] > 300 and seen["reloads"] > 300, seen
+    assert seen["lone"] > 20, seen
 
 
 def test_nested_loops_cost_the_same_per_instruction_at_any_depth():
@@ -29502,8 +29557,11 @@ def test_a_call_in_a_later_loop_still_takes_the_register_an_earlier_loop_wrote()
         got = _lift_485(first + _second_485(inside, after, slow="CALL"))
         at = next(i for i, ln in enumerate(got) if ln.endswith(" = foo(...);"))
         assert "if (SP u<= THR.field_0x48) {" in got[:at], got
-        lost = re.fullmatch(r"(t\d+) = (t\d+);", got[at + 1])
-        assert lost and f"var {lost.group(2)};" in got[:at], got
+        # Past the name the loop carries the call's result out under, which the `ret`
+        # reads (#574).
+        lost = [m for m in (re.fullmatch(r"(t\d+) = (t\d+);", ln) for ln in got[at + 1:])
+                if m and f"var {m.group(2)};" in got[:at]]
+        assert lost and re.fullmatch(r"return t\d+;", got[-1]), got
         store = next(ln for ln in got if ".field_0x18 = " in ln)
         assert not store.endswith(("= t0;", "= 7;", "= x12;")), got
 
@@ -40035,7 +40093,11 @@ def test_a_loop_left_by_a_joined_test_names_what_it_carries_at_the_label_after()
         assert got[-1] != "return x1;", got
         name = got[-1][len("return "):-1]
         assert f"{name} = t0;" in got, got
-        assert any(ln.startswith(f"{name} = ") and ".$2" in ln for ln in got), got
+        # The second value, or the name the inner loop carries it round under: after
+        # it the outer one reads that, where it read the x1 it came in with (#574).
+        sets = [ln[len(name) + 3:-1] for ln in got if ln.startswith(f"{name} = ")]
+        assert any(".$2" in v or any(ln.startswith(f"{v} = ") and ".$2" in ln
+                                     for ln in got) for v in sets), got
 
 
 def _signed_408(regs, fpu, receiver, params):
@@ -41379,7 +41441,12 @@ def test_a_loop_before_a_break_writes_no_name_nothing_reads():
         stur x0, [x20, #15]
         ret
     """)
-    assert "if (sub_0x9000(...) == 0) break;" in got, got
+    # The call's result is read past both loops, so that `break` writes the name the
+    # loops carry it out under, and that one alone (#574).
+    at = next(i for i, ln in enumerate(got) if ln.endswith(" = sub_0x9000(...);"))
+    res = got[at].split(" = ")[0]
+    assert got[at + 1] == f"if ({res} == 0) {{" and got[at + 3] == "break;", got
+    assert re.fullmatch(rf"t\d+ = {res};", got[at + 2]), got
 
 
 def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
@@ -43426,12 +43493,58 @@ def _dart_trees(tmp_path, so, **how):
     return trees, stats, tmp_path
 
 
+def _kept_by_body(tree, w) -> dict:
+    """{"lines", "bodies"} of a --dart tree that call the helper `w` as a statement,
+    counted from the bodies under each header, apart from export's own count."""
+    from jadart import dartspell
+    out = {"lines": 0, "bodies": 0}
+    for lines in tree.values():
+        pad = None
+        for ln in lines:
+            m = dartspell._DART_HEADER.match(ln) if pad is None else None
+            if m:
+                pad, hit = m.group(1), False
+            elif pad is not None and ln == pad + "}":
+                out["bodies"] += hit
+                pad = None
+            elif pad is not None and re.match(rf'\s*{w}\("', ln):
+                out["lines"] += 1
+                hit = True
+    return out
+
+
+def _kept_said(said, w) -> dict:
+    """The counts summary.txt prints for the helper `w`."""
+    m = re.search(rf"^ {{12}}{w}\(\.\.\.\) (\d+) lines?(?: in (\d+) bod(?:y|ies))?: ",
+                  said, re.M)
+    assert m, (w, said[:600])
+    return {"lines": int(m[1]), "bodies": int(m[2] or 0)}
+
+
+def test_a_kept_line_is_told_by_its_tokens_from_one_that_only_reads_like_it():
+    """summary.txt counts the lines of a --dart export that call `asm` or `verbatim`
+    (#602). A string that holds the text of a call, or a name of the binary spelled
+    like a helper, is not one."""
+    from jadart import dartspell
+    assert dartspell.kept('    asm("ldr x0, [x1]");') == "asm"
+    assert dartspell.kept('  verbatim("x = [...a];");  // why') == "verbatim"
+    assert dartspell.kept('  if (verbatim("x0 == [...a] ")) {') == "verbatim"
+    assert dartspell.kept('  } verbatim(" x = [...a];");') == "verbatim"
+    for line in ('  x0 = "asm(";', '  return asm$n$(x0);', '  x0.verbatim$n$ (x1);',
+                 "  // asm(", "  t0 = a1.sel_m0x628(unknownArgs);", ""):
+        assert dartspell.kept(line) is None, line
+    assert dartspell.kept(dartspell.spell_body(["  x = [...a];"])[0]) == "verbatim"
+    assert dartspell.kept(dartspell.spell_body(["  ldr x0, [x1]"])[0]) == "asm"
+    assert dartspell.kept(dartspell.spell_body(["  return x0;"])[0]) is None
+
+
 def test_export_with_dart_is_the_default_tree_respelled(tmp_path):
     _needs_capstone()
     from jadart import dartspell
     (default, dart), (s0, s1), top = _dart_trees(tmp_path, CLEAN, app_only=True)
     assert default.keys() == dart.keys() and len(dart) > 1
-    assert s0 == s1
+    held = s1.pop("kept")                     # what only --dart has (#602)
+    assert "kept" not in s0 and s0 == s1
     pre = list(dartspell.PREAMBLE)
     for rel, lines in dart.items():
         n = lines.index(pre[0])
@@ -43451,6 +43564,14 @@ def test_export_with_dart_is_the_default_tree_respelled(tmp_path):
     assert "every body parses" not in said      # nothing an export did not check
     assert "render as (unknownArgs)" in said
     assert "--dart" not in (top / "default" / "summary.txt").read_text()
+    # and how much of it is kept as text, which is what a grep of the tree finds (#602)
+    for w in dartspell.KEPT:
+        found = [ln for t in dart.values() for ln in t
+                 if ln not in pre and dartspell.kept(ln) == w]
+        assert held[w]["lines"] == len(found), (w, held[w], len(found))
+        assert held[w]["lines"] == sum(f'{w}("' in ln for t in dart.values() for ln in t)
+        assert _kept_by_body(dart, w) == held[w] == _kept_said(said, w), w
+    assert held["verbatim"] == {"lines": 0, "bodies": 0}
 
 
 def test_the_dart_spelling_reads_back_for_every_body_of_the_fixtures(tmp_path):
@@ -44143,6 +44264,408 @@ def test_guard_586_a_cut_of_a_value_that_may_be_wider_stays():
     got = _lift_485("cbz x3, A\nand x5, x2, #0xff\nb B\nA:\nmov x5, x4\nB:\n"
                     "stur x6, [x1, #7]\nmov w0, w5\nret\n")
     assert got[-1] == "return t0.toUnsigned(32);", got
+
+
+_EXPORT_SPREAD = r"""import os, sys
+from jadart import expr
+from jadart.export import export
+so, out = sys.argv[1:]
+lift, here = expr.lift_function, []
+
+def noting(ann, *a, **kw):
+    here.append(ann[0][0])
+    return lift(ann, *a, **kw)
+
+expr.lift_function = noting
+export(so, out, max_methods=1, jobs=3)
+lifted = 0
+for d, _dirs, files in os.walk(os.path.join(out, "sources")):
+    for f in files:
+        with open(os.path.join(d, f)) as fh:
+            lifted += fh.read().count("\n")
+assert lifted > 10000, lifted
+assert here == [], len(here)
+print("ok")
+"""
+
+
+def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
+    # bench --check no longer judges the time of `export` (#603), and `lift` holds
+    # the work it spreads only body by body. What is left is the spreading: a worker
+    # that answers nothing hands its piece back to the parent, which lifts it alone,
+    # writes the same tree and is only slower. So the parent here lifts no body.
+    if not _capstone_available():
+        _skip("  SKIP test_guard_a_parallel_export_... (no capstone)")
+    _run_forking(_EXPORT_SPREAD, CLEAN, str(tmp_path / "out"))
+
+
+def test_bench_the_release_holds_the_memory_of_a_workload_spread_over_every_core():
+    # Load moves the time of `export` and not its peak RSS, so the release file holds
+    # that as it holds lift's: growth that adds up across a release fails there too.
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import bench
+    here = {"cpu": "Test CPU", "arch": "arm64", "system": "x"}
+    release = {"jadart": "1.5.0", "python": "3.14.7", "machine": dict(here),
+               "workloads": {"export": {"median_s": 4.72, "peak_rss_mb": 80.0},
+                             "exportobf": {"median_s": 4.25, "peak_rss_mb": 67.0}}}
+    loaded = {"export": {"median_s": 14.6, "peak_rss_mb": 80.0},
+              "exportobf": {"median_s": 10.2, "peak_rss_mb": 67.0}}
+    assert bench.compare_release(release, loaded, here, "3.14.7") == ([], None)
+    bigger = dict(loaded, exportobf={"median_s": 4.25, "peak_rss_mb": 90.0})
+    failures, note = bench.compare_release(release, bigger, here, "3.14.7")
+    assert note is None and len(failures) == 1, failures
+    assert failures[0].startswith("bench: exportobf peak RSS"), failures
+    assert "release 1.5.0" in failures[0], failures
+#: A loop that calls out three times, and leaves at its head (#574).
+_LOOP_574 = "mov x19, #3\nL1:\ncbz x19, L2\nsub x19, x19, #1\nbl CALL\nb L1\nL2:\n"
+
+
+def test_a_call_result_made_in_a_loop_is_carried_out_of_it():
+    """A loop that calls out leaves the last call's result in x0, and a `return` after
+    it printed `return x0;`, the value the function came in with: the body named the
+    result inside the loop and dropped it. A register the loop's own rows write is
+    marked as lost at the exit and carried on the next walk where the code after reads
+    it; a call's clobbers were left out of that mark (#208), and its result with them.
+    The result is the loop's own value now, carried out from the head, the latch, an
+    arm, the last of two calls and a break, and set before a loop whose trip count is
+    an argument to the x0 the function came in with (#574)."""
+    got = _lift_485(_LOOP_574 + "ret\n")
+    assert got == ["var t2;", "var t0 = x0;", "var t1 = 3;", "while (true) {",
+                   "if (t1 != 0) {", "t2 = foo(...);", "} else {", "break;", "}",
+                   "t0 = t2;", "t1 -= 1;", "}", "return t0;"], got
+    # At the latch: the loop runs once at least, so the name needs no value before it.
+    got = _lift_485("mov x19, #3\nL1:\nsub x19, x19, #1\nbl CALL\ncbnz x19, L1\nret\n")
+    assert got[0] == "var t0;" and "t0 = t2;" in got and got[-1] == "return t0;", got
+    # In one arm of an `if` in the loop, which the other arm leaves as it came.
+    got = _lift_485("mov x19, #3\nL1:\ncbz x19, L2\nsub x19, x19, #1\n"
+                    "tbz x19, #0, L1\nbl CALL\nb L1\nL2:\nret\n")
+    assert "t3 = t2;" in got and "t0 = t3;" in got and got[-1] == "return t0;", got
+    # Two calls: the second one's result is the one the loop leaves.
+    got = _lift_485("mov x19, #3\nL1:\ncbz x19, L2\nsub x19, x19, #1\nbl CALL\n"
+                    "mov x23, x0\nbl CALL\nb L1\nL2:\nret\n")
+    assert "var t2 = foo(...);" in got and "t3 = foo(...);" in got, got
+    assert "t0 = t3;" in got and got[-1] == "return t0;", got
+    # A trip count handed in: no trip leaves the x0 the function came in with.
+    got = _lift_485(_LOOP_574.replace("mov x19, #3", "mov x19, x2") + "ret\n")
+    assert got[1:3] == ["var t0 = x0;", "var t1 = x2;"], got
+    assert "t0 = t2;" in got and got[-1] == "return t0;", got
+    # A break right after the call writes the name back on its way out.
+    got = _lift_485("mov x19, x2\nL1:\ncbz x19, L2\nsub x19, x19, #1\nbl CALL\n"
+                    "tbnz x0, #0, L2\nb L1\nL2:\nret\n")
+    at = got.index("if (t2 & 1 != 0) {")
+    assert got[at + 1:at + 3] == ["t0 = t2;", "break;"], got
+    assert got[-1] == "return t0;", got
+
+
+def test_a_call_result_carried_out_of_a_loop_is_what_the_code_after_reads():
+    """The result a loop of calls leaves in x0 read after it by a store, a compare and
+    the next call's argument read the x0 the function came in with: `x20.field_0x18 =
+    x0;`, `if (x0 <= 0x40)` and `foo(x0)`. They read the name the loop carries out
+    (#574)."""
+    got = _lift_485(_LOOP_574 + "stur x0, [x20, #23]\nret\n")
+    assert got[-2:] == ["x20.field_0x18 = t0;", "return t0;"], got
+    got = _lift_485(_LOOP_574 + "cmp x0, #0x40\nb.gt L3\nstur x19, [x20, #7]\nL3:\nret\n")
+    assert "if (t0 <= 0x40) {" in got and got[-1] == "return t0;", got
+    got = _lift_485(_LOOP_574 + "str x0, [x15, #-8]!\nbl CALL\nadd x15, x15, #8\nret\n")
+    assert got[-1] == "return foo(t0);" and "t0 = t2;" in got, got
+
+
+def test_a_call_result_made_in_an_inner_loop_is_carried_out_of_both():
+    """A call in an inner loop, its result read after the outer one: the inner loop
+    carried nothing out and the outer one nothing round, and the `return` read x0 as
+    it came in. Each loop around the call carries it (#574)."""
+    got = _lift_485("mov x19, #2\nL1:\ncbz x19, L4\nsub x19, x19, #1\nmov x23, x2\n"
+                    "L2:\ncbz x23, L3\nsub x23, x23, #1\nbl CALL\nb L2\nL3:\nb L1\n"
+                    "L4:\nret\n")
+    assert "var t0 = x0;" in got and "t3 = t0;" in got and "t6 = foo(...);" in got, got
+    assert "t3 = t6;" in got and "t0 = t3;" in got and got[-1] == "return t0;", got
+
+
+def test_a_double_a_call_in_a_loop_returns_is_carried_out_of_it():
+    """A callee that returns a double hands it back in d0, and the store after a loop of
+    such calls printed `x20.field_0x18 = d0;`, the d0 the function came in with (#574).
+    """
+    got = _lift_502(_LOOP_574 + "stur d0, [x20, #23]\nmov x0, x22\nret\n",
+                    lambda pc: "d0")
+    assert "var t0 = d0;" in got and "t0 = t2;" in got, got
+    assert got[-2:] == ["x20.field_0x18 = t0;", "return NULL;"], got
+
+
+def test_the_second_value_a_call_in_a_loop_hands_back_is_carried_out_of_it():
+    """A call that hands back two values leaves the second in x1 (#502), and a read of
+    x1 after a loop of such calls printed `x1`, the one the function came in with
+    (#574)."""
+    got = _lift_502(_LOOP_574 + "stur x1, [x20, #23]\nmov x0, x22\nret\n",
+                    _pair_502({0x9000}))
+    assert "var t0 = x1;" in got and "t0 = t2.$2;" in got, got
+    assert got[-2:] == ["x20.field_0x18 = t0;", "return NULL;"], got
+
+
+def test_guard_574_a_copy_of_a_call_result_and_one_nothing_reads_print_as_before():
+    """What #574 leaves as it was: a copy of the result the loop makes in a register
+    of its own, read after the loop, is carried as any register the loop writes is;
+    and a result nothing after the loop reads gets no name."""
+    got = _lift_485("mov x19, #3\nmov x23, #0\nL1:\ncbz x19, L2\nsub x19, x19, #1\n"
+                    "bl CALL\nmov x23, x0\nb L1\nL2:\nmov x0, x23\nret\n")
+    assert "t1 = t2;" in got and got[-1] == "return t1;", got
+    got = _lift_485(_LOOP_574 + "mov x0, x22\nret\n")
+    assert got == ["var t0 = 3;", "while (true) {", "if (t0 != 0) {", "foo(...);",
+                   "} else {", "break;", "}", "t0 -= 1;", "}", "return NULL;"], got
+
+
+def _chain_584(n, row="mov x%d, x%d"):
+    """`n` loops of two trips, each setting its own register from the one before it by
+    `row`, the first from x0, and x0 set after them to the last one plus 1."""
+    regs = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 19, 20]
+    return "mov x1, x0\n" + "".join(
+        f"mov x9, #2\nL{i}:\n{row % (regs[i + 1], regs[i])}\nsub x9, x9, #1\n"
+        f"cbnz x9, L{i}\n" for i in range(n)) + f"add x0, x{regs[n]}, #1\nret\n"
+
+
+def test_a_chain_of_loops_hands_a_value_down_however_long_it_is():
+    """Each loop of a chain that copies what the one before it set takes one more walk
+    to carry it, and four was the most: the sixth loop read the register the first one
+    wrote as it came in, `t1 = x2;`, and `x2 = x1` in the first loop was gone. The walk
+    is asked once a loop now. Each name is followed back from the `return` to x0, and
+    no line spells a register but that one (#584)."""
+    for n in (5, 6, 7, 10, 14):
+        for row, value in (("mov x%d, x%d", r"(\w+)"),
+                           ("add x%d, x%d, #3", r"(\w+) \+ 3")):
+            got = _lift_485(_chain_584(n, row))
+            at = re.fullmatch(r"return (t\d+) \+ 1;", got[-1])
+            assert at, (n, got)
+            name, loops = at.group(1), 0
+            while name != "x0":
+                sets = [m.group(1) for ln in got
+                        if (m := re.fullmatch(rf"{name} = {value};", ln))]
+                assert len(sets) == 1, (n, name, got)
+                name, loops = sets[0], loops + 1
+            assert loops == n, (n, loops, got)
+            assert {r for ln in got for r in re.findall(r"\bx\d+\b", ln)} == {"x0"}, got
+
+
+#: #590's program: a loop whose body leaves by a `break`, a goto or a `return` on every
+#: path, in a loop two gotos make.
+_LEFT_590 = """
+and x24, x25, #3
+L4:
+and x25, x19, #3
+L7:
+cbz x25, L8
+and x19, x6, #3
+L9:
+cbz x3, L13
+ret
+L13:
+ldur x6, [x20, #7]
+tbz w6, #3, L5
+cbz x19, L10
+b L9
+L10:
+b L7
+L8:
+cbz x24, L5
+sub x24, x24, #1
+b L4
+L5:
+ret
+"""
+
+
+def test_a_loop_whose_body_always_leaves_prints_no_write_back():
+    """The names a loop carries were written back at the foot of a body that never
+    reaches it, `break; t3 = t8; t5 = t9;`: lines no run comes to and nothing reads. A
+    block that ends in a jump ends there (#590)."""
+    got = _lift_485(_LEFT_590)
+    jumps = [i for i, ln in enumerate(got)
+             if re.fullmatch(r"(break|continue|goto \w+|return.*);", ln)]
+    assert jumps and any(got[i] == "break;" for i in jumps), got
+    for i in jumps:
+        assert i + 1 == len(got) or re.match(r"\}|L_0x\w+:$", got[i + 1]), (i, got)
+    # A body some path runs off the end of keeps its write-back.
+    got = _lift_485("mov x9, #2\nL1:\nadd x0, x0, #3\nsub x9, x9, #1\ncbnz x9, L1\nret\n")
+    assert "t0 += 3;" in got and got[-1] == "return t0;", got
+
+
+def test_whether_a_printed_block_always_leaves():
+    """`_leaves_all` reads it off the last line, and through an `if` whose arms both
+    leave. Whatever it cannot tell runs on, so a write-back is only dropped where no path
+    comes to it (#590)."""
+    from jadart.expr import _leaves_all
+
+    def leaves(text):
+        return _leaves_all(["  " + ln for ln in text.strip("\n").splitlines()], "  ")
+    for text in ("break;", "continue;", "return;", "return t0 + 1;", "goto L_0x10;",
+                 "goto L_0x10;   // a note", "throw foo(...);", "rethrow;",
+                 "t0 = 1;\nbreak;", "L_0x10:\nbreak;",
+                 "if (a) {\n  break;\n} else {\n  return t0;\n}",
+                 "if (a) {\n  t0 = 1;\n  if (b) {\n    break;\n  } else {\n"
+                 "    return;\n  }\n} else {\n  goto L_0x10;\n}"):
+        assert leaves(text), text
+    for text in ("", "t0 = 1;", "break;\nL_0x10:", "breaker(...);", "if (a) break;",
+                 "if (a) {\n  break;\n}", "while (true) {\n  break;\n}",
+                 "if (a) {\n  t0 = 1;\n} else {\n  break;\n}",
+                 "if (a) {\n  break;\n} else {\n  t0 = 1;\n}",
+                 "if (a) {\n  break;\n} else {\n}",
+                 "if (a) {\n  break;\n} else {\n  break;\n}\nif (b) {\n  break;\n}"):
+        assert not leaves(text), text
+
+
+def test_a_block_nothing_reaches_that_jumps_into_a_loop_is_no_part_of_it():
+    """A block no edge leads to was counted in the loop it jumps into, and a register it
+    writes forgotten at that loop's exit: `return x0;` past a loop that never writes x0,
+    where the code before it had set `t0 = 8`. It is printed apart, and its jump says the
+    names were not worked out for it, so the loop's own are kept (#593)."""
+    rows = ("cbz x5, L9\nL4:\nb L5\n%sL5:\ntbz x6, #1, L4\nret\n"
+            "L9:\nmov x0, #8\nb L4\n")
+    clean = _lift_485(rows % "")
+    assert clean[:4] == ["var t0 = x0;", "if (x5 == 0) {", "t0 = 8;", "}"], clean
+    assert clean[-1] == "return t0;", clean
+    for apart in ("mov x0, x7\n", "mov x0, x7\nadd x0, x0, #1\n"):
+        got = _lift_485(rows % apart)
+        assert got[:4] == clean[:4] and "return t0;" in got, got
+        assert "return x0;" not in got, got
+        # Printed still, under its note, and its jump still says what it leaves unsaid.
+        assert any(ln.startswith("// reached by no edge") for ln in got), got
+        assert any(ln.startswith("goto L_") and "not checked for this one" in ln
+                   for ln in got), got
+    # One that jumps to the head is a way round the loop, and counts (#278).
+    got = _lift_485("mov x0, #8\nb L1\nmov x0, x7\nb L1\nL1:\nsub x9, x9, #1\n"
+                    "cbnz x9, L1\nret\n")
+    assert "return 8;" not in got, got
+    # A register the loop itself writes is still the loop's, whatever else writes it.
+    got = _lift_485("mov x9, #3\nL1:\nadd x0, x0, #1\nb L2\nmov x0, x7\nL2:\n"
+                    "sub x9, x9, #1\ncbnz x9, L1\nret\n")
+    assert "t0 += 1;" in got and "return t0;" in got, got
+
+
+def test_a_store_above_a_switchable_calls_pushes_is_not_its_type_arguments():
+    """A generic call pushes its type-argument vector before the arguments, so a store to
+    the word above them made after them is a spill to the frame slot there, and the call
+    does not take it. It was listed first, `pool_0x1dc8(x9, x1, x2)` (#579)."""
+    pool = _pool_358(*_POOL_358)
+    push = [("str", "x1, [x15, #-8]!"), ("str", "x2, [x15, #-8]!")]
+    late = push + [("str", "x9, [x15, #0x10]")]
+    first = [("str", "x9, [x15, #-8]!")] + push
+    both = [("stp", "x1, x9, [x15, #-0x10]!"), push[1]]
+    for ar in (_callee_358(None, convention="stack"), _callee_358(None)):
+        for rows, args in ((late, "x1, x2"), (first, "x9, x1, x2"),
+                           (both, "x9, x1, x2")):
+            assert _lift_358(rows + _NEW_427[2:], pool, ar)[-1] == (
+                f"return pool_0x1dc8({args});"), rows
+    assert _switch_427(late + _NEW_427[2:]) == [(2, -1)]
+    assert _switch_427(first + _NEW_427[2:]) == [(2, 1)] == _switch_427(
+        both + _NEW_427[2:])
+    # Into room made ahead, as 3.12 does it: by the order of the stores as well.
+    at = {"x9": ("str", "x9, [x15, #0x10]"), "x1": ("str", "x1, [x15, #8]"),
+          "x2": ("str", "x2, [x15]")}
+    for order, lead in (("x9 x1 x2", 1), ("x9 x2 x1", 1), ("x1 x9 x2", -1),
+                        ("x1 x2 x9", -1)):
+        rows = [at[r] for r in order.split()] + _NEW_427[2:]
+        assert _switch_427(rows) == [(2, lead)], order
+
+
+def test_an_indirect_call_that_hands_back_two_values_reads_as_both():
+    """x1 read after a call through a register is the second value the callee hands back,
+    as it is after a direct one (#502) or one through the dispatch table. It printed
+    `return t1 + t0;`, t0 declared and never set. A stub called through a Code object
+    off the pool, or through the thread, keeps registers a Dart function does not, so
+    x1 after one is no second value (#583)."""
+    enter = "stp x29, x30, [x15, #-16]!\nmov x29, x15\n"
+    leave = "mov x15, x29\nldp x29, x30, [x15], #16\nret\n"
+
+    def lift(load, after):
+        return _lift_485(enter + load + "blr x9\n" + after + leave)
+    entry = "ldur x9, [x0, #7]\n"
+    assert lift(entry, "add x0, x0, x1\n") == [
+        "var t0 = x0.field_0x8(...);", "return t0.$1 + t0.$2;"]
+    # The second alone, and past a branch.
+    assert lift(entry, "mov x0, x1\n") == ["return x0.field_0x8(...).$2;"]
+    got = lift(entry, "cbz x0, L1\nmov x0, x1\nL1:\n")
+    assert "$2" in "".join(got) and "var t0;" not in got, got
+    # x1 written before it is read, or never read: one value, as before.
+    for after in ("mov x1, #4\nadd x0, x0, x1\n", "add x0, x0, #1\n", ""):
+        assert not any("$" in ln for ln in lift(entry, after)), after
+    for load in ("ldr x9, [x27, #0x10]\nldur x9, [x9, #7]\n", "ldr x9, [x26, #0x210]\n"):
+        assert not any("$" in ln for ln in lift(load, "add x0, x0, x1\n")), load
+def test_a_line_the_dart_spelling_falls_back_on_is_counted_once_in_its_body(
+        tmp_path, monkeypatch):
+    """Neither fixture sends a line through `verbatim`, so the count summary.txt keeps
+    for it is only seen at zero there (#602). One line forced through the fallback is
+    one line in one body, and says so in the singular."""
+    _needs_capstone()
+    from jadart import dartspell
+    from jadart.export import export
+    real, hit = dartspell._respelled, []
+
+    def once(line):
+        if not hit and line.lstrip().startswith("return "):
+            hit.append(line)
+            return "// not what it was"         # reads back as something else
+        return real(line)
+    monkeypatch.setattr(dartspell, "_respelled", once)
+    out = tmp_path / "dart"
+    stats = export(CLEAN, str(out), app_only=True, dart=True, jobs=1)
+    assert len(hit) == 1
+    tree = {rel: text.split("\n") for rel, text in _exported(out)[2].items()}
+    said = (out / "summary.txt").read_text()
+    assert stats["kept"]["verbatim"] == {"lines": 1, "bodies": 1}
+    assert "            verbatim(...) 1 line in 1 body: " in said
+    for w in dartspell.KEPT:
+        assert _kept_by_body(tree, w) == stats["kept"][w] == _kept_said(said, w), w
+
+
+def _pass_573(rows, n=2):
+    """Tier 3 of `rows`, each call to a function that reads its first `n` registers."""
+    return _lift_rows(rows, arity=lambda pc: n)
+
+
+def test_a_register_handed_straight_on_is_an_argument_of_the_call():
+    """A call printed `(...)` where the caller never set one of the registers its callee
+    reads, though what the function was called with is still in it: `f(...)` in place of
+    `f(x1, x2)`. It is listed where no way from the entry to the call writes it (#573)."""
+    call = ("bl", "#0x200")
+    assert _pass_573([call, ("ret", "")]) == ["return sub_0x200(x1, x2);"]
+    assert _pass_573([("mov", "x2, #4"), call, ("ret", "")]) == [
+        "return sub_0x200(x1, 4);"]
+    # Past a branch neither arm of which writes it.
+    got = _pass_573([("cbz", "x3, #0xc"), ("mov", "x2, #4"), ("b", "#0x10"),
+                     ("mov", "x2, #5"), call, ("ret", "")])
+    assert got[-1] == "return sub_0x200(x1, t0);", got
+    # And in a loop that leaves it alone: x19 is kept by the call, x1 is not.
+    got = _pass_573([("mov", "x19, #3"), ("sub", "x19, x19, #1"),
+                     ("cbnz", "x19, #0x4"), call, ("ret", "")])
+    assert got[-1] == "return sub_0x200(x1, x2);", got
+
+
+def test_guard_a_register_some_way_in_wrote_is_not_handed_on():
+    """What a register held on entry is an argument only where nothing wrote it on any
+    way to the call: not after a call, which destroys it, and not on the first trip of a
+    loop a call further down goes round (#573)."""
+    call = ("bl", "#0x200")
+    got = _pass_573([call, call, ("ret", "")])
+    assert got[0] == "sub_0x200(x1, x2);" and "(x1" not in got[-1], got
+    got = _pass_573([("mov", "x19, #3"), call, ("sub", "x19, x19, #1"),
+                     ("cbnz", "x19, #0x4"), ("ret", "")])
+    assert not any("sub_0x200(x1, x2)" in ln for ln in got), got
+    # One arm calls out: past the join x1 is what either left.
+    got = _pass_573([("cbz", "x3, #0x8"), ("bl", "#0x300"), call, ("ret", "")])
+    assert "sub_0x200(x1, x2)" not in got[-1], got
+    # A block no edge leads to may be a handler, which has the exception and the stack
+    # trace in its registers and not what the function was called with.
+    got = _pass_573([("ret", ""), call, ("ret", "")])
+    assert not any("sub_0x200(x1, x2)" in ln for ln in got), got
+
+
+def test_find_first_focus_on_the_clean_fixture_passes_its_named_argument_on():
+    """#573 as reported: `findFirstFocus` reads `ignoreCurrentFocus` off the frame into
+    x3 and calls with x1 and x2 as it got them. The list was `(...)`, and with no reader
+    left the whole `if` that picks the value went too."""
+    _needs_capstone()
+    body = [ln.strip() for ln in jadart.decompile(CLEAN, "findFirstFocus")[0]["body"]]
+    assert 'if (x4.field_0x20 == "ignoreCurrentFocus") {' in body, body
+    assert body[-1] == "return _findInitialFocus@86280150(this, x2, t0);", body
+
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
