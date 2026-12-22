@@ -322,13 +322,21 @@ def _pc_writes(image, cr):
     return out
 
 
+#: What may sit in front of an x86_64 opcode: the legacy prefixes and a REX byte.
+_X64_PREFIXES = bytes((0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3,
+                       *range(0x40, 0x50)))
+
+
 def _x64_pc_writes(image, cr):
     """`_pc_writes` for x86_64, and {address: the address after it} for each instruction
-    decoded, and the set of those that trap. A jump is conditional when it is not `jmp`:
-    every x86_64 jump that reads a flag or a register to decide is `j` and a condition,
-    `jrcxz` too. A trap is read from its bytes, `int3` (CC), `ud2` (0F 0B) and `hlt`
+    decoded, and the set of those that trap. A jump is conditional when it is neither
+    `jmp` nor `ljmp`, by capstone's id, which no prefix changes: `bnd je`, `jrcxz` and
+    `loop`, which capstone puts in no group of jumps, only among the relative branches.
+    A far return or an `iretq` leaves as `ret` does (#589). A trap is read from its bytes
+    past any prefix, `int3` (CC), `ud2`, `ud1` and `ud0` (0F 0B, 0F B9, 0F FF) and `hlt`
     (F4), not from capstone's mnemonic, which build_cfg reads (#448)."""
     import capstone
+    from capstone import x86
     from jadart.disasm import MAX_INSNS
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
     md.detail = True
@@ -338,16 +346,21 @@ def _x64_pc_writes(image, cr):
         if k >= MAX_INSNS:
             break
         nxt[i.address] = i.address + i.size
-        if bytes(i.bytes) in (b"\xcc", b"\x0f\x0b", b"\xf4"):
+        code = bytes(i.bytes).lstrip(_X64_PREFIXES)
+        if code in (b"\xcc", b"\x0f\x0b", b"\xf4") or code[:2] in (b"\x0f\xb9",
+                                                                 b"\x0f\xff"):
             traps.add(i.address)
         if i.group(capstone.CS_GRP_CALL):
             continue
-        if not (i.group(capstone.CS_GRP_JUMP) or i.group(capstone.CS_GRP_RET)):
+        leaves = i.group(capstone.CS_GRP_RET) or i.group(capstone.CS_GRP_IRET)
+        jumps = i.group(capstone.CS_GRP_JUMP) or i.group(capstone.CS_GRP_BRANCH_RELATIVE)
+        if not (leaves or jumps):
             continue
         direct = None
         if i.group(capstone.CS_GRP_BRANCH_RELATIVE) and i.operands:
             direct = i.operands[-1].imm
-        out[i.address] = (i.mnemonic.startswith("j") and i.mnemonic != "jmp", direct)
+        always = leaves or i.id in (x86.X86_INS_JMP, x86.X86_INS_LJMP)
+        out[i.address] = (not always, direct)
     return out, nxt, traps
 
 
@@ -554,7 +567,8 @@ _A32_RANGES = (
 
 
 #: x86_64 ranges for --synthetic, each with code past a way out that a CFG could run on
-#: into: a trap read from its bytes, and an indirect jump.
+#: into: a trap read from its bytes, an indirect jump, and the ways out behind a
+#: prefix or under a name of their own (#589).
 _X64_RANGES = (
     # test edi, edi; je +7; mov eax, 1; ret; int3; mov eax, 2; ret
     bytes.fromhex("85ff7407b801000000c3cc" "b802000000c3"),
@@ -562,6 +576,10 @@ _X64_RANGES = (
     bytes.fromhex("b8010000000f0b" "b802000000c3"),
     # cmp rdi, rsi; jae +3; jmp rax; hlt; mov eax, 2; ret
     bytes.fromhex("4839f77303ffe0f4" "b802000000c3"),
+    # jrcxz +2; repz ret; loop -6; bnd je +2; bnd ret; notrack jmp rax; retf; int3; ret
+    bytes.fromhex("e302f3c3e2fa" "f27402f2c3" "3effe0" "cb" "ccc3"),
+    # bnd jmp +1; int3; iretq; mov eax, 2; bnd int3; ret
+    bytes.fromhex("f2eb01cc48cf" "b802000000" "f2cc" "c3"),
 )
 
 

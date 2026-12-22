@@ -628,16 +628,25 @@ UNDECODABLE_BYTE = _UNDECODABLE_BYTE
 class Rows(list):
     """The rows of one variable-width range, and `end`, the pc_offset just past the last
     byte they cover. A fixed-width row ends 4 bytes on; one of these ends where the next
-    begins, and the last one where `end` says (#448)."""
+    begins, and the last one where `end` says (#448).
 
-    def __init__(self, rows, end: int, rest=None):
+    `ecx` holds the addresses of the `loop` and `jrcxz` rows that count in ecx and not in
+    rcx. A `67` prefix says so, and capstone prints `loop` either way, and `jrcxz` with a
+    `66` beside the `67`, so the text does not tell them apart (#589)."""
+
+    def __init__(self, rows, end: int, rest=None, ecx=frozenset()):
         super().__init__(rows)
         self.end = end
+        self.ecx = ecx
         self._rest = rest
 
     def left(self) -> int:
         """How many instructions past `end` the cap left out, counted by decoding them."""
         return self._rest() if self._rest is not None else 0
+
+
+#: How the x86_64 jumps that test the count register end, behind a `bnd ` or not.
+_COUNTED = ("jrcxz", "jecxz", "loop", "loope", "loopne")
 
 
 def _decode_variable(md, code: bytes, base: int, max_insns: int) -> Rows:
@@ -648,20 +657,24 @@ def _decode_variable(md, code: bytes, base: int, max_insns: int) -> Rows:
     But x86 decodes a wrong start into code that looks right, so a byte capstone rejects
     is not stepped over as an arm word is: the sweep has lost its place, and every byte
     from there to the end is printed as `.byte`, which no reader takes for code."""
-    out, used = [], 0
+    out, used, ecx = [], 0, set()
     for a, sz, mn, op in md.disasm_lite(code, base):
         if len(out) >= max_insns:
             break
         out.append((a, mn, op))
+        # `loop` and `jrcxz` are an opcode byte and a rel8 behind their prefixes
+        if sz > 2 and 0xE0 <= code[used + sz - 2] <= 0xE3 and mn.endswith(_COUNTED) \
+                and 0x67 in code[used:used + sz - 2]:
+            ecx.add(a)
         used += sz
     if len(out) >= max_insns:
         def rest(md=md, code=code, used=used, base=base):
             return sum(1 for _ in md.disasm_lite(code[used:], base + used))
-        return Rows(out, base + used, rest)
+        return Rows(out, base + used, rest, ecx)
     while used < len(code) and len(out) < max_insns:
         out.append((base + used, UNDECODABLE_BYTE, f"0x{code[used]:02x}"))
         used += 1
-    return Rows(out, base + used)
+    return Rows(out, base + used, ecx=ecx)
 
 
 def disassemble_function(image: InstrImage, func_ref: int, max_insns: int = MAX_INSNS):
@@ -1583,9 +1596,11 @@ class Annotated(list):
     label, and a call through it was taken for a stub's whatever the slot held (#509).
     `thread_slots` is the names' (`Names.thread_slots`), for the strip to read.
     `end` is the rows' own (Rows.end) on x86_64, where a row's length is not 4, so that
-    tier 2 knows where the last one ends (#448); None elsewhere."""
+    tier 2 knows where the last one ends (#448); None elsewhere. `ecx` is the rows' own
+    too (Rows.ecx, #589)."""
 
     end = None
+    ecx = frozenset()
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -1618,6 +1633,7 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
     codes, held = getattr(pc_to_name, "codes", None), getattr(pool_map, "held", None)
     ann.thread_slots = getattr(pc_to_name, "thread_slots", None)
     ann.end = getattr(dis, "end", None)
+    ann.ecx = getattr(dis, "ecx", frozenset())
     far_base = {}   # reg -> pp-relative byte offset established by `add reg, x27, #hi`
     for i, (addr, mn, op) in enumerate(dis):
         note = ""
