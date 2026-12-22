@@ -2458,7 +2458,12 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
     move just before it (`prev`, the row before in the block), as blutter's leave-frame
     matcher takes it (CodeAnalyzer_arm64.cpp, tryConsumeLeaveFrameRestore): without it,
     a pop off SP puts whatever was pushed in FP. All 2,550 such pops in the clean
-    fixture and the seven app-sweep libraries have the move. A write-back through FP
+    fixture and the seven app-sweep libraries have the move. The epilogue's pair pop
+    is read the same way, blanked or not: `Assembler::LeaveFrame` (assembler_arm64.cc)
+    is `mov SP, FP` and then the pop, so a pop with no such move in front of it pops a
+    word some row pushed, not the caller's frame pointer. strip_boilerplate blanks it
+    by its shape alone, and read as the chain, a read of x29 past it printed `FP`, the
+    frame pointer the function came in with (#581). A write-back through FP
     moves it, which `_frame_plan` follows where FP holds the frame and `_bump` where it
     does not, so it is None too. `_def_use` names arm64 registers only, so on another
     target no row writes FP."""
@@ -2478,14 +2483,12 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
         got = _addr(ops)
         if got is None or got[0][0] != sp:
             return True
-        if blank:
-            return False
         if prev is None:
             return True
         pmn, pop = raw.get(prev[0], prev[1:3]) if prev[1] == "nop" else prev[1:3]
-        pops = _split_ops(pop)
-        return not (pmn == "mov" and len(pops) == 2 and canon(pops[0]) == sp
-                    and canon(pops[1]) == fp)
+        # Every epilogue asks, so the move as it is spelled is read without a call.
+        return not (pmn == "mov" and (pop == f"{sp}, {fp}" or [
+            canon(o) for o in _split_ops(pop)] == [sp, fp]))
     src = canon(ops[1]) if len(ops) >= 2 else ""
     if mn in ("mov", "add", "sub") and src == sp:
         return False
@@ -9146,13 +9149,21 @@ class Lifter:
         printed raw or a load with a write-back into it: that stays the bare register,
         which says no more than the row does. FP likewise where the row starts a frame
         of its own and left it a value that names the frame before, and past a `mov
-        x29, x15` strip_boilerplate blanked, which the walk did not step (#340)."""
+        x29, x15` strip_boilerplate blanked, which the walk did not step (#340). A
+        blanked pop that is not the epilogue's put a word some row pushed in FP, which
+        is the bare register from there: `mov x0, x29` past one printed `return FP;`
+        (#581). Where FP is lost nowhere, as in all compiled Dart, no row is asked."""
         sp, fp = self._sp_reg, self._fp_reg
         if sp in st.reg and st.reg[sp].text != sp:
             st.restore(sp)
+        blanked = mn == "nop" and self.shift_rows[a][0]
+        if blanked and self._fp_lost_set and _fp_write(
+                a, mn, "", self.raw, self._insns[self._at - 1] if self._at else None):
+            st.forget(fp)
+            return
         if fp not in st.reg:
             return
-        if mn == "nop" and self.shift_rows[a][0]:
+        if blanked:
             st.restore(fp)
         elif self.frame_moves.get(a, (False,))[0] and _names_role(st.reg[fp], "FP"):
             st.restore(fp)
