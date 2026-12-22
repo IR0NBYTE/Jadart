@@ -91,6 +91,17 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **The benchmark's readers of rival output are tested on every run.** `bench/` reads
+  what AOTopsy, dae and flutterdec print with one adapter each, and nothing in the suite
+  ran them: the benchmark's tests need unicorn, which CI does not have, and score only
+  Jadart's text. A change that broke an adapter would have moved a rival's row in
+  `RESULTS.md` and passed. `bench/samples/` now holds a few bodies of each tool's
+  recorded output, cut from the scored run, with what the CPU did for each, and a test
+  per tool checks which programs are found, where a body ends and the label of every
+  site, with no rival binary, no unicorn and no capstone. Each regular expression in the
+  adapters was broken in turn, and every break fails a test. The adapters and the scores
+  are unchanged. (#597)
+
 - **A call's result made in a loop is carried out of the loop.** A loop that called
   out left the last call's result in x0, and the code after it read x0 bare: `return
   x0;`, the value the function came in with, where the machine returns what the last

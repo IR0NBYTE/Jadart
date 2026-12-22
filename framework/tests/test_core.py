@@ -3,6 +3,7 @@
 Ground truth is our FluBench Dart 3.12.2 build. Run: python3 -m pytest, or
 python3 tests/test_core.py.
 """
+import contextlib
 import functools
 import math
 import os
@@ -44219,6 +44220,152 @@ def test_guard_574_a_copy_of_a_call_result_and_one_nothing_reads_print_as_before
     got = _lift_485(_LOOP_574 + "mov x0, x22\nret\n")
     assert got == ["var t0 = 3;", "while (true) {", "if (t0 != 0) {", "foo(...);",
                    "} else {", "break;", "}", "t0 -= 1;", "}", "return NULL;"], got
+
+
+# What each tool printed for a few planted programs, and what the CPU did with them
+# (bench/samples/README.md), so the adapters are read where there is no unicorn (#597).
+_SAMPLES = os.path.join(_BENCH, "samples")
+
+
+@contextlib.contextmanager
+def _bench_without_a_cpu():
+    """The scorer, imported with stand-ins for unicorn and capstone whether they are
+    installed or not, so that a run here is the run CI makes. Every module it brings in
+    is taken out again: the tests above import the same names for the real CPU."""
+    from unittest import mock
+    ours = ("adapters", "capstone", "core", "ir", "score", "unicorn")
+
+    def loaded():
+        return [n for n in sys.modules if n.split(".")[0] in ours]
+
+    path, kept = sys.path[:], {n: sys.modules.pop(n) for n in loaded()}
+    sys.modules.update(unicorn=mock.MagicMock(), capstone=mock.MagicMock())
+    sys.path.insert(0, _BENCH)
+    try:
+        import score
+        yield score
+    finally:
+        for n in loaded():
+            del sys.modules[n]
+        sys.modules.update(kept)
+        sys.path[:] = path
+
+
+def _read_a_sample(score, tool, root=None, extra=()):
+    """The bodies the adapter finds in a tool's sample, given every program of the seed
+    and the bodies of `extra` ({id: pc}), and the label of each site of the planted ones:
+    {id: text}, {id: "site label, ..."}."""
+    import gzip
+    with gzip.open(_BENCH_PROGRAMS, "rt") as f:
+        rows = json.load(f)
+    texts = score.TOOLS[tool](root or os.path.join(_SAMPLES, tool),
+                              rows + [dict(id=i, pc=pc) for i, pc in extra], score.TEXT_VA)
+    with open(os.path.join(_SAMPLES, "cpu.json")) as f:
+        cpu = json.load(f)
+    rows = [r for r in rows if r["id"] in texts]
+    cache = {r["id"]: (score.ir.envs(r["id"]), cpu[str(r["id"])], {}) for r in rows}
+    per = score.score_tool(tool, rows, texts, "M", cache)
+    assert all(p["phantom"] == 0 and p["status"] == "ok" for p in per.values())
+    return texts, {i: ", ".join(f"{s} {v}" for s, v in sorted(p["labels"].items()))
+                   for i, p in per.items()}
+
+
+def test_the_benchmark_reads_aotopsys_recorded_text():
+    """No test read a rival's text on CI, so a change that broke an adapter changed
+    RESULTS.md and nothing noticed. AOTopsy: a header with no name (65) and one with `$`
+    (394), a field as `f7` (58, 100, 291), a call by its callee's name (58), a wrong
+    return (100), and `_block_42()`, a block outlined out of the body, which is unknown
+    and not a call (291) (#597)."""
+    with _bench_without_a_cpu() as score:
+        texts, sites = _read_a_sample(score, "aotopsy", extra=[("map", 0xdcdf0)])
+        assert sites == {
+            58: "call/12 correct, ret correct",
+            65: "ret correct",
+            100: "ret wrong, store/12 correct, store/8 correct",
+            291: "ret unknown, store/12 correct, store/28 correct, store/308 unknown",
+            394: "ret correct"}
+        # Not planted: `"{"` in it opens no block, so the body ends at its own brace.
+        assert set(texts) == set(sites) | {"map"}
+        assert texts["map"].endswith('      return "{...}";\n    }\n  }')
+
+        # Two `_block_N()`, the omitted-code marker and two orphan blocks stop a run. One
+        # that is commented out does not. AOTopsy prints none so: the `//` is put here.
+        from adapters.aotopsy import DIALECT
+        call = "return _block_42();"
+        assert texts[291].count(call) == 1
+        assert DIALECT.body_lines(texts[291]).count("__abort;") == 5
+        off = texts[291].replace(call, "// " + call)
+        assert DIALECT.body_lines(off).count("__abort;") == 4
+
+
+def test_the_benchmark_reads_daes_recorded_text():
+    """dae prints no address on a header: the body is found by the disassembly block of
+    its name. A load and a store are `mem(` and `memSet(` (217, 229), a name may hold `$`
+    (49), and `gotoLabel(0xA);` goes to the line tagged `// 0xA` (178), which was scored
+    as unknown until it was followed (#597)."""
+    with _bench_without_a_cpu() as score:
+        texts, sites = _read_a_sample(score, "dae")
+        assert sites == {
+            49: "ret correct",
+            100: "ret wrong, store/12 correct, store/8 correct",
+            178: "ret correct",
+            217: "ret correct",
+            229: "ret missing, store/108 correct"}
+        from adapters.dae import DIALECT
+        for i, text in texts.items():
+            assert "\n  dynamic x" in text, i
+            lines = DIALECT.body_lines(text)
+            assert not [ln for ln in lines if ln.startswith("dynamic ")], i
+
+
+def test_the_benchmark_reads_flutterdecs_recorded_text():
+    """flutterdec names a register by what it took it for: `param1` (146), `obj6` (53),
+    `value2` (88) and `reg20` (100) are x1, x6, x2 and x20. A field is `f7` (#597)."""
+    with _bench_without_a_cpu() as score:
+        texts, sites = _read_a_sample(score, "flutterdec")
+        assert sites == {
+            53: "ret missing, store/192 missing",
+            88: "ret missing, store/12 correct",
+            100: "ret missing, store/12 correct, store/8 correct",
+            146: "ret missing, store/16 correct"}
+
+
+def test_the_benchmark_reads_jadarts_recorded_text():
+    """Jadart's own two spellings, read by the same extractor: the default one, a pair's
+    second result as `.$1` (361), and `--dart`, where the header of a body that awaits
+    says `async` (#597)."""
+    with _bench_without_a_cpu() as score:
+        call = "call/36 correct, call/76 correct, ret correct"
+        _texts, sites = _read_a_sample(score, "jadart")
+        assert sites == {
+            94: "ret correct, store/24 correct, store/28 correct, store/32 correct",
+            361: call}
+        texts, sites = _read_a_sample(score, "jadart_dart",
+                                      extra=[("pop", 0x2f2824 - score.TEXT_VA)])
+        assert sites == {361: call}
+        assert set(texts) == {361, "pop"}
+        assert texts["pop"].startswith("  pop() async {")
+        assert texts["pop"].endswith("\n    return NULL;\n  }")
+
+
+def test_the_benchmark_ends_a_body_at_its_own_brace(tmp_path):
+    """A brace in a comment or a string opens and closes nothing. The recorded outputs
+    hold one in a double-quoted string and nowhere else, so the other cases are a line
+    put into AOTopsy's own text here, and the body is still found whole (#597)."""
+    with open(os.path.join(_SAMPLES, "aotopsy", "dart", "core.dart")) as f:
+        text = f.read()
+    at = "    return x20.f15;\n"
+    assert text.count(at) == 1
+    out = tmp_path / "dart"
+    out.mkdir()
+    with _bench_without_a_cpu() as score:
+        for line in ("// }", "// {", 'f("}");', "f('}');", "f('{');",
+                     r'f("\"}");', r"f('\'}');"):
+            (out / "core.dart").write_text(text.replace(at, at + f"    {line}\n") + "}\n")
+            found, _ = _read_a_sample(score, "aotopsy", root=str(tmp_path))
+            assert list(found) == [58], line
+            assert found[58].split("\n")[3:] == [f"    {line}"] + text.split("\n")[3:-1], line
+
 
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so

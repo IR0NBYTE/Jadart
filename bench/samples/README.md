@@ -1,0 +1,32 @@
+# Recorded output of each tool, for the tests that run on CI
+
+What each tool printed for a few planted programs, so that a test can read it with the
+adapters in `bench/adapters/` where there is no rival binary and no unicorn
+(`test_the_benchmark_reads_...` in `framework/tests/test_core.py`).
+
+Nothing here is written by hand. Each file is the tool's own output with whole lines cut:
+the bodies kept are complete and unchanged, everything between them is gone. dae's
+`raw disassembly` blocks, which the adapter reads for the entry address alone, keep their
+first two instructions.
+
+All of it comes from seed 20261215 (`bench/programs/seed_20261215.json.gz`), planted and
+decompiled with the commands in `bench/README.md`:
+
+| folder | tool | planted ids |
+|---|---|---|
+| aotopsy/ | AOTopsy 1.6.0 | 58, 65, 100, 291, 394 |
+| dae/ | dae 0.1.17 | 49, 100, 178, 217, 229 |
+| flutterdec/ | flutterdec 0.1.0-alpha.4, the scored row's options | 53, 88, 100, 146 |
+| jadart/ | Jadart 1.5.0 | 94, 361 |
+| jadart_dart/ | Jadart at commit 830ab2a, `export --dart` | 361 |
+
+The rival binaries are the ones whose sha256 `bench/README.md` gives.
+
+Two bodies are not planted, and are the fixture's own functions in the same runs:
+AOTopsy's `mapToString_dcdf0`, which has a brace inside a string, and `pop` at 0x2f2824
+in jadart_dart/, whose header says `async`.
+
+`cpu.json` holds what the CPU did with each of these programs: for each id, one list of
+events for each of the eight entry states, as `score.cpu_cache` returns them under
+unicorn. With it `score.score_tool` labels every site without a CPU. A body whose text
+holds a raw instruction line would still need one, and none of these does.
