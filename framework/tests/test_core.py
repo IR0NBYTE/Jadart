@@ -45707,6 +45707,228 @@ def test_the_temporaries_of_a_line_are_kept_for_so_many_lines():
     assert 0 < len(expr._LINE_TEMPS) <= expr._LINE_TEMPS_MAX
 
 
+#: An allocation stub's body for an object of a size it works out (#577), as
+#: AllocateUint8ArrayStub is laid out: `{size}` leaves the bytes in x2, `{bump}`
+#: reserves them, `{tag}` is the compare and the rows that shift the size into the tag,
+#: `{lo}` and `{hi}` the constant's halves, `{store}` the header's store and `{fill}`
+#: what is stored after it.
+_SIZED_577 = """
+    {size}
+    {bump}
+    {tag}
+    mov x16, #{lo}
+    movk x16, #{hi}, lsl #16
+    orr x2, x2, x16
+    {store}
+    dmb ishst
+    {fill}
+    ret
+    SLOW:
+    mov x0, #0
+    ret
+"""
+_BUMP_577 = """ldr x0, [x26, #0x60]
+    adds x1, x0, x2
+    b.hs SLOW
+    ldr x6, [x26, #0x68]
+    cmp x1, x6
+    b.hs SLOW
+    str x1, [x26, #0x60]
+    add x0, x0, #1"""
+#: The four ways the 26 sites of each fixture make the size tag: the typed data stubs,
+#: the string intrinsics, the context and array stubs, and the record and suspend state
+#: ones.
+_TAGS_577 = ("cmp x2, #0xf0\nlsl x2, x2, #4\ncsel x2, xzr, x2, hi",
+             "cmp x2, #0xf0\nlsl x2, x2, #4\ncsel x2, x2, xzr, ls",
+             "cmp x2, #0xf0\nlsl x16, x2, #4\ncsel x2, x16, x2, ls\ncsel x2, xzr, x2, hi",
+             "cmp x2, #0xf0\nb.hi BIG\nlsl x2, x2, #4\nb TAG\nBIG:\nmov x2, #0\nTAG:")
+_SMI_577 = "mov x2, x4\ntbnz w2, #0, SLOW\nsbfx x2, x2, #1, #0x1f\n"
+_ROUND_577 = "add x2, x2, #0x{0:x}\nand x2, x2, #0xfffffffffffffff0"
+
+
+def _sized_577(size=_SMI_577 + _ROUND_577.format(39), bump=_BUMP_577, tag=_TAGS_577[0],
+               cid=116, store="stur x2, [x0, #-1]", fill="stur w4, [x0, #0x13]",
+               low=0x1c, compressed=True):
+    """Tier 3 of `_SIZED_577`, with the cid table of 3.12."""
+    from jadart.cidtables import ERA_3_9
+    from jadart.fields import AllocLayout
+    lay = AllocLayout()
+    lay.cid_table = ERA_3_9
+    word = cid << 12 | low
+    src = _SIZED_577.format(size=size, bump=bump, tag=tag, lo=hex(word & 0xFFFF),
+                            hi=hex(word >> 16), store=store, fill=fill)
+    arch = types.SimpleNamespace(name="arm64", compressed=compressed)
+    return _lift_noted(_rows_485(src), allocs=lay, arch=arch)
+
+
+def _raw_577(body):
+    """Whether `body` prints the header as a store and makes no object."""
+    return bool([ln for ln in body if ".tags = " in ln]) and "new " not in " ".join(body)
+
+
+def test_an_object_of_a_size_the_rows_work_out_is_the_new_its_header_names():
+    """An allocation stub's header is a class id or'd with a size tag it makes of the
+    size, 0 where that is over 0xf0, and printed as a raw `csel` and
+    `(t0 + 1).tags = x2 | 0x7401c;`. Whichever of the four ways makes the tag, the store
+    is the `new` of the class the constant names, with the length the size was worked
+    out from, the rows that made the tag print nothing, and what is stored after it is
+    off that object. The barrier is a row of the stub and stays (#577)."""
+    for tag in _TAGS_577:
+        body = _sized_577(tag=tag)
+        at = next(i for i, ln in enumerate(body) if "new " in ln)
+        made = re.fullmatch(r"var (t\d+) = new Uint8Array\(x4\.toSigned\(32\) >> 1\);",
+                            body[at])
+        assert made, (tag, body)
+        assert body[at + 1:at + 4] == ["dmb ishst", f"{made.group(1)}.field_0x14 = x4;",
+                                       f"return {made.group(1)};"], (tag, body)
+        assert "THR.field_0x60 += " in body[at - 1], (tag, body)
+        text = "\n".join(body)
+        assert not re.search(r"csel|\.tags|0xf0\b|<< 4", text), (tag, body)
+
+
+def test_the_length_of_a_new_object_is_the_one_its_size_and_its_field_agree_on():
+    """What prints is a length only where the size is the class's for it, the bytes
+    ahead of its first element and those of each element, rounded up, and the rows store
+    that length where the class keeps it (#577). A string's Smi is twice its length, so
+    a TwoByteString adds the Smi itself, and an array twice it at 32 bits, where the
+    rows check its low bit and its bound. A context counts variables, no Smi."""
+    chk = "mov x17, #0x3fff0\ncmp w2, w17\nb.hi SLOW\n"
+    string = "sxtw x2, w3\ntbnz w2, #0, SLOW\n" + chk + "mov x8, x2\n"
+    keep = "stur xzr, [x0, #7]\nstur w8, [x0, #7]"
+    array = ("mov w9, w3\ntbnz w9, #0, SLOW\nmov x17, #0x1fff8\ncmp w9, w17\nb.hi SLOW\n"
+             "mov x2, #0x1f\nadd w2, w2, w9, lsl #1\nand x2, x2, #0xfffffffffffffff0")
+    untag = r"\(?x3 << 32 >> 32\)? >> 1|x3\.toSigned\(32\) >> 1"
+    for kw, want in (
+            (dict(size=string + "sbfx x2, x2, #1, #0x1f\n" + _ROUND_577.format(31),
+                  cid=94, fill=keep, low=0x9c), rf"new OneByteString\(({untag})\)"),
+            (dict(size=string + _ROUND_577.format(31), cid=95, fill=keep, low=0x9c),
+             rf"new TwoByteString\(({untag})\)"),
+            (dict(size=array, cid=90, fill="stur w9, [x0, #0xb]"),
+             r"new List\(x3(\.toUnsigned\(32\))?\.toSigned\(32\) >> 1\)"),
+            (dict(size="mov x2, #0x1f\nadd x2, x2, x3, lsl #2\n"
+                  "and x2, x2, #0xfffffffffffffff0", cid=29, fill="stur w3, [x0, #7]"),
+             r"new Context\(x3\)"),
+            (dict(size=_SMI_577 + "lsl x2, x2, #4\n" + _ROUND_577.format(39), cid=164),
+             r"new Float64x2Array\(x4\.toSigned\(32\) >> 1\)")):
+        text = "\n".join(_sized_577(**kw))
+        assert re.search(want, text) and ".tags" not in text, (want, text)
+
+
+def test_a_length_the_size_does_not_prove_is_not_printed():
+    """The class is the constant's to say and the length is not (#577). Where the
+    bytes ahead of the elements or those of an element are another class's, the length
+    is stored nowhere, elsewhere, or is another value, a Smi's low bit or bound is not
+    checked, pointers are not compressed, or the class has no length, `...` prints."""
+    odd = ("sxtw x2, w3\nmov x17, #0x3fff0\ncmp w2, w17\nb.hi SLOW\nmov x8, x2\n"
+           + _ROUND_577.format(31))
+    wide = "sxtw x2, w3\ntbnz w2, #0, SLOW\nmov x8, x2\n" + _ROUND_577.format(31)
+    keep = "stur w8, [x0, #7]"
+    for kw, name in (
+            (dict(size=_SMI_577 + _ROUND_577.format(31)), "Uint8Array"),
+            (dict(size=_SMI_577 + "lsl x2, x2, #1\n" + _ROUND_577.format(39)),
+             "Uint8Array"),
+            (dict(cid=124), "Int16Array"),
+            (dict(fill="mov x7, #0"), "Uint8Array"),
+            (dict(fill="stur w4, [x0, #0xf]"), "Uint8Array"),
+            (dict(fill="stur w5, [x0, #0x13]"), "Uint8Array"),
+            (dict(fill="stur w4, [x0, #0x13]\nstr xzr, [x0, #0xf]"), "Uint8Array"),
+            (dict(size=odd, cid=95, fill=keep), "TwoByteString"),
+            (dict(size=wide, cid=95, fill=keep), "TwoByteString"),
+            (dict(compressed=False), "Uint8Array"),
+            (dict(cid=78), "SuspendState"), (dict(cid=67), "Record")):
+        text = "\n".join(_sized_577(**kw))
+        assert f"new {name}(...)" in text and ".tags" not in text, (kw, text)
+    assert "new cid800(...)" in "\n".join(_sized_577(cid=800))
+
+
+def test_guard_a_word_that_is_no_size_tag_over_a_constant_keeps_its_rows():
+    """A guard, which passes on main: the class id is the constant's only where the
+    register adds nothing to it (#577). Another limit, shift or way out of the compare,
+    a constant with a size tag of its own or with no class id, a row that keeps the size
+    or the tag in another register, and a header stored at 32 bits keep the store, and
+    the rows that made the word print as they did."""
+    good = _TAGS_577[0]
+    for kw in (dict(tag=good.replace("#0xf0", "#0x1f0")),
+               dict(tag=good.replace("#4", "#5")),
+               dict(tag=good.replace("xzr, x2, hi", "x2, xzr, hi")),
+               dict(tag=good.replace("hi", "ge")),
+               dict(tag=good.replace("xzr", "x7")),
+               dict(tag=good + "\nadd x2, x2, #1"),
+               dict(tag=good + "\nmov x5, x2", fill="stur x5, [x0, #0x17]"),
+               dict(tag=_TAGS_577[2].rsplit("\n", 1)[0]),
+               dict(tag=_TAGS_577[3].replace("mov x2, #0\n", "mov x2, #0x20\n")),
+               dict(low=0x11c), dict(cid=0), dict(store="stur w2, [x0, #-1]")):
+        body = _sized_577(**kw)
+        assert _raw_577(body), (kw, body)
+
+
+def test_guard_a_size_that_is_not_the_one_reserved_keeps_its_rows():
+    """A guard, which passes on main: the size in the tag has to be the bytes the bump
+    reserved (#577). Another register's, one changed since, one not rounded to 16, a
+    top something may have written before it went back, a pointer to somewhere else in
+    the object, a label another branch reaches and a jump through a register, which may
+    reach any row, keep the store."""
+    size = _SMI_577 + _ROUND_577.format(39)
+    for kw in (dict(bump=_BUMP_577.replace("x0, x2", "x0, x7")),
+               dict(bump=_BUMP_577 + "\n    add x2, x2, #0x10"),
+               dict(size=size.replace("fff0", "fff8")),
+               dict(bump=_BUMP_577.replace("ldr x6", "str x5, [x7]\n    ldr x6")),
+               dict(bump=_BUMP_577.replace("#0x60]\n    add x0", "#0x70]\n    add x0")),
+               dict(bump=_BUMP_577.replace("x0, x0, #1", "x0, x0, #0x11")),
+               dict(tag="cbz x9, IN\n" + _TAGS_577[0].replace("lsl", "IN:\nlsl")),
+               dict(tag="cbz x9, IN\nIN:\n" + _TAGS_577[0]),
+               dict(fill="stur w4, [x0, #0x13]\nbr x9")):
+        text = "\n".join(_sized_577(**kw))
+        assert "new " not in text and "csel x2, xzr, x2, hi" in text, (kw, text)
+
+
+def test_the_header_word_read_after_its_store_is_the_word():
+    """AllocateContextStub saves the register that held the header word round a barrier
+    the null it stores never takes. The rows that made the word print nothing, so what
+    reads it after the store reads all of it, and the constant's register still holds
+    the constant (#577)."""
+    body = _sized_577(fill="stur w4, [x0, #0x13]\nstr x2, [x8]\nstr x16, [x8, #8]")
+    text = "\n".join(body)
+    size = r"\(x4\.toSigned\(32\) >> 1\) \+ 39 & 0xfffffffffffffff0"
+    assert re.search(rf"= \(\(?{size}\)? u<= 0xf0 \? \(?{size}\)? << 4 : 0\) \| "
+                     r"0x7401c;", text), body
+    assert re.search(r"= 0x7401c;", text) and "new Uint8Array(x4" in text, body
+
+
+def test_a_header_no_birth_is_known_for_prints_its_whole_word():
+    """The `new` also takes `_addr_facts` having the store as the object's birth. Where
+    it does not, the store prints the word it stores, from the size, and not the
+    register the folded rows left the size in (#577)."""
+    from jadart import expr
+    real = expr._addr_facts
+    expr._addr_facts = lambda *a: real(*a)[:2] + ({},)
+    try:
+        body = _sized_577()
+    finally:
+        expr._addr_facts = real
+    line = next(ln for ln in body if ".tags = " in ln)
+    assert line.endswith(" << 4 : 0) | 0x7401c;") and " u<= 0xf0 ? " in line, body
+
+
+def test_the_stubs_that_allocate_name_what_they_make():
+    """Every header store the 26 stubs and intrinsics of each fixture printed as
+    `.tags = x2 | 0x5e09c;` is the `new` of its class: `allocateOneByteString` makes a
+    OneByteString of the length it was handed, with no raw `csel` (#577)."""
+    _needs_capstone()
+    for name, want in (("allocateOneByteString", r"OneByteString\(t0 .*>> 1\)"),
+                       ("allocateTwoByteString", r"TwoByteString\(t0 .*>> 1\)"),
+                       ("0x2d5564", r"List\(x2\.toSigned\(32\) >> 1\)"),
+                       ("0x2d4474", r"Context\(x1\)"),
+                       ("0x2d522c", r"Uint8Array\(x4\.toSigned\(32\) >> 1\)"),
+                       ("0x2d4278", r"Record\(\.\.\.\)"),
+                       ("0x157418", r"SuspendState\(\.\.\.\)")):
+        body = jadart.decompile(CLEAN, name)[0]["body"]
+        text = "\n".join(body)
+        assert re.search(rf"var t\d+ = new {want};", text), (name, body)
+        assert not re.search(r"\.tags = |\bcsel\b", text), (name, body)
+        assert "dmb ishst" in text, (name, body)
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
