@@ -89,6 +89,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **`docs/lift-cost.md` says where the time of a lift went.** Every change to the lifter
+  since 1.1.0 was timed against the one before it. Fourteen cost 3% or more, twelve of
+  them between 1.2.0 and 1.3.0, and the page names each with what it bought. A lift takes
+  0.91 of the CPU it took on 1.5.0 and 3.26 times what it took on 1.1.0. That speed is not
+  back: the time goes into checks that change what is printed (#596).
+
 - **A lift leaves nothing behind for the garbage collector to find.** The step that walks
   a body once more for a slot a loop forgets called itself, and a function inside another
   that names itself is a reference cycle: the graph and the walk of every function lifted

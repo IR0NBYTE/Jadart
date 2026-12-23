@@ -577,6 +577,10 @@ Field accesses are counted with the same regex on both sides, over the lifted bo
 every range. That the two totals land within 32 of each other on 71,000 accesses is the
 check that they are looking at the same thing.
 
+The first row says `lift` takes about four times what it took on 1.1.0. Which changes made
+it so, what each one bought and what is left to gain is in
+[docs/lift-cost.md](docs/lift-cost.md), measured on another machine.
+
 ### What that looks like on a function whose source is public
 
 `vault_logic`'s `LicenseVault` is an app with the Dart source in the repository, so the
