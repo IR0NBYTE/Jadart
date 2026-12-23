@@ -1800,6 +1800,122 @@ def test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads():
         assert mu.reg_read(a64.UC_ARM64_REG_X0) == 21
 
 
+#: Two loops, one in the other, over one frame slot, which the inner one forgets. In
+#: the first the head of the outer loop stores 7 each trip, ahead of its test, and the
+#: inner loop stores 3: the way out is past the head's store, so 7. In the second a trip
+#: stores 5, and then leaves or stores again and counts in the slot in the inner loop:
+#: the first trip counts to 11 and the second leaves, so 5. As `as -arch arm64` encodes
+#: them.
+_HEAD_572 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x1, #3
+mov x3, #7
+mov x4, #2
+stur x4, [x29, #-16]
+mov x6, #1
+L1:
+stur x3, [x29, #-16]
+cbz x6, L2
+mov x7, #4
+L4:
+cbz x7, L5
+stur x1, [x29, #-16]
+sub x7, x7, #1
+b L4
+L5:
+ldur x1, [x29, #-16]
+add x1, x1, #8
+sub x6, x6, #1
+b L1
+L2:
+ldur x0, [x29, #-16]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_HEAD_572_WORDS = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF, 0xD2800061, 0xD28000E3,
+                   0xD2800044, 0xF81F03A4, 0xD2800026, 0xF81F03A3, 0xB4000146,
+                   0xD2800087, 0xB4000087, 0xF81F03A1, 0xD10004E7, 0x17FFFFFD,
+                   0xF85F03A1, 0x91002021, 0xD10004C6, 0x17FFFFF6, 0xF85F03A0,
+                   0xAA1D03EF, 0xA8C179FD, 0xD65F03C0)
+_LEAVE_572 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x1, #5
+mov x3, #9
+mov x6, #3
+L4:
+cbz x6, L5
+stur x1, [x29, #-8]
+tbz x6, #0, L5
+stur x3, [x29, #-8]
+mov x7, #2
+L8:
+ldur x3, [x29, #-8]
+cbz x7, L9
+add x3, x3, #1
+sub x7, x7, #1
+stur x3, [x29, #-8]
+b L8
+L9:
+sub x6, x6, #1
+b L4
+L5:
+ldur x0, [x29, #-8]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_LEAVE_572_WORDS = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF, 0xD28000A1, 0xD2800123,
+                    0xD2800066, 0xB40001A6, 0xF81F83A1, 0x36000166, 0xF81F83A3,
+                    0xD2800047, 0xF85F83A3, 0xB40000A7, 0x91000463, 0xD10004E7,
+                    0xF81F83A3, 0x17FFFFFB, 0xD10004C6, 0x17FFFFF4, 0xF85F83A0,
+                    0xAA1D03EF, 0xA8C179FD, 0xD65F03C0)
+
+
+def test_a_slot_some_store_prints_for_prints_each_store_a_read_of_it_may_follow():
+    """A slot is in the text from where a loop forgets it: its value is written back
+    above the loop and its stores print from there (#582). A store the walk had passed
+    by then stayed silent, and it may run after those lines do. The head of an outer
+    loop stored 7 each trip, the inner loop wrote the slot back and printed its own
+    store of 3, and the read past both loops was of a cell the text had last given 3:
+    the CPU returns 7. And a trip that stored 5 and left read the 11 the trip before had
+    counted to. Each read of memory is now followed back to the lines that fill its
+    cell, and a silent store met on the way has the function walked again with every
+    store to that cell printed (#572). Both are run against the CPU."""
+    import struct as _struct
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz
+    progs = ((_HEAD_572, _HEAD_572_WORDS, "(FP - 16).field_0x0 = 7;", 7),
+             (_LEAVE_572, _LEAVE_572_WORDS, "(FP - 8).field_0x0 = 5;", 5))
+    for src, _words, store, want in progs:
+        lines = _lift_485(src)
+        assert lines.count(store) == 1, " ".join(lines)
+        assert _run_582(lines) == want, " ".join(lines)
+    # The slot's stores print once each: the line above the loop is not one more.
+    assert sum("(FP - 16).field_0x0 = " in ln for ln in _lift_485(_HEAD_572)) == 3
+    if not _unicorn_available():
+        return              # the text is held above; the CPU half needs the emulator
+    for src, words, _store, want in progs:
+        code = b"".join(_struct.pack("<I", w) for w in words)
+        if _capstone_available():
+            import capstone
+            md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+            assert [i.mnemonic for i in md.disasm(code, 0)] == [
+                ln.split()[0] for ln in src.split("\n") if ln and not ln.endswith(":")]
+        unicorn, Uc, ARCH, MODE, a64 = irfuzz._unicorn()
+        mu = Uc(ARCH, MODE)
+        mu.mem_map(irfuzz.BASE, 0x1000)
+        mu.mem_write(irfuzz.BASE, code)
+        mu.mem_map(0x200000, 0x1000)
+        mu.reg_write(a64.UC_ARM64_REG_X15, 0x200800)
+        mu.emu_start(irfuzz.BASE, irfuzz.BASE + len(code) - 4)
+        assert mu.reg_read(a64.UC_ARM64_REG_X0) == want
+
+
 #: Two loops, one in the other, over a sum kept in a frame slot: x2 trips of the outer,
 #: each adding 7 once and leaving the inner to a block tier 3 prints past the loop,
 #: which goes back to the head by a goto. `{above}` runs before the outer loop.

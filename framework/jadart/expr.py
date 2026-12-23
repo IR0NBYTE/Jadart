@@ -7365,6 +7365,20 @@ class Lifter:
         #: the text then reads as memory: from there on a store to their bytes prints,
         #: where a spill prints nothing (#582). See _render_loop and _cell_stores.
         self._materialized: dict = {}
+        #: The cells the walks before this one found read as memory past a spill that
+        #: printed no line, {offset off FP: width}: their stores print from the first
+        #: row on, and no loop writes them back. See `_mixed_cells`.
+        self.cells_given: dict = {}
+        #: What the rows did to the frame's cells as this walk printed them, each a
+        #: (first byte, byte past the last) off FP: row -> the spills that printed no
+        #: line and the ones that printed, row -> the read it printed as memory, loop
+        #: header -> the cells written back above the loop, and (header, block) -> the
+        #: ones written on the way in from that block. See `_mixed_cells`.
+        self._cell_silent: dict = {}
+        self._cell_shown: dict = {}
+        self._cell_read: dict = {}
+        self._cell_back: dict = {}
+        self._cell_fill: dict = {}
         #: loop header -> the slots its ways in from above write, off the walks before
         #: this one, and the ones this walk found to need it; see `_head_fill`.
         self.head_fills: dict = {}
@@ -8982,9 +8996,10 @@ class Lifter:
                     new.add(k)
         return [k for k in keys if k in new]
 
-    def _write_back(self, key: str, v: V) -> list:
+    def _write_back(self, key: str, v: V, into=None) -> list:
         """The line that writes `v`, a forgotten slot's value on the way into a loop,
         to the slot's cell, and the slot marked as one whose stores print (#582).
+        `into` takes the cell the line fills, {offset off FP: width} (`_mixed_cells`).
 
         Only a slot off FP, whose key is its offset in the frame FP started, and only
         where the function fills it at one width, which says how many bytes the value
@@ -9000,6 +9015,10 @@ class Lifter:
             return []
         off = int(key[len(fp):])
         self._materialized[off] = max(width, self._materialized.get(off, 0))
+        if self.cells_given.get(off, 0) >= width:
+            return []               # every store to it has printed: the cell holds `v`
+        if into is not None:
+            into[off] = width
         return [self._assign(self._frame_read(fp, off, None, width), v)]
 
     def _refilled(self, header) -> bool:
@@ -9029,8 +9048,13 @@ class Lifter:
                 else src if isinstance(src, frozenset) else ())
         if srcs and all(self._under(header, p) for p in srcs):
             return []
-        return [ln for k in sorted(keys) if k in st.slot
-                for ln in self._write_back(k, st.slot[k])]
+        lines, cells = [], {}
+        for k in sorted(keys):
+            if k in st.slot:
+                lines += self._write_back(k, st.slot[k], cells)
+        for p in srcs if cells else ():
+            self._cell_fill.setdefault((header, p), {}).update(cells)
+        return lines
 
     def _cell_stores(self, st: State, at, base: str, words, width: int) -> list:
         """The store lines of a spill whose bytes reach a slot a loop forgot (#582).
@@ -9042,7 +9066,7 @@ class Lifter:
         Each store looks up the 31 offsets whose cell may hold one of its bytes, not
         each slot marked: a frame of thousands of slots costs the same."""
         role, cells = _T.roles.get(base), self._materialized
-        lines = []
+        lines, silent, shown = [], [], []
         for d, reg in words:
             lo = d
             if role == "SP":
@@ -9052,11 +9076,77 @@ class Lifter:
                 lo = got[0] + d
             elif role != "FP":
                 continue
-            if any(off in cells and cells[off] > lo - off
-                   for off in range(lo - 15, lo + width)):
+            if cells and any(off in cells and cells[off] > lo - off
+                             for off in range(lo - 15, lo + width)):
                 lines.append(self._assign(self._frame_read(base, d, at, width),
                                           self._leaf(reg, st)))
+                shown.append((lo, lo + width))
+            else:
+                silent.append((lo, lo + width))
+        # As the row was last walked, which is how it ships (`_mixed_cells`).
+        for kept, got in ((self._cell_silent, silent), (self._cell_shown, shown)):
+            if got:
+                kept[at] = got
+            else:
+                kept.pop(at, None)
         return lines
+
+    def _mixed_cells(self) -> dict:
+        """The cells this walk read as memory where a spill that printed no line may
+        have been the last store to them, {offset off FP: width}, for the next walk to
+        print every store of (`cells_given`).
+
+        A spill prints nothing and a reload of it prints its value, so a slot is in
+        the text or it is not. A loop that forgets one puts it in the text from its
+        head on (`_write_back`), and a store the walk passed before that stayed out of
+        it: the head of an outer loop stored 7 to a slot each trip, an inner loop wrote
+        the slot back and printed its own stores, and the code after both read the
+        cell, which the text had last given the inner loop's 3 (#572). A read of a
+        cell no line stores to says only that the cell is read, and is left as it is.
+
+        So each read printed as memory, of a cell some line stores to, is followed back
+        along every path to the line that fills all of it: a store that printed, or a
+        write back on a way into a loop from above. A silent store to any of its bytes
+        met before that is one the text had to show."""
+        cells = self._materialized
+        if not cells or not self._cell_silent or not self._cell_read:
+            return {}
+        where, found = None, {}
+        for at, (off, width) in sorted(self._cell_read.items()):
+            if not any(o in cells and cells[o] > off - o
+                       for o in range(off - 15, off + width)):
+                continue
+            if where is None:
+                where = {t[0]: (b, i) for b in self.blocks
+                         for i, t in enumerate(self.blocks[b].insns)}
+            if at not in where:
+                continue
+            todo, seen = [where[at]], set()
+            while todo:
+                b, i = todo.pop()
+                rows = self.blocks[b].insns
+                for j in range(i - 1, -1, -1):
+                    a = rows[j][0]
+                    if any(lo < off + width and hi > off
+                           for lo, hi in self._cell_silent.get(a, ())):
+                        found[off] = max(width, found.get(off, 0))
+                        todo = []
+                        break
+                    if any(lo <= off and hi >= off + width
+                           for lo, hi in self._cell_shown.get(a, ())):
+                        break
+                else:
+                    back = self._cell_back.get(b, {}).get(off, 0) >= width
+                    for p in self._preds.get(b, ()):
+                        if p in seen or p not in self.blocks:
+                            continue
+                        if back and not self._under(b, p):
+                            continue
+                        if self._cell_fill.get((b, p), {}).get(off, 0) >= width:
+                            continue
+                        seen.add(p)
+                        todo.append((p, len(self.blocks[p].insns)))
+        return found
 
     def _trip_nodes(self, header) -> frozenset:
         """The blocks a second trip round the loop at `header` runs, or none.
@@ -10274,6 +10364,15 @@ class Lifter:
             addr, off = _bin(addr, "-", _num(-disp), P_ADD), 0
         return self._field(addr, off, width, header=False)
 
+    def _cell_of(self, base: str, disp: int, at):
+        """The offset off FP of the frame cell at `disp` off `base` in the row at `at`,
+        as `_frame_read` spells it; None where SP's place is not known there."""
+        role = _T.roles.get(base)
+        if role == "SP":
+            got = self.sp_at.get(at) if isinstance(at, int) else None
+            return got[0] + disp if got and not got[1] else None
+        return disp if role == "FP" else None
+
     def _name_blind(self, st: State, base: str, mn: str, blind: list, at=None) -> list:
         """Name what a DECLINED frame reload read, rather than keep the load's register.
 
@@ -10313,6 +10412,9 @@ class Lifter:
             if _reg_file(op) != "x" and width not in (8, 16):
                 continue
             v = self._frame_read(base, disp, at, width)
+            lo = self._cell_of(base, disp, at)
+            if lo is not None:
+                self._cell_read[at] = (lo, width)
             # The spelling says how many bytes were read now, so the unsigned mask said it
             # twice: `(FP - 8).field2_0x0` and not `((FP - 8).field_0x0 & 0xffff)`. The
             # SIGN is a separate fact about the destination's 64 bits, and the shift pair
@@ -13239,7 +13341,7 @@ class Lifter:
                         if (k + width) % _T.word and end not in st.slot:
                             st.slot[end] = _UPPER
                             self._parts = True
-                if self._materialized and not (delta and _T.roles.get(base) == "SP"):
+                if not (delta and _T.roles.get(base) == "SP"):
                     out += self._cell_stores(
                         st, at, base,
                         [(disp, ops[0])] + ([(pair[1], ops[1])] if pair else []), width)
@@ -17460,10 +17562,12 @@ class Lifter:
         fills = self.head_fills.get(header, frozenset())
         again = self._refilled(header)
         for k in self._loop_rewrites(header, st):
-            line = self._write_back(k, st.slot[k])
+            above = not again or k not in fills
+            line = self._write_back(
+                k, st.slot[k], self._cell_back.setdefault(header, {}) if above else None)
             if again and line and k not in fills:
                 self._head_found.setdefault(header, set()).add(k)
-            if not again or k not in fills:
+            if above:
                 backs += line
             del loop_st.slot[k]
         # A record does not cross into the loop. The body's own fills happen in this copy
@@ -22754,6 +22858,9 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
 
     #: How many more walks may be made for `head_fills` alone.
     refills = [4]
+    #: The cells whose every store prints, as the walks so far found them to have to
+    #: (`Lifter._mixed_cells`), and how many more walks may be made for them alone.
+    cells_more, recells = [{}], [4]
 
     #: What the last walk worked out of the graph alone, for the next (#596).
     same: dict = {}
@@ -22778,6 +22885,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.refused = refuse
         lifter.slot_more = slot_more[0]
         lifter.head_fills = head_fills
+        lifter.cells_given = cells_more[0]
+        lifter._materialized = dict(cells_more[0])
         lifter.show = show
         mark = getattr(show, "mark", None)
         lifter.row_mark = mark and (lambda at: mark(g.origin.get(at, at)))
@@ -22834,7 +22943,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter._naming = (keep, frozenset((carry or {}).items()),
                           frozenset((join_phi or {}).items()),
                           printed_prior or frozenset(), phi_shown or frozenset(),
-                          slot_more[0], frozenset(head_fills.items()))
+                          slot_more[0], frozenset(head_fills.items()),
+                          frozenset(cells_more[0].items()))
         lifter.hoist = (hoist if hoist and hoist_on[0] == lifter._naming
                         else frozenset())
         if asks:
@@ -22859,6 +22969,14 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                 head_fills[h] = head_fills.get(h, frozenset()) | keys
             # `walk` asks again. A function in here that names itself is a cycle: it
             # keeps all a lift made until a collection, of every function lifted (#596).
+            return None
+        mixed = lifter._mixed_cells() if recells[0] else None
+        if mixed:
+            # A cell read as memory that a silent spill may have filled: again, with
+            # every store to it printed. Each such walk has a cell or a width more.
+            recells[0] -= 1
+            cells_more[0] = {**cells_more[0], **{
+                off: max(w, cells_more[0].get(off, 0)) for off, w in mixed.items()}}
             return None
         seen_before[:] = lifter._shown_rows, lifter._back_edges
         return lifter, lines

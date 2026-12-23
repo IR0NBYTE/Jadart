@@ -144,6 +144,10 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **A frame slot some store prints for prints every store a read of it may follow.** A
+  read past two nested loops showed the inner loop's value where the CPU holds the outer
+  one's (#572).
+
 - **A slot a loop forgets keeps what the trips store when a goto comes back to its head.**
   The line that writes such a slot's first value above the loop stood below the label of
   the loop's head, so a `goto` back to that label ran it again on each trip and put the
