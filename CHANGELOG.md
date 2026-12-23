@@ -82,6 +82,9 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   claims and help texts now say what this version does. Counts are from the committed
   clean fixture, and an older figure says which release it was measured on.
 
+- **A build a command does not read is exit code 2 from every command.** `lift`,
+  `disasm`, `xrefs` and `diff` left with 1, the code for a name that is not there.
+
 - **`bench/` and EVAL.md now cover Jadart alone.**
 
 - **`docs/lift-cost.md` says where the time of a lift went.** Every change to the lifter
@@ -147,6 +150,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   name.
 
 ### Fixed
+
+- **Without capstone, the first lift is freed like any other.** The import error kept
+  for the refusal held it in memory for as long as the process ran.
+
+- **x86_64: `lea` of a bare number into a 32 bit register has no sign.** `lea eax, [-8]`
+  read `0xfffffffffffffff8` and reads `0xfffffff8` now.
+
+- **A frame slot some store prints for prints every store a read of it may follow.** A
+  read past two nested loops showed the inner loop's value where the CPU holds the outer
+  one's (#572).
 
 - **A slot a loop forgets keeps what the trips store when a goto comes back to its head.**
   The line that writes such a slot's first value above the loop stood below the label of

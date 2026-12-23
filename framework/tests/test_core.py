@@ -1800,6 +1800,122 @@ def test_a_loop_counter_in_a_frame_slot_prints_the_stores_it_reads():
         assert mu.reg_read(a64.UC_ARM64_REG_X0) == 21
 
 
+#: Two loops, one in the other, over one frame slot, which the inner one forgets. In
+#: the first the head of the outer loop stores 7 each trip, ahead of its test, and the
+#: inner loop stores 3: the way out is past the head's store, so 7. In the second a trip
+#: stores 5, and then leaves or stores again and counts in the slot in the inner loop:
+#: the first trip counts to 11 and the second leaves, so 5. As `as -arch arm64` encodes
+#: them.
+_HEAD_572 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x1, #3
+mov x3, #7
+mov x4, #2
+stur x4, [x29, #-16]
+mov x6, #1
+L1:
+stur x3, [x29, #-16]
+cbz x6, L2
+mov x7, #4
+L4:
+cbz x7, L5
+stur x1, [x29, #-16]
+sub x7, x7, #1
+b L4
+L5:
+ldur x1, [x29, #-16]
+add x1, x1, #8
+sub x6, x6, #1
+b L1
+L2:
+ldur x0, [x29, #-16]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_HEAD_572_WORDS = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF, 0xD2800061, 0xD28000E3,
+                   0xD2800044, 0xF81F03A4, 0xD2800026, 0xF81F03A3, 0xB4000146,
+                   0xD2800087, 0xB4000087, 0xF81F03A1, 0xD10004E7, 0x17FFFFFD,
+                   0xF85F03A1, 0x91002021, 0xD10004C6, 0x17FFFFF6, 0xF85F03A0,
+                   0xAA1D03EF, 0xA8C179FD, 0xD65F03C0)
+_LEAVE_572 = """
+stp x29, x30, [x15, #-16]!
+mov x29, x15
+sub x15, x15, #16
+mov x1, #5
+mov x3, #9
+mov x6, #3
+L4:
+cbz x6, L5
+stur x1, [x29, #-8]
+tbz x6, #0, L5
+stur x3, [x29, #-8]
+mov x7, #2
+L8:
+ldur x3, [x29, #-8]
+cbz x7, L9
+add x3, x3, #1
+sub x7, x7, #1
+stur x3, [x29, #-8]
+b L8
+L9:
+sub x6, x6, #1
+b L4
+L5:
+ldur x0, [x29, #-8]
+mov x15, x29
+ldp x29, x30, [x15], #16
+ret
+"""
+_LEAVE_572_WORDS = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF, 0xD28000A1, 0xD2800123,
+                    0xD2800066, 0xB40001A6, 0xF81F83A1, 0x36000166, 0xF81F83A3,
+                    0xD2800047, 0xF85F83A3, 0xB40000A7, 0x91000463, 0xD10004E7,
+                    0xF81F83A3, 0x17FFFFFB, 0xD10004C6, 0x17FFFFF4, 0xF85F83A0,
+                    0xAA1D03EF, 0xA8C179FD, 0xD65F03C0)
+
+
+def test_a_slot_some_store_prints_for_prints_each_store_a_read_of_it_may_follow():
+    """A slot is in the text from where a loop forgets it: its value is written back
+    above the loop and its stores print from there (#582). A store the walk had passed
+    by then stayed silent, and it may run after those lines do. The head of an outer
+    loop stored 7 each trip, the inner loop wrote the slot back and printed its own
+    store of 3, and the read past both loops was of a cell the text had last given 3:
+    the CPU returns 7. And a trip that stored 5 and left read the 11 the trip before had
+    counted to. Each read of memory is now followed back to the lines that fill its
+    cell, and a silent store met on the way has the function walked again with every
+    store to that cell printed (#572). Both are run against the CPU."""
+    import struct as _struct
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz
+    progs = ((_HEAD_572, _HEAD_572_WORDS, "(FP - 16).field_0x0 = 7;", 7),
+             (_LEAVE_572, _LEAVE_572_WORDS, "(FP - 8).field_0x0 = 5;", 5))
+    for src, _words, store, want in progs:
+        lines = _lift_485(src)
+        assert lines.count(store) == 1, " ".join(lines)
+        assert _run_582(lines) == want, " ".join(lines)
+    # The slot's stores print once each: the line above the loop is not one more.
+    assert sum("(FP - 16).field_0x0 = " in ln for ln in _lift_485(_HEAD_572)) == 3
+    if not _unicorn_available():
+        return              # the text is held above; the CPU half needs the emulator
+    for src, words, _store, want in progs:
+        code = b"".join(_struct.pack("<I", w) for w in words)
+        if _capstone_available():
+            import capstone
+            md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+            assert [i.mnemonic for i in md.disasm(code, 0)] == [
+                ln.split()[0] for ln in src.split("\n") if ln and not ln.endswith(":")]
+        unicorn, Uc, ARCH, MODE, a64 = irfuzz._unicorn()
+        mu = Uc(ARCH, MODE)
+        mu.mem_map(irfuzz.BASE, 0x1000)
+        mu.mem_write(irfuzz.BASE, code)
+        mu.mem_map(0x200000, 0x1000)
+        mu.reg_write(a64.UC_ARM64_REG_X15, 0x200800)
+        mu.emu_start(irfuzz.BASE, irfuzz.BASE + len(code) - 4)
+        assert mu.reg_read(a64.UC_ARM64_REG_X0) == want
+
+
 #: Two loops, one in the other, over a sum kept in a frame slot: x2 trips of the outer,
 #: each adding 7 once and leaving the inner to a block tier 3 prints past the loop,
 #: which goes back to the head by a goto. `{above}` runs before the outer loop.
@@ -39142,10 +39258,57 @@ def test_diff_refuses_what_it_cannot_compare(monkeypatch, tmp_path):
     monkeypatch.setattr(disasm, "load_instructions", lambda src: arm)
     rc, out, _err = _d_cli(CLEAN, CLEAN, "-j")
     doc = json.loads(out)
-    assert rc == 1 and doc["type"] == "UnsupportedArch" and "arm64" in doc["error"]
+    assert rc == 2 and doc["type"] == "UnsupportedArch" and "arm64" in doc["error"]
+    assert doc["exit"] == 2
     # `diff` is a command word, so `jadart diff a b` is not read as the old form.
     from jadart import cli
     assert "diff" in cli._COMMANDS and not cli._looks_legacy(["diff", "a", "b"])
+
+
+def test_a_machine_a_command_does_not_read_is_exit_2_from_every_command(monkeypatch):
+    """One refusal, one exit code. `decompile` caught UnsupportedArch itself and left
+    with 2, while `lift`, `disasm`, `xrefs` and `diff` let it reach `_run`, which left
+    with 1: the code for a name that is not in the binary, which a script answers by
+    asking for another name. Every command says 2 now, in text and in the document,
+    and 1 is still what a name nothing goes by gives."""
+    _needs_capstone()
+    import contextlib
+    import dataclasses
+    import io
+    from jadart import cli, disasm
+    real, arch = disasm.load_instructions, ["mips"]
+
+    def other(src, *a, **k):
+        loaded = real(src, *a, **k)
+        object.__setattr__(loaded[0], "arch",
+                           dataclasses.replace(loaded[0].arch, name=arch[0]))
+        return loaded
+
+    def run(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+    monkeypatch.setattr(disasm, "load_instructions", other)
+    name = "benchFetchToken"
+    for argv in (("lift", CLEAN, name), ("disasm", CLEAN, name), ("xrefs", CLEAN, name),
+                 ("diff", CLEAN, CLEAN), ("decompile", CLEAN, "BenchAccount")):
+        rc, out, err = run(*argv)
+        assert rc == cli.EXIT_USAGE == 2, (argv[0], rc, err)
+        assert out == "" and "this snapshot is mips" in err, (argv[0], err)
+        assert "Traceback" not in err and "internal error" not in err, (argv[0], err)
+        rc, out, _err = run(*argv, "-j")
+        doc = json.loads(out)
+        assert rc == 2 and doc["exit"] == 2 and doc["ok"] is False, (argv[0], doc)
+        assert doc["type"] == "UnsupportedArch", (argv[0], doc)
+    # arm32 decodes and is not lifted: the tier 3 commands refuse it with the same code.
+    arch[0] = "arm"
+    for argv in (("lift", CLEAN, name), ("decompile", CLEAN, "BenchAccount")):
+        rc, _out, err = run(*argv)
+        assert rc == 2 and "this snapshot is arm." in err, (argv[0], rc, err)
+    monkeypatch.setattr(disasm, "load_instructions", real)
+    for argv in (("lift", CLEAN, "noSuchName_xyz"), ("disasm", CLEAN, "noSuchName_xyz")):
+        assert run(*argv)[0] == cli.EXIT_MISS == 1, argv[0]
 
 
 def test_diff_finds_the_apps_own_functions_in_the_obfuscated_build():
@@ -41639,6 +41802,32 @@ def _x64_lift(code, names=(), **kw):
     from jadart.expr import lift_function
     ann, img = _x64_ann(code, names)
     return " ".join(ln.strip() for ln in lift_function(ann, {}, arch=img.arch, **kw))
+
+
+def test_x64_lea_of_a_number_into_a_32_bit_register_has_no_sign():
+    """`lea eax, [-8]` leaves 0xfffffff8 in rax, the low half of the address under
+    zeros, and it read as the 64 bit number 0xfffffffffffffff8. The compiler writes a
+    number with `mov`, so this is a body somebody else made, and it reads as what the
+    machine does. Each case is stepped on the CPU where there is one."""
+    _needs_capstone()
+    cases = (("8d0425f8ffffffc3", "lea eax, [-8]; ret", 0xFFFFFFF8),
+             ("8d042500000080c3", "lea eax, [0x80000000]; ret", 0x80000000),
+             ("8d042578563412c3", "lea eax, [0x12345678]; ret", 0x12345678),
+             ("488d0425f8ffffffc3", "lea rax, [-8]; ret", 0xFFFFFFFFFFFFFFF8))
+    for code, asm, want in cases:
+        assert _x64_lift(code) == f"return {want:#x};", asm
+    if not _unicorn_available():
+        return
+    import unicorn
+    from unicorn import x86_const as x
+    for code, asm, want in cases:
+        raw = bytes.fromhex(code)
+        mu = unicorn.Uc(unicorn.UC_ARCH_X86, unicorn.UC_MODE_64)
+        mu.mem_map(0x10000, 0x1000)
+        mu.mem_write(0x10000, raw)
+        mu.reg_write(x.UC_X86_REG_RAX, 0x1122334455667788)
+        mu.emu_start(0x10000, 0x10000 + len(raw) - 1)
+        assert mu.reg_read(x.UC_X86_REG_RAX) == want, asm
 
 
 def test_x64_two_operand_arithmetic_reads_as_what_it_computes():
@@ -49380,6 +49569,39 @@ ret
                  "InstantiateTypeArguments", "Subtype2TestCache"):
         assert not _runs_dart(f"_iso_stub_{name}Stub"), name
 
+
+
+def test_a_decoder_that_does_not_import_keeps_no_frame_of_its_importer():
+    # disasm.py kept the exception that capstone's import raised, to say it in the
+    # refusal. An exception holds the frame it was raised in and every frame under it,
+    # so whoever imported the module first was never freed. Where that was a lift, at
+    # held.py's read of a pool slot, its graph and walk stayed for the life of the
+    # process, and the test below counted them or not by which test had run before it
+    # in a run without capstone. The text is kept now, and the refusal reads the same.
+    import subprocess
+    code = ("import gc, sys, weakref\n"
+            "sys.modules['capstone'] = None\n"
+            "class Held:\n"
+            "    pass\n"
+            "def first():\n"
+            "    mine = Held()\n"
+            "    from jadart import disasm\n"
+            "    return weakref.ref(mine)\n"
+            "ref = first()\n"
+            "gc.collect()\n"
+            "import jadart\n"
+            "from jadart import disasm\n"
+            "try:\n"
+            "    disasm.require_decoder(None)\n"
+            "except jadart.MissingDisassembler as e:\n"
+            "    said = str(e)\n"
+            "assert 'the import failed with: ModuleNotFoundError(' in said, said\n"
+            "print('kept' if ref() is not None else 'ok')\n")
+    top = os.path.join(os.path.dirname(__file__), "..")
+    out = subprocess.run([sys.executable, "-c", code],
+                         env=dict(os.environ, PYTHONPATH=top), capture_output=True,
+                         text=True, timeout=120)
+    assert out.stdout == "ok\n", out.stdout + out.stderr[-2000:]
 
 
 def test_a_lift_leaves_nothing_for_the_garbage_collector():
