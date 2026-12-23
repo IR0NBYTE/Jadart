@@ -3,8 +3,7 @@
 Dart AOT resolves a virtual/interface call through a class-id-indexed table held in
 X21 (`ldr target, [x21, (cid + offset), lsl #3]; blr target`). Tier 3.3 recovers the
 receiver and that `offset`, which is a stable per-selector id but not a name. This
-module recovers the name. No public tool does that: Blutter recompiles the matching
-SDK and still renders these calls as `GDT[cid_x0 + 0x...]()`.
+module recovers the name.
 
 How it works
 ------------

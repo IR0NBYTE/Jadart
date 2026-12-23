@@ -11,7 +11,8 @@ So the security bar is: **a crafted snapshot must never do anything worse than p
 clean error.** Concretely, no input should be able to make Jadart
 
 - execute code, or load anything the user did not point it at,
-- write outside the output directory passed to `export -o`,
+- write outside the output directory passed to `export -o`, the file passed to
+  `signatures -o` and the socket passed to `serve --socket`,
 - consume unbounded memory or disk,
 - or, worst of all for a tool like this, **silently return a wrong answer** (see below).
 

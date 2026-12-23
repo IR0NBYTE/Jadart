@@ -10,8 +10,8 @@ independently-derived places. The alloc pass and the fill pass each read the cla
 Function objects carry a code_index that must agree with the instructions table; the header
 states a table length the rodata also implies. None of these agreements can survive a
 misparse, and none of them need an external oracle. That matters: the only byte-exact
-oracle jadart ever had (unflutter's per-cluster offsets) is not something a shipped copy
-can consult.
+oracle jadart ever had (per-cluster offsets from an outside dump) is not something a
+shipped copy can consult.
 
 Tier A gates are byte-exact: a failure means the grammar is wrong. Tier B gates are
 plausibility checks that report but never gate, because they can pass on a wrong parse.

@@ -82,16 +82,16 @@ of them correctly:
 
 ```
 $ jadart disasm libapp.so benchWithdraw
-
-  0x0b812c  ldur  x3, [x1, #7]
-  0x0b8130  cmp   x2, x3
-  0x0b8134  b.le  #0xb8140
-  0x0b8138  add   x0, x22, #0x30
-  0x0b813c  ret
-  0x0b8140  sub   x4, x3, x2
-  0x0b8144  stur  x4, [x1, #7]
-  0x0b8148  add   x0, x22, #0x20
-  0x0b814c  ret
+// benchWithdraw  @ 0x1eebac  (36 bytes)
+  0x1eebac  ldur    x3, [x1, #7]
+  0x1eebb0  cmp     x2, x3
+  0x1eebb4  b.le    0x1eebc0
+  0x1eebb8  add     x0, x22, #0x30
+  0x1eebbc  ret
+  0x1eebc0  sub     x4, x3, x2
+  0x1eebc4  stur    x4, [x1, #7]
+  0x1eebc8  add     x0, x22, #0x20
+  0x1eebcc  ret
 ```
 
 Correct, and useless, because Dart AOT does not follow the platform conventions the tool
@@ -111,15 +111,16 @@ tool:
 
 1. **No stack frame.** `x15` is not `SP`, so the frame analysis that finds locals and
    parameters finds nothing.
-2. **No arguments.** Dart pushes arguments rather than passing them in `x0`-`x7`, so the
-   signature does not appear.
+2. **No arguments.** Dart passes arguments in registers of its own choosing, `x1`, `x2`,
+   `x3`, `x5`, `x6` and `x7` since 3.4, and on its own stack before that, so a tool that
+   expects `x0`-`x7` gets the signature wrong.
 3. **No cross-references.** Every constant load goes through the ObjectPool, so the link
    between a string and the code that uses it is an index, not an address.
 
 ## 1.5 And the format moves
 
-The cluster grammar changes with the SDK. This is the reason earlier tools stopped working
-rather than degrading: Darter and Doldrums both broke on format drift.
+The cluster grammar changes with the SDK. A parser written for one release breaks on the
+next one rather than degrading.
 
 ```
 cidcanonical-2.19   dart 2.19.6   adb4292f
@@ -127,12 +128,14 @@ cidcanonical-3.0    dart 3.0.6    90b56a56
    ...
 objectheader-3.12   dart 3.12.0   41be3daa
 objectheader-3.12   dart 3.12.2   ace65428
+objectheader-3.13   dart 3.13.0   0451907c
+objectheader-3.14   dart 3.14.0 to 3.14.3   6b959e99
 ```
 
-Two epoch families are visible in those names: the object header layout changed at 3.4, and
-the class-id table is renumbered as the VM gains classes. A parser built for one epoch does
-not fail loudly on another. It produces a coherent-looking object graph made of garbage,
-which is worse.
+The names show what moved: the object header layout changed at 3.4,
+the vm and isolate snapshots became one at 3.13, and the class-id table is renumbered as
+the VM gains classes. A parser built for one epoch does not fail loudly on another. It
+produces a coherent-looking object graph made of garbage, which is worse.
 
 ---
 
@@ -146,16 +149,16 @@ fallback:
 ```
 $ jadart info unknown-app.so
 
-jadart: unknown format epoch: version_hash='aa64af18e7d086041ac127cc4bc50c5e'
+jadart: unknown format epoch: version_hash='0123456789abcdef0123456789abcdef' ...
   Refusing to guess, because the wrong grammar mis-parses rather than failing.
-  Supported: Dart 2.19.6 through 3.12.2, 15 epochs.
-  To place this build:  tools/sdk_source.py --identify aa64af18... --tags <candidates>
+  Supported: Dart 2.19.0-444.2.beta through 3.14.3, 20 epochs ...
+  To place this build:  python3 tools/sdk_source.py --identify 0123456789abcdef... ...
 ```
 
 The profile key is `(hash, architecture, pointer model)` and not the hash alone, because a
-build flag changes the grammar: with compressed pointers, String and several other clusters
-move their payload into the data image and their `ReadFill` is empty. The arm32 and arm64
-builds of one app share a version hash and need different grammars.
+build flag changes the grammar: without compressed pointers, String and several other
+clusters move their payload into the data image and their `ReadFill` is empty. The arm32
+and arm64 builds of one app share a version hash and need different grammars.
 
 `tools/sdk_source.py` computes the hash an SDK tag *would* produce by fetching those
 fifteen files over HTTP, about 2.5 MiB, with no clone and no VM build. That turns "which
@@ -214,8 +217,7 @@ class BenchAccount {
 }
 ```
 
-2,231 named classes with their members, purely from the snapshot. This is where the other
-static tools stop.
+2,231 named classes with their members, purely from the snapshot.
 
 **Tier 1** annotates the disassembly: direct calls named, ObjectPool constants resolved.
 That is the listing in section 1.4.
@@ -238,11 +240,11 @@ structure rather than a label:
 
 ```
 $ jadart lift libapp.so benchWithdraw
-
-  if (x2 > this.field_0x8) {
+// benchWithdraw(a1)  0x1eebac  (36 bytes)
+  if (a1 > this.field_0x8) {
     return false;
   } else {
-    this.field_0x8 -= x2;
+    this.field_0x8 -= a1;
     return true;
   }
 ```
@@ -267,25 +269,24 @@ the slot is printed by name instead, see 2.9.
 
 Three sources, and the output says which:
 
-- **from the snapshot.** On an ordinary build this covers 72.5% of functions.
+- **from the snapshot.** On an ordinary build this covers 83.6% of functions.
 - **from the ELF `.symtab`.** On a `dwarf_stack_traces_mode` build the snapshot no longer
   holds the real names and the symbol table does.
-- **by shape.** Under `--obfuscate` the snapshot yields 2.2%, because Dart's obfuscator
+- **by shape.** Under `--obfuscate` the snapshot yields 2.9%, because Dart's obfuscator
   renames `dart:core` and the framework as well as the app. `toRadixString` is not hidden
   in the binary, it is absent. So the code is matched against a reference build where the
   name survived, which is what IDA does with FLIRT and Ghidra with Function ID:
 
 ```
 $ jadart functions TheTimer.apk --sigs dart33.sig
-// 9213 code ranges   snapshot 203   signature 4336   anonymous 4674
-
+...
   String.fromCharCode~
   _toPow2String~
 ```
 
 The trailing `~` marks a matched name. It is right about 99.3% of the time over 4,440
-matches, where a name read from this binary is a fact. Where the two disagree the binary
-wins.
+matches (measured at 1.1.0), where a name read from this binary is a fact. Where the two
+disagree the binary wins.
 
 ## 2.6 Virtual calls
 
@@ -295,7 +296,7 @@ to a source name.
 
 ```
 $ jadart selectors libapp.so
-// 133 virtual-dispatch selectors recovered (selector_offset = call-site immediate + 4096)
+// 136 virtual-dispatch selectors recovered (selector_offset = call-site immediate + 4096)
 
   addListener                              selector_offset=1543    call-site imm=-2553
   build                                    selector_offset=22392   call-site imm=18296
@@ -308,11 +309,11 @@ not say which of them a call reaches.
 
 ## 2.7 Where it refuses
 
-Three refusals, all deliberate:
+Four refusals, all deliberate:
 
 | situation | output |
 |---|---|
-| an instruction the lifter does not model | the raw arm64 line |
+| an instruction the lifter does not model | the machine's own line |
 | a call whose argument list cannot be proven | `name(...)` |
 | a field whose `Field` object was tree-shaken | `field_0x8` |
 | a field off a base whose class is not stated | `field_0x8`, even where a name exists |
@@ -337,7 +338,8 @@ have no equivalent, and that is false. Four instruments:
 emulated arm64 and once as the text the lifter printed, puts random values in the input
 registers, and compares bit-exactly. If the printed expression computes something the CPU
 does not, that is a defect and not a matter of taste. A fourth oracle generates whole
-control-flow graphs, which is how several join and loop defects were found.
+control-flow graphs, which is how several join and loop defects were found. x86_64 has its
+own oracle, `irfuzz --x64`.
 
 Three of the seven exist because the first four had a stated exclusion each, and an
 exclusion is where a defect lives undetected:
@@ -376,7 +378,8 @@ Each surviving `Field` object still records where it lives. `FieldSerializationC
 WriteFill` (app_snapshot.cc:2234-2239) writes, after the kind bits, either the static
 field's table id or `Smi::New(Field::TargetOffsetOf(field))`, and that second number is
 the instance offset in compressed words. On the corpus binary 245 of the 420 `Field`
-objects take the second branch; across the 44 cached third-party apps, 36,555 of 59,160.
+objects take the second branch; across the 44 cached third-party apps, 36,555 of 59,160
+(counted at 1.1.0).
 
 So `jadart classes` prints the layout, not just the name list:
 
@@ -426,18 +429,19 @@ Stated plainly, because a tool that only lists wins cannot be judged.
   offset-to-field table IS tree-shaken, and the earlier version of this line went on to
   say that every surviving `Field` object is a static. It is not: 245 of the corpus
   binary's 420 are instance fields carrying their own byte offset, and 36,555 of 59,160
-  across the 44 cached apps. Those are printed by name. What remains true is that the
-  fields the optimiser fully inlined leave nothing behind, `BenchAccount.balance` among
-  them, and that a name can only be attached where the receiver's class is stated, so
-  12.6% of the `this.field_0x` lines on the corpus get a name and the rest keep the
-  offset. Inferring the others from trivial getters was measured and stays refused: 7.1%
-  of getters on a clean build, 0 of 14 on an obfuscated one.
+  across the 44 cached apps (counted at 1.1.0). Those are printed by name. What remains
+  true is that the fields the optimiser fully inlined leave nothing behind,
+  `BenchAccount.balance` among them, and that a name can only be attached where the
+  receiver's class is stated, so 14.8% of the `this.field_0x` lines on the clean fixture
+  get a name and the rest keep the offset. Inferring the others from trivial getters was
+  measured and stays refused: 7.1% of getters on a clean build, 0 of 14 on an obfuscated
+  one.
 - **The app's own identifiers, under obfuscation.** A reference build cannot supply them,
   because nobody else compiled this app. Signature matching lifts the library half of that
   loss and leaves the rest.
-- **Tier 3 is arm64 only.** arm32 decodes and structures (tiers 1 and 2) but is not lifted:
-  a Dart `int` is 64-bit and arrives in a register pair there, and the model for that is
-  built but does not yet meet the bar `semdiff` sets.
+- **Tier 3 is arm64 and x86_64 only.** arm32 decodes and structures (tiers 1 and 2) but is
+  not lifted: a Dart `int` is 64-bit and arrives in a register pair there, and the model
+  for that is built but does not yet meet the bar `semdiff` sets.
 - **The epoch registry can never be complete.** About 8% of shipped Flutter apps are built
   from something other than a stable SDK tag. Those are refused by name rather than parsed
   with the nearest grammar.
@@ -453,12 +457,14 @@ versions.py         (hash, arch, pointer model) -> epoch, or refuse
 clusters.py         alloc pass
 fillwalk.py         fill pass, the object graph
 program.py          resolve the graph, Tier 0
-disasm.py           instructions image, per-function arm64, pool annotation
+disasm.py           instructions image, per-function machine code, pool annotation
 cfg.py              Tier 2: dominators, if/else and loops
 expr.py             Tier 3: abstract interpretation over the register file
 dispatch.py         the dispatch table -> selector names
 verify.py           the acceptance gates
 ```
+
+The full list is in [framework/README.md](framework/README.md#modules).
 
 Dev-time harnesses live in `framework/tools/` and nothing under `framework/jadart/` imports
 them, so the tool itself stays offline and dependency-free.

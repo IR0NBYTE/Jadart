@@ -2,18 +2,18 @@
 
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](#install)
-[![tests: 1412](https://img.shields.io/badge/tests-1412-brightgreen.svg)](#tests)
+[![tests: 1403](https://img.shields.io/badge/tests-1403-brightgreen.svg)](#tests)
 
 **A Flutter decompiler.** Point it at an APK and get back a class tree, method bodies as
 pseudo-Dart, the string pool, embedded data tables, and the source names of virtual calls.
 
 It is for reverse engineers, security reviewers, and anyone auditing a shipped Flutter app
-who has hit the wall where most tools stop at ARM64 assembly.
+who has a stripped `libapp.so` and needs more than ARM64 assembly.
 
 Flutter compiles Dart ahead of time. There is no bytecode and no reflection metadata, so
 teams ship banking, fintech, health and identity logic on the assumption that AOT hides it.
-It does not. The public toolchain is simply fragmented, version-fragile, and stops at
-assembly.
+It does not: the snapshot still carries much of the structure of the program, and the rest
+is in the compiled code.
 
 **The rule that shapes everything here: Jadart never prints a confident guess.** An
 instruction it does not model prints as assembly. A call argument it cannot reconstruct
@@ -122,7 +122,7 @@ Each one shows a real property of the format:
 - The comparison flipped: `amount > balance` compiled to `balance < 250`, and Jadart
   prints what the branch actually tests.
 - A `t` name is a value the lifter proved and an `a` name is an argument still holding
-  what the function was entered with; a bare `x2` is one it could not prove, and 6.7% of
+  what the function was entered with; a bare `x2` is one it could not prove, and 4.5% of
   the clean fixture's lifted lines still carry one. Nothing is spelled better than it is
   known.
 
@@ -170,8 +170,8 @@ jadart strings app.apk -g password         # the identifier and literal pool
 jadart constants app.apk                   # embedded data tables, elements and all
 jadart constants app.apk @0xb9b0           # the one table a body names, whole
 jadart xrefs app.apk "some literal"        # who references it
-jadart export app.apk out/                 # the whole browsable tree on disk
-jadart export app.apk out/ --dart          # the same, spelled so that it parses as Dart
+jadart export app.apk -o out/              # the whole browsable tree on disk
+jadart export app.apk -o out/ --dart       # the same, spelled so that it parses as Dart
 jadart symbols app.apk --format r2         # name every function in radare2 (also ida, ghidra)
 jadart hook app.apk Vault.unlock           # a Frida script that logs that function's calls
 jadart serve app.apk --socket ~/.jadart/s  # keep it loaded: later calls take a tenth
@@ -198,13 +198,13 @@ Full walkthroughs: [docs/usage.md](docs/usage.md). Per-command help: `jadart <cm
 | tier | what you get | honest fallback |
 |------|--------------|-----------------|
 | 0 | class / method / field skeleton with the resolved superclass hierarchy (`FluBenchApp extends StatelessWidget`). 2231 named classes, 6730 members, 9013 strings on the clean corpus | classes whose names were stripped keep their structure |
-| 1 | per-function arm64 with direct call targets named and ObjectPool constants resolved to their string or function, including far pool loads (`add xD, x27, #hi; ldr [xD, #lo]`) | unresolved pool slots print their raw offset |
-| 2 | `if`/`else` and loops reconstructed as pseudo-Dart from the CFG, using forward and post-dominators, plus a Cifuentes follow node for the 38.5% of conditionals whose arms each end in their own `return` and so post-dominate at the virtual exit | 1,414 of 8,194 functions (17.3%) print at least one `goto`, and 201 of them hold a region that is genuinely irreducible, where no `goto`-free rendering exists at all. `tools/cfgcheck.py` reads the structured tree back as a program and checks, for every block in the image, that the rendering claims exactly the successors the CFG has |
-| 3 | expressions, by abstract interpretation over the register file: field load/store, arithmetic, `bool`/`null`/int constants, element access, compound `-=`, `return <expr>`, and scalar floating point (including int-to-double and double-to-int conversions, and `math.max`) | any instruction the lifter doesn't model prints as its arm64 line |
-| 3.1 | call arguments from the callee's register arity, read at the target address and so not dependent on the callee having a recovered name (`benchWithdraw(t9, (t4.toSigned(32) >> 1) ~/ 2)`). A call whose result is read gets that result named, so the value can be followed to its use. The function being lifted is read the same way: an argument register its body reads before writing is named by its slot, `a1`, and the signature lists them, `checksum(a1)`, which takes the clean fixture's lines carrying a bare register from 19,446 to 12,289 | the stack convention, an arguments descriptor, and a target outside the image print `(...)` rather than a guess, at the call and in the signature alike |
-| 3.2 | VM runtime stubs rendered as source operations: `throw`, `throw NullCastError()`, `new List()`. A stub is identified by its index in the snapshot's object-store roots, so this works on a plain `--release` build, which keeps no symbol and no `Function` for one: 76 stubs named on each fixture, taking the clean image's `(...)` calls from 9,196 to 5,139. A `Class` owns exactly one kind of code, its own allocation stub, so the `bl` that allocated a value says which class it is: 3,848 of the clean fixture's 4,425 `new` sites print a class. A closure allocation prints the function it runs and the context it captured, `new Closure(sub_0x1eec70, t0)`, each where the rows prove it and `...` where they do not: all 942 on the clean fixture print the function and 913 the context. An `await` prints as one, `var t5 = await t4;`, and an async function's branch to its return stub as `return v;`. Through Dart 3.12 the roots stop short of the stubs behind those, and each takes its name from the vm snapshot's copy of the same code, on the releases whose stub list was checked on a real build: 40 awaits and 78 returns on the clean fixture, none left as an address. Pure machinery is stripped so it never reaches output: frame setup, the stack-overflow check, the write barrier, type tests, and the Smi box-or-tag idiom, which surfaces as a bogus `if (x != x)` if you leave it in | anything else stays a named `bl` |
-| 3.3 | virtual and interface calls attributed to a receiver plus a stable selector offset, `x1.sel_0xb34(...)`. 2,580 of the clean fixture's 3,333 dispatch sites recover both (77.4%) | the rest print `(dynamic call)` |
-| 3.4 | that offset resolved to a **source selector name**: `x2.toString()`, `x2.addListener(...)`. 133 selectors on the clean corpus, naming 23.5% of the dispatch sites that have a recovered offset | names need two agreeing classes, an untied vote AND an offset no other function is known to be placed at, so the rest keep `sel_0x<off>` |
+| 1 | per-function arm64, x86_64 or arm32 with direct call targets named and ObjectPool constants resolved to their string or function, including far pool loads (`add xD, x27, #hi; ldr [xD, #lo]`) | unresolved pool slots print their raw offset |
+| 2 | `if`/`else` and loops reconstructed as pseudo-Dart from the CFG, using forward and post-dominators, plus a Cifuentes follow node for the 38.5% of conditionals whose arms each end in their own `return` and so post-dominate at the virtual exit | 423 of the clean fixture's 8,194 functions (5.2%) print at least one `goto`, and 201 (2.5%) hold a region that is genuinely irreducible, where no `goto`-free rendering exists at all. `tools/cfgcheck.py` reads the structured tree back as a program and checks, for every block in the image, that the rendering claims exactly the successors the CFG has |
+| 3 | expressions, by abstract interpretation over the register file: field load/store, arithmetic, `bool`/`null`/int constants, element access, compound `-=`, `return <expr>`, and scalar floating point (including int-to-double and double-to-int conversions, and `math.max`) | any instruction the lifter doesn't model prints as the machine's own line |
+| 3.1 | call arguments from the callee's register arity, read at the target address and so not dependent on the callee having a recovered name (`benchWithdraw(t9, (t4.toSigned(32) >> 1) ~/ 2)`). A call whose result is read gets that result named, so the value can be followed to its use. The function being lifted is read the same way: an argument register its body reads before writing is named by its slot, `a1`, and the signature lists them, `checksum(a1)`, which leaves 8,043 of the clean fixture's 177,590 lines carrying a bare register | the stack convention, an arguments descriptor, and a target outside the image print `(...)` rather than a guess, at the call and in the signature alike |
+| 3.2 | VM runtime stubs rendered as source operations: `throw`, `throw NullCastError()`, `new List()`. A stub is identified by its index in the snapshot's object-store roots, so this works on a plain `--release` build, which keeps no symbol and no `Function` for one: 85 stubs named on the clean fixture. A `Class` owns exactly one kind of code, its own allocation stub, so the `bl` that allocated a value says which class it is: every one of the clean fixture's 7,308 `new` sites prints a class. A closure allocation prints the function it runs and the context it captured, `new Closure(sub_0x1eec70, t0)`, each where the rows prove it and `...` where they do not: all 946 on the clean fixture print the function and 919 the context. An `await` prints as one, `var t5 = await t4;`, and an async function's branch to its return stub as `return v;`. Through Dart 3.12 the roots stop short of the stubs behind those, and each takes its name from the vm snapshot's copy of the same code, on the releases whose stub list was checked on a real build: 40 awaits and 77 returns on the clean fixture, none left as an address. Pure machinery is stripped so it never reaches output: frame setup, the stack-overflow check, the write barrier, type tests, and the Smi box-or-tag idiom, which surfaces as a bogus `if (x != x)` if you leave it in | anything else stays a named `bl` |
+| 3.3 | virtual and interface calls attributed to a receiver plus a stable selector offset, `x1.sel_0xb34(...)`. 3,325 of the clean fixture's 3,333 dispatch sites recover both (99.8%) | the rest print `sel_0x49df(args);   // virtual dispatch` with no receiver, or `dispatch(args)` where the offset was not read either |
+| 3.4 | that offset resolved to a **source selector name**: `x2.toString()`, `x2.addListener(...)`. 136 selectors on the clean fixture, naming 1,744 of its 3,333 dispatch sites (52.3%) | names need two agreeing classes, an untied vote AND an offset no other function is known to be placed at, so the rest keep `sel_0x<off>` |
 
 Two things sit outside the tier ladder and matter a lot in practice.
 
@@ -220,8 +220,8 @@ like `AB` and `Aba`. Jadart maps each recovered code range back to the covering 
 a real third-party app that recovered **9666 real function names** the snapshot no longer
 held, alongside 7225 string literals and 100% disassembly coverage over 11052 ranges. This
 needs a `.so` that still has a symbol table: an unstripped build intermediate, a debug
-`.so`, or a matching `--split-debug-info` file. A fully stripped shipped `.so` loses those
-names for every tool.
+`.so`, or a matching `--split-debug-info` file. A fully stripped shipped `.so` has lost
+those names.
 
 Selector naming is not a heuristic. A method defined in class `C` occupies `C`'s own
 dispatch row, so `selector_offset = k - cid(C)`, and every class defining that same
@@ -242,8 +242,8 @@ classes, and an offset claimed by two different names is dropped.
 | Android arm32 (`armeabi-v7a`) | ELF32 | uncompressed | Tiers 1 and 2 decode; Tier 3 refuses |
 
 **Twenty registered format epochs**, Dart 2.19 through 3.14.3, across sixteen
-grammar families. Three are beta builds, because Flutter's beta channel pins a Dart
-release of its own and an app published from it carries that hash forever. An
+grammar families. Three were registered from beta builds, because Flutter's beta channel
+pins a Dart release of its own and an app published from it carries that hash forever. An
 unregistered release fails loud with the hash and the command that would identify it.
 
 Dart 3.13 and 3.14 are the newest, and each is registered for 64-bit compressed
@@ -282,18 +282,18 @@ machine's load, so `lift`, which does the same work in one process, stands for t
 test that the work is still spread.
 <!-- bench:end -->
 
-## How it compares
+## How it is measured
 
-`bench/` scores Jadart, AOTopsy, dae and flutterdec by running what each prints for 500
-generated programs planted in a real library, and comparing every store, call and return
-with the CPU. Jadart is ahead on getting values right there and behind on speed. Its
-default text does not parse as Dart; with `--dart` every body does, and scores the same.
-The programs come from the generator Jadart is fuzzed on, which favours it. So a second
-track scores the same four on 575 real functions of 12 open source apps: Jadart shows
-98.7% of 3,197 events right and none wrong, dae 89.2% with 68 wrong and 193 made up,
-AOTopsy 80.4% with 105 and 182, and flutterdec 8.3%, as it prints few of the functions.
-That track has its own bias and Jadart its own gaps, so read
-[bench/RESULTS.md](bench/RESULTS.md) before quoting a number.
+`bench/` runs what Jadart prints and compares every store, call and return with the CPU.
+It has two tracks. Track A plants 500 generated programs in a real library. Track B takes
+575 real functions of 12 open source apps: 98.7% of 3,197 events are right, none is wrong,
+and 42 are left unknown, which is what Jadart prints when it cannot tell.
+
+Read those numbers with three things in mind. The benchmark is made by Jadart's authors.
+Track A's programs come from the generator Jadart is fuzzed on, which favours it; track B
+is there to remove that bias. And the default text does not parse as Dart; with `--dart`
+every body does, and scores the same. The method, the rules and the gaps are in
+[bench/RESULTS.md](bench/RESULTS.md). Speed is measured apart, in [How fast](#how-fast).
 
 ## Why "it parsed" is not evidence
 
@@ -310,8 +310,8 @@ runs the gates, the determinism diff and the suite on every pull request and eve
 to main. The oracles need unicorn, which it does not install, so run those yourself
 before a release.
 
-The full evaluation, including the comparison against `unflutter`, Blutter, Ghidra and
-radare2, is in [EVAL.md](EVAL.md).
+The full evaluation of Jadart, with the failure taxonomy that lists its gaps, is in
+[EVAL.md](EVAL.md).
 
 ## Limits
 
@@ -331,24 +331,29 @@ is unrecoverable and renders `this.field_0x8`.
 What is false is the generalisation that followed. Of those 420 `Field` objects 245 are
 INSTANCE fields, not statics, and each records its own byte offset (`Smi::New(
 Field::TargetOffsetOf(field))`, app_snapshot.cc:2238). Across the 44 cached third-party
-apps it is 36,555 instance fields of 59,160. So Jadart prints the name where the snapshot
-supplies one and the base's class is known, and the offset everywhere else:
+apps it is 36,555 instance fields of 59,160 (counted at 1.1.0). So Jadart prints the name
+where the snapshot supplies one and the base's class is known, and the offset everywhere
+else:
 
 ```
 $ jadart classes libapp.so -f PointerEvent
 
-class PointerEvent extends ... {
-  distance;      // @0x58 unboxed
+...
+class PointerEvent extends _MixinApplication0&Object&Diagnosticable@18353248 {
+  ...
+  distance;   // @0x58 unboxed
   distanceMax;   // @0x60 unboxed
-  transform;     // @0xa4
+  ...
+  transform;   // @0xa4
+  ...
+
 ```
 
 A field keeps its `Field` object when something still points at it: 162 of the corpus's
 245 are the `data` of a surviving implicit getter, implicit setter, or field initializer.
 Everything the optimiser inlined away is gone, which is why the map reaches a minority of
-the accesses and not all of them: 17.1% of the `this` lines on Hacki, 18.0% on com.k.todo,
-and 14.9% on the committed clean fixture, 1,598 of the 10,758 lines that would otherwise
-carry a `this.field_0x`.
+the accesses and not all of them: 14.8% on the committed clean fixture, 1,739 of the
+11,776 lines that would otherwise carry a `this.field_0x`.
 
 Two further channels reach slots those `Field` objects do not, and both read a statement
 the snapshot makes rather than inferring one. A `Class` owns exactly one kind of code, its
@@ -358,14 +363,15 @@ one the compiler makes for a field and names after it, still names that field's 
 where the `Field` survives but its own name is a string only the VM snapshot holds:
 `Color`'s `r`, `g` and `b`. A hand-written setter is not read, because Dart forbids a
 field and a setter of one name in one class, so `set capacity` stores into `_capacity`.
-Together the three take the clean fixture's byte-offset field lines from 55,089 to 53,463,
-the map 871 of them, the accessors 49 more and the allocation stubs 706 more. The map's
-share includes the methods a `PatchClass` owns, what a mixin application takes from its
-mixin and what a patch file adds to a core class, whose receiver class is the class the
-`PatchClass` wraps (`Function::Owner`): 397 functions and 103 lines on that fixture. One
-disagreement refuses a whole channel: on that fixture the implicit accessors agree with
-the `Field` objects that name themselves 145 times out of 145, and the wrapped class
-agrees with the receiver type the function's own signature declares 25 times out of 25.
+When they were added, the three together took the clean fixture's byte-offset field lines
+from 55,089 to 53,463, the map 871 of them, the accessors 49 more and the allocation stubs
+706 more. The map's share includes the methods a `PatchClass` owns, what a mixin
+application takes from its mixin and what a patch file adds to a core class, whose
+receiver class is the class the `PatchClass` wraps (`Function::Owner`): 397 functions and
+103 lines on that fixture. One disagreement refuses a whole channel: on that fixture the
+implicit accessors agree with the `Field` objects that name themselves 145 times out of
+145, and the wrapped class agrees with the receiver type the function's own signature
+declares 25 times out of 25.
 
 A cast states a fourth base's class, on the edges after it. `x as C` calls C's
 type-testing stub, which returns only if the value is assignable, and where no class
@@ -375,8 +381,9 @@ implements C every subtype extends it and keeps C's fields where C has them, so
 printed only where every path to the access proves the class, and each piece of evidence
 is checked against a second one: the implemented bit against the `interfaces` arrays,
 and every specialised stub's own code against the class's subclasses. On the clean
-fixture that names 96 accesses no other channel names, taking the byte-offset field lines
-from 52,626 to 52,556, and 305 to 496 on each of the seven app-sweep libraries.
+fixture that named 96 accesses no other channel names when it was added, taking the
+byte-offset field lines from 52,626 to 52,556, and 305 to 496 on each of the seven
+app-sweep libraries (measured at 1.4.0).
 
 **Twenty supported epochs today**, 2.19 through 3.14.3. This paragraph used to say
 "one, and three more identified and refused"; that was true when it was written and stopped
@@ -388,25 +395,26 @@ not an open question, because `verify` decides when it is right.
 
 **Obfuscation removes the app's own names permanently.** `--obfuscate` removes about 43%
 of snapshot objects, which are the identifier strings, so name recall from the binary
-drops to roughly 2% for every tool. Jadart keeps 100% string-literal recall and 100%
-disassembly coverage there, and selector naming degrades to roughly 1 name because the
+drops to roughly 2%. Jadart keeps 100% string-literal recall and 100%
+disassembly coverage there, and selector naming degrades to one or two names because the
 corroboration vote needs identifiers to count. `dwarf_stack_traces_mode` builds also yield
 about 1 selector: the `.symtab` still has the real names, but only 245 of 2175 Functions
-keep the snapshot `Code` to owner-`Class` link the offset arithmetic needs. Both degrade
-to the Tier 3.3 rendering, never to a guess. `--sigs` recovers the *library* half of that
-loss from a reference build (see [Naming library code](docs/usage.md#naming-library-code-that-was-obfuscated-away));
-the app's own functions stay anonymous, because no reference contains them.
+(counted at 1.1.0) keep the snapshot `Code` to owner-`Class` link the offset arithmetic
+needs. Both degrade to the Tier 3.3 rendering, never to a guess. `--sigs` recovers the
+*library* half of that loss from a reference build (see [Naming library
+code](docs/usage.md#naming-library-code-that-was-obfuscated-away)); the app's own
+functions stay anonymous, because no reference contains them.
 
 **No UI.** Jadart is a CLI. A navigable viewer is on the roadmap, not in the box.
 
-**Arguments and unmodelled instructions are marked, not invented.** Calls using the stack
-convention print `(...)`. Any instruction the lifter doesn't model prints as arm64. With
-`--dart`, `export` and `lift` spell the same text so that it parses as Dart,
-`f(unknownArgs)` and `asm("...")`, and every unknown is still a word to count
-([usage](docs/usage.md#text-the-dart-parser-takes---dart)). The
-whole annotate, strip, CFG, structure, lift pipeline runs with **zero exceptions over
-16,382 code ranges**, the clean build's 8,194 and the obfuscated build's 8,188, and over a
-real third-party app.
+**Arguments and unmodelled instructions are marked, not invented.** A call whose arguments
+could not be read prints `(...)`. An instruction the lifter doesn't model prints as the
+machine's own line. With `--dart`, `export` and `lift` spell the same text so that it
+parses as Dart, `f(unknownArgs)` and `asm("...")`, and every unknown is still a word to
+count ([usage](docs/usage.md#text-the-dart-parser-takes---dart)). The whole annotate,
+strip, CFG, structure, lift pipeline runs with **zero exceptions over 16,382 code
+ranges**, the clean build's 8,194 and the obfuscated build's 8,188, and over a real
+third-party app.
 
 
 ## Using it from a coding agent
@@ -520,36 +528,40 @@ What to know before relying on it:
 | [docs/x86_64-design.md](docs/x86_64-design.md) | reading x86_64 code: registers, patterns, the decoder, how tier 3 lifts it, and what checks it |
 | [docs/lift-cost.md](docs/lift-cost.md) | why `lift` takes more than three times what it did on 1.1.0: each change that cost 3%, and what it bought |
 | [DESIGN.md](DESIGN.md) | the annotated Dart AOT snapshot format, cited to dart-lang/sdk |
-| [EVAL.md](EVAL.md) | evaluation against existing tools, and the failure taxonomy |
+| [EVAL.md](EVAL.md) | how Jadart is evaluated and what it measures, and the failure taxonomy |
 | [skills/](skills/flutter-reverse-engineering/SKILL.md) | a portable Flutter reverse-engineering skill for coding agents |
 | [CHANGELOG.md](CHANGELOG.md) | what changed, and what the version number covers |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | how to add an epoch, a grammar or a gate |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | the licence of the code Jadart ports from elsewhere |
 
 ## Repository layout
 
 ```
 framework/            jadart itself, plus its test suite
-  jadart/             containers (elf, macho, container), the snapshot stream
-                      (stream, versions, cids, cidtables, snapshot, clusters,
-                      fillwalk, fill, fields, program, symbols), the decompiler
-                      (disasm, cfg, expr, dispatch, callgraph, signatures, ir,
-                      ssa, lower), the gates (verify), and the CLI (cli, console,
-                      export, errors)
-  tools/              gen_cids, gen_epoch, sdk_source, build_corpus, measure,
-                      cfgcheck, irfuzz, appsweep, ctfbench, bench, quality, semdiff,
-                      fencecheck
+  jadart/             containers (elf, macho, container, source), the snapshot stream
+                      (stream, versions, cids, cidtables, snapshot, clusters, fillwalk,
+                      fill, fields, baseobjects, held, program, symbols), the stubs
+                      (objstore, vmstubs), the decompiler (disasm, branches, cfg, expr,
+                      x64lift, dispatch, callgraph, graph, signatures, ir, ssa, lower,
+                      dartspell), the gates (verify), and the CLI (cli, console, export,
+                      behavior, diff, hooks, interop, serve, keep, workers, errors)
+  tools/              gen_cids, gen_epoch, gen_objstore, gen_thread_slots, sdk_source,
+                      tagwatch, build_corpus, measure, cfgcheck, irfuzz, irfuzz_x64,
+                      pbfuzz, appsweep, ctfbench, bench, quality, semdiff, fencecheck
   tests/test_core.py  validation against the FluBench corpus
 flubench/             the controlled corpus: a labelled construct app and its harness
   app/                the Flutter app whose declared symbols are exact ground truth
-  artifacts/          the arm64 fixtures, clean and --obfuscate
+  artifacts/          the arm64 and x86_64 fixtures, clean and --obfuscate
   corpus/             one build per distinct snapshot hash (regenerate, not committed)
+bench/                the scored benchmark and its results
+skills/               the skill for coding agents
 docs/                 usage, support, the Flutter internals explainer, and the logo
 ```
 
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1412 tests
+cd framework && python3 -m pytest tests -q     # 1403 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -557,12 +569,12 @@ cd framework && python3 -m pytest tests -q     # 1412 tests
 Some tests need something this repository does not ship: a multi-version corpus, an
 `--obfuscate` build of another app, `unicorn` for the differential oracles. Those skip
 with the reason named, and pytest reports them as skips rather than passes. On a fresh
-clone with capstone installed, expect about 1366 of the 1412 to run and the other 46 to
+clone with capstone installed, expect about 1357 of the 1403 to run and the other 46 to
 skip for one of those reasons.
 
-The arm64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh clone runs
-the suite with no Flutter install. Tests whose fixture is missing skip and say which one.
-Rebuilding, or extending to more Dart versions, needs Flutter on `PATH`:
+The arm64 and x86_64 FluBench fixtures, clean and `--obfuscate`, are committed, so a fresh
+clone runs the suite with no Flutter install. Tests whose fixture is missing skip and say
+which one. Rebuilding, or extending to more Dart versions, needs Flutter on `PATH`:
 
 ```bash
 bash flubench/build.sh                          # the arm64 clean + obfuscated fixtures

@@ -1,11 +1,11 @@
-"""Reads what a tool prints for a real body and runs it in the World the CPU ran in.
+"""Reads what Jadart prints for a real body and runs it in the World the CPU ran in.
 
 Track A's texts are integers, fields and one call. A real body prints strings, doubles,
 constants, allocations, names of fields and of other functions, so the parser here is a
 wider one; the statements and jumps are read by ir.compile_lines, as in track A. What a
 text leaves open (the width of a field, where the elements of a list begin, which offset
 a field's name stands for) is answered from the binary or from what the CPU itself read
-at that address, and the same way for every tool: RULES.md, track B, lists each answer."""
+at that address: RULES.md, track B, lists each answer."""
 import math
 import os
 import re
@@ -198,7 +198,7 @@ class P:
             depth += {"<": 1, "(": 1, "[": 1, "{": 1, ">": -1, ")": -1, "]": -1, "}": -1,
                       ">>": -2, ">>>": -3}.get(c, 0)
             if c in (">", ">>", ">>>"):
-                depth = max(depth, 0)       # AOTopsy cuts the front of a type's name off
+                depth = max(depth, 0)       # the front of a type's name may be cut off
             self.eat()
 
     def close(self, a, b):
@@ -483,14 +483,11 @@ def added(ix):
 
 
 def plain(name):
-    """A function's name as every tool can print it: no privacy key, no accessor colon,
-    operators by one spelling."""
+    """A function's name with no privacy key, no accessor colon, and one spelling for the
+    unary minus."""
     name = re.sub(r"@\d+|(?<=\w)_\d{7,}(?=$|\.)", "", name)
     name = re.sub(r"^(?:dyn:|get:|set:|init:)+", "", name)
-    ops = {"op_index_set": "[]=", "op_index": "[]", "op_eq": "==", "op_add": "+",
-           "op_sub": "-", "op_mul": "*", "op_div": "/", "op_lt": "<", "op_gt": ">",
-           "op_le": "<=", "op_ge": ">=", "unary-": "-"}
-    return ops.get(name, name).strip("_")
+    return {"unary-": "-"}.get(name, name).strip("_")
 
 
 class Run:
@@ -507,10 +504,9 @@ class Run:
             for r in (0, *range(8, 15), *range(16, 21), 23, 24, 25):
                 self.reg[f"x{r}"] = None
             self.reg.update({f"d{r}": None for r in range(8, 32)})
-        self.sp = SP0
         if body.frame and not dialect.asm:   # a text starts after the frame is made
             self.reg["x29"] = SP0 - 0x10
-            self.sp = self.reg["x15"] = SP0 - body.room
+            self.reg["x15"] = SP0 - body.room
         self.tmp, self.slots, self.unk = {}, {}, set()
         self.own = set()                     # the frame's words the text wrote
         self.count, self.ev = {}, []
@@ -629,8 +625,6 @@ class Run:
     def field(self, base, f):
         """[(offset, width)] a field's spelling may stand for, off the value `base`."""
         got, b = self.d.attr(f), raw_of(base)
-        if b == THREAD and f in getattr(self.d, "thread", ()):
-            return [(self.d.thread[f], 8)]
         if got and got[0] != "ret" and self.d.untagged and b is not None and f != "tags" \
                 and (STACK[0] <= b < STACK[1] or THREAD <= b < TEXT):
             got = got[0] + 1, got[1]         # not a heap object: no tag to take off
@@ -703,8 +697,6 @@ class Run:
         got = self.constant(lambda r: self.app.objects[r] == ("string", s))
         if got:
             return got
-        if s.startswith("unresolved_"):      # AOTopsy's word for what it cannot tell
-            return None
         cut = re.sub(r"(?:\.\.\.|\u2026)$", "", s)
         if cut != s and len(cut) > 20:       # printed in part
             got = self.constant(lambda r: self.app.objects[r][0] == "string"
@@ -769,9 +761,6 @@ class Run:
     def by_name(self, name, owner=""):
         """What a printed callee is: (kind, detail), as machine.called says of the CPU's.
         A name is looked for among what this body calls."""
-        got = self.d.target(self.b, name)
-        if got:
-            return got
         nm, ow = plain(name), plain(owner)
         full = plain(f"{owner}.{name}") if owner else nm
         hit = []
@@ -874,7 +863,7 @@ class Run:
             key = stub_kind(what)[1]
         elif kind == "return":
             v = vals[0] if vals else self.reg.get("x0") if self.d.registers else None
-            self.ev.append(("ret", self.out(v) if self.d.x0_shown else None, self.at))
+            self.ev.append(("ret", self.out(v), self.at))
             end = True
         else:
             raise Abort(f"a call with no rule: {what}")
@@ -987,8 +976,7 @@ class Run:
         """Whether `x.f` is a getter or setter called through the dispatch table and not a
         field: Dart spells the two alike. It is a field where the CPU read or wrote a
         field of that name of `x` in this run, or where the body makes no such call."""
-        if not self.d.getters or not self.b.virtual or self.d.attr(f) \
-                or f in getattr(self.d, "thread", ()):
+        if not self.b.virtual or self.d.attr(f):
             return False
         base = raw_of(base)
         return not any(base is not None and base + o & M64 in self.t.kinds
@@ -1029,9 +1017,6 @@ class Run:
         return self.member(self.ev_(base), f)
 
     def e_idx(self, base, ix):
-        got = self.d.index(self, base, ix)
-        if got is not NotImplemented:
-            return got
         return self.load(self.element(self.ev_(base), self.ev_(ix), added(ix)), 0)
 
     def e_tern(self, c, a, b):
@@ -1056,11 +1041,6 @@ class Run:
             y = self.truth(self.ev_(b))
             return None if x is None or y is None else y
         x, y = self.ev_(a), self.ev_(b)
-        if self.d.registers and op in ("<", ">", "<=", ">="):
-            # `w2 < 2` compares 32 bits, and with the sign, as `x2 < 2` does of 64.
-            x, y = (v - (1 << 32) & M64 if n[0] == "name" and re.fullmatch(r"w\d+", n[1])
-                    and isinstance(v, int) and v >> 31 == 1 else v
-                    for n, v in ((a, x), (b, y)))
         return self.op(op, x, y)
 
     def op(self, op, a, b):
@@ -1077,8 +1057,6 @@ class Run:
         a, b = (int(x) & M64 for x in (a, b))
         if op[0] == "u":
             return {"u<": a < b, "u>": a > b, "u<=": a <= b, "u>=": a >= b}[op]
-        if op == "/" and self.d.registers:
-            op = "~/"
         v = ir.binop_safe(op, a, b)
         return bool(v) if v is not None and op in ("<", ">", "<=", ">=") else v
 
@@ -1119,11 +1097,6 @@ class Run:
 
     # --- calls in a text
     def e_new(self, name, args):
-        got = self.d.target(self.b, name)
-        if got:
-            for a in args:
-                self.ev_(a)
-            return self.invoke(*got, [])
         if not args and name in ("Context", "Closure", "List", "double", "int") or \
                 name in ("Closure", "Context", "double", "int"):
             for a in args:
@@ -1157,9 +1130,6 @@ class Run:
         return self.invoke(kind, what, args)
 
     def e_meth(self, base, name, args):
-        got = self.d.method(self, base, name, args)
-        if got is not NotImplemented:
-            return got
         if base[0] in ("name", "attr") and not self.valued(base):
             owner = self.dotted(base)
             kind, what = self.by_name(name or owner + ".", owner if name else "")
@@ -1201,7 +1171,7 @@ class Run:
         """Whether a dotted name is a value here and not the name of a class."""
         while base[0] == "attr":
             base = base[1]
-        return base[0] != "name" or bool(self.known(base[1])) or self.d.valued(base[1])
+        return base[0] != "name" or bool(self.known(base[1]))
 
     def dotted(self, base):
         return base[1] if base[0] == "name" else self.dotted(base[1]) + "." + base[2]
@@ -1215,20 +1185,12 @@ class Run:
         if k == "name":
             if self.d.set(self, lhs[1], val):
                 return
-            r = self.d.reg_of(lhs[1])
-            if r == "xzr":
-                return
-            if r and self.d.registers:
-                self.put(r, raw_of(val))
-            else:
+            if self.d.reg_of(lhs[1]) != "xzr":
                 self.tmp[lhs[1]] = val
         elif k == "attr":
             self.assign_field(self.ev_(lhs[1]), lhs[2], val)
         elif k == "idx":
-            base = self.d.index_at(self, lhs[1], lhs[2])
-            if base is NotImplemented:
-                base = self.element(self.ev_(lhs[1]), self.ev_(lhs[2]),
-                                    added(lhs[2]))
+            base = self.element(self.ev_(lhs[1]), self.ev_(lhs[2]), added(lhs[2]))
             self.store(base, 0, val)
         elif k == "deref":
             self.store(self.ev_(lhs[1]), 0, val)
@@ -1236,8 +1198,6 @@ class Run:
             raise Abort("assignment to no place")
 
     def stmt(self, s):
-        if s == "__abort;":
-            raise Abort("the text leaves code out here")
         if s in ("return;", "return"):
             return ("ret", self.reg["x0"] if self.level == "M" else None)
         if re.match(r"return\b", s) and s.endswith(";"):
@@ -1262,8 +1222,7 @@ class Run:
         if m and s.endswith(";"):
             s = s[m.end():]
             if re.fullmatch(r"\w+;", s):
-                if not (self.d.registers and self.d.reg_of(s[:-1])):
-                    self.tmp[s[:-1]] = None
+                self.tmp[s[:-1]] = None
                 return None
         if not s.endswith(";"):
             return self.raw(s)
@@ -1373,7 +1332,7 @@ def idle(r, s):
     m = re.fullmatch(r"(?:\w+ )?(?:\w+ = )?(\w+)\((.*)\);", s.split("\0")[0].strip())
     if not m:
         return False
-    at = re.search(r"0x([0-9a-f]+)$", m.group(1) if m.group(1) != "__at" else m.group(2))
+    at = re.search(r"0x([0-9a-f]+)$", m.group(1))
     if at:
         return called(r.app, int(at.group(1), 16) - r.app.va)[0] == "nothing"
     return "WriteBarrier" in m.group(1)
@@ -1381,8 +1340,8 @@ def idle(r, s):
 
 def meet(r, ops, labels, *ways):
     """Where the two ways out of a branch meet with nothing done on either but a write
-    barrier, or None. Every tool prints that barrier's test, and half of them lose the
-    register it reads; a run goes on past it, for either way leads to the same."""
+    barrier, or None. A text prints that barrier's test and may lose the register it
+    reads; a run goes on past it, for either way leads to the same."""
     ends = []
     for at in ways:
         for _ in range(12):

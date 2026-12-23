@@ -5,8 +5,7 @@ pc_offset (`bl #0xb8334`). Only the print layer turns that into a virtual addres
 used to decide which operands to turn from the mnemonic text: a list that named arm64's
 spelling (`b.eq`) and missed arm32's (`beq`, `blls`), so in `disasm` over every range of
 arm32-2.19.6, 48,839 of the 85,944 PC-relative branches stayed pc_offsets beside virtual
-addresses. darter, the one other Flutter tool that disassembles arm32, has the same bug
-for calls. The Dart VM's own disassembler decides from the encoding, and so does this: on
+addresses. The Dart VM's own disassembler decides from the encoding, and so does this: on
 both instruction sets the class of a PC-relative branch or address is fixed by the top
 byte of the word (bits 31:24), and its target by the immediate field.
 

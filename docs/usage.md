@@ -21,6 +21,7 @@ out/
   assets/         the Flutter asset bundle, unwrapped and decoded
   assets.txt      what each asset is, and which are worth opening first
   container.txt   what else is in the container, and what reads it
+  constants.txt   the embedded data tables, elements and all
   strings.txt     the recovered identifier and literal pool
   pool.txt        ObjectPool entries that resolve to a name
   selectors.txt   virtual-dispatch selector offsets -> names
@@ -34,7 +35,7 @@ directory holds. An export is known by the `summary.txt` it writes, so a directo
 holds one of those names without it, a Flutter project's `assets/` say, is refused even
 with `--replace`: jadart cannot tell they are its own.
 
-Each library goes where its url says, as Blutter lays it out, unless that file is already
+Each library goes where its url says, unless that file is already
 another library's on a disk that ignores case, or a directory another library needs. Then
 it takes `~2` (or the next free number) before `.dart`, the same on every platform, and
 `summary.txt` lists each one it moved. Obfuscated builds need this: their library tokens
@@ -188,12 +189,12 @@ handled by one rule with neither special-cased.
 |------|--------------|-----------------|
 | 0 | class / method / field skeleton with the resolved superclass hierarchy (`FluBenchApp extends StatelessWidget`). 2231 named classes, 6730 members, 9013 strings on the clean corpus | classes whose names were stripped keep their structure |
 | 1 | per-function arm64, x86_64 or arm32 with direct call targets named and ObjectPool constants resolved to their string or function, including far pool loads (`add xD, x27, #hi; ldr [xD, #lo]`) | unresolved pool slots print their raw offset |
-| 2 | `if`/`else` and loops reconstructed as pseudo-Dart from the CFG, using forward and post-dominators, plus a Cifuentes follow node for the 36% of conditionals whose arms each end in their own `return` and so post-dominate at the virtual exit | 19.2% of functions still emit at least one `goto`, against 7.8% that are genuinely irreducible. `tools/cfgcheck.py` reads the structured tree back as a program and checks, for every block in the image, that the rendering claims exactly the successors the CFG has |
+| 2 | `if`/`else` and loops reconstructed as pseudo-Dart from the CFG, using forward and post-dominators, plus a Cifuentes follow node for the 38.5% of conditionals whose arms each end in their own `return` and so post-dominate at the virtual exit | 423 of the clean fixture's 8,194 functions (5.2%) print at least one `goto`, and 201 (2.5%) hold a region that is genuinely irreducible, where no `goto`-free rendering exists at all. `tools/cfgcheck.py` reads the structured tree back as a program and checks, for every block in the image, that the rendering claims exactly the successors the CFG has |
 | 3 | expressions, by abstract interpretation over the register file: field load/store, arithmetic, `bool`/`null`/int constants, element access, compound `-=`, `return <expr>`, and scalar floating point (including int-to-double and double-to-int conversions, and `math.max`) | any instruction the lifter doesn't model prints as the machine's own line |
 | 3.1 | call arguments from the callee's register arity, read at the target address and so not dependent on the callee having a recovered name (`benchWithdraw(t9, (t4.toSigned(32) >> 1) ~/ 2)`). A call whose result is read gets that result named, so the value can be followed to its use. The function being lifted is read the same way: an argument register its body reads before writing is named by its slot, `a1`, and the signature lists them, `checksum(a1)` | the stack convention, an arguments descriptor, and a target outside the image print `(...)` rather than a guess, at the call and in the signature alike |
-| 3.2 | VM runtime stubs rendered as source operations: `throw`, `throw NullCastError()`, `new List()`. A stub is identified by its index in the snapshot's object-store roots, so this works on a plain `--release` build, which keeps no symbol and no `Function` for one: 76 stubs named on each fixture, taking the clean image's `(...)` calls from 9,196 to 5,139. A closure allocation prints the function it runs and the context it captured, `new Closure(sub_0x1eec70, t0)`, each where the rows prove it and `...` where they do not: all 942 on the clean fixture print the function and 913 the context. An `await` prints as one, `var t5 = await t4;`, and an async function's branch to its return stub as `return v;`. Through Dart 3.12 the roots stop short of the stubs behind those, and each takes its name from the vm snapshot's copy of the same code, on the releases whose stub list was checked on a real build: 40 awaits and 78 returns on the clean fixture, none left as an address. Pure machinery is stripped so it never reaches output: frame setup, the stack-overflow check, the write barrier, type tests, and the Smi box-or-tag idiom, which surfaces as a bogus `if (x != x)` if you leave it in | anything else stays a named `bl` |
-| 3.3 | virtual and interface calls attributed to a receiver plus a stable selector offset, `x1.sel_0xb34(...)`. About 74% of dispatch sites recover both | the rest print `(dynamic call)` |
-| 3.4 | that offset resolved to a **source selector name**: `x2.toString()`, `x2.addListener(...)`. 133 selectors on the clean corpus, naming 23.5% of the dispatch sites that have a recovered offset | names need two agreeing classes, an untied vote AND an offset no other function is known to be placed at, so the rest keep `sel_0x<off>` |
+| 3.2 | VM runtime stubs rendered as source operations: `throw`, `throw NullCastError()`, `new List()`. A stub is identified by its index in the snapshot's object-store roots, so this works on a plain `--release` build, which keeps no symbol and no `Function` for one: 85 stubs named on the clean fixture. A closure allocation prints the function it runs and the context it captured, `new Closure(sub_0x1eec70, t0)`, each where the rows prove it and `...` where they do not: all 946 on the clean fixture print the function and 919 the context. An `await` prints as one, `var t5 = await t4;`, and an async function's branch to its return stub as `return v;`. Through Dart 3.12 the roots stop short of the stubs behind those, and each takes its name from the vm snapshot's copy of the same code, on the releases whose stub list was checked on a real build: 40 awaits and 77 returns on the clean fixture, none left as an address. Pure machinery is stripped so it never reaches output: frame setup, the stack-overflow check, the write barrier, type tests, and the Smi box-or-tag idiom, which surfaces as a bogus `if (x != x)` if you leave it in | anything else stays a named `bl` |
+| 3.3 | virtual and interface calls attributed to a receiver plus a stable selector offset, `x1.sel_0xb34(...)`. 3,325 of the clean fixture's 3,333 dispatch sites recover both (99.8%) | the rest print `sel_0x49df(args);   // virtual dispatch` with no receiver, or `dispatch(args)` where the offset was not read either |
+| 3.4 | that offset resolved to a **source selector name**: `x2.toString()`, `x2.addListener(...)`. 136 selectors on the clean fixture, naming 1,744 of its 3,333 dispatch sites (52.3%) | names need two agreeing classes, an untied vote AND an offset no other function is known to be placed at, so the rest keep `sel_0x<off>` |
 
 **On x86_64** the same tiers print the same way, with that machine's names: a bare
 register is `rax` or `xmm1`, and an instruction that stays raw is the x86_64 one.
@@ -216,7 +217,7 @@ descriptor, reads its arguments off the stack, or is handed a double, the spelli
 call prints where it cannot read its callee's list. A name is printed only while the
 register still holds the entry value on every path to the line: after a write, a call, a
 join that disagreed or a loop that rewrites it the register reads as the lifter always
-read it, bare or by a fresh name, and a raw arm64 line reads the machine's register as
+read it, bare or by a fresh name, and a raw machine line reads the machine's register as
 it is. An argument the caller pushed on the stack is named the same way where the
 snapshot states how many parameters the function takes: the first at the highest slot,
 so `ldr x0, [x29, #0x10]` in a function of three reads `a2`, and the signature then
@@ -333,8 +334,8 @@ like `AB` and `Aba`. Jadart maps each recovered code range back to the covering 
 a real third-party app that recovered **9666 real function names** the snapshot no longer
 held, alongside 7225 string literals and 100% disassembly coverage over 11052 ranges. This
 needs a `.so` that still has a symbol table: an unstripped build intermediate, a debug
-`.so`, or a matching `--split-debug-info` file. A fully stripped shipped `.so` loses those
-names for every tool.
+`.so`, or a matching `--split-debug-info` file. A fully stripped shipped `.so` has lost
+those names.
 
 Selector naming is not a heuristic. A method defined in class `C` occupies `C`'s own
 dispatch row, so `selector_offset = k - cid(C)`, and every class defining that same
@@ -352,9 +353,9 @@ instructions image. That is the address IDA, Ghidra, radare2 and a debugger all 
 can be pasted straight into one. `jadart info` prints the anchor, and `info -j` carries it
 with the rule, so a caller holding only a `pc_offset` can do the arithmetic itself.
 
-A Dart 3.13 build exports one instructions image, as `_kDartSnapshotText`, and that is
-the anchor there. Read it from `info` rather than assuming either name; the scripts
-`symbols` and `hook` write already carry the one their binary exports.
+A build from Dart 3.13 on exports one instructions image, as `_kDartSnapshotText`, and
+that is the anchor there. Read it from `info` rather than assuming either name; the
+scripts `symbols` and `hook` write already carry the one their binary exports.
 
 ```
 $ jadart info libapp.so | tail -4
@@ -397,17 +398,22 @@ that kept a name, because `--obfuscate` discards a function's `Code` object whil
 its instructions in place, and those ranges are real and reachable.
 
 ```
-$ jadart functions TheTimer.apk --sigs dart33.sig -s callers
-// 9213 code ranges  snapshot 203  signature 4334  anonymous 4676
-// address = 0xc6580 (_kDartIsolateSnapshotInstructions) + pc_offset
-address           size  calls    in  name
-0x2d7860           128      0  6095  stub _iso_stub_StackOverflowSharedWithoutFPURegsStub~
-0x2d79e0           180      0   810  stub _iso_stub_AllocateMintSharedWithoutFPURegsStub~
-0x2d7764           252      0   645  stub _iso_stub_AllocateArrayStub~
-0xc8d90            584      4   452  _interpolate~
+$ jadart functions libapp.so -s callers -n 5
+// 8194 code ranges  snapshot 6849  roots 85  anonymous 1260
+// address = 0x136a80 (_kDartIsolateSnapshotInstructions) + pc_offset
+address           size  calls    in   vin  name
+0x2d5670           128      0  5093     -  _iso_stub_StackOverflowSharedWithoutFPURegsStub
+0x2d5d00            76      0   884     -  _iso_stub_NullCastErrorSharedWithoutFPURegsStub
+0x2d4848           220      0   611     -  _iso_stub_AllocateClosureStub
+0x2d57f0           184      0   605     -  _iso_stub_AllocateMintSharedWithoutFPURegsStub
+0x2c4548            48      1     1   522  get:buffer
+... 8189 more (raise with -n, or -n 0 for all)
 ```
 
-Two columns exist here that a native disassembler has no way to fill:
+`vin` is the number of virtual call sites that could reach the function through the
+dispatch table, and `-` where there is none.
+
+The list also says two things a native disassembler has no way to know:
 
 **Where the name came from.** `snapshot` was serialised into the binary, `symtab` was
 backfilled from the ELF symbol table on a dwarf build, `roots` is a runtime stub placed by
@@ -431,16 +437,16 @@ body, never from reading the text back.
 `calls` has one entry per callee, in the order it first appears. `count` is the number of
 times the body calls it, given only where that is more than once. `kind` is `direct`,
 `alloc` (an allocation stub or site), `stub` (a runtime stub: `throw`, `rethrow`,
-`NullCastError` and the like), `tail` (the `goto` a body leaves by, under the name the
-body prints: a stub's, a function's, or `sub_0x...` for an address with none), `virtual`
-(a dispatch, named by its selector as printed: `build`, `sel_0xf0a`, a getter `field`, a
-setter `field=`), `runtime` (a call into the VM runtime through the CallToRuntime stub,
-named `runtime_0x470` by the Thread slot its entry is read from) or `indirect` (a call
-through a value, named by the expression it calls, or by its register in a body printed
-flat). An entry whose callee is a code range in this
-binary also has its `va`, the address `lift` and `disasm` take; a virtual or indirect one
-has none. A call printed with its arguments cut, `Positioned.directional(...)`, counts
-like any other.
+`NullCastError` and the like), `tail` (the call a body leaves by, printed `return
+f(...);`, or as a `goto` where that cannot be written; under the name the body prints: a
+stub's, a function's, or `sub_0x...` for an address with none), `virtual` (a dispatch,
+named by its selector as printed: `build`, `sel_0xf0a`, a getter `field`, a setter
+`field=`), `runtime` (a call into the VM runtime through the CallToRuntime stub, named
+`runtime_0x470` by the Thread slot its entry is read from) or `indirect` (a call through a
+value, named by the expression it calls, or by its register in a body printed flat). An
+entry whose callee is a code range in this binary also has its `va`, the address `lift`
+and `disasm` take; a virtual or indirect one has none. A call printed with its arguments
+cut, `Positioned.directional(...)`, counts like any other.
 
 `strings` has one entry per pool slot the body prints a String from: `text`, the
 literal as the body prints it, and `pool`, the slot's offset as `xrefs <path> pool`
@@ -479,7 +485,7 @@ jadart xrefs libapp.so function 0x1a2b40
 jadart xrefs libapp.so string sourdough --class Licence
 ```
 
-`jadart xrefs` used to resolve ObjectPool entries only. On the corpus binary that is 349
+`jadart xrefs` used to resolve ObjectPool entries only. On the clean fixture that is 312
 pool references against **34,979 direct calls**, so it answered about one call site in a
 hundred. It now also takes a function name or address and reports its call sites, the way
 r2 spells `axt`:
@@ -489,7 +495,7 @@ $ jadart xrefs libapp.so benchWithdraw
 // resolved as function
 // benchWithdraw  0x1eebac
   1 direct call site
-    0x1ee830       428 bytes  benchRunAll
+    0x1ee830       428 bytes  ::.benchRunAll
 ```
 
 A string or pool entry can match and still have no load in the code that the scan sees,
@@ -505,13 +511,15 @@ calls, `--depth N` levels out (1 to 6, default 1), `--direction callers|callees|
 writes Graphviz, with node ids that are addresses and names only in quoted labels. A
 virtual edge is a call that may land there, drawn dashed. The graph stops at 200 nodes
 (`-n` changes it, `-n 0` for all) and says what it left out; `--whole` writes every
-function, 8194 nodes and 47358 edges on the clean fixture, in 0.8 s.
+function, 8194 nodes and 47358 edges on the clean fixture, in 0.8 s. The kind has to be
+written: `xrefs FILE NAME --graph` is refused.
 
 ```
 $ jadart xrefs libapp.so function benchFetchToken --graph
 // call graph around benchFetchToken  depth 1, both directions: 8 functions, 7 calls
-0x1ee7b8   -> 0x157418   direct   benchFetchToken -> sub_0x157418
-0x1ee7b8   -> 0x1c15ec   direct   benchFetchToken -> Future.delayed
+...
+0x1ee7b8   -> 0x157418   direct   benchFetchToken -> _iso_stub_AwaitStub
+0x1ee7b8   -> 0x15765c   direct   benchFetchToken -> _iso_stub_InitAsyncStub
 ...
 $ jadart xrefs libapp.so function benchRunAll --depth 2 --dot | dot -Tsvg > calls.svg
 ```
@@ -534,8 +542,8 @@ Some apps put nothing interesting in Dart at all. BrunnerCTF 2025's "Brod and Co
 the flag is not in the snapshot, it is inside an 18KB `libnative.so` the app reaches over
 FFI, and the Dart half is a map to it rather than the answer. Jadart already recovered
 every piece of that map, the library name from `strings`, the reading code from `xrefs`,
-the looked-up symbols from `lift`, and made the analyst assemble it. `jadart ffi` puts
-the three on one page:
+the looked-up symbols from `lift`, and made the analyst assemble it. `jadart ffi` puts the
+three on one page (this output is from 1.1.0, and cut at the `...`):
 
 ```
 $ jadart ffi libapp.so
@@ -549,6 +557,7 @@ libnative.so   pool_0xd650
       printToConsole("Native library loaded successfully");
       printToConsole("Main function: process_data_complete");
       printToConsole("VULNERABILITIES ACTIVE: Buffer overflow, weak crypto, format string");
+  ...
   _open@9050071  0x31cf50  136 bytes
       pool_0xd6d8.field_0x8("libnative.so", NULL);
 ```
@@ -587,7 +596,7 @@ $ jadart behavior libapp.so
 network   sockets, HTTP and WebSocket clients and servers
   dart:io  8 functions  _InternetAddress 8
   no call or reference from outside Dart, Flutter and its own libraries
-
+...
 base64   base64 codecs, which also turn stored bytes into keys at runtime
   dart:convert  16 functions  Base64Codec 4, Base64Decoder 1, Base64Encoder 1, ...
   Base64Codec.decode  0x1eeb00
@@ -639,19 +648,20 @@ libraries" rather than "absent", and ends with the count of what it could not na
 
 ### Virtual calls are resolved, not just labelled
 
-Call edges come in three kinds and only the first is a plain `bl`: direct (34,979 sites),
-indirect through a register (5,370), and pool-mediated (349, a function torn out of the
-pool and called later). The indirect ones are where a Dart image differs most from native
-code, and they are not left as "indirect": a virtual call goes through the dispatch-table
-register, and the serialized dispatch table says which classes implement that selector. So
-**48% of indirect sites resolve to a concrete set of possible targets**, and the rest are
-counted as opaque, which is what a closure call through a captured context genuinely is.
+Call edges come in three kinds and only the first is a plain `bl`: direct (34,979 sites on
+the clean fixture), indirect through a register (5,370), and pool-mediated (312, a
+function torn out of the pool and called later). The indirect ones are where a Dart image
+differs most from native code, and they are not left as "indirect": a virtual call goes
+through the dispatch-table register, and the serialized dispatch table says which classes
+implement that selector. So **58% of indirect sites (3,095) resolve to a concrete set of
+possible targets**, and the rest are counted as opaque, which is what a closure call
+through a captured context genuinely is.
 
 ```
 $ jadart xrefs libapp.so function createElement
 // createElement  0x235e18
-  11 virtual call sites  (one of 18 implementations of this selector)
-    0x190a64       636 bytes
+  13 virtual call sites  (one of 18 implementations of this selector)
+    0x190a64       636 bytes  AttributedString.+
     ...
 ```
 
@@ -670,7 +680,29 @@ selector. That takes the median to 4 and `toString` from 649 candidates to 82.
 
 Which means the pass needs names, so on an `--obfuscate` build it collapses on its own.
 Feeding it `--sigs` composes the two features: on the 24hCTF binary, functions reachable
-through a resolved virtual call go from **19 to 729**.
+through a resolved virtual call go from **19 to 729** (measured at 1.1.0).
+
+## Many commands on one binary
+
+`jadart serve` reads a binary once and answers commands about it over a socket. The
+socket has to be in a directory only you can write:
+
+```bash
+mkdir -m 700 -p ~/.jadart
+jadart serve libapp.so --socket ~/.jadart/s &
+jadart --server ~/.jadart/s lift libapp.so benchWithdraw
+```
+
+The binary is named in every command, as without a server. `JADART_SERVER` can hold the
+socket path instead of the flag. The socket is removed when the server stops.
+
+## Exit codes
+
+Exit code is `0` on success, `1` when nothing in the binary matched what you asked for or
+an acceptance gate failed, `2` when the input will not parse or the command line is wrong,
+`3` when jadart itself has a bug, which is never your file's fault, and `130` when
+interrupted. A miss is `1`, not `2`: the file was fine and the name is not in it. With
+`-j` the error is JSON too, so you never have to parse stderr.
 
 ## Taking the names into IDA, Ghidra, radare2 and Frida
 
@@ -692,13 +724,13 @@ idat -A -S"a.py --exit" libapp.so                    # IDA, or File > Script fil
 ```
 
 **Addresses come from the export, not from `.text`.** Every offset in a script is relative
-to `_kDartIsolateSnapshotInstructions` (`_kDartSnapshotText` on Dart 3.13), so a rebased
-load lines up on its own: an ELF
-loaded at its own base, the same file at `-B 0x7000000000`, and a Ghidra import with
-`-loader-imagebase` all land on the same instruction. `.text` would not, because it also
-holds the VM instructions image in front of the isolate one; on the clean fixture that is
-0x16a80 bytes, so a `.text`-relative address is inside a different function. The `va` and
-`file_offset` columns are absolute, and the rule is printed above the table.
+to `_kDartIsolateSnapshotInstructions` (`_kDartSnapshotText` from Dart 3.13 on), so a
+rebased load lines up on its own: an ELF loaded at its own base, the same file at `-B
+0x7000000000`, and a Ghidra import with `-loader-imagebase` all land on the same
+instruction. `.text` would not, because it also holds the VM instructions image in front
+of the isolate one; on the clean fixture that is 0x16a80 bytes, so a `.text`-relative
+address is inside a different function. The `va` and `file_offset` columns are absolute,
+and the rule is printed above the table.
 
 **A script refuses a binary it was not made for.** Each one resolves the anchor, checks its
 size and then the bytes of three known functions, and applies nothing at all on a mismatch.
@@ -755,11 +787,6 @@ function kind, so the script picks the source rather than guessing, and prints t
 slots either way because whether the global type flow analysis kept a particular function
 on the stack is not recorded in the snapshot.
 
-blutter's Frida template gets both halves wrong, which is what this exists for: its
-`getArg(ctx, i)` reads `x15 + 8*i`, so on Dart 3 it reads nothing for register-passed
-arguments, and index 0 is the last stack argument rather than the first. Its hook address
-is also a `0xdeadbeef` placeholder and its first line throws until edited by hand.
-
 Values print raw, with both readings where the snapshot cannot settle it: an even word is
 a Smi or an unboxed int and is shown as both, `x22` is named as null, and an odd word is
 named as an object only when it lies in the compressed heap (its upper half matches `x28`)
@@ -778,10 +805,11 @@ and its header says so.
 
 ## Naming library code that was obfuscated away
 
-On an ordinary build Jadart reads **72.5%** of function names straight out of the snapshot
-(73.9% on a second app). A `--obfuscate` build collapses that to **2.2%**, because Dart's
-obfuscator renames dart:core and the Flutter framework too: `toRadixString` and `padLeft`
-are not hidden in the file, they are absent from it. No parser recovers them.
+On an ordinary build Jadart reads **83.6%** of function names straight out of the snapshot
+(6,849 of the clean fixture's 8,194). A `--obfuscate` build collapses that to **2.9%**
+(238 of 8,188), because Dart's obfuscator renames dart:core and the Flutter framework too:
+`toRadixString` and `padLeft` are not hidden in the file, they are absent from it. No
+parser recovers them.
 
 The code, however, is the same code every app of that Dart release ships. So the names can
 come from a reference build where they survived. That is what `jadart signatures` builds
@@ -810,7 +838,7 @@ the `sub_0x` numbers in the left column are pc_offsets.
       sub_0x1cad5c(...);                  |        padLeft~(...);
 ```
 
-**Where we do better than a direct port.** Ghidra masks constant operands because it
+**Where it departs from a direct port.** Ghidra masks constant operands because it
 cannot say what they mean. We can: an arm64 Dart function reaches its constants through
 the object pool, and Jadart already resolves that offset to the string or function it
 names. So a masked immediate becomes a *resolved referent*, `[PP:"time of request: "]`.
@@ -830,7 +858,7 @@ available on exactly the builds that need it most.
 
 Cross-version holding at ~99% means one library covers a range of releases, not one per
 release. On the obfuscated 24hCTF binary the effect is 204 named ranges becoming **4354**,
-2.2% to 47.3%.
+2.2% to 47.3% (measured at 1.1.0).
 
 **Two rules keep it honest.**
 

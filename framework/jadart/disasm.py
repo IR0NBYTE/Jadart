@@ -3,10 +3,9 @@
 Maps a recovered Function to its Code object's byte range in the instructions image
 (via the InstructionsTable rodata) and disassembles it with capstone, annotating
 ObjectPool loads (PP/X27-relative) and direct BL call targets with recovered names.
-This is the first Tier 1 step. The result is annotated disassembly, which no current
-tool produces (unflutter et al. stop at raw BL offsets).
+This is the first Tier 1 step. The result is annotated disassembly.
 
-InstructionsTable layout (unflutter instrtable.go, app_snapshot.cc image_snapshot):
+InstructionsTable layout (runtime/vm/{app_snapshot.cc,image_snapshot.cc,raw_object.h}):
 the table is a OneByteString object in the isolate DATA image at
 roundUp(header.length, 64) + instr_table_rodata_offset; skip its 16-byte header to
 reach {canon u32, length u32, first_entry_with_code u32, pad u32} then `length`
@@ -442,7 +441,7 @@ def require_decoder(image: InstrImage) -> str:
         raise MissingDisassembler(
             "reading instructions needs capstone, which is an optional extra because "
             "the snapshot layer does not use it.\n"
-            "  install it with:  pip install 'jadart[disasm]'   (or: pip install capstone)\n"
+            "  install it with:  pip install 'capstone>=5.0,<6'\n"
             "  without it:       info, classes, libraries, strings and verify all work"
             + why)
     arch = getattr(image, "arch", None)
@@ -800,8 +799,8 @@ def body_reads(body, image: InstrImage, starts) -> dict:
 def addr_label(image: InstrImage, pc_offset: int) -> str:
     """The address to print for a code range.
 
-    The virtual address, which is what every other tool shows and what can be pasted into
-    one. Jadart used to print `.text+<pc_offset>`, but the number was never an offset into
+    The virtual address, which is what a disassembler or a debugger shows and what can be
+    pasted into one. Jadart used to print `.text+<pc_offset>`, never an offset into
     `.text`: that section also holds the VM instructions image in front of the isolate one,
     so the label named code that far into the wrong image, out by 0x16a80 on the clean
     fixture and by a different amount per build. Without the anchor symbol there is no

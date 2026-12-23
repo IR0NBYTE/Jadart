@@ -1,35 +1,32 @@
 #!/usr/bin/env bash
-# FluBench Phase 0 harness: build the corpus, extract ground truth, run a tool
-# (unflutter) on clean and obfuscated libapp.so, and score name/string recall.
+# FluBench Phase 0 harness: build the corpus, extract ground truth, run Jadart
+# on clean and obfuscated libapp.so, and score name/string recall. PYTHON names the
+# python3 to use, with what framework/ needs installed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ART="$HERE/artifacts"
-UNFLUTTER="$HERE/../unflutter/unflutter"
+PY="${PYTHON:-python3}"
 
 echo "== 1. build corpus =="
 bash "$HERE/build.sh"
 
 echo "== 2. ground truth =="
-python3 "$HERE/groundtruth.py" "$HERE/app/lib/constructs.dart" > "$ART/ground_truth.json"
-python3 -c "import json;d=json.load(open('$ART/ground_truth.json'));print('  classes',len(d['classes']),'functions',len(d['functions']),'strings',len(d['strings']))"
+"$PY" "$HERE/groundtruth.py" "$HERE/app/lib/constructs.dart" > "$ART/ground_truth.json"
+"$PY" -c "import json;d=json.load(open('$ART/ground_truth.json'));print('  classes',len(d['classes']),'functions',len(d['functions']),'strings',len(d['strings']))"
 
-echo "== 3. run unflutter (clean) =="
-"$UNFLUTTER" "$ART/clean/lib/arm64-v8a/libapp.so" >/dev/null 2>&1 || true
-echo "== 4. run unflutter (obfuscated) =="
-"$UNFLUTTER" "$ART/obf/lib/arm64-v8a/libapp.so" >/dev/null 2>&1 || true
-
-echo "== 5. score =="
-python3 "$HERE/score.py" --truth "$ART/ground_truth.json" \
-  --unflutter-out "$ART/clean/lib/arm64-v8a/libapp.unflutter" --label clean \
+echo "== 3. run Jadart and score (clean) =="
+"$PY" "$HERE/score.py" --truth "$ART/ground_truth.json" \
+  --jadart-lib "$ART/clean/lib/arm64-v8a/libapp.so" --label clean \
   > "$ART/score_clean.json"
-python3 "$HERE/score.py" --truth "$ART/ground_truth.json" \
-  --unflutter-out "$ART/obf/lib/arm64-v8a/libapp.unflutter" --label obf \
+echo "== 4. run Jadart and score (obfuscated) =="
+"$PY" "$HERE/score.py" --truth "$ART/ground_truth.json" \
+  --jadart-lib "$ART/obf/lib/arm64-v8a/libapp.so" --label obf \
   > "$ART/score_obf.json"
 
 echo ""
-echo "== scorecard (Dart $(cat "$ART/dart_version.txt"), backend unflutter) =="
-python3 - "$ART/score_clean.json" "$ART/score_obf.json" <<'PY'
+echo "== scorecard (Dart $(cat "$ART/dart_version.txt"), backend jadart) =="
+"$PY" - "$ART/score_clean.json" "$ART/score_obf.json" <<'PY'
 import json, sys
 rows = [json.load(open(p)) for p in sys.argv[1:]]
 print(f"{'build':8} {'classes':>12} {'functions':>12} {'strings':>12}")

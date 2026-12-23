@@ -8,9 +8,8 @@ and an iOS dylib, 546,037 ranges, with no disagreement; see InstrImage in disasm
 The generated scripts never carry absolute addresses. Each one resolves the anchor symbol
 inside the tool, compares a few bytes of known code against what it expects, and applies
 nothing if either fails. A database that was rebased still lines up, and a script run
-against the wrong build refuses instead of naming the wrong code. blutter's IDA script
-writes absolute addresses and unflutter's Ghidra script adds the image base to file
-offsets; both mislabel a rebased load without saying so.
+against the wrong build refuses instead of naming the wrong code. An absolute address in
+the script would mislabel a rebased load without saying so.
 
 Names are made safe per tool, because Dart names are not identifiers: they carry `@`,
 `:`, `|`, `-`, `+`, and a stripped build's symbol table adds spaces. IDA refuses those

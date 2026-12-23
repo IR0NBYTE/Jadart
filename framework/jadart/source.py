@@ -114,9 +114,9 @@ def binary_path(path):
 def open_source(path) -> Source:
     """Accept what a user actually has and return the snapshot bytes.
 
-    An APK or IPA is a zip, so the snapshot can be read straight out of it. jadx and
-    blutter both take the container rather than making you unzip first, and asking a user
-    to know that `lib/arm64-v8a/libapp.so` is the interesting member is a poor greeting."""
+    An APK or IPA is a zip, so the snapshot can be read straight out of it. jadx takes
+    the container rather than making you unzip first, and asking a user to know that
+    `lib/arm64-v8a/libapp.so` is the interesting member is a poor greeting."""
     if isinstance(path, Source):
         return path
 

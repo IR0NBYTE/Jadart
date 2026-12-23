@@ -91,7 +91,7 @@ arm64e is Apple's arm64 ABI with signed pointers, added here as an architecture 
 own.
 
 State: `dart_target_arch == "arm64e"` (`runtime/BUILD.gn:184-188`). The 3.13.7 tag does
-not name it there. The changelog lists `Abi.iosArm64e` under 3.14.0, unreleased
+not name it there. The changelog lists `Abi.iosArm64e` under 3.14.0
 (`CHANGELOG.md:182-193`). Use by Flutter: not established.
 
 What changes:

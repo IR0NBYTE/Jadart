@@ -9,11 +9,11 @@ function's class was declared in (callgraph.function_table) and who calls it
 
 The categories are data, in behavior.json beside this module: each names libraries by URI
 and, where a library does more than one thing (dart:io), the classes or functions that
-belong to the category, with the API reference that documents them. AOTopsy and unflutter
-print behaviour signals too, but by substring over names and strings (`encrypt`,
-`httpclient`, `getlocation`), which a name like `decryptLabel` satisfies. Here a function
-belongs to a category only when the snapshot says it was declared in a library the list
-names, and a caller is listed only where the graph has an instruction that reaches it.
+belong to the category, with the API reference that documents them. A substring over names
+and strings (`encrypt`, `httpclient`, `getlocation`) would be simpler, and a name like
+`decryptLabel` satisfies it. Here a function belongs to a category only when the snapshot
+says it was declared in a library the list names, and a caller is listed only where the
+graph has an instruction that reaches it.
 
 What the snapshot does not say is said, not filled in. On an --obfuscate build package
 URIs are renamed, and most code has no Function object left at all (6421 of the obf

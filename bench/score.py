@@ -130,7 +130,7 @@ def cpu_cache(rows, all_sites=False):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir")
-    ap.add_argument("--tools", default="disasm,jadart,aotopsy,dae,flutterdec")
+    ap.add_argument("--tools", default="disasm,jadart")
     ap.add_argument("--level", default="M")
     ap.add_argument("--mutate", type=float, default=0.0)
     ap.add_argument("--limit", type=int, default=0)

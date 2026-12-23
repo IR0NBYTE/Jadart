@@ -51,9 +51,9 @@ does importlib, either of which is the supported way to reach an internal:
     from jadart.export import library_path
     importlib.import_module("jadart.export").library_path(url)
 
-Reading instructions (`decompile`, `selectors`) needs the extra:
-`pip install jadart[disasm]`. Everything else is stdlib only, on purpose, the part that
-has to be correct is the part with nothing underneath it.
+Reading instructions (`decompile`, `selectors`) needs capstone:
+`pip install 'capstone>=5.0,<6'`. Everything else is stdlib only, on purpose, the part
+that has to be correct is the part with nothing underneath it.
 """
 from .errors import JadartError
 from .snapshot import parse_libapp, parse_blob, SnapshotHeader, UnknownEpoch

@@ -26,11 +26,8 @@ LICENCES = {"0BSD", "AGPL-3.0-only", "AGPL-3.0-or-later", "Apache-2.0", "BSD-2-C
             "GPL-3.0-only", "GPL-3.0-or-later", "ISC", "LGPL-2.1-only",
             "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later", "MIT", "MPL-2.0",
             "Unlicense"}
-# The snapshot hashes that every one of the four tools lists by name, and the release each
-# is known by. Read out of: Jadart framework/jadart/versions.py; AOTopsy 1.6.0
-# internal/snapshot/version.go; dae 0.1.17 profiles/sdk/version_hashes.json; flutterdec
-# 0.1.0-alpha.4 data/dart-profiles.json. 3.0.6, 3.1.5 and 3.12.0 are not in dae's table,
-# 3.13.0 is not in flutterdec's, and 3.14 is in Jadart's alone.
+# The snapshot hashes the rule takes, and the release each is known by, as
+# framework/jadart/versions.py lists them.
 RELEASES = {
     "adb4292f3ec25074ca70abcd2d5c7251": "2.19.6",
     "aa64af18e7d086041ac127cc4bc50c5e": "3.0.1",
@@ -60,7 +57,7 @@ def eligible(app):
     if app["licence"] not in LICENCES:
         return "licence"
     if app["dart_hash"] not in RELEASES:
-        return "a Dart release one of the tools does not list"
+        return "a Dart release out of the rule's range"
     if "compressed-pointers" not in f or "product" not in f or f[0] != "product":
         return "not a release build with compressed pointers"
     if "dwarf_stack_traces_mode" in f or "dwarf_stack_traces" in f:

@@ -246,7 +246,7 @@ def test_obfuscation_strips_names():
 
 from jadart.program import recover_program, emit_tier0  # noqa: E402
 
-# unflutter --debug-fill oracle: the isolate fill section ends here (roots start).
+# The isolate fill section ends here (roots start).
 CLEAN_FILL_END = 0x0e0394
 
 
@@ -2848,11 +2848,11 @@ def test_snapshot_hash_is_md5_of_fifteen_vm_files():
     assert len(VM_SNAPSHOT_FILES) == 15
     assert VM_SNAPSHOT_FILES[0] == "app_snapshot.cc" and VM_SNAPSHOT_FILES[-1] == "symbols.h"
 
-    # Offline half: the hash must DISCRIMINATE between SDK versions. The vendored clone is
-    # SDK main, so hashing it must not produce the corpus hash. If it did, the hash would
-    # be telling us nothing about which grammar to use.
-    local = os.path.join(os.path.dirname(__file__), "..", "..",
-                         "unflutter/dart-sdk/runtime/vm")
+    # Offline half: the hash must DISCRIMINATE between SDK versions. JADART_DART_VM
+    # names the runtime/vm folder of a checkout of SDK main, so hashing it must not
+    # produce the corpus hash. If it did, the hash would be telling us nothing about which
+    # grammar to use. Without that folder this half is left out.
+    local = os.environ.get("JADART_DART_VM", "")
     if os.path.isdir(local) and all(os.path.exists(os.path.join(local, f))
                                     for f in VM_SNAPSHOT_FILES):
         h = hashlib.md5()
@@ -2860,8 +2860,8 @@ def test_snapshot_hash_is_md5_of_fifteen_vm_files():
             with open(os.path.join(local, f), "rb") as fh:
                 h.update(fh.read())
         assert h.hexdigest() != KNOWN_HASH, (
-            "the vendored SDK checkout hashes to the corpus hash; the version hash would "
-            "then not discriminate between SDK versions")
+            "the SDK checkout in JADART_DART_VM hashes to the corpus hash; the version hash "
+            "would then not discriminate between SDK versions")
 
     # Networked half: only if the fetch cache is already warm (it is gitignored), so the
     # suite stays offline-safe. Set JADART_SDK_FETCH=1 to allow a cold fetch.
@@ -3039,10 +3039,9 @@ def _lift_asm(rows):
     return "\n".join(lift_function(ann))
 
 
-def test_library_url_maps_to_a_path_like_blutter():
-    # The url -> path rule is Blutter's DartLibrary::CreatePath. Matching an existing tool
-    # means output from the two can be diffed directly, and it is a layout people already
-    # know from jadx: a tree mirroring the program's own package structure.
+def test_library_url_maps_to_a_path_like_its_package():
+    # One file per library, in a layout people already know from jadx: a tree mirroring
+    # the program's own package structure.
     from jadart.export import library_path
     assert library_path("package:myapp/main.dart") == os.path.join("myapp", "main.dart")
     assert library_path("package:flutter/src/widgets/framework.dart") == os.path.join(
@@ -3298,7 +3297,7 @@ def test_export_takes_a_number_of_processes_from_one(capsys):
 
 
 def test_export_accepts_an_apk():
-    # jadx and blutter both take the container. Making a user find lib/arm64-v8a/libapp.so
+    # jadx takes the container. Making a user find lib/arm64-v8a/libapp.so
     # first is a poor greeting, and it is the step most likely to be got wrong.
     import tempfile, zipfile
     from jadart.source import open_source
@@ -41073,10 +41072,9 @@ def test_x64_decodes_rows_of_any_width_and_stops_at_a_lost_place():
 
 def test_x64_pool_is_r15_tagged_and_read_by_any_instruction():
     """PP is r15 and holds the pool TAGGED, so entry i is `[r15 + 0x10 + i*8 - 1]`,
-    where arm64's untagged x27 reads it at `#0x10 + i*8` (constants_x64.h, AOTopsy's
-    X64PoolIndex). Any instruction can read it, `mov`, `cmp` and `push` alike; `lea`
-    takes the address and reads nothing, and an indexed operand is no pool slot
-    (#448)."""
+    where arm64's untagged x27 reads it at `#0x10 + i*8` (constants_x64.h). Any
+    instruction can read it, `mov`, `cmp` and `push` alike; `lea` takes the address and
+    reads nothing, and an indexed operand is no pool slot (#448)."""
     from jadart.disasm import pool_byte_offset, x64_pool_offset, POOL64_TAG
     from jadart import versions
     x64 = versions.Arch("x64", 8, True)
@@ -45157,7 +45155,7 @@ def test_what_an_allocation_does_not_move_keeps_its_text():
 
 # The open benchmark (bench/): its harness on ten recorded programs, eight with loops and
 # the first two with none, 16 event sites, scored with Jadart and the disassembly
-# baseline only. No rival is run. bench/RULES.md says what the labels mean.
+# baseline. bench/RULES.md says what the labels mean.
 _BENCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bench")
 _BENCH_PROGRAMS = os.path.join(_BENCH, "programs", "seed_20261215.json.gz")
 _BENCH_IDS = (0, 1, 2, 3, 4, 5, 6, 7, 17, 28)
@@ -46395,8 +46393,8 @@ def test_guard_574_a_copy_of_a_call_result_and_one_nothing_reads_print_as_before
                    "} else {", "break;", "}", "t0 -= 1;", "}", "return NULL;"], got
 
 
-# What each tool printed for a few planted programs, and what the CPU did with them
-# (bench/samples/README.md), so the adapters are read where there is no unicorn (#597).
+# What Jadart printed for a few planted programs, and what the CPU did with them
+# (bench/samples/README.md), so its adapter is read where there is no unicorn (#597).
 _SAMPLES = os.path.join(_BENCH, "samples")
 
 
@@ -46425,7 +46423,7 @@ def _bench_without_a_cpu():
 
 
 def _read_a_sample(score, tool, root=None, extra=()):
-    """The bodies the adapter finds in a tool's sample, given every program of the seed
+    """The bodies the adapter finds in a sample, given every program of the seed
     and the bodies of `extra` ({id: pc}), and the label of each site of the planted ones:
     {id: text}, {id: "site label, ..."}."""
     import gzip
@@ -46441,152 +46439,6 @@ def _read_a_sample(score, tool, root=None, extra=()):
     assert all(p["phantom"] == 0 and p["status"] == "ok" for p in per.values())
     return texts, {i: ", ".join(f"{s} {v}" for s, v in sorted(p["labels"].items()))
                    for i, p in per.items()}
-
-
-def test_the_benchmark_reads_aotopsys_recorded_text():
-    """No test read a rival's text on CI, so a change that broke an adapter changed
-    RESULTS.md and nothing noticed. AOTopsy: a header with no name (65) and one with `$`
-    (394), a field as `f7` (58, 100, 291), a call by its callee's name (58), a wrong
-    return (100), and `_block_42()`, a block outlined out of the body, which is unknown
-    and not a call (291) (#597). A field printed by name is where the library has it: in
-    a class (`_animation`, 193), at what the accessor in its name touches (246, and 64,
-    where that is a planted program), or at 7 for a name given by use (193) (#600)."""
-    with _bench_without_a_cpu() as score:
-        texts, sites = _read_a_sample(score, "aotopsy", extra=[("map", 0xdcdf0)])
-        assert sites == {
-            58: "call/12 correct, ret correct",
-            64: "ret correct",
-            65: "ret correct",
-            100: "ret wrong, store/12 correct, store/8 correct",
-            193: "call/112 correct, call/212 correct, store/16 correct, store/180 correct",
-            246: "ret unknown, store/12 correct, store/8 correct",
-            291: "ret unknown, store/12 correct, store/28 correct, store/308 unknown",
-            394: "ret correct"}
-        # Not planted: `"{"` in it opens no block, so the body ends at its own brace.
-        assert set(texts) == set(sites) | {"map"}
-        assert texts["map"].endswith('      return "{...}";\n    }\n  }')
-
-        # Two `_block_N()`, the omitted-code marker and two orphan blocks stop a run. One
-        # that is commented out does not. AOTopsy prints none so: the `//` is put here.
-        from adapters.aotopsy import DIALECT
-        call = "return _block_42();"
-        assert texts[291].count(call) == 1
-        assert DIALECT.body_lines(texts[291]).count("__abort;") == 5
-        off = texts[291].replace(call, "// " + call)
-        assert DIALECT.body_lines(off).count("__abort;") == 4
-
-
-def test_the_benchmark_reads_daes_recorded_text():
-    """dae prints no address on a header: the body is found by the disassembly block of
-    its name. A load and a store are `mem(` and `memSet(` (217, 229), a name may hold `$`
-    (49), and `gotoLabel(0xA);` goes to the line tagged `// 0xA` (178), which was scored
-    as unknown until it was followed (#597). It prints `x3 = mem(x20, 0x1f)` before the
-    `x4 = x3 + 0x10` that comes first in the code (343), and was charged with a wrong
-    store and a wrong return for being read as printed (#600)."""
-    with _bench_without_a_cpu() as score:
-        texts, sites = _read_a_sample(score, "dae")
-        assert sites == {
-            49: "ret correct",
-            100: "ret wrong, store/12 correct, store/8 correct",
-            178: "ret correct",
-            217: "ret correct",
-            229: "ret missing, store/108 correct",
-            343: "call/156 correct, ret correct, store/60 correct"}
-        from adapters.dae import DIALECT
-        for i, text in texts.items():
-            assert "\n  dynamic x" in text, i
-            lines = DIALECT.body_lines(text)
-            assert not [ln for ln in lines if ln.startswith("dynamic ")], i
-
-
-def test_the_benchmark_puts_daes_lines_in_the_order_of_the_code():
-    """Both tracks read dae by the address each line ends in. The line of the frame stands
-    among the register writes by its name, FP, and `CODE_REG`, x24, before it, so neither
-    ends a run (#600)."""
-    with _bench_without_a_cpu():
-        from adapters.extract import dae_jumps
-        from adapters.lines import at_once
-        assert at_once(["CODE_REG = x25 & 3; // 0xdc", "// frame: FP = SP // 0xd4",
-                        "x25 = x23; // 0xd8"]) \
-            == ["// frame: FP = SP; // 0xd4", "x25 = x23; // 0xd8",
-                "CODE_REG = x25 & 3; // 0xdc"]
-        # `x5 = x0 + 2` is folded into both lines, so both read the x0 from before.
-        assert at_once(["x0 = (x0 + 2) + 1; // 0xb0", "x5 = (x0 + 2) + 0x10; // 0xb4"]) \
-            == ["var at_0 = x0; // 0xb0", "x0 = (x0 + 2) + 1; // 0xb0",
-                "x5 = (at_0 + 2) + 0x10; // 0xb4"]
-        # A line that is not of the run ends it: a store is not passed.
-        lines = ["x5 = 1; // 0x20", "memSet(x20, 7, x5); // 0x24", "x1 = 2; // 0x10"]
-        assert at_once(lines) == lines
-
-        # A jump to an instruction that prints nothing goes on to one that does, and not
-        # past a branch, for the text does not say that it leaves one out.
-        text = "gotoLabel(0x10);\nx1 = 2; // 0x18"
-        listed = {0x10: "mov", 0x14: "ldur", 0x18: "mov"}
-        assert dae_jumps(text, listed) == "gotoLabel(0x18);\nx1 = 2; // 0x18"
-        for branch in ("b", "b.eq", "bl", "cbz", "tbnz", "ret"):
-            assert dae_jumps(text, {**listed, 0x14: branch}) == text
-        assert dae_jumps(text, {0x10: "mov"}) == text
-
-
-def test_the_benchmark_knows_where_a_field_aotopsy_names_is(tmp_path):
-    """AOTopsy prints `x20._alpha` for `x20.f39` where a class of the library, or the
-    accessor it takes the name from, tells it one. Track A counted each as unknown and
-    track B did not. The places are read again here from the fixture (#600)."""
-    import shutil
-    with _track_b() as real:
-        from adapters.aotopsy import FIELDS
-        from adapters.extract import aotopsy_fields
-        from gen import OFFS
-        shutil.copy(CLEAN, tmp_path / "libapp.so")
-        app = real.snap.load(str(tmp_path / "libapp.so"))
-        by_use = {"accumulator", "counter", "flag", "result"}
-        for name in FIELDS.keys() - by_use:
-            at = re.search(r"[^_]_([0-9a-f]{2,6})$", name)
-            may = real.machine.Body(app, int(at.group(1), 16)).offs if at else \
-                app.fields.get(name) or app.bare[name.strip("_")]
-            assert set(FIELDS[name]) == set(may) & set(OFFS), name
-        assert {FIELDS[n] for n in by_use} == {(7,)}
-
-        # stur x1, [x20, #7]; stur x1, [x20, #0x17]; stur x1, [x20, #0x27]
-        code = {0: "817200f8" "817201f8" "817202f8", 0x9000: "817201f8"}
-        assert aotopsy_fields("x20._alpha = x1;", 0, code) == "x20.f39 = x1;"
-        assert aotopsy_fields("x20._tone = x1;", 0, code) == "x20._tone = x1;"
-        assert aotopsy_fields("x20.unheard = x1;", 0, code) == "x20.unheard = x1;"
-        assert aotopsy_fields("x1.first_ce880();", 0, code) == "x1.first_ce880();"
-        # Two places: the one the text does not give by number, or none.
-        two = "x20.first_ce30c = x1;"
-        assert aotopsy_fields(two, 0, code) == two
-        assert aotopsy_fields(two + "x20.f23 = x1;", 0, code) \
-            == "x20.f7 = x1;x20.f23 = x1;"
-        assert aotopsy_fields(two + "arg3.f23 = x1;", 0, code) == two + "arg3.f23 = x1;"
-        # An accessor with a program planted over it touches what the program does.
-        assert aotopsy_fields("x20.hashCode_9000 = x1;", 0, code) == "x20.f23 = x1;"
-
-
-def test_the_benchmark_reads_flutterdecs_recorded_text():
-    """flutterdec names a register by what it took it for: `param1` (146), `obj6` (53),
-    `value2` (88) and `reg20` (100) are x1, x6, x2 and x20. A field is `f7` (#597)."""
-    with _bench_without_a_cpu() as score:
-        texts, sites = _read_a_sample(score, "flutterdec")
-        assert sites == {
-            53: "ret missing, store/192 missing",
-            88: "ret missing, store/12 correct",
-            100: "ret missing, store/12 correct, store/8 correct",
-            146: "ret missing, store/16 correct"}
-
-
-def test_the_benchmark_reads_flutterdecs_text_under_blutters_names():
-    """With its Blutter backend flutterdec names a file after the function, with no
-    address, and the callee is `clone`. The address is read from the disassembly beside
-    it: ids 94, 100, 217 and 361 are `closure_`, `_`, `_handlePointerDown` and
-    `dependOnInheritedElement` there (#599)."""
-    with _bench_without_a_cpu() as score:
-        _texts, sites = _read_a_sample(score, "flutterdec_blutter")
-        assert sites == {
-            94: "ret correct, store/24 correct, store/28 correct, store/32 correct",
-            100: "ret missing, store/12 correct, store/8 correct",
-            217: "ret unknown",
-            361: "call/36 correct, call/76 correct, ret correct"}
 
 
 def test_the_benchmark_reads_jadarts_recorded_text():
@@ -46714,20 +46566,16 @@ def test_track_b_draws_the_same_functions_again(tmp_path):
                    for r in rows)
 
 
-def test_track_b_scores_what_each_tool_printed_for_real_functions(tmp_path):
-    """The four tools' own text of eight functions of the fixture, against the CPU's
-    recorded runs. The rivals' losses here are read off their text: AOTopsy and
-    flutterdec return the box, not the number in it (111), AOTopsy loses the counter of a
-    loop (1087), dae jumps to a block it never prints (1120), and flutterdec stores a
-    register it never set (162). dae returns the length of 1087 in a box where the code
-    has a Smi: the same number, so it is right (#600)."""
+def test_track_b_scores_what_was_printed_for_real_functions(tmp_path):
+    """Jadart's own text of eight functions of the fixture, against the CPU's recorded
+    runs, and the figures a page of results is made of: the shares of the right sites,
+    and an interval over functions, here with two of the labels made wrong (#600)."""
     with _track_b() as real:
         rows, apps, _kept = _track_b_samples(real, tmp_path)
-        tools = ["jadart", "aotopsy", "dae", "flutterdec"]
-        per, why, _ = real.score(rows, apps, _TRACK_B_SAMPLES, tools)
-        assert why == {}
-        right = {i: _short(p) for i, p in per["jadart"].items()}
-        assert right == {
+        per, why, _ = real.score(rows, apps, _TRACK_B_SAMPLES, ["jadart"])
+        assert why == {} and list(per) == ["jadart"]
+        per = per["jadart"]
+        assert {i: _short(p) for i, p in per.items()} == {
             94: "call correct, ret correct",
             98: "store correct, store correct, ret correct",
             103: "call correct, store correct, call correct, ret correct",
@@ -46736,25 +46584,19 @@ def test_track_b_scores_what_each_tool_printed_for_real_functions(tmp_path):
             286: "store correct, ret correct",
             1087: "call correct, call correct, ret correct",
             1120: "call correct, throw correct"}
-        off = {t: {i: _short(p) for i, p in per[t].items() if _short(p) != right[i]}
-               for t in tools[1:]}
-        assert off == {
-            "aotopsy": {111: "call correct, ret wrong",
-                        1087: "call correct, call correct, ret wrong"},
-            "dae": {1120: "call unknown, throw unknown"},
-            "flutterdec": {103: "call correct, store correct, call unknown, ret unknown",
-                           111: "call correct, ret wrong",
-                           162: "store wrong, store wrong, ret correct",
-                           286: "store correct, ret unknown",
-                           1087: "call correct, call missing, ret missing"}}
-        assert all(p["phantom"] == 0 for t in tools for p in per[t].values())
-        # The page of figures is made of these: 21 sites, and an interval over functions.
-        t = real.totals(per["aotopsy"])
+        assert all(p["phantom"] == 0 for p in per.values())
+        t = real.totals(per)
+        assert (t["correct"], t["wrong"], t["total"]) == (21, 0, 21)
+        for i in (111, 1087):
+            last = list(per[i]["labels"])[-1]
+            per[i] = dict(per[i], labels={**per[i]["labels"], last: "wrong"})
+            assert _short(per[i]).endswith("ret wrong")
+        t = real.totals(per)
         assert (t["correct"], t["wrong"], t["total"]) == (19, 2, 21)
         assert t["precision"] == t["recall"] == 19 / 21
-        (lo, hi), _r = real.bootstrap(per["aotopsy"], lambda i: i)
+        (lo, hi), _r = real.bootstrap(per, lambda i: i)
         assert lo < 19 / 21 < hi == 1.0
-        assert real.bootstrap(per["aotopsy"], lambda i: "one app")[0] == (19 / 21,) * 2
+        assert real.bootstrap(per, lambda i: "one app")[0] == (19 / 21,) * 2
 
 
 def test_track_b_tells_a_wrong_text_from_a_missing_and_an_unknown_one(tmp_path):
@@ -46819,45 +46661,9 @@ def test_track_b_pairs_the_events_of_a_text_with_the_most_that_are_right():
             == ([("wrong", 0), None], [])
 
 
-def test_track_b_reads_daes_lines_in_the_order_of_the_code():
-    """dae prints a run of register writes by the register's name, folds one into another
-    and ends each line in its address. Read as printed, `d2 = local_m40` came before the
-    `v0_16b = v2_16b` it follows in the code, and dae was charged with a wrong branch.
-    The value from before a register is set anew is taken right before that line (#600)."""
-    with _track_b() as real:
-        at_once, vector = real.spell.at_once, real.spell.vector
-        assert at_once(["d2 = local_m40; // 0x7fc", "v0_16b = v2_16b; // 0x7f8"]) \
-            == ["d0 = d2; // 0x7f8", "d2 = local_m40; // 0x7fc"]
-        assert vector("(v0_16b ^ v0_16b) ^ (v0_16b ^ v0_16b)") == "0.0"
-        assert vector("v1_16b ^ v2_16b") == "d1 ^ d2"
-        # x1 is folded into x2's line, which comes after the one that sets x1 anew.
-        got = at_once(["x1 = x3 + 1; // 0x10", "x2 = x1 + 8; // 0x18"])
-        assert got == ["x1 = x3 + 1; // 0x10", "x2 = x1 + 8; // 0x18"]
-        got = at_once(["w4 = mem(x1, 7); // 0x30", "x0 = mem(x1, 7); // 0x20",
-                       "x1 = 5; // 0x24"])
-        assert got == ["x0 = mem(x1, 7); // 0x20", "var at_1 = x1; // 0x24",
-                       "x1 = 5; // 0x24", "w4 = mem(at_1, 7); // 0x30"]
-        # A run ends where the names start over: the next one is of a later block.
-        assert at_once(["x1 = 2; // 0x20", "x0 = 1; // 0x10"]) \
-            == ["x1 = 2; // 0x20", "x0 = 1; // 0x10"]
-        assert real.spell.signed("(w0 << 1) /* signed */ + 2") == "__signed((w0 << 1)) + 2"
-
-
-def test_track_b_gives_aotopsys_calls_back_the_names_they_lost():
-    """AOTopsy numbers its calls, and a call folded into a store loses its number where
-    later lines still use it: `local_m8 = f();`, then `if (t2 == null)` (#600)."""
-    with _track_b() as real:
-        assert real.spell.results(["final t1 = f();", "local_m8 = g(t1);",
-                                   "if (t2 == null) {", "}"]) \
-            == ["final t1 = f();", "t2 = g(t1);", "local_m8 = t2;",
-                "if (t2 == null) {", "}"]
-        lines = ["final t1 = f();", "local_m8 = g(t1);", "return local_m8;"]
-        assert real.spell.results(lines) == lines
-
-
 def test_track_b_reads_on_past_two_slashes_in_a_string():
     """`"https://x"` was cut at its `//`, the brace behind it was not counted, and the body
-    ended early or ran into the next one. Every tool lost by it (#600)."""
+    ended early or ran into the next one. Jadart lost by it (#600)."""
     with _track_b():
         from adapters.extract import _block
         text = ['  f() {', '    if (a.startsWith("http://")) {', "      g('{');",
@@ -46896,74 +46702,28 @@ def test_track_b_steps_real_functions_on_the_cpu(tmp_path):
         assert drawn != [x[:4] for x in sheet.draw(per, all_, 6, 4)[0]]
 
 
-def test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network(tmp_path):
-    """bench/rivals/run.sh ran on macOS alone. On Linux it makes a network namespace, and
-    where it cannot, or `unshare` leaves the program in the network of the machine, or
-    the system is another one, it runs nothing and exits 126 (#599). `touch` stands in
-    for the rival's binary, and the file it would make says whether it ran."""
-    import shutil
-    import socket
-    import subprocess
-    if os.name == "nt" or not shutil.which("bash"):
-        _skip("  SKIP test_the_benchmark_runs_no_rival_where_it_cannot_deny_the_network "
-              "(run.sh needs bash)")
-    wrapper = os.path.join(_BENCH, "rivals", "run.sh")
-    tools, tmp, ran = tmp_path / "bin", tmp_path / "tmp", tmp_path / "ran"
-    tools.mkdir()
-    tmp.mkdir()
-
-    def run(*cmd, **fakes):
-        for name, body in fakes.items():
-            (tools / name).write_text("#!/bin/sh\n" + body + "\n")
-            (tools / name).chmod(0o755)
-        env = dict(os.environ, TMPDIR=str(tmp),
-                   PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
-        p = subprocess.run(["bash", wrapper, *cmd], env=env, capture_output=True,
-                           text=True, timeout=60)
-        assert os.listdir(tmp) == []            # its working folder is gone either way
-        return p
-
-    # `unshare` with its options dropped, as if it had made no namespace
-    in_place = 'while case $1 in -*) ;; *) false ;; esac; do shift; done; exec "$@"'
-    for uname, unshare in (("Linux", "exit 1"), ("Linux", in_place), ("Plan9", in_place)):
-        p = run("touch", str(ran), uname=f"echo {uname}", unshare=unshare)
-        assert p.returncode == 126 and "not running touch" in p.stderr, (uname, p)
-        assert not ran.exists(), (uname, unshare)
-
-    if not sys.platform.startswith("linux"):
-        return
-    for name in ("uname", "unshare"):
-        (tools / name).unlink()
-    probe = ("import socket, sys\n"
-             "try: socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)\n"
-             "except OSError: sys.exit(7)\n")
-    with socket.create_server(("127.0.0.1", 0)) as here:
-        port = str(here.getsockname()[1])
-        cmd = [sys.executable, "-c", probe, port]
-        assert subprocess.run(cmd, timeout=60).returncode == 0
-        p = run(*cmd)
-        # 126 where the machine lets nobody make a namespace, as some CI runners do
-        assert p.returncode in (7, 126), p
-        assert (p.returncode == 126) == ("not running" in p.stderr), p
-
-
 def test_the_benchmark_ends_a_body_at_its_own_brace(tmp_path):
-    """A brace in a comment or a string opens and closes nothing. The recorded outputs
-    hold one in a double-quoted string and nowhere else, so the other cases are a line
-    put into AOTopsy's own text here, and the body is still found whole (#597)."""
-    with open(os.path.join(_SAMPLES, "aotopsy", "dart", "core.dart")) as f:
+    """A brace in a comment or a string opens and closes nothing. Each case is a line put
+    after a `return` of a recorded body, and the body is still found whole (#597)."""
+    part = os.path.join("sources", "flutter", "src", "widgets", "framework.dart")
+    with open(os.path.join(_SAMPLES, "jadart", part)) as f:
         text = f.read()
-    at = "    return x20.f15;\n"
+    at = "          return clone(x0).$1;\n"
     assert text.count(at) == 1
-    out = tmp_path / "dart"
-    out.mkdir()
+    out = tmp_path / part
+    out.parent.mkdir(parents=True)
     with _bench_without_a_cpu() as score:
+        whole = _read_a_sample(score, "jadart")[0][361]
+        assert whole.count(at) == 1 and whole.endswith("\n  }")
         for line in ("// }", "// {", 'f("}");', "f('}');", "f('{');",
                      r'f("\"}");', r"f('\'}');"):
-            (out / "core.dart").write_text(text.replace(at, at + f"    {line}\n") + "}\n")
-            found, _ = _read_a_sample(score, "aotopsy", root=str(tmp_path))
-            assert list(found) == [58], line
-            assert found[58].split("\n")[3:] == [f"    {line}"] + text.split("\n")[3:-1], line
+            more = at + f"          {line}\n"
+            out.write_text(text.replace(at, more))
+            found, _ = _read_a_sample(score, "jadart", root=str(tmp_path))
+            assert list(found) == [361], line
+            assert found[361] == whole.replace(at, more), line
+
+
 def _chain_584(n, row="mov x%d, x%d"):
     """`n` loops of two trips, each setting its own register from the one before it by
     `row`, the first from x0, and x0 set after them to the last one plus 1."""

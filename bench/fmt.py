@@ -8,7 +8,7 @@ from adapters.extract import TOOLS
 from score import TEXT_VA
 wd = sys.argv[1]
 rows = json.load(open(os.path.join(wd, "planted.json")))
-for t in ["jadart", "jadart_dart", "aotopsy", "dae", "flutterdec"]:
+for t in ["jadart", "jadart_dart"]:
     if not os.path.isdir(os.path.join(wd, "out_" + t)):
         continue
     texts = TOOLS[t](os.path.join(wd, "out_" + t), rows, TEXT_VA)

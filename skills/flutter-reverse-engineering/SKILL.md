@@ -42,8 +42,8 @@ Every one of these means *the tool declined*, not *the tool failed*:
 
 | You see | It means | Do not say |
 |---|---|---|
-| `x2`, `x19`, `r4` | a machine register whose value was not reconstructed | "the counter", "the index" |
-| `a1`, `a3` | what the function was entered with in that argument register (x2, x5): the slot, not the parameter's name, type or position in the Dart signature | "the amount", "the second parameter" |
+| `x2`, `x19`, `r4`, `rax`, `xmm1` | a machine register whose value was not reconstructed | "the counter", "the index" |
+| `a1`, `a3` | what the function was entered with in that argument register (x2, x5 on arm64; `a1` is rsi on x86_64): the slot, not the parameter's name, type or position in the Dart signature | "the amount", "the second parameter" |
 | `f(...)` in a signature | a function whose argument list was not read: a descriptor, the stack, or a double | "takes no arguments" |
 | `f()`, `f(a1, a3)` in a signature | the argument registers the body reads; a parameter it never reads is not listed | "takes no arguments", "takes two parameters" |
 | `field_0x8` | an instance field at byte offset 8; its name was not recovered | "the `balance` field" |
@@ -52,7 +52,15 @@ Every one of these means *the tool declined*, not *the tool failed*:
 | `pool_0x1234` | an object pool slot that resolved to no name | "the HTTP client" |
 | `sub_0x1234` | a call to an unnamed function at that address | "the validator" |
 | `dispatch(...)` | a virtual call whose target depends on runtime type | "calls `List.add`" |
-| a raw `ldur x0, [x1, #7]` line | an instruction the lifter does not model | anything about its meaning |
+| a raw `ldur x0, [x1, #7]` or `imul r11` line | an instruction the lifter does not model | anything about its meaning |
+| `sel_0x49df(...)`, `sel_m0x9f9(...)` | a virtual call: the selector's offset was read, its name was not | "calls `build`" |
+| `?` in a condition | the test was not read | either outcome |
+| `x7_unknown`, `rdi_unknown` | a register read where no value for it is known | "uninitialised in the app" |
+| `FP.field_0x10`, `(FP - 8).field_0x0` | a slot in the stack frame, read where its value is not known; from 0x10 up it is what the caller pushed | "a field of an object" |
+| `runtime_0x478()` | a call into the VM runtime, named by its Thread slot | the name of a Dart function |
+| a name ending in `~` | supplied by a `--sigs` library, by shape | "the binary names it" |
+| `t0.$1` | a field of a record, or one of two returned values | a field name |
+| `unknownArgs`, `unknown`, `asm("...")`, `ult(a, b)`, `goto(#L)` | the `--dart` spellings of `(...)`, `?`, a raw line, `u<` and `goto` | real calls in the app |
 | `const[47] @0xb9b0{...}` | a const list, shown truncated | guess the rest; run `constants <path> @0xb9b0` |
 | `goto L_0x1234` | an edge the structurer could not nest | "a loop" without checking |
 | `// reached by no edge ...` | code no branch shown leads to | "it runs after that" |
@@ -64,13 +72,13 @@ having one. It starts from bare registers. Where the check falls into the normal
 as MonomorphicCheckedEntryAOT emits, the monomorphic one is the function's body and is
 lifted as one from that entry: its loops and joins read as they would from the entry. It
 starts bare again at the normal entry 24 bytes in, where the callers come in too, so read
-no register there as the receiver. If it is a catch entry, the VM enters it with
-the exception in x0 and the stack trace in x1 (kExceptionObjectReg and
+no register there as the receiver. If it is a catch entry, the VM enters it, on arm64,
+with the exception in x0 and the stack trace in x1 (kExceptionObjectReg and
 kStackTraceObjectReg, constants_arm64.h), but nothing in the output says it is one. Where
 it runs on into a return or a throw of the body, that code is printed again under it, from
 its own state. A goto out of it into the body says `// the names past that label were
-worked out for the ways in above it, not checked for this one`: what is past that label
-is the body's, so do not say "the catch returns t2".
+worked out for the ways in above it, not checked for this one`: what is past that label is
+the body's, so do not say "the catch returns t2".
 
 A name holding `\u202e`, `\u001b`, `\u200b` or another `\u` escape is a name the binary
 really carries, with a character in it that would reorder, hide or colour the text around
@@ -162,16 +170,27 @@ will bury the answer along with your context budget.
 | What are the virtual calls really calling? | `jadart selectors <path>` |
 | What native code does it reach into? | `jadart ffi <path>` |
 | Did the parse actually work? | `jadart verify <path>` |
-| I want the whole tree on disk | `jadart export <path> <outdir>` |
+| I want the whole tree on disk | `jadart export <path> -o <outdir>` |
+| What does this app do: network, crypto, files? | `jadart behavior <path>` |
+| What functions are there, and which are called most? | `jadart functions <path> -s callers -n 40` |
+| Which packages is it built from? | `jadart libraries <path>` |
+| Show me the branches with the machine code in them | `jadart decompile <path> <Class> -t 2` |
+| Name library code in an obfuscated build | `jadart signatures <ref> -o ref.sig`, then `--sigs ref.sig` |
+| A tree that other Dart tools can parse | `jadart export <path> -o <outdir> --dart` |
 | Where is this function in IDA, Ghidra or radare2? | `jadart symbols <path> -f <name>` |
 | Name every function inside one of those | `jadart symbols <path> --format r2\|ghidra\|ida` |
 | Watch a function at run time | `jadart hook <path> <Class.method>` |
 | Many calls on one binary | `jadart serve <path> --socket <s> &`, then `--server <s>` |
 
+`info` names the target. arm64 and x86_64 are read at every tier. arm32 is read by
+`disasm`, `functions`, `xrefs` and `decompile -t 1` or `-t 2`, and refused by `lift`.
+`diff` reads arm64 only, and `hook` Android arm64 only. A refusal there says nothing
+about the app.
+
 `symbols` gives the real virtual address, file offset and size of every code range, and
 `--format` writes a script that names them inside the tool. Addresses are relative to
 the instructions symbol the binary exports, which `jadart info` prints as the anchor
-(`_kDartIsolateSnapshotInstructions`, or `_kDartSnapshotText` from Dart 3.13), so a
+(`_kDartIsolateSnapshotInstructions`, or `_kDartSnapshotText` from Dart 3.13 on), so a
 rebased load still lines up, and a script refuses
 a binary whose bytes do not match rather than applying the wrong names. Any address jadart
 prints can go straight into another tool: `functions`, `disasm`, `lift`, `decompile` and
@@ -219,10 +238,10 @@ you do, `-j` is one compact line with no indentation; only a terminal gets it in
 
 `lift -j` gives each function `calls` and `strings` beside `body`, so do not grep the body
 for them. `calls` is one entry per callee in order of first use: `name` as printed, `kind`
-(`direct`, `alloc`, `stub`, `tail`, `virtual`, `indirect`), `va` where the callee is a
-range in this binary, and `count` where it is called more than once. `strings` is one
-entry per pool slot: `text` as printed and `pool`, which `xrefs <path> pool` takes. Part
-of what `benchFetchToken` gives:
+(`direct`, `alloc`, `stub`, `tail`, `virtual`, `runtime`, `indirect`), `va` where the
+callee is a range in this binary, and `count` where it is called more than once. `strings`
+is one entry per pool slot: `text` as printed and `pool`, which `xrefs <path> pool` takes.
+Part of what `benchFetchToken` gives:
 
 ```
 "calls":[{"name":"Future.delayed","kind":"direct","va":1840620},
@@ -329,12 +348,12 @@ error text carries the version hash and the command that would identify it. Repo
 
 **`UnsupportedTarget`.** Known Dart release, architecture or pointer model with no grammar.
 
-**`UnsupportedArch`.** The snapshot parsed and the instructions are for an architecture the
-expression lifter does not model. Everything that does not come from machine code still
-works: classes, libraries, strings, verify.
+**`UnsupportedArch`.** The snapshot parsed and the command does not read this machine's
+code. On arm32 that is Tier 3: `disasm`, `functions`, `xrefs` and `decompile -t 2` still
+work. On x86_64 it is `diff`. Classes, libraries, strings and verify work on all of them.
 
 **`MissingDisassembler`.** `capstone` is not installed. It is optional on purpose, because
-the snapshot layer does not need it. Install `jadart[disasm]`.
+the snapshot layer does not need it. Install it with `pip install 'capstone>=5.0,<6'`.
 
 Everything the library raises for input it cannot handle derives from `JadartError`, so in
 a script you can catch that one class and move to the next file.

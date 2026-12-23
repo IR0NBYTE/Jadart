@@ -51,15 +51,6 @@ a class is not the caller's to change, and the two tables are compared entry by 
 and reported beside the pairs (`Diff.table_diff`). The review of the
 first cut of this found a caller reported unchanged whose call had moved to a
 look-alike of its callee, proven by the pair the call site itself had made (#445).
-
-The other two tools in this field match on names alone. flutterdec's `diff` takes the
-set difference of `library::class::name` descriptors and reports no changed function
-(crates/flutterdec-core/src/pipeline/runners_diff.rs). AOTopsy's `funcdiff` keys on
-`class::name`, keeps the first function of a name, and hashes the raw bytes, so on two
-builds of one app it reports 5051 of 6430 common functions as changed and says in its
-own source that the hash moves with the pool (internal/funcdiff/funcdiff.go). Neither
-says anything about a function with no name, which on an obfuscated build is nearly all
-of them. The library url rewrite in `_library` is flutterdec's (MIT), runners_diff.rs:18.
 """
 from __future__ import annotations
 
@@ -336,9 +327,10 @@ def _not_a_base(w: int) -> bool:
 
 
 def _library(url: str) -> str:
-    """A library url as two builds agree on it: a generated file under a build
-    directory is named from that directory on, whatever checkout it was built in."""
-    at = url.find("/.dart_tool/flutter_build/")
+    """A library url as two builds agree on it. A file generated during a build has a
+    `file:///` url with the whole checkout in it, and is named from `.dart_tool` on, as
+    `export.library_path` names it."""
+    at = url.find("/.dart_tool/") if url.startswith("file:///") else -1
     return url if at < 0 else "file:///" + url[at + 1:]
 
 

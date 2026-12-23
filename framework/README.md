@@ -5,8 +5,7 @@ to extend the parser to a new Dart release or a new target.
 
 Start at the [top-level README](https://github.com/IR0NBYTE/Jadart/blob/main/README.md) for what Jadart is, a before/after showcase,
 platform support and the honest limits. [DESIGN.md](https://github.com/IR0NBYTE/Jadart/blob/main/DESIGN.md) is the annotated
-snapshot format, cited to dart-lang/sdk. [EVAL.md](https://github.com/IR0NBYTE/Jadart/blob/main/EVAL.md) has the measurements and
-the comparison against other tools.
+snapshot format, cited to dart-lang/sdk. [EVAL.md](https://github.com/IR0NBYTE/Jadart/blob/main/EVAL.md) has the measurements.
 
 ## Commands
 
@@ -17,29 +16,36 @@ entry point.
 |---------|------|---------|
 | `info` | header, version hash, format epoch, target, object and cluster counts, for both the vm and isolate snapshots | `--lenient` |
 | `classes` | Tier 0 class and member skeleton with the resolved superclass hierarchy | `-f, --filter STR`, `-l, --library URL` |
-| `disasm SYMBOL` | annotated arm64 for one function: direct calls named, ObjectPool constants resolved | `--sigs FILE` |
+| `disasm SYMBOL` | annotated machine code for one function: direct calls named, ObjectPool constants resolved | `--graph`, `--dot`, `--sigs FILE` |
 | `decompile CLASS` | class header plus reconstructed method bodies | `-t, --tier {1,2,3}`, `--sigs FILE` |
 | `selectors` | every virtual-dispatch selector name recovered from the serialized dispatch table, with its offset | |
 | `strings` | the recovered identifier and string pool, plus a cluster histogram | `-g, --grep PATTERN`, `-p, --plain` |
 | `functions` | every code range in the image with call counts, name origin and owning library (r2 `afl`, IDA's Functions window) | `-f, --filter`, `-l, --library`, `-s, --sort`, `-n, --limit`, `--named`, `--anonymous`, `--called`, `--virtual`, `-v`, `--sigs FILE` |
-| `xrefs STRING\|0xOFF\|FUNC` | what references this: functions that load a string or ObjectPool entry, or the direct and virtual call sites of a function (r2 `axt`) | `--sigs FILE` |
+| `xrefs [string\|pool\|function] WHAT` | what references this: functions that load a string or ObjectPool entry, or the direct and virtual call sites of a function (r2 `axt`) | `--exact`, `--class NAME`, `--graph`, `--depth N`, `--direction {both,callers,callees}`, `--dot`, `--whole`, `-n, --limit N`, `--sigs FILE` |
 | `ffi` | the native boundary: shared-object names in the ObjectPool, the code that reads them, and the symbol literals that reach a call site there | `--full`, `--sigs FILE` |
 | `verify` | the byte-exact acceptance gates | |
 | `signatures REF...` | build a signature library from reference builds, so an `--obfuscate` binary can be named by shape | `-o, --out FILE`, `-q, --quiet` |
 | `lift SYMBOL` | Tier 3 pseudo-Dart for one function, including top-level ones that belong to no class | `--dart`, `--sigs FILE` |
 | `libraries` | libraries the snapshot was built from, by class count | `-a, --app`, `-g, --grep STR` |
-| `export` | the whole app to a browsable tree: decompiled Dart plus the Flutter asset bundle, with the rest of the container inventoried and attributed | `-o, --out DIR`, `-t, --tier`, `-a, --app`, `-q, --quiet`, `--jobs N`, `--dart`, `--sigs FILE` |
+| `export` | the whole app to a browsable tree: decompiled Dart plus the Flutter asset bundle, with the rest of the container inventoried and attributed | `-o, --out DIR`, `-t, --tier`, `-a, --app`, `--replace`, `-q, --quiet`, `--jobs N`, `--dart`, `--sigs FILE` |
+| `constants [@0xOFF]` | embedded data tables, elements and all | |
+| `behavior` | network, crypto, files and the like, and who calls them | `--full` |
+| `symbols` | address, file offset and size of every range, or a script that names them | `-f, --filter`, `--format {json,ida,ghidra,r2}`, `--named`, `-n`, `--sigs FILE` |
+| `hook SYMBOL...` | a Frida script that logs those functions' calls (Android arm64) | `--all`, `--sigs FILE` |
+| `diff OLD NEW` | what changed between two builds (arm64) | `-f, --filter`, `--only`, `-n, --limit`, `--body` |
+| `serve` | keep one binary loaded for the commands that name its socket | `--socket SOCKET`, `--idle MINUTES` |
 
 Global: `-j` / `--json` emits one JSON document on stdout instead of a report, so every
 command composes with `jq` and friends. Failures are JSON too, carrying the same exit code,
 which means a caller never has to read stderr to find out what happened. `--version` prints
 the tool version and the format epochs it can parse. `--color
 {auto,always,never}` is accepted before or after the command word, and defaults to
-colourising only on a tty.
+colourising only on a tty. `--server SOCKET` (or `JADART_SERVER`) sends a command to a
+running `jadart serve`.
 
 `decompile --tier` picks how far the pipeline runs. Tier 3 (the default) gives pseudo-Dart
-expressions, tier 2 gives the control-flow skeleton with arm64 inside each block, tier 1
-gives annotated arm64 with the structure flat.
+expressions, tier 2 gives the control-flow skeleton with machine code inside each block,
+tier 1 gives annotated machine code with the structure flat.
 
 `disasm` takes a name from the snapshot, or an ELF `.symtab` name on a
 `dwarf_stack_traces_mode` build, where the snapshot no longer holds the real ones.
@@ -51,6 +57,8 @@ Exit status:
 | 0 | success |
 | 1 | nothing recovered under that name, or a Tier-A gate failed |
 | 2 | argparse rejected the command line, or the snapshot won't parse |
+| 3 | a bug in jadart, not a problem with the file |
+| 130 | interrupted |
 
 The pre-subcommand flag form (`jadart libapp.so --decompile CLASS`) still works and is
 translated internally. It's hidden from `--help`; new work should use the commands.
@@ -87,10 +95,10 @@ only failed later, in the fill pass.
 ```
 libapp.so / App
   |
-  +- elf.py / macho.py      open_container() picks ELF64 or Mach-O, fail-loud.
+  +- elf.py / macho.py      open_container() picks ELF or Mach-O, fail-loud.
   |                         Locates _kDartVmSnapshotData, _kDartIsolateSnapshotData and
   |                         _kDartIsolateSnapshotInstructions, or the single pair a
-  |                         Dart 3.13 library exports (snapshot.images).
+  |                         library from Dart 3.13 on exports (snapshot.images).
   +- snapshot.py            magic, length, kind, version hash, features, counts.
   +- versions.py            (hash, arch, pointer model) -> Profile, or refuse.
   +- clusters.py            ALLOC pass: per-cid read patterns, dense ref ids.
@@ -103,8 +111,8 @@ libapp.so / App
   |                         and the per-class decompile view.
   +- symbols.py             backfill names from ELF .symtab / DWARF where the snapshot
   |                         has none (dwarf_stack_traces_mode builds).
-  +- disasm.py              instructions image + InstructionsTable, per-function arm64,
-  |                         ObjectPool annotation.
+  +- disasm.py              instructions image + InstructionsTable, per-function
+  |                         machine code, ObjectPool annotation.
   +- cfg.py                 Tier 2: dominators, post-dominators and follow nodes;
   |                         if/else and loops.
   +- expr.py                Tier 3: abstract interpretation over the register file.
@@ -116,7 +124,7 @@ libapp.so / App
 
 | file | responsibility |
 |------|----------------|
-| `elf.py` | minimal ELF64 reader: sections, symbols, VA to file offset, `.symtab` lookup |
+| `elf.py` | minimal ELF reader, 32 and 64 bit: sections, symbols, VA to file offset, `.symtab` lookup |
 | `macho.py` | the same for Mach-O 64, plus `open_container()`, the fail-loud picker |
 | `stream.py` | datastream decoders, byte-exact to `runtime/vm/datastream.h`. Raises `TruncatedSnapshot` rather than `IndexError` |
 | `versions.py` | `(hash, features)` to a format `Epoch` and `Arch`, or a precise refusal |
@@ -126,7 +134,7 @@ libapp.so / App
 | `fillwalk.py` | the fill-pass walker: the whole object graph |
 | `fill.py` | canonical String cluster recovery, the identifier pool |
 | `program.py` | the resolved `Program` model, Tier 0 emit, the decompile view |
-| `disasm.py` | instructions image and table, per-function arm64, ObjectPool annotation |
+| `disasm.py` | instructions image and table, per-function machine code, ObjectPool annotation |
 | `cfg.py` | Tier 2 control-flow reconstruction |
 | `expr.py` | Tier 3 expression lift |
 | `dispatch.py` | Tier 3.4 dispatch table decode and selector naming |
@@ -134,6 +142,23 @@ libapp.so / App
 | `export.py` | whole-binary export: the source tree and the supporting dumps |
 | `container.py` | extracts the Flutter asset bundle from the apk/ipa, decoding the two formats a plain copy leaves unreadable (gzipped NOTICES, binary AssetManifest), and inventories the rest |
 | `symbols.py` | ELF and DWARF name backfill |
+| `cidtables.py` | cid to class name, one table per numbering era. Generated |
+| `source.py` | opens an APK, IPA, directory or bare library without unpacking it |
+| `baseobjects.py` | the isolate snapshot's base objects, read from the vm snapshot |
+| `fields.py` | field names, offsets and types where they survive |
+| `held.py` | what an ObjectPool slot holds |
+| `objstore.py`, `vmstubs.py` | names for the VM's stubs, from the roots and the vm snapshot |
+| `branches.py` | which instructions carry a PC-relative code address |
+| `callgraph.py`, `graph.py` | the function table and call graph, and writing them as graphs |
+| `x64lift.py` | x86_64 rows as the rows `expr.py` lifts |
+| `ir.py`, `lower.py`, `ssa.py` | the value DAG, lowering into it, and SSA over the blocks |
+| `dartspell.py` | the `--dart` spelling |
+| `signatures.py` | names library code by shape from reference builds |
+| `behavior.py`, `diff.py`, `hooks.py` | the commands of those names |
+| `interop.py` | addresses and scripts for other tools |
+| `serve.py`, `keep.py` | the server, and what it keeps between two commands |
+| `workers.py` | one long job shared among processes |
+| `errors.py` | the exception base |
 | `cli.py`, `console.py`, `__main__.py` | the command line and its output formatting |
 
 Dev-time helpers live in `tools/` and nothing under `jadart/` imports them, so the tool
@@ -145,12 +170,19 @@ itself stays offline and dependency-free.
 | `gen_cids.py` | expand `CLASS_ID_LIST` through the real C preprocessor to get one release's cid table |
 | `gen_epoch.py` | derive a whole `Epoch` entry from a release's own source, with `grammars` left empty |
 | `build_corpus.py` | drive one app through several pinned SDKs, one build per distinct hash |
-| `quality.py` | count the symptoms that make Tier 3 read like a disassembly, over a whole image: bare machine registers, byte-offset fields, `(...)` call sites, gotos, raw arm64. `--baseline FILE` prints before/after for all of them at once, so a change that trades one for another is visible rather than hidden |
+| `quality.py` | count the symptoms that make Tier 3 read like a disassembly, over a whole image: bare machine registers, byte-offset fields, `(...)` call sites, gotos, raw machine lines. `--baseline FILE` prints before/after for all of them at once, so a change that trades one for another is visible rather than hidden |
 | `cfgcheck.py` | read the structured statement tree back as a program and check, for every block, that the RENDERING claims exactly the successors the CFG has, leaves the way it leaves (an exit or a cut, to its address) and puts the branch taken in the right arm of its `if`. Stronger than "no block placed twice and none dropped", which a broken structuring pass can satisfy while silently deleting a branch |
 | `irfuzz.py` | differential execution against an emulated arm64, seven oracles over two lifters: `ir.py`'s value DAG, and `expr.py`, which is the one `export` prints from and whose PRINTED TEXT is evaluated against the CPU. `--cfg` generates whole control-flow graphs and RUNS the printed body as a program wherever the rendering is one (no goto, every block reachable) which is the only way to decide a value with two definitions: folding a name back into its use works for a name assigned once and gives up on every phi, so naming an if-join left the whole join unscored until this existed. `--mem` and `--cfgmem` add loads and stores and interpret the printed statements IN ORDER, which is how a value that goes stale when the memory it reads is written gets decided rather than assumed. `--fp` covers the scalar-double path, bit-exactly, because a Python float is an IEEE-754 binary64. Every oracle refuses a trial it cannot decide rather than guessing, so the deliberate reinterpretations (Smi tag, `>>` for both shifts, `<` for both signednesses) are excluded by construction instead of arriving as false defects |
 | `irfuzz_x64.py` | the same check for x86_64, run as `irfuzz.py --x64`: crafted code assembled, run on an emulated CPU, and compared with the text Tier 3 prints for it, straight, with `--cfg` and with `--cfgmem`. Some of it moves rsp by a register, spills through rsp and rbp, and loops with `loop`; where it does, the stack and rsp are compared on the way and not only at the end (#589) |
-| `appsweep.py` | widen the evidence past flubench: probe F-Droid for real Flutter apps by range-reading each APK's zip central directory, range-fetch just `libapp.so` out of the hits, and run the gates over all of them. One request per probe and two per fetch, so 26-180 MB of APK costs 6-24 MB of transfer. flubench is fifteen epochs of ONE app we wrote, which is why a real app hit a cluster it could not produce |
+| `appsweep.py` | widen the evidence past flubench: probe F-Droid for real Flutter apps by range-reading each APK's zip central directory, range-fetch just `libapp.so` out of the hits, and run the gates over all of them. One request per probe and two per fetch, so 26-180 MB of APK costs 6-24 MB of transfer. flubench is ONE app we wrote, built once per epoch, which is why a real app hit a cluster it could not produce |
 | `semdiff.py` | score the lift against the corpus app's own Dart source, across every epoch. `--hard` runs only the must-hold checks |
+| `measure.py` | regenerate the measured tables in the docs, or `--check` them |
+| `bench.py` | time and memory of the whole-image workloads against a baseline |
+| `ctfbench.py` | score against CTF binaries nobody here compiled |
+| `pbfuzz.py` | run the printed body against an emulated arm64 CPU |
+| `gen_objstore.py`, `gen_thread_slots.py` | one release's object-store roots, and its Thread offsets |
+| `tagwatch.py` | fail when a released Dart tag has a hash that is not registered |
+| `fencecheck.py` | check that code fences in the Markdown pair up |
 
 ## Register roles for this epoch
 
@@ -170,8 +202,7 @@ depends on these, so they're the first thing to recheck on a new epoch.
 ObjectPool entry `idx` sits at byte offset `0x10 + idx*8`
 (`ObjectPool_elements_start_offset = 0x10`, `element_size = 8`, from
 `runtime_offsets_extracted.h`). Keying entries at `idx*8` instead is a 2-slot shift that
-mislabels every constant. unflutter has the same off-by-2, which is harmless there only
-because its name recovery never reads pool offsets.
+mislabels every constant.
 
 ## Adding a Dart epoch
 
@@ -204,7 +235,7 @@ It emits `grammars=frozenset()` on purpose, so a generated epoch is *identified*
 refuses to parse until a binary of that release has passed the gates. An identical cid
 table does not imply an identical grammar.
 
-Dart 2.19 through 3.13 are supported now, and the diffs that got them there are worth
+Dart 2.19 through 3.14 are supported now, and the diffs that got them there are worth
 knowing before adding the next one, because through 3.12 **only one of them changes how
 many bytes a cluster reads**. A diff of `app_snapshot.cc` alone would have reported "no
 drift" for all but the first of those. 3.13 is the other kind: it merged the vm and
@@ -212,6 +243,7 @@ isolate snapshots, and the serializer diff shows nearly all of it (DESIGN.md sec
 
 | Boundary | What moved | Where it is written |
 |---|---|---|
+| 3.13/3.14 | one class id is inserted, so the ids after it shift by one; the root run goes from 1,689 to 1,698 | `class_id.h`, `object_store.h` |
 | 3.12/3.13 | the vm and isolate snapshots merge into one | `app_snapshot.cc`, `roots.h` |
 | 3.9/3.10 | nothing; `UnlinkedCall` and `MonomorphicSmiableCall` swap cids | `class_id.h` |
 | 3.3/3.4 | the cluster tag stops being `cid<<1\|canonical` in a uint64 and becomes an object header word | `app_snapshot.cc` `ReadCluster` |
@@ -255,8 +287,8 @@ DISPATCH=r7, no null register, canonical objects at THR+0x34/0x38/0x3c), the arm
 and return forms (`push {fp,lr}`, `bx lr`, `pop {..,pc}`, `mov pc,lr`) and its call form
 (`blx`). With all of that, semdiff scores arm32 at **3/9 to 5/9** against the app's own
 Dart source, where arm64 scores 9/9 on every epoch, and the failures include hard
-checks. So `LIFTABLE_ARCHS` stays `{"arm64"}`: being in that set is a claim the output has
-been checked against source, not a claim the table is written.
+checks. So `LIFTABLE_ARCHS` is `{"arm64", "x64"}` and arm32 stays out: being in that set
+is a claim the output has been checked against source, not a claim the table is written.
 
 The register PAIR is now modelled, `State.pair` records which register holds the top
 half of a 64-bit value whose low half is elsewhere, recognised at `asr rH,rL,#31`, at
@@ -293,13 +325,13 @@ tightened only by the next `_kDart*` boundary symbol in that same section.
 python3 -m pytest tests -q     # the count is in the top-level README, Tests
 ```
 
-The arm64 FluBench Dart 3.12.2 fixtures are committed, so a fresh clone runs the suite
-with no Flutter install. Tests whose fixture is absent skip and print the reason rather
-than passing quietly. Optional fixtures widen coverage:
+The arm64 (Dart 3.12.2) and x86_64 (Dart 3.12.0) FluBench fixtures are committed, so a
+fresh clone runs the suite with no Flutter install. Tests whose fixture is absent skip and
+print the reason rather than passing quietly. Optional fixtures widen coverage:
 
 ```bash
 # the ELF/DWARF backfill, against any unstripped dwarf_stack_traces_mode build
-JADART_REALAPP_LIB=/path/to/libapp.so python3 tests/test_core.py
+JADART_REALAPP_LIB=/path/to/libapp.so python3 -m pytest tests -q
 ```
 
 The iOS and floating-point tests look for their `.dylib` and `.so` at fixed paths under a
@@ -324,14 +356,14 @@ acceptance gates.
 
 Next:
 
-- Support a second epoch. Three are identified and refused today; the corpus binaries
-  already exist, so this is bounded work rather than an open question.
-- 32-bit targets: ELF32 container plus a 32-bit word size.
+- arm32 at Tier 3. Tiers 1 and 2 read it today.
+- 3.13 and 3.14 on iOS and arm32, which need a build of each to gate on.
 - Split snapshots and deferred loading units, which aren't in the corpus yet.
 - A navigable UI. Jadart is a CLI today.
 
-Not achievable, and measured rather than assumed: instance field *names*. See the limits
-section of the [top-level README](https://github.com/IR0NBYTE/Jadart/blob/main/README.md#limits).
+Most instance field *names* are gone, and that is measured rather than assumed. The ones
+whose `Field` object survived are printed. See the limits section of the [top-level
+README](https://github.com/IR0NBYTE/Jadart/blob/main/README.md#limits).
 
 ## Licence
 

@@ -15,7 +15,7 @@ NO inter-cluster marker in a release build.
 Self-check, and the reason to trust the result: after the walk, the number of
 assigned refs must equal num_objects exactly. Any wrong per-cluster read pattern
 desyncs the varint stream and the count won't land. Fail loud on an unknown cid
-rather than guess, which is the correctness discipline this has over unflutter.
+rather than guess.
 """
 from __future__ import annotations
 

@@ -1,10 +1,9 @@
 """Frida hooks that log a Dart function's arguments and return value, at its real entry.
 
-blutter ships a template instead: it has to be edited before it runs (the hook address is
-a placeholder and its first line throws until removed), and it reads every argument from
-the Dart stack at [x15 + 8*i]. On Dart 3.4 and later most functions get their fixed
-parameters in x1, x2, x3, x5, x6 and x7 (x4 holds the arguments descriptor), so the stack
-holds none of them; and where arguments are on the stack, [x15+0] is the LAST one.
+Where the arguments are decides what a hook may read. On Dart 3.4 and later most functions
+get their fixed parameters in x1, x2, x3, x5, x6 and x7 (x4 holds the arguments
+descriptor), so the Dart stack at [x15 + 8*i] holds none of them; and where arguments are
+on the stack, [x15+0] is the LAST one.
 
 What the snapshot proves, and what the hook therefore claims:
 - The entry. A Code object with a monomorphic entry opens on the miss handler; calls land

@@ -81,7 +81,7 @@ def main():
     ap.add_argument("n", type=int)
     ap.add_argument("seed", type=int)
     ap.add_argument("--rows", default=os.path.join(real.HERE, "drawn.json"))
-    ap.add_argument("--tools", default="jadart,aotopsy,dae,flutterdec")
+    ap.add_argument("--tools", default="jadart")
     ap.add_argument("--level", default="M", choices=("M", "S"))
     ap.add_argument("--labels", default=",".join(LABELS))
     a = ap.parse_args()

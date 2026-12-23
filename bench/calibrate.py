@@ -1,6 +1,6 @@
-"""calibrate.py DIR: print every tool's text for every calibration plant (plant.py calib),
+"""calibrate.py DIR: print each text of every calibration plant (plant.py calib),
 side by side, so that each adapter's spelling of registers, loads, stores and calls is
-read off the tools' own output and not guessed. Writes DIR/calib_<tool>.txt."""
+read off the output and not guessed. Writes DIR/calib_<tool>.txt."""
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from adapters import extract

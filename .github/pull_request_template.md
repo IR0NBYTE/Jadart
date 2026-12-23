@@ -33,6 +33,6 @@ jadart verify path/to/libapp.so
 - [ ] `jadart/` stays stdlib-only (capstone is the one exception, disassembly only)
 - [ ] Anything derived from the VM cites dart-lang/sdk with file and line
 - [ ] Unknown input fails loud. No new silent fallback, no guessed grammar
-- [ ] Unrecoverable things render honestly (`field_0x8`, `sel_0x<off>`, raw arm64) rather
-      than being invented
+- [ ] Unrecoverable things render honestly (`field_0x8`, `sel_0x<off>`, raw machine code)
+  rather than being invented
 - [ ] Lines within 90 columns
