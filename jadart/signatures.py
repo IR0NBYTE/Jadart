@@ -16,7 +16,7 @@ twice, once with operands masked (robust to relinking) and once with constants k
 near-identical variants apart), and disambiguates what is left using the call graph: two
 functions with identical bodies that call different subfunctions are told apart by their
 callees. Entries known to be undiscriminating are marked Auto Fail and never matched.
-Every one of those ideas is used below. See DESIGN.md for what we do differently.
+Every one of those ideas is used below. docs/dev/architecture.md says what differs.
 
 WHAT WE DO DIFFERENTLY, because the target is Dart AOT rather than native object code:
 

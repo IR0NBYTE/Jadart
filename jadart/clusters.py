@@ -5,8 +5,8 @@ cid + canonical/immutable bits, and consumes that cluster's ReadAlloc bytes,
 assigning dense ref ids. This reaches the fill pass and yields the full cluster
 map (cid, count, ref range) for every object in the snapshot.
 
-Grammar source of truth: runtime/vm/app_snapshot.cc @ c6d9d592 (see the M2 grammar
-spec in framework/docs). Target: kFullAOT, arm64, DART_COMPRESSED_POINTERS. On that
+Grammar source of truth: runtime/vm/app_snapshot.cc @ c6d9d592 (see
+docs/snapshot-format.md). Target: kFullAOT, arm64, DART_COMPRESSED_POINTERS. On that
 target the RODataDeserializationCluster does NOT exist (guarded
 `#if !defined(DART_COMPRESSED_POINTERS)`), so PcDescriptors/CodeSourceMap/
 CompressedStackMaps/String all use their own clusters (all VARIABLE), and there is

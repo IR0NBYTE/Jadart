@@ -51,7 +51,7 @@ for f in "$CLEAN" "$OBF"; do
     "$JADART" verify "$f"
 done
 
-# The measured claims in EVAL.md, against what the tool actually reports.
+# The numbers the docs state, against what the tool reports.
 step "measured claims still hold" "$PY" tools/measure.py --check
 
 # One unclosed fence inverts the fences after it until something realigns them, and the

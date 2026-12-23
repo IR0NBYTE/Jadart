@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""Regenerate EVAL.md's measured tables from the corpus that is actually on disk.
-
-EVAL.md is the measurements document, and it went stale the ordinary way: every number in
-it was typed by hand, so each one was true when written and silently wrong a fortnight
-later. It claimed eight gates on five binaries long after there were nine on thirty-five.
-
-So the numbers are generated. Run this and paste, or diff it against the file to see what
-has drifted:
+"""Print the measured tables of the docs from the corpus on disk, or check them.
 
     python3 tools/measure.py                # markdown for the measured sections
-    python3 tools/measure.py --check        # exit 1 if EVAL.md disagrees with reality
+    python3 tools/measure.py --check        # exit 1 if a doc disagrees with it
 
-Nothing here is a claim in its own right; it reads the epoch registry and runs the same
-`jadart verify` a user would.
+Checked: the binary count in docs/correctness.md, the speed table in
+docs/performance.md, and any test count README.md or CONTRIBUTING.md states. A number
+typed by hand goes stale, so these are generated here and compared. The script reads the
+epoch registry and runs the same `jadart verify` a user would.
 """
 from __future__ import annotations
 
@@ -25,6 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 BASELINE = os.path.join(ROOT, "bench", "speed", "baseline.json")
+CORRECTNESS = os.path.join(ROOT, "docs", "correctness.md")
+PERFORMANCE = os.path.join(ROOT, "docs", "performance.md")
 
 
 def binaries():
@@ -105,13 +102,11 @@ def results():
 
 
 def perf_block(baseline_path: str = None) -> str:
-    """The README's "How fast" block, from the baseline that ./check.sh --full guards.
+    """The speed table of docs/performance.md, from the baseline ./check.sh --full guards.
 
-    The two are one set of numbers on purpose: a table typed by hand is true the day it is
-    written, while this one cannot drift from the file that fails the build when it moves.
-    The prose lines are wrapped here at the README's width so the block pastes as is.
-    Empty when the checkout has no baseline, and then nothing holds the README to it. A
-    baseline that exists but does not load raises BaselineError."""
+    The prose lines are wrapped at the docs' width so the block pastes as is. Empty when
+    the checkout has no baseline. A baseline that exists but does not load raises
+    BaselineError."""
     import textwrap
     sys.path.insert(0, HERE)
     from bench import load_baseline, SPREAD, TIME_TOLERANCE, RSS_TOLERANCE
@@ -127,7 +122,7 @@ def perf_block(baseline_path: str = None) -> str:
     rows += ["", textwrap.fill(
         f"Median of {b['repetitions']} fresh processes on the FluBench fixtures (clean "
         f"{fx['clean']} MB, obf {fx['obf']} MB), {m['cpu']}, Python {b['python']}, jadart "
-        f"{b['jadart']}, taken {b['taken']} with `tools/bench.py --baseline`.", 92)]
+        f"{b['jadart']}, taken {b['taken']} with `tools/bench.py --baseline`.", 90)]
     spread = " and ".join(f"`{n}`" for n in SPREAD)
     rows += ["", textwrap.fill(
         f"`./check.sh --full` reruns these against the same file and fails when a median "
@@ -135,16 +130,16 @@ def perf_block(baseline_path: str = None) -> str:
         f"the table cannot go stale quietly. The medians of {spread} are the exception: "
         f"they run one process per core and follow the machine's load, so `lift`, which "
         f"does the same work in one process, stands for them, with a test that the work "
-        f"is still spread.", 92)]
+        f"is still spread.", 90)]
     return "\n".join(rows)
 
 
-def check_readme_perf_block(readme_path: str = None, baseline_path: str = None) -> list:
-    """The README's How fast block against the baseline it claims to come from. Lines are
-    compared after rstrip, so a trailing space is not a disagreement and a changed number
-    is."""
+def check_perf_block(doc_path: str = None, baseline_path: str = None) -> list:
+    """The speed table of docs/performance.md against the baseline it comes from. Lines
+    are compared after rstrip, so a trailing space is not a disagreement and a changed
+    number is."""
     from bench import BaselineError
-    readme = readme_path or os.path.join(ROOT, "README.md")
+    readme = doc_path or PERFORMANCE
     try:
         want = perf_block(baseline_path)
     except BaselineError as exc:
@@ -156,35 +151,30 @@ def check_readme_perf_block(readme_path: str = None, baseline_path: str = None) 
     m = re.search(r"<!-- bench:start -->\n(.*?)\n<!-- bench:end -->", text, re.S)
     name = os.path.basename(readme)
     if not m:
-        return [f"{name}: no <!-- bench:start --> block to hold the How fast table"]
+        return [f"{name}: no <!-- bench:start --> block to hold the speed table"]
     have = [ln.rstrip() for ln in m.group(1).strip().splitlines()]
     if have != [ln.rstrip() for ln in want.strip().splitlines()]:
-        return [f"{name}: the How fast block disagrees with bench/speed/baseline.json; "
+        return [f"{name}: the speed table disagrees with bench/speed/baseline.json; "
                 f"run tools/measure.py and paste the block"]
     return []
 
 
 def check_doc_test_counts() -> list:
-    """Docs that state a test count, against the number of tests that exist.
-
-    EVAL.md stayed accurate because this script checks it; the README badge drifted to 79
-    and CONTRIBUTING to 59 because nothing did. Hand-maintained numbers are wrong the
-    moment someone adds a test, and the reader has no way to tell.
-
-    Only the docs meant to describe the CURRENT state are checked. FINDINGS.md is a dated
-    phase log, where "10 tests pass" is a record of that milestone and correct as written.
-    """
-    tests = os.path.join(ROOT, "tests", "test_core.py")
-    if not os.path.exists(tests):
+    """Docs that state a test count, against the number of tests that exist. Nothing
+    else keeps such a number right once someone adds a test."""
+    import glob
+    files = glob.glob(os.path.join(ROOT, "tests", "test_*.py"))
+    if not files:
         return []
-    with open(tests) as f:
-        actual = len(re.findall(r"^def (test_\w+)", f.read(), re.M))
+    actual = 0
+    for path in files:
+        with open(path) as f:
+            actual += len(re.findall(r"^def (test_\w+)", f.read(), re.M))
     pats = (r"tests-(\d+)%20passing",
             r"tests-(\d+)-brightgreen",
-            r"test_core\.py\s*#\s*(\d+)\s+passing",
-            r"test_core\.py\s+#\s+(\d+)\s+tests")
+            r"pytest tests[^\n#]*#\s*(\d+)\s+(?:tests|passing)")
     bad = []
-    for rel in ("README.md", "CONTRIBUTING.md", os.path.join("docs", "tool-reference.md")):
+    for rel in ("README.md", "CONTRIBUTING.md"):
         path = os.path.join(ROOT, rel)
         if not os.path.exists(path):
             continue
@@ -200,16 +190,15 @@ def check_doc_test_counts() -> list:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true",
-                    help="exit 1 if EVAL.md's headline numbers disagree with reality")
+                    help="exit 1 if a documented number disagrees with what is on disk")
     args = ap.parse_args(argv)
 
     rows, npass, ntotal = results()
 
     if args.check:
-        # Two separate questions, and conflating them makes this useless in CI. First: does
-        # everything present actually pass? That is checkable anywhere. Second: does
-        # EVAL.md's headline match? That is only checkable where the whole corpus exists,
-        # and most of it is gitignored because it is regenerable.
+        # Two questions. Does everything present pass? That is checkable anywhere. Does
+        # the documented binary count match? That needs the whole corpus, and most of
+        # it is not committed.
         failed = [label for label, _detail, ok in rows if not ok]
         if failed:
             print(f"{len(failed)} of {ntotal} binaries fail their gates: "
@@ -217,20 +206,20 @@ def main(argv=None) -> int:
             return 1
 
         # Checkable on any checkout: it needs the test file, not the corpus.
-        stale = check_doc_test_counts() + check_readme_perf_block()
+        stale = check_doc_test_counts() + check_perf_block()
         if stale:
             for s in stale:
                 print(s)
             return 1
 
-        path = os.path.join(ROOT, "EVAL.md")
+        path = CORRECTNESS
         text = ""
         if os.path.exists(path):
             with open(path) as f:
                 text = f.read()
         claimed = re.search(r"all (\d+) binaries in this checkout", text)
         if not claimed:
-            print("EVAL.md states no binary count to check against.")
+            print("docs/correctness.md states no binary count to check against.")
             return 1
         claimed = int(claimed.group(1))
         if ntotal < claimed:
@@ -238,10 +227,11 @@ def main(argv=None) -> int:
                   f"Build the rest with tools/build_corpus.py to check the headline.")
             return 0
         if ntotal != claimed:
-            print(f"EVAL.md claims {claimed} binaries; {ntotal} are present and passing. "
+            print(f"docs/correctness.md claims {claimed} binaries; {ntotal} are present "
+                  f"and passing. "
                   f"Run tools/measure.py and update the measured sections.")
             return 1
-        print(f"EVAL.md agrees: {ntotal} binaries, all passing.")
+        print(f"docs/correctness.md agrees: {ntotal} binaries, all passing.")
         return 0
 
     from jadart import versions
@@ -257,7 +247,7 @@ def main(argv=None) -> int:
     except ValueError as exc:
         block = str(exc)
     if block:
-        print("\n## How fast (README.md, between the bench markers)\n")
+        print("\n## Speed (docs/performance.md, between the bench markers)\n")
         print(block)
     print(f"\n## Results: {npass} of {ntotal} binaries pass every applicable Tier-A gate\n")
     print("| binary | result |")

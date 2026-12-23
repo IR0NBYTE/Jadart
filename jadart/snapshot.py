@@ -5,7 +5,7 @@ Parses the parts of the snapshot format that are stable across versions:
   cluster-alloc tag sequence (cid + flags per cluster).
 
 Byte layout verified against runtime/vm/{snapshot.h, app_snapshot.cc,
-datastream.h} (dart-lang/sdk). See DESIGN.md for the annotated layout.
+datastream.h} (dart-lang/sdk). docs/snapshot-format.md has the annotated layout.
 
 Per-cluster ReadAlloc/ReadFill bodies (the ~50 predefined clusters) are the
 version-parameterized part and are NOT yet implemented here; walking past the

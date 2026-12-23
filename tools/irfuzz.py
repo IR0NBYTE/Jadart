@@ -1415,7 +1415,7 @@ def _gen_function(rng, mem: bool = False, seed_outs: bool = False,
     rather than hidden. Dart has no `goto` and its front end cannot emit an irreducible
     loop, so every loop in a Flutter snapshot has one entry; jadart's loop structuring
     assumes as much. Lifting a generated two-entry loop does print a value the CPU
-    disagrees with, and that is recorded in FINDINGS.md as a known limit rather than
+    disagrees with, and that is recorded in docs/correctness.md as a known limit, not
     fuzzed here, because an oracle that fails on input the tool never sees stops being
     run.
     """

@@ -9628,8 +9628,8 @@ def test_signature_precision_on_a_binary_with_ground_truth():
     Not on the obfuscated build: the only names that survive obfuscation are the
     generated `dyn:` forwarders, so scoring there samples one unrepresentative corner
     and reads as a 60% tool. Matching a named binary against a library built from it
-    catches a normalisation or hashing bug, which is what this test is for; the
-    cross-application number lives in EVAL.md, where it can be stated with its method.
+    catches a normalisation or hashing bug, which is what this test is for. Matching
+    across applications is a separate measurement.
     """
     if not _capstone_available():
         _skip("  SKIP test_signature_precision_on_a_binary_with_ground_truth (no capstone)")
@@ -10781,9 +10781,9 @@ def test_bench_baseline_round_trip_and_the_check_cli():
 
 
 def test_measure_readme_block_needs_the_markers_and_forgives_trailing_space():
-    # The README's How fast block is checked against the baseline by measure.py --check on
-    # the fast path of check.sh, so what counts as a disagreement is pinned: no markers is
-    # one, a changed row is one, a trailing space on a line is not.
+    # The speed table of docs/performance.md is checked against the baseline by measure.py
+    # --check on the fast path of check.sh, so what counts as a disagreement is pinned: no
+    # markers is one, a changed row is one, a trailing space on a line is not.
     import tempfile
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     import bench
@@ -10796,15 +10796,15 @@ def test_measure_readme_block_needs_the_markers_and_forgives_trailing_space():
         readme = os.path.join(d, "README.md")
         with open(readme, "w") as f:
             f.write("# x\n\nno block here\n")
-        assert "no <!-- bench:start -->" in measure.check_readme_perf_block(readme)[0]
+        assert "no <!-- bench:start -->" in measure.check_perf_block(readme)[0]
         with open(readme, "w") as f:
             f.write("# x\n\n<!-- bench:start -->\n" + block.replace("\n", "  \n", 1)
                     + "\n<!-- bench:end -->\n")
-        assert measure.check_readme_perf_block(readme) == []
+        assert measure.check_perf_block(readme) == []
         with open(readme, "w") as f:
             f.write("# x\n\n<!-- bench:start -->\n" + block + "\n| `fake` | x | 1.00 s | 1 MB |"
                     + "\n<!-- bench:end -->\n")
-        assert "disagrees" in measure.check_readme_perf_block(readme)[0]
+        assert "disagrees" in measure.check_perf_block(readme)[0]
 
 
 def test_export_takes_every_input_the_other_commands_take():
@@ -19709,8 +19709,8 @@ def test_a_self_referential_write_is_right_under_printed_body_semantics():
     ret = ("ret", P.RET_WORD)
     oracle = P.Oracle()
     # The value registers are preloaded, so each holds a field expression and a bare
-    # register anywhere is unambiguously the lifter declining (FINDINGS.md: a lost value
-    # "rests on the bare register meaning nothing to the reader"). That is what makes a
+    # register anywhere is unambiguously the lifter declining (a lost value "rests
+    # on the bare register meaning nothing to the reader"). That is what makes a
     # self-referential spelling scoreable rather than skipped.
     pre = [ldur(d, P.SEED_BASE, 8 * k) for k, d in enumerate((3, 4, 5, 7))]
     cases = {
@@ -20261,7 +20261,7 @@ def test_no_frame_slot_record_outlives_the_path_that_made_it():
     Two assertions, and they are different in kind. STALE must be zero: a record spelled
     after its own path superseded it is `#199` and there is no acceptable number of them.
     WRONG READS is the residual #198 tracks, recorded here so it can only go down; lower
-    the number when it does, and read FINDINGS.md before raising it.
+    the number when it does, and find the cause before raising it.
 
     The census forks its bookkeeping where the lifter forks `State` and scores only the
     last walk of each range, because `lift_function` walks up to three times. Five earlier

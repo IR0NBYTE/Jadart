@@ -91,10 +91,8 @@ jobs:
       - name: Markdown code fences close
         run: python tools/fencecheck.py --tracked
 
-      # EVAL.md's numbers were hand-maintained and went stale, so they are generated now
-      # and checked here. On a checkout without the (gitignored, regenerable) corpus this
-      # verifies that everything present passes and says so, rather than failing over
-      # binaries it was never going to have.
+      # The numbers the docs state are generated and checked here. Without the corpus,
+      # which is not committed, this checks that everything present passes and says so.
       - name: measured claims still hold
         run: python tools/measure.py --check
 

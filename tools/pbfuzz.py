@@ -39,8 +39,8 @@ draws the line with two exception types, `_Undecidable` and `_Unsound`, and by l
 registers a generated run writes UNBOUND so that a bare one declines by itself.
 
 A bare register in the output can be the lifter DECLINING rather than naming the entry
-value, and FINDINGS.md records that a lost value "rests on the bare register meaning
-nothing to the reader". A printed store is therefore scored only when every register in
+value, and a lost value "rests on the bare register meaning nothing to the
+reader". A printed store is therefore scored only when every register in
 its text is either one the generated code never writes, so it is an argument and means
 the entry value, or one the printed body has already assigned, so it is a claim.
 

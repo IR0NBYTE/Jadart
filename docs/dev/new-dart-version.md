@@ -1,0 +1,73 @@
+# Adding a Dart release or a target
+
+## When a new Dart release ships
+
+`tools/tagwatch.py` runs weekly in CI and fails when a released Dart tag has a version
+hash that `versions.py` does not know. Until the release is added, Jadart refuses its
+snapshots by design.
+
+**1. Compute the hash and generate the table.**
+
+```bash
+python3 tools/sdk_source.py --tag 3.11.5 --hash   # the hash that release produces
+python3 tools/gen_epoch.py --tag 3.11.5           # an Epoch entry, grammars empty
+```
+
+`sdk_source.py` fetches the few source files it needs for a tag, about 2.5 MB, with no
+clone and no VM build. `gen_epoch.py` reads the class id table and the header layout
+from that source. The entry it prints has `grammars=frozenset()`, so the release is
+identified and still refused. One hash often covers a whole minor line, but not always:
+3.12.0 and 3.12.2 differ.
+
+**2. Compare the format sources with the previous release.** Three rules, each learned
+from a release that was read wrong at first:
+
+- Read `to_snapshot(kFullAOT)` in `raw_object.h`, not the GC's field range.
+- Resolve `DART_PRECOMPILED_RUNTIME` and `PRODUCT` first, or JIT-only code looks like a
+  change.
+- A renumbered enum or a repacked bitfield leaves every length unchanged. Compare
+  values, not only byte counts.
+
+[../snapshot-format.md](../snapshot-format.md#what-changed-between-releases) lists every
+change so far.
+
+**3. Build binaries of the release.**
+
+```bash
+python3 tools/build_corpus.py --plan           # which hashes are covered, which built
+python3 tools/build_corpus.py --build 3.38.9   # by Flutter version; add --obfuscate
+```
+
+The support rule asks for three independent builds, one with `--obfuscate`.
+
+**4. Fill `grammars` and prove it.** Start from the closest release, run `jadart verify`
+on each binary, and fix the readers until every Tier A gate passes. Then run
+`tools/semdiff.py` for tier 3.
+
+**5. Add the rest.** The generated tables (`tools/gen_objstore.py`,
+`tools/gen_thread_slots.py`), a test that pins the release, the row in
+[../support.md](../support.md), and a changelog line.
+
+A hash from a build that is not a stable release is placed with
+`python3 tools/sdk_source.py --identify <hash> --tags <tag> ...`, which computes the hash
+of each tag given and reports the one that matches.
+
+## Adding a target
+
+Four quantities follow the target and are carried by `versions.Arch`:
+`compressed_word_size`, `object_alignment_log2`, `instance_header_words` and
+`read32_per_word`. A fifth is in `disasm._string_header_size`: a String's characters
+start after a header rounded up to a word.
+
+- **Decoding** is chosen in `disasm._DECODERS`.
+- **Tier 3** needs the register roles and the frame, return and call forms in
+  `expr.Target`, and then evidence: the target joins `LIFTABLE_ARCHS` only when
+  `tools/semdiff.py` passes on it. arm32 has its roles written and scores 5 to 7 of 9,
+  so it is not in the set. What is missing is the boxing path: on a 32-bit build an
+  `int` beyond 31 bits is a heap object, and arithmetic goes through an overflow test,
+  an allocation stub and a call.
+- Every `lift_function` call has to pass `arch=`. The default is arm64, and a call that
+  forgets it lifts another target with the wrong roles. A test checks every call site.
+- **A container** follows `macho.py`. Mach-O symbols have no size, so an image's extent
+  runs to the end of its section or to the next `_kDart*` symbol in it. "Up to the next
+  symbol" would cut the instructions image at its first function.

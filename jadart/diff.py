@@ -6,7 +6,7 @@ does not answer it, because every address, every pool offset and every `sub_0x..
 name moves when one function grows by an instruction.
 
 So this compares the code with what moves taken out, on the raw instruction words,
-and lifts nothing unless a body is asked for. DESIGN.md states the rules; in short:
+and lifts nothing unless a body is asked for. The rules, in short:
 
   a pair          two functions are paired by a qualified name each build has once,
                   by code that one function on each side has and no other function

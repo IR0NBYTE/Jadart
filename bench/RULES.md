@@ -1,10 +1,8 @@
 # Track A scoring rules
 
-Drafted on 2026-12-15 before any score was computed. Not every rule was fixed then: five
-changes were made after the first numbers existed, all on 2026-12-15, and each is listed
-under "Changes after the first number" with its reason (phantom counting, the mutation
-check, defined events only, call arguments, and the review changes). A sixth followed on
-2026-12-22. A later change must be listed the same way.
+Drafted on 2026-12-15 before any score was computed. Not every rule was fixed then: six
+changes were made after the first numbers existed. They are listed under "Changes after
+the first number", and a later change must be listed the same way.
 
 Two texts are scored: what Jadart prints, and the disassembly baseline, which is the
 planted instructions themselves run by the same interpreter.
@@ -112,42 +110,39 @@ printed as it was measured.
 
 ## Changes after the first number
 
-- 2026-12-15, phantom counting. The first draft counted phantoms as the largest number of
-  unmatched dynamic events in one environment. A 60-program debugging run showed one
-  runaway loop in a printed text producing thousands of phantoms, so one bad statement
-  outweighed every site. Phantoms are now counted per static statement, matching how
-  sites are counted. The change was made while the harness was still being debugged (the
-  baseline still had an interpreter bug), before any number was recorded for RESULTS.md.
-- 2026-12-15, mutation check. The first draft altered 10% of all reached sites and divided
-  by all sites. A site the baseline cannot decide (a value that depends on what a call
-  overwrote) stays unknown when altered, so that draft could not measure 10% and read
-  5.2%. The check now alters only sites the baseline decides, and calls are included.
-- 2026-12-15, defined events only. The hand check found `wrong` returns where the CPU
-  returned a register the call stub had overwritten (0xdead...). No text can be right
-  there, so such instances are now dropped for every text (see Ground truth). Found during
-  the hand check, before RESULTS.md had any number.
-- 2026-12-15, call arguments (change 4), asked for after the first table. The generator
-  passes one argument, in x1, set by the instruction just before the `bl`. An argument
-  instance exists for a defined call event (Ground truth) when that instruction writes
-  x1 and the baseline knows x1 at the `bl`. Its truth is the CPU's x1 at the call. It is
-  scored at level S, per call site, with the same precedence as events, against the
-  text's call that the alignment paired with the CPU's call:
-  - correct: one of the argument values the text prints equals the CPU's x1;
-  - wrong: the text prints arguments, all are known, and none equals it;
-  - unknown: none equals it and at least one is unknown, or the call itself is unknown;
-  - missing: the text prints no argument (`clone(...)`), or the call itself is missing
-    (including a function with no body).
+The first five were made on 2026-12-15, the sixth on 2026-12-22.
 
-  The baseline scores 1.00 on it. The argument column is reported beside the table and
-  is not part of precision or recall. The event counts are unchanged.
-- 2026-12-15, after a review of the adapters (change 5).
-  - Arguments are also scored at level M. There, a call that prints no argument passes the
-    register x1 at the call, read from the text itself; at level S such a call's
-    argument is missing, as before. Same instances and labels at both levels.
-  - Change 3 stays, but every table is also printed over all 1025 sites (`--all-sites`).
-- 2026-12-22, a fault of the body reader found in track B (change 6). `"://"` in a string
-  was taken for a comment and cut the body short. `adapters/extract.py`, which both tracks
-  use, now reads on past it. No body of either seed changes by it.
+1. Phantoms are counted per static statement, as sites are. Counted per dynamic event,
+   one runaway loop in a text outweighed every site.
+2. The mutation check alters only sites the baseline decides, calls included. A site the
+   baseline cannot decide stays unknown when it is altered, so the first form could not
+   reach 10%.
+3. Only defined events are scored (Events, above). Where the CPU returns a register the
+   call stub overwrote, no text can be right.
+4. Call arguments are scored, in a column of their own (Call arguments, below).
+5. Arguments are scored at level M as well: a call that prints no argument passes the
+   register x1 as it stands at the call, read from the text itself. At level S its
+   argument is missing. Every table is also printed over all 1,025 sites
+   (`--all-sites`), without change 3.
+6. `adapters/extract.py`, which both tracks use, took `"://"` in a string for a comment
+   and cut the body short. It reads on past it. No body of either seed changes by it.
+
+## Call arguments
+
+The generator passes one argument, in x1, set by the instruction just before the `bl`.
+An argument instance exists for a defined call event when that instruction writes x1 and
+the baseline knows x1 at the `bl`. Its truth is the CPU's x1 at the call. It is scored per
+call site, with the same precedence as events, against the text's call that the
+alignment paired with the CPU's call:
+
+- correct: one of the argument values the text prints equals the CPU's x1;
+- wrong: the text prints arguments, all are known, and none equals it;
+- unknown: none equals it and at least one is unknown, or the call itself is unknown;
+- missing: the text prints no argument (`clone(...)`), or the call itself is missing
+  (including a function with no body).
+
+The baseline scores 1.00 on it. The argument column is reported beside the table and is
+not part of precision or recall.
 
 # Track B: real functions of real apps
 
@@ -330,9 +325,7 @@ text's right events (seed 11) must turn 10% of the baseline's wrong, within 2 po
 ## Changes to track B after the first number
 
 The rule, the apps and the 600 functions have not changed. The readers had met one Dart
-release before the first scores on the twelve apps. Those showed what the readers did not
-know of the others, and two faults of the truth. Each was found by reading events against
-the disassembly.
+release before the first scores on the twelve apps; these are the changes since.
 
 The truth (`machine.py`):
 

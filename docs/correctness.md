@@ -1,0 +1,121 @@
+# How the output is checked
+
+Two things can be wrong: the parse of the snapshot, and the code the lifter prints. Each
+has its own checks. This page lists them, what they were run on, and what they do not
+cover.
+
+## The parse: `jadart verify`
+
+A snapshot read with the wrong grammar does not fail. The first pass still reads the
+right number of objects in cases that were seen in practice: an arm32 build read with the
+arm64 grammar walked 437 clusters and landed on the stated object count. So a clean parse
+is not evidence.
+
+`verify` compares values the snapshot states twice, in places written by different code.
+Tier A gates decide; a failure exits 1.
+
+| gate | compares |
+|---|---|
+| G3 | the class ids of the Class alloc pass with the ids the fill pass reads |
+| G4 | each String's length in the alloc pass with the length the fill pass reads |
+| G4b | on uncompressed targets: string objects in the data image, in order and tagged |
+| G5 | every reference id lies inside the object count |
+| G6 | each instance cluster's object size with the size its Class declares |
+| G7 | each Function's code index with its slot in the instructions table |
+| G8 | the header's instructions table length with the table itself |
+| G10 | the shape of each canonical set |
+| G11 | the dispatch table starts at its anchor and ends at the end of the stream |
+| G12 | each field offset lies inside its class's instance size |
+| G14 | each field offset with the displacement its own getter was compiled to |
+| G15 | each field's unboxed bit with the register width that getter uses |
+| G16 | Dart 3.13 on: the stub roots with the references the Code fill names |
+| G17 | Dart 3.13 on: the lengths of sized objects in both passes |
+
+G4 and G4b are a pair: a compressed build keeps its strings in the stream and an
+uncompressed one in the data image, so exactly one applies. Which gates run depends on
+the target, 9 to 11 of them through Dart 3.12.
+
+Tier B (G2, G9, G13) reports checks that can pass on a wrong parse. They are printed and
+never decide.
+
+Each gate is tested for the error it is meant to catch: the suite breaks a correct parse
+in a way that mimics a real grammar mistake (a renumbered class id, a shifted field
+list, a miscounted header field) and requires that gate to fail.
+
+### What "supported" means
+
+A Dart release counts as supported when every Tier A gate passes on three independently
+built binaries of it, one of them built with `--obfuscate`. Some entries rest on fewer;
+[support.md](support.md) names them.
+
+### What it was run on
+
+- Every applicable Tier A gate passes on all 33 binaries in this checkout's corpus:
+  one build of the test app per format entry from Dart 2.19.6 to 3.12.2, a 32-bit build
+  of thirteen of them, the clean and obfuscated fixtures, three other apps and an iOS
+  dylib. `python3 tools/measure.py` prints the table for the binaries on disk, and
+  `--check` fails if this page disagrees with it. Only the four fixtures are committed;
+  `tools/build_corpus.py` builds the rest.
+- `tools/appsweep.py` fetched `libapp.so` from 48 published open source apps. 44 passed
+  every gate. Four were refused for an unregistered version hash; three of those have
+  since been identified and registered. The sweep found one missing cluster grammar
+  (`LibraryPrefix`, for deferred imports), now added.
+- Malformed input (truncated, partly overwritten, empty, header only) is refused with
+  exit code 2 and a message.
+
+A relabelled snapshot shows the limit of the gates. The 3.12.2 fixture given the 2.19.6
+hash is refused at the first cluster that does not fit. Given the 3.10 hash it parses
+and passes, because the two releases share a grammar for the clusters this app uses. The
+version is read from the file, and nothing else in the bytes contradicts it.
+
+## The code
+
+| check | compares | in CI |
+|---|---|---|
+| `tools/cfgcheck.py` | every edge the structured output shows with the CFG | yes |
+| determinism | the output under two values of `PYTHONHASHSEED` | yes |
+| `tools/irfuzz.py` | printed expressions with an emulated CPU, on generated code | no |
+| `tools/pbfuzz.py` | printed bodies of real functions with an emulated CPU | no |
+| `tools/semdiff.py` | the lift of the test app with its Dart source | no |
+
+The last three need `unicorn` or the corpus, which CI does not install. Run them before a
+release.
+
+- `irfuzz` assembles generated code, runs it on an emulated arm64 with random register
+  values, and evaluates the text Jadart printed for it with the same values. It has
+  modes for straight-line code, whole control flow graphs (`--cfg`), memory (`--mem`,
+  `--cfgmem`) and scalar floating point (`--fp`). `--x64` does the same for x86_64.
+- `semdiff` holds the lift of the test app to nine checks written from its Dart source,
+  on every build in the corpus. arm64 passes 9 of 9 on every release. arm32 does not,
+  which is why `lift` refuses arm32.
+- Each oracle is itself tested: a known defect is put back and the oracle must report
+  it.
+
+`bench/` is a separate scored benchmark of the same kind, with its own rules and
+results ([bench/README.md](../bench/README.md)).
+
+### What these do not cover
+
+- **Irreducible loops.** A loop with two entries is lifted with a value only one entry
+  justifies. The Dart compiler does not emit such loops and none was found in any binary
+  read, so the generators do not produce them.
+- **Calls.** The oracles generate no calls: what a call returns and what it changes in
+  memory are not claims the lifter makes.
+- **A field store against an element read of another object.** The two are treated as
+  disjoint.
+- **Stack slots across loops.** A loop that stores anywhere in the frame makes the
+  lifter forget every slot, and a later reload prints a register in place of a name.
+  The output is less readable there, not wrong.
+- **arm32 at tier 3**, which is refused.
+- **Dart 3.13 and 3.14 in CI.** The committed fixtures are Dart 3.12. CI covers the newer
+  format with a hand-written snapshot, not a real one.
+
+## Reproduce
+
+```bash
+python3 -m pytest tests -q                       # the suite
+jadart verify tests/fixtures/clean/lib/arm64-v8a/libapp.so
+python3 tools/cfgcheck.py tests/fixtures/clean/lib/arm64-v8a/libapp.so
+python3 tools/measure.py                         # the tables above, from what is on disk
+./check.sh --full                                # everything CI runs, and the timings
+```
