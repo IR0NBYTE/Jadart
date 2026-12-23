@@ -20,3 +20,25 @@
     // orphan block 1 @ 0x285cb4
     // orphan block 12 @ 0x285d08
   }
+
+  dynamic set_color_337a4() {
+    if (arg2 != 0) {
+      return arg1 + 1;
+    } else {
+      while ((x20.color_337a4 & 3) == 0) {
+        if ((x20.color_337a4 & 3) == 0) {
+          return x20.color_337a4;
+        } else {
+          while ((CODE & 3) == 0) {
+            if ((CODE & 3) == 0) {
+              continue;
+            } else {
+              continue;
+            }
+          }
+        }
+      }
+    }
+    // --- code omitted by the structured walk, shown verbatim ---
+    // orphan block 9 @ 0x16a27c
+  }

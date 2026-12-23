@@ -160,6 +160,26 @@ table says *trade-off* or *tie*. Every column is printed whichever tool leads it
     function's own closing brace, and its body jumps to labels of the enclosing function,
     so a literal run cannot follow it. Found in the redone hand check (program 291, which
     had been scored wrong from the call stub's return value). Three bodies use it.
+- 2026-12-22, faults of the readers found in track B that track A shared (change 6, #600).
+  Every tool was rescored on both seeds and both levels. Jadart and both flutterdec rows
+  do not move.
+  - dae: it prints a run of register writes by the name of the register, and folds one
+    into another. The adapter read them as printed. They are now put in the order of the
+    code by the address on each line, and a register that a later line reads from before a
+    write between them is taken before that write. Both tracks use the same code
+    (`adapters/lines.py`), and `CODE_REG` and the line of the frame, which only track A
+    showed to stand in such a run, are now read so in track B as well.
+  - dae: `gotoLabel(0xA)` where the instruction at 0xA prints nothing goes on to the next
+    one that does. It does not go past a branch: the text left it out, so the jump stays
+    unknown.
+  - AOTopsy: it prints a field by name where a class of the library or an accessor tells
+    it one (`x20._alpha`, `x20.hasScheme_160e98`), and by number (`x20.f39`) elsewhere. A
+    named one counted as unknown. It is now the one place such a field can be at that the
+    program touches and the text does not give by number; more than one, or none, stays
+    unknown. `counter`, `flag`, `result` and `accumulator` are names given by use, and
+    stand for `f7`. The places were read off the fixture's class layouts and accessors.
+  - AOTopsy: a call folded into a store, `x20.f15 = clone(...)`, gets back the name `tN`
+    that later lines use. No site moves by it.
 
 # Track B: real functions of real apps
 

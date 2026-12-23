@@ -46448,13 +46448,18 @@ def test_the_benchmark_reads_aotopsys_recorded_text():
     RESULTS.md and nothing noticed. AOTopsy: a header with no name (65) and one with `$`
     (394), a field as `f7` (58, 100, 291), a call by its callee's name (58), a wrong
     return (100), and `_block_42()`, a block outlined out of the body, which is unknown
-    and not a call (291) (#597)."""
+    and not a call (291) (#597). A field printed by name is where the library has it: in
+    a class (`_animation`, 193), at what the accessor in its name touches (246, and 64,
+    where that is a planted program), or at 7 for a name given by use (193) (#600)."""
     with _bench_without_a_cpu() as score:
         texts, sites = _read_a_sample(score, "aotopsy", extra=[("map", 0xdcdf0)])
         assert sites == {
             58: "call/12 correct, ret correct",
+            64: "ret correct",
             65: "ret correct",
             100: "ret wrong, store/12 correct, store/8 correct",
+            193: "call/112 correct, call/212 correct, store/16 correct, store/180 correct",
+            246: "ret unknown, store/12 correct, store/8 correct",
             291: "ret unknown, store/12 correct, store/28 correct, store/308 unknown",
             394: "ret correct"}
         # Not planted: `"{"` in it opens no block, so the body ends at its own brace.
@@ -46475,7 +46480,9 @@ def test_the_benchmark_reads_daes_recorded_text():
     """dae prints no address on a header: the body is found by the disassembly block of
     its name. A load and a store are `mem(` and `memSet(` (217, 229), a name may hold `$`
     (49), and `gotoLabel(0xA);` goes to the line tagged `// 0xA` (178), which was scored
-    as unknown until it was followed (#597)."""
+    as unknown until it was followed (#597). It prints `x3 = mem(x20, 0x1f)` before the
+    `x4 = x3 + 0x10` that comes first in the code (343), and was charged with a wrong
+    store and a wrong return for being read as printed (#600)."""
     with _bench_without_a_cpu() as score:
         texts, sites = _read_a_sample(score, "dae")
         assert sites == {
@@ -46483,12 +46490,77 @@ def test_the_benchmark_reads_daes_recorded_text():
             100: "ret wrong, store/12 correct, store/8 correct",
             178: "ret correct",
             217: "ret correct",
-            229: "ret missing, store/108 correct"}
+            229: "ret missing, store/108 correct",
+            343: "call/156 correct, ret correct, store/60 correct"}
         from adapters.dae import DIALECT
         for i, text in texts.items():
             assert "\n  dynamic x" in text, i
             lines = DIALECT.body_lines(text)
             assert not [ln for ln in lines if ln.startswith("dynamic ")], i
+
+
+def test_the_benchmark_puts_daes_lines_in_the_order_of_the_code():
+    """Both tracks read dae by the address each line ends in. The line of the frame stands
+    among the register writes by its name, FP, and `CODE_REG`, x24, before it, so neither
+    ends a run (#600)."""
+    with _bench_without_a_cpu():
+        from adapters.extract import dae_jumps
+        from adapters.lines import at_once
+        assert at_once(["CODE_REG = x25 & 3; // 0xdc", "// frame: FP = SP // 0xd4",
+                        "x25 = x23; // 0xd8"]) \
+            == ["// frame: FP = SP; // 0xd4", "x25 = x23; // 0xd8",
+                "CODE_REG = x25 & 3; // 0xdc"]
+        # `x5 = x0 + 2` is folded into both lines, so both read the x0 from before.
+        assert at_once(["x0 = (x0 + 2) + 1; // 0xb0", "x5 = (x0 + 2) + 0x10; // 0xb4"]) \
+            == ["var at_0 = x0; // 0xb0", "x0 = (x0 + 2) + 1; // 0xb0",
+                "x5 = (at_0 + 2) + 0x10; // 0xb4"]
+        # A line that is not of the run ends it: a store is not passed.
+        lines = ["x5 = 1; // 0x20", "memSet(x20, 7, x5); // 0x24", "x1 = 2; // 0x10"]
+        assert at_once(lines) == lines
+
+        # A jump to an instruction that prints nothing goes on to one that does, and not
+        # past a branch, for the text does not say that it leaves one out.
+        text = "gotoLabel(0x10);\nx1 = 2; // 0x18"
+        listed = {0x10: "mov", 0x14: "ldur", 0x18: "mov"}
+        assert dae_jumps(text, listed) == "gotoLabel(0x18);\nx1 = 2; // 0x18"
+        for branch in ("b", "b.eq", "bl", "cbz", "tbnz", "ret"):
+            assert dae_jumps(text, {**listed, 0x14: branch}) == text
+        assert dae_jumps(text, {0x10: "mov"}) == text
+
+
+def test_the_benchmark_knows_where_a_field_aotopsy_names_is(tmp_path):
+    """AOTopsy prints `x20._alpha` for `x20.f39` where a class of the library, or the
+    accessor it takes the name from, tells it one. Track A counted each as unknown and
+    track B did not. The places are read again here from the fixture (#600)."""
+    import shutil
+    with _track_b() as real:
+        from adapters.aotopsy import FIELDS
+        from adapters.extract import aotopsy_fields
+        from gen import OFFS
+        shutil.copy(CLEAN, tmp_path / "libapp.so")
+        app = real.snap.load(str(tmp_path / "libapp.so"))
+        by_use = {"accumulator", "counter", "flag", "result"}
+        for name in FIELDS.keys() - by_use:
+            at = re.search(r"[^_]_([0-9a-f]{2,6})$", name)
+            may = real.machine.Body(app, int(at.group(1), 16)).offs if at else \
+                app.fields.get(name) or app.bare[name.strip("_")]
+            assert set(FIELDS[name]) == set(may) & set(OFFS), name
+        assert {FIELDS[n] for n in by_use} == {(7,)}
+
+        # stur x1, [x20, #7]; stur x1, [x20, #0x17]; stur x1, [x20, #0x27]
+        code = {0: "817200f8" "817201f8" "817202f8", 0x9000: "817201f8"}
+        assert aotopsy_fields("x20._alpha = x1;", 0, code) == "x20.f39 = x1;"
+        assert aotopsy_fields("x20._tone = x1;", 0, code) == "x20._tone = x1;"
+        assert aotopsy_fields("x20.unheard = x1;", 0, code) == "x20.unheard = x1;"
+        assert aotopsy_fields("x1.first_ce880();", 0, code) == "x1.first_ce880();"
+        # Two places: the one the text does not give by number, or none.
+        two = "x20.first_ce30c = x1;"
+        assert aotopsy_fields(two, 0, code) == two
+        assert aotopsy_fields(two + "x20.f23 = x1;", 0, code) \
+            == "x20.f7 = x1;x20.f23 = x1;"
+        assert aotopsy_fields(two + "arg3.f23 = x1;", 0, code) == two + "arg3.f23 = x1;"
+        # An accessor with a program planted over it touches what the program does.
+        assert aotopsy_fields("x20.hashCode_9000 = x1;", 0, code) == "x20.f23 = x1;"
 
 
 def test_the_benchmark_reads_flutterdecs_recorded_text():

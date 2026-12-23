@@ -14,8 +14,8 @@ decompiled with the commands in `bench/README.md`:
 
 | folder | tool | planted ids |
 |---|---|---|
-| aotopsy/ | AOTopsy 1.6.0 | 58, 65, 100, 291, 394 |
-| dae/ | dae 0.1.17 | 49, 100, 178, 217, 229 |
+| aotopsy/ | AOTopsy 1.6.0 | 58, 64, 65, 100, 193, 246, 291, 394 |
+| dae/ | dae 0.1.17 | 49, 100, 178, 217, 229, 343 |
 | flutterdec/ | flutterdec 0.1.0-alpha.4, the scored row's options | 53, 88, 100, 146 |
 | flutterdec_blutter/ | flutterdec 0.1.0-alpha.4 with its Blutter backend | 94, 100, 217, 361 |
 | jadart/ | Jadart 1.5.0 | 94, 361 |
