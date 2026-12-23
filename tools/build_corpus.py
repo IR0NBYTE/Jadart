@@ -36,10 +36,9 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-ROOT = os.path.dirname(FRAMEWORK)
-APP = os.path.join(ROOT, "flubench", "app")
-CORPUS = os.path.join(ROOT, "flubench", "corpus")
+ROOT = os.path.dirname(HERE)
+APP = os.path.join(ROOT, "tests", "fixtures", "app")
+CORPUS = os.path.join(ROOT, "tests", "corpus")
 FVM_STORE = os.path.expanduser("~/fvm/versions")
 
 # flutter release -> the Dart version it ships, for the distinct format hashes we care
@@ -260,7 +259,7 @@ def build(flutter_version: str, dart_version: str, target: str = "arm64",
 
 def observed_hash(path: str) -> str:
     """The version hash actually carried by a built binary."""
-    sys.path.insert(0, FRAMEWORK)
+    sys.path.insert(0, ROOT)
     from jadart.macho import open_container
     from jadart.snapshot import images
     container = open_container(open(path, "rb").read())
@@ -269,7 +268,7 @@ def observed_hash(path: str) -> str:
 
 
 def verify_all():
-    sys.path.insert(0, FRAMEWORK)
+    sys.path.insert(0, ROOT)
     from jadart.snapshot import UnknownEpoch
     from jadart import versions
     rows = []
@@ -308,7 +307,7 @@ def main(argv=None) -> int:
     ap.add_argument("--target", choices=sorted(ENGINES), default="arm64",
                     help="the ABI gen_snapshot builds for (default arm64)")
     ap.add_argument("--out", metavar="PATH",
-                    help="write the library here instead of flubench/corpus/DART/")
+                    help="write the library here instead of tests/corpus/DART/")
     ap.add_argument("--obfuscate", action="store_true",
                     help="build as --obfuscate --split-debug-info does")
     ap.add_argument("--offline", action="store_true",

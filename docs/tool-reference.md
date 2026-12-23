@@ -9,7 +9,7 @@ snapshot format, cited to dart-lang/sdk. [EVAL.md](https://github.com/IR0NBYTE/J
 
 ## Commands
 
-Run these from `framework/`. `python3 -m jadart` and `python3 -m jadart.cli` are the same
+Run these from the repository root. `python3 -m jadart` and `python3 -m jadart.cli` are the same
 entry point.
 
 | command | does | options |

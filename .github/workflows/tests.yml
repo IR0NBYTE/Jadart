@@ -38,7 +38,7 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: install
-        run: python -m pip install --upgrade pip && pip install ./framework[disasm,test]
+        run: python -m pip install --upgrade pip && pip install '.[disasm,test]'
 
       - name: the package works without being run from its own directory
         working-directory: /tmp
@@ -73,7 +73,6 @@ jobs:
       # Dart 3.14 beta (#449) reads a build that tools/build_corpus.py makes with that
       # beta's SDK, which CI does not install.
       - name: tests
-        working-directory: framework
         # pipefail: without it the step's status was tee's, so a failing test showed
         # green. The default shell GitHub gives a `run` step does not set it.
         run: |
@@ -90,14 +89,13 @@ jobs:
       # One unclosed fence in SKILL.md, which agents read, turned 8 of its 13 headings
       # into code (#39). The check walks the fences the way CommonMark pairs them.
       - name: Markdown code fences close
-        run: python framework/tools/fencecheck.py --tracked
+        run: python tools/fencecheck.py --tracked
 
       # EVAL.md's numbers were hand-maintained and went stale, so they are generated now
       # and checked here. On a checkout without the (gitignored, regenerable) corpus this
       # verifies that everything present passes and says so, rather than failing over
       # binaries it was never going to have.
       - name: measured claims still hold
-        working-directory: framework
         run: python tools/measure.py --check
 
       # The point of this project is that a wrong grammar is caught rather than guessed at,
@@ -105,8 +103,8 @@ jobs:
       # fails, a parse changed, and no other check in here would notice.
       - name: acceptance gates on the committed fixtures
         run: |
-          for f in flubench/artifacts/clean/lib/arm64-v8a/libapp.so \
-                   flubench/artifacts/obf/lib/arm64-v8a/libapp.so; do
+          for f in tests/fixtures/clean/lib/arm64-v8a/libapp.so \
+                   tests/fixtures/obf/lib/arm64-v8a/libapp.so; do
             echo "== $f"
             # The exit code is the contract: 0 when every applicable Tier-A gate passed,
             # 1 when one did not. Grepping the wording tied this step to the phrasing of
@@ -119,10 +117,9 @@ jobs:
       # watching it between releases. cfgcheck exits 1 on any violation, the exit check
       # included, which judges the CFG itself by capstone's reading of each word (#45).
       - name: no function claims an edge its CFG does not have
-        working-directory: framework
         run: |
-          for f in ../flubench/artifacts/clean/lib/arm64-v8a/libapp.so \
-                   ../flubench/artifacts/obf/lib/arm64-v8a/libapp.so; do
+          for f in tests/fixtures/clean/lib/arm64-v8a/libapp.so \
+                   tests/fixtures/obf/lib/arm64-v8a/libapp.so; do
             python tools/cfgcheck.py "$f"
           done
           python tools/cfgcheck.py --synthetic
@@ -132,11 +129,10 @@ jobs:
       # the same values differently, about one run in five. Repeating a run inside ONE
       # process cannot see that, so this is two interpreters with different seeds.
       - name: the same binary exports to the same bytes
-        working-directory: framework
         run: |
           for s in 1 424242; do
             PYTHONHASHSEED=$s python -m jadart.cli export \
-              ../flubench/artifacts/clean/lib/arm64-v8a/libapp.so -o "/tmp/det$s" -q
+              tests/fixtures/clean/lib/arm64-v8a/libapp.so -o "/tmp/det$s" -q
           done
           diff -r /tmp/det1 /tmp/det424242
 
@@ -150,18 +146,17 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install ./framework
+      - run: pip install .
       - name: parse and list classes with no capstone present
         run: |
           python -c "import capstone" 2>/dev/null && { echo "capstone should NOT be installed"; exit 1; }
-          jadart info flubench/artifacts/clean/lib/arm64-v8a/libapp.so | head -5
-          jadart classes flubench/artifacts/clean/lib/arm64-v8a/libapp.so -f BenchAccount
+          jadart info tests/fixtures/clean/lib/arm64-v8a/libapp.so | head -5
+          jadart classes tests/fixtures/clean/lib/arm64-v8a/libapp.so -f BenchAccount
 
       # The suite itself, without the extra. This job used to run three commands and stop,
       # so five tests that imported capstone unguarded were failing here for nobody to see.
       # Every test that needs it must skip, not error.
       - name: the suite skips rather than errors without capstone
-        working-directory: framework
         run: |
           python -m pip install pytest
           python -m pytest tests -q -rs

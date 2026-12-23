@@ -15,10 +15,10 @@ fixture is never written. Calls are pointed at one real, small function of the f
 """
 import sys, os, struct, json, random, pickle, subprocess, gzip
 HERE = os.path.dirname(os.path.abspath(__file__))
-FW = os.environ.get("JADART_FW", os.path.join(HERE, "..", "framework"))
+FW = os.environ.get("JADART_FW", os.path.join(HERE, ".."))
 sys.path.insert(0, FW)
 from jadart.disasm import load_instructions
-FIXTURE = os.path.join(HERE, "..", "flubench", "artifacts", "clean", "lib", "arm64-v8a", "libapp.so")
+FIXTURE = os.path.join(HERE, "..", "tests", "fixtures", "clean", "lib", "arm64-v8a", "libapp.so")
 BRK = struct.pack("<I", 0xD4200000)
 BL = 0x94000000
 

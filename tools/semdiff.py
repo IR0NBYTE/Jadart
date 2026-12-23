@@ -30,9 +30,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-CORPUS = os.path.join(os.path.dirname(FRAMEWORK), "flubench", "corpus")
-sys.path.insert(0, FRAMEWORK)
+ROOT = os.path.dirname(HERE)
+CORPUS = os.path.join(ROOT, "tests", "corpus")
+sys.path.insert(0, ROOT)
 
 
 class Check:
@@ -54,7 +54,7 @@ class Check:
         return f"{self.func}: {self.why}"
 
 
-# Derived from flubench/app/lib/constructs.dart. Each entry cites the line it comes from,
+# Derived from tests/fixtures/app/lib/constructs.dart. Each entry cites the line it comes from,
 # so a failure can be read against the source without going hunting.
 CHECKS = [
     Check("benchDecodeFlag", r"\^ 66\b",

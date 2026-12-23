@@ -22,23 +22,22 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-ROOT = os.path.dirname(FRAMEWORK)
-sys.path.insert(0, FRAMEWORK)
-BASELINE = os.path.join(ROOT, "flubench", "bench", "baseline.json")
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+BASELINE = os.path.join(ROOT, "bench", "speed", "baseline.json")
 
 
 def binaries():
     """Every snapshot this checkout can verify, labelled by where it came from."""
     out = []
-    corpus = os.path.join(ROOT, "flubench", "corpus")
+    corpus = os.path.join(ROOT, "tests", "corpus")
     if os.path.isdir(corpus):
         for d in sorted(os.listdir(corpus)):
             p = os.path.join(corpus, d, "libapp.so")
             if os.path.exists(p):
                 out.append((("arm32 " if d.startswith("arm32") else "corpus ") + d, p))
-    for label, rel in (("flubench clean", "flubench/artifacts/clean/lib/arm64-v8a/libapp.so"),
-                       ("flubench --obfuscate", "flubench/artifacts/obf/lib/arm64-v8a/libapp.so")):
+    for label, rel in (("flubench clean", "tests/fixtures/clean/lib/arm64-v8a/libapp.so"),
+                       ("flubench --obfuscate", "tests/fixtures/obf/lib/arm64-v8a/libapp.so")):
         p = os.path.join(ROOT, rel)
         if os.path.exists(p):
             out.append((label, p))
@@ -73,7 +72,7 @@ def epoch_table() -> str:
 def gate_table() -> str:
     """The gates as they run on one real binary, with their live check counts."""
     from jadart.verify import verify_file
-    clean = os.path.join(ROOT, "flubench/artifacts/clean/lib/arm64-v8a/libapp.so")
+    clean = os.path.join(ROOT, "tests/fixtures/clean/lib/arm64-v8a/libapp.so")
     if not os.path.exists(clean):
         return "_(no fixture available)_"
     rep = verify_file(clean)
@@ -160,7 +159,7 @@ def check_readme_perf_block(readme_path: str = None, baseline_path: str = None) 
         return [f"{name}: no <!-- bench:start --> block to hold the How fast table"]
     have = [ln.rstrip() for ln in m.group(1).strip().splitlines()]
     if have != [ln.rstrip() for ln in want.strip().splitlines()]:
-        return [f"{name}: the How fast block disagrees with flubench/bench/baseline.json; "
+        return [f"{name}: the How fast block disagrees with bench/speed/baseline.json; "
                 f"run tools/measure.py and paste the block"]
     return []
 
@@ -175,7 +174,7 @@ def check_doc_test_counts() -> list:
     Only the docs meant to describe the CURRENT state are checked. FINDINGS.md is a dated
     phase log, where "10 tests pass" is a record of that milestone and correct as written.
     """
-    tests = os.path.join(FRAMEWORK, "tests", "test_core.py")
+    tests = os.path.join(ROOT, "tests", "test_core.py")
     if not os.path.exists(tests):
         return []
     with open(tests) as f:
@@ -185,7 +184,7 @@ def check_doc_test_counts() -> list:
             r"test_core\.py\s*#\s*(\d+)\s+passing",
             r"test_core\.py\s+#\s+(\d+)\s+tests")
     bad = []
-    for rel in ("README.md", "CONTRIBUTING.md", os.path.join("framework", "README.md")):
+    for rel in ("README.md", "CONTRIBUTING.md", os.path.join("docs", "tool-reference.md")):
         path = os.path.join(ROOT, rel)
         if not os.path.exists(path):
             continue

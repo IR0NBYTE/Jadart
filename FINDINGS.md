@@ -48,7 +48,7 @@ literals, so an app that stores its secret as a literal gives it up to `strings`
 
 ## Open questions for the project
 
-Four of these are answered, and the answers live in EVAL.md and framework/README.md
+Four of these are answered, and the answers live in EVAL.md and docs/tool-reference.md
 rather than here: version identification across releases (twenty format epochs keyed on
 version hash, architecture and pointer model, so a release with no registered grammar
 fails loudly instead of being guessed at), fidelity across versions Jadart cannot
@@ -93,7 +93,7 @@ and both generalize to every future construct):
    polluting the string metric. Fix: strip import/export/part directives and @pragma(...)
    before mining literals.
 
-Both rules are now enforced in flubench/ and documented in flubench/README.md. This is the
+Both rules are now enforced in flubench/ and documented in tests/fixtures/README.md. This is the
 value of Phase 0: establish a measurement you can trust before quoting a number.
 
 Next: sweep Dart versions (FVM), and add Tier 1+ body
@@ -132,7 +132,7 @@ Name recall vs FluBench ground truth:
 - obf:   classes 0/1, functions 0/9, strings 1/1 (the literal survives; identifiers are gone).
 Recovered identifier pool: 8990 canonical strings clean, 6025 obf (the ~2965 difference is the
 stripped identifier names). Reproduce:
-`python3 flubench/score.py --truth flubench/artifacts/ground_truth.json --jadart-lib <libapp.so>`.
+`python3 bench/recall/score.py --truth tests/fixtures/ground_truth.json --jadart-lib <libapp.so>`.
 
 Version-drift found and fixed (the C3 version-robustness thesis, demonstrated): the SDK source is
 checked out at main (3.13-dev), one version ahead of the 3.12.2 binary. Three format drifts had to

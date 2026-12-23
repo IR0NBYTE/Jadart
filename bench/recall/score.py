@@ -19,7 +19,7 @@ def load_jadart_corpus(lib_path):
     """Run jadart's version-robust alloc walk + string recovery on a libapp.so and
     return its recovered identifier pool as a corpus. Fail-loud: an unknown epoch or
     an alloc desync raises rather than silently returning a partial corpus."""
-    fw = os.path.join(os.path.dirname(__file__), "..", "framework")
+    fw = os.path.join(os.path.dirname(__file__), "..", "..")
     sys.path.insert(0, os.path.abspath(fw))
     from jadart.snapshot import walk_isolate
     result = walk_isolate(lib_path)

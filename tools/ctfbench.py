@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark jadart against real CTF binaries nobody here compiled.
 
-The corpus in `flubench/` answers "is the grammar right", byte-exactly, and it is built by
+The corpus in `tests/corpus/` answers "is the grammar right", byte-exactly, and it is built by
 us. It cannot answer the other question: does this hold up on apps written by strangers,
 built with toolchains we never chose, and deliberately made awkward. Those are different
 failure modes, an app using a Dart feature the corpus never exercises, an obfuscated
@@ -32,8 +32,8 @@ import urllib.request
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-sys.path.insert(0, FRAMEWORK)
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
 
 RAW = "https://raw.githubusercontent.com/sajjadium/ctf-archives/main/"
 CACHE = os.environ.get("JADART_CTF_CACHE",
@@ -158,7 +158,7 @@ def run(apk: str, args: list) -> tuple:
     """
     cmd = [sys.executable, "-m", "jadart"] + args + [apk]
     try:
-        p = subprocess.run(cmd, cwd=FRAMEWORK, capture_output=True, text=True, timeout=600)
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after 600s: jadart {' '.join(args)}"
     return p.returncode, p.stdout, p.stderr

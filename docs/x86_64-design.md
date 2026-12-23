@@ -20,7 +20,7 @@ of three folders:
 - `runtime/vm/compiler/backend/`: `il.cc`, `il_x64.cc`, `flow_graph_compiler.cc`,
   `flow_graph_compiler_x64.cc`, `dart_calling_conventions.cc`
 
-Jadart paths are under `framework/jadart/`. "Not established" means the source read did
+Jadart paths are under `jadart/`. "Not established" means the source read did
 not settle it. The tables were written from the SDK before any x86_64 binary was read,
 so a fact in them is the SDK's word at one commit, unless the text says it was measured.
 
@@ -148,13 +148,13 @@ flagged range's start plus 8 or 22.
 
 ## Stages
 
-Every stage uses one fixture, built from `flubench/app` beside the arm64 one. The one in
+Every stage uses one fixture, built from `tests/fixtures/app` beside the arm64 one. The one in
 use holds the same app from another release: its snapshot reads as Dart 3.12.0 (Flutter
 3.44.0), where the committed arm64 fixtures are 3.12.2. Flutter 3.44.4 carries 3.12.2, so
 a build with it would hold the same app at the same SDK:
 
 ```
-cd flubench/app
+cd tests/fixtures/app
 flutter build apk --release --target-platform android-x64
 unzip -o build/app/outputs/flutter-apk/app-release.apk lib/x86_64/libapp.so \
   -d ../artifacts/clean-x64

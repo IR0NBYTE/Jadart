@@ -13,7 +13,7 @@ command reference lives in `jadart <command> --help` and does not need repeating
 
 ```
 git clone https://github.com/IR0NBYTE/Jadart.git
-pip install './Jadart/framework[disasm]'
+pip install './Jadart[disasm]'
 ```
 
 If `jadart` is not on PATH, say so and stop rather than guessing at an install: a wrong

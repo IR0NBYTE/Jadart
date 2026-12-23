@@ -10,7 +10,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-import core  # noqa: F401,E402 (puts this checkout's framework on the path)
+import core  # noqa: F401,E402 (puts this checkout's package on the path)
 from jadart.callgraph import (MIXIN_DEDUP, function_script, owner_class,  # noqa: E402
                               range_names, script_libraries)
 from jadart.disasm import (build_pool_map, load_instructions,  # noqa: E402

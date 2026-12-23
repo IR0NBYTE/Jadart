@@ -3,7 +3,7 @@ memory map, the expression parser, the input draws and the call patcher. The par
 reads the pseudo-Dart operators a text prints; `ir.py` runs statements with it."""
 import os, sys, re, struct
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.environ.get("JADART_FW", os.path.join(HERE, "..", "framework")))
+sys.path.insert(0, os.environ.get("JADART_FW", os.path.join(HERE, "..")))
 from unicorn import arm64_const as A
 from jadart.expr import use_target, ARM64, _def_use, canon  # noqa: F401 (ir.py reads them)
 

@@ -1,0 +1,64 @@
+# Test fixtures
+
+Four builds of one small Flutter app, FluBench, whose source is in `app/`. The suite, the
+CI gates and the README quick start all read them, so a fresh clone needs no Flutter
+install.
+
+| folder | target | Dart | build |
+|---|---|---|---|
+| `clean/lib/arm64-v8a/libapp.so` | Android arm64 | 3.12.2 | release |
+| `obf/lib/arm64-v8a/libapp.so` | Android arm64 | 3.12.2 | release, `--obfuscate` |
+| `clean-x64/lib/x86_64/libapp.so` | Android x86_64 | 3.12.0 | release |
+| `obf-x64/lib/x86_64/libapp.so` | Android x86_64 | 3.12.0 | release, `--obfuscate` |
+
+The paths below each folder are the ones inside an APK.
+
+## The app
+
+`app/lib/constructs.dart` holds one function or class per thing the decompiler has to
+read, and `app/lib/main.dart` calls each of them so none is tree-shaken away.
+
+| symbol | what it exercises |
+|---|---|
+| `benchCheckSecret` | a string literal and an equality test |
+| `benchComputeChecksum` | tagged small-integer arithmetic, a loop, a branch |
+| `benchMakeAdder` | a closure that captures a variable |
+| `benchFirstOrDefault` | generics |
+| `benchFetchToken` | `async` |
+| `BenchAccount`, `benchWithdraw` | a class with fields and a method |
+| `benchDecodeFlag` | a secret that is computed (base64 and xor), not a literal |
+| `benchMakePair` | a record |
+
+Two rules keep the app useful as ground truth:
+
+- Every construct carries `@pragma('vm:never-inline')` and takes its input from a value
+  the compiler cannot fold. Without that the optimizer removes the literals and inlines
+  the functions, and the binary has nothing left to recover.
+- `groundtruth.py` skips `import` lines and `@pragma(...)` arguments when it collects
+  string literals. They are not data of the app.
+
+`ground_truth.json` is the output of `groundtruth.py app/lib/constructs.dart`: the
+classes, functions and strings the source declares.
+
+## Rebuilding
+
+```bash
+bash tests/fixtures/build.sh
+```
+
+This needs `flutter` on PATH and a JDK that Gradle accepts. It builds the arm64 pair with
+whatever Flutter is installed, writes the Dart version to `dart_version.txt`, and leaves
+the obfuscation map in `symbols/`, which is not committed. The x86_64 pair comes from
+`tools/build_corpus.py --build 3.44.0 --target x64 --out PATH`, with and without
+`--obfuscate`.
+
+`app/android/app/build.gradle.kts` pins `ndkVersion`, to avoid Gradle's automatic NDK
+download, which arrived corrupt.
+
+Tests pin byte-exact output on these four files. Replacing one changes addresses and
+counts across the suite, so rebuild only when a test needs something the app lacks.
+
+## The multi-version corpus
+
+`tools/build_corpus.py` builds the same app once per Dart release into `tests/corpus/`,
+which is not committed (about 400 MB). Tests that need it skip when it is absent.

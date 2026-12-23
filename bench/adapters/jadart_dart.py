@@ -2,7 +2,7 @@
 through the reverse map, `jadart.dartspell.unspell`, so that it is scored by the one
 parser the default text has, and a difference between the two rows is a fault of the
 map."""
-import core  # noqa: F401 (puts this checkout's framework on the path)
+import core  # noqa: F401 (puts this checkout's package on the path)
 from jadart.dartspell import unspell
 from .jadart import Jadart
 

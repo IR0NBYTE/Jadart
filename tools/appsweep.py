@@ -42,8 +42,8 @@ import zipfile
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-sys.path.insert(0, FRAMEWORK)
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
 
 CACHE = os.environ.get("JADART_APPSWEEP_CACHE",
                        os.path.expanduser("~/.cache/jadart-appsweep"))
@@ -157,7 +157,7 @@ def verify():
     for f in files:
         path = os.path.join(d, f)
         r = subprocess.run([sys.executable, "-m", "jadart.cli", "verify", path],
-                           capture_output=True, text=True, cwd=FRAMEWORK)
+                           capture_output=True, text=True, cwd=ROOT)
         out = r.stdout + r.stderr
         # Match "every applicable Tier-A gate passed", not a fixed count. The literal
         # "Tier A: 8/8" was here, and it stopped matching the moment a tenth gate was
@@ -166,7 +166,7 @@ def verify():
         m_ok = re.search(r"Tier A: (\d+)/(\d+) passed", r.stdout)
         if m_ok and m_ok.group(1) == m_ok.group(2) and m_ok.group(1) != "0":
             i = subprocess.run([sys.executable, "-m", "jadart.cli", "info", path],
-                               capture_output=True, text=True, cwd=FRAMEWORK).stdout
+                               capture_output=True, text=True, cwd=ROOT).stdout
             m = re.search(r"epoch\s+(\S+)\s+\(dart (\S+)\)", i)
             ep = m.group(2) if m else "?"
             epochs[ep] = epochs.get(ep, 0) + 1

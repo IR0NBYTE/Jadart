@@ -28,7 +28,7 @@ run_tools.sh holds the export commands.
 
 ## Seeds and inputs
 
-- Fixture: a copy of flubench/artifacts/clean/lib/arm64-v8a/libapp.so (the original is
+- Fixture: a copy of tests/fixtures/clean/lib/arm64-v8a/libapp.so (the original is
   never written).
 - `plant.py gen 20261215 500 DIR`: 1100 programs generated, 500 planted over real bodies.
   The 500 are recorded in programs/seed_20261215.json.gz; `plant.py replay` plants them

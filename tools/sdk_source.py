@@ -15,7 +15,7 @@ It is also the input side of generating an epoch profile: the cid table comes fr
 class_id.h, the cluster field counts from raw_object.h and app_snapshot.cc.
 
 DEV-TIME ONLY. jadart itself stays dependency-free and offline; nothing under jadart/
-imports this. Fetched files are cached under framework/.sdkcache/ (gitignored).
+imports this. Fetched files are cached under .sdkcache/ (gitignored).
 
     python3 tools/sdk_source.py --tag 3.12.2 --hash
     python3 tools/sdk_source.py --tag 3.12.2 --fetch class_id.h

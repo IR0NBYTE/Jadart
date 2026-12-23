@@ -64,8 +64,8 @@ of candidate spellings against the CPU, are what found and settled them. Silence
 not a pass, and `run()` returning 0 while scoring nothing is tracked in #199.
 
 Usage:
-  python framework/tools/pbfuzz.py --cases 400 --trials 12 --seed 1
-  python framework/tools/pbfuzz.py --no-args      # destinations preloaded, declines kept
+  python tools/pbfuzz.py --cases 400 --trials 12 --seed 1
+  python tools/pbfuzz.py --no-args      # destinations preloaded, declines kept
 Exit code 1 if any scored store disagreed with the CPU. A decline is not a disagreement.
 """
 import argparse

@@ -1,6 +1,6 @@
 # Third-party notices
 
-The fill grammar in `framework/jadart/fillwalk.py` was partly ported from Go code
+The fill grammar in `jadart/fillwalk.py` was partly ported from Go code
 published under the BSD 3-Clause licence, whose notice follows.
 
 ```
@@ -33,7 +33,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-The rule in `framework/jadart/export.py` that turns a library url into a file path
+The rule in `jadart/export.py` that turns a library url into a file path
 follows C++ code published under the MIT licence, whose notice follows.
 
 ```

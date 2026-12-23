@@ -27,7 +27,7 @@ LICENCES = {"0BSD", "AGPL-3.0-only", "AGPL-3.0-or-later", "Apache-2.0", "BSD-2-C
             "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later", "MIT", "MPL-2.0",
             "Unlicense"}
 # The snapshot hashes the rule takes, and the release each is known by, as
-# framework/jadart/versions.py lists them.
+# jadart/versions.py lists them.
 RELEASES = {
     "adb4292f3ec25074ca70abcd2d5c7251": "2.19.6",
     "aa64af18e7d086041ac127cc4bc50c5e": "3.0.1",

@@ -4,12 +4,12 @@
 # THREADS is 1 or all. These are the commands RESULTS.md quotes. LIB and OUTDIR must be
 # absolute paths.
 #
-# Jadart runs from this checkout's framework/, or from JADART_FW. PYTHON names the
+# Jadart runs from this checkout, or from the directory JADART_FW names. PYTHON names the
 # python3 to use.
 set -e
 TOOL=$1; LIB=$2; OUT=$3; THR=$4
 B=$(cd "$(dirname "$0")" && pwd)
-FW=${JADART_FW:-$B/../framework}
+FW=${JADART_FW:-$B/..}
 PY=${PYTHON:-python3}
 rm -rf "$OUT"; mkdir -p "$(dirname "$OUT")"
 if [ "$THR" = 1 ]; then JJ=1; else JJ=8; fi

@@ -14,7 +14,7 @@ _jbr="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$HERE/app"
-ART="$HERE/artifacts"
+ART="$HERE"
 mkdir -p "$ART"
 
 DART_VER="$(flutter --version 2>/dev/null | grep -oE 'Dart [0-9.]+' | head -1 | awk '{print $2}')"

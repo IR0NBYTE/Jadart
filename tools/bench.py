@@ -9,7 +9,7 @@ commit message was typed by hand from one run on one machine.
     python3 tools/bench.py -n 5 export lift     # more repetitions, named workloads
     python3 tools/bench.py --list
     python3 tools/bench.py --check              # fail if anything got slower than the baseline
-    python3 tools/bench.py --baseline           # retake flubench/bench/baseline.json
+    python3 tools/bench.py --baseline           # retake bench/speed/baseline.json
     python3 tools/bench.py xrefs --check -n 5   # one workload, more carefully
 
 Each run is a fresh subprocess, so nothing is warm that would not be warm for a user, and
@@ -42,11 +42,11 @@ on main first, then check the branch against it:
 A baseline is retaken whenever a change means to move a number, so `--check` against it
 holds each change to 1.5x of the one before and lets ten of them add up to anything:
 `lift` went from 6.1 s on 1.2.0 to 18.4 s on 1.3.0 and no single step tripped the
-check. So `--check` also holds the run to flubench/bench/release.json, the same
+check. So `--check` also holds the run to bench/speed/release.json, the same
 workloads measured on the last release and retaken only when the next one is cut,
-from framework/ on the release commit:
+on the release commit:
 
-    python3 tools/bench.py --baseline --file ../flubench/bench/release.json
+    python3 tools/bench.py --baseline --file bench/speed/release.json
 
 with the same limits, so the growth a whole release adds is what the limit bounds. That
 check judges what the baseline does, the time of SPREAD aside, and is made only on the
@@ -66,14 +66,13 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-ROOT = os.path.dirname(FRAMEWORK)
-CLEAN = os.path.join(ROOT, "flubench/artifacts/clean/lib/arm64-v8a/libapp.so")
-OBF = os.path.join(ROOT, "flubench/artifacts/obf/lib/arm64-v8a/libapp.so")
-CORPUS = os.path.join(ROOT, "flubench/corpus")
-BASELINE = os.path.join(ROOT, "flubench", "bench", "baseline.json")
+ROOT = os.path.dirname(HERE)
+CLEAN = os.path.join(ROOT, "tests/fixtures/clean/lib/arm64-v8a/libapp.so")
+OBF = os.path.join(ROOT, "tests/fixtures/obf/lib/arm64-v8a/libapp.so")
+CORPUS = os.path.join(ROOT, "tests/corpus")
+BASELINE = os.path.join(ROOT, "bench", "speed", "baseline.json")
 #: The same workloads on the last release, retaken only when a release is cut.
-RELEASE = os.path.join(ROOT, "flubench", "bench", "release.json")
+RELEASE = os.path.join(ROOT, "bench", "speed", "release.json")
 
 #: The workloads a baseline records and `--check` guards. `signatures` is left out because
 #: it needs corpus binaries the checkout may not have, and `import` because 15 ms is
@@ -245,7 +244,7 @@ def measure(known: dict, names, n: int):
             continue
         times, peak, last = [], 0, ""
         for _ in range(n):
-            dt, rss, out = run_once(argv, FRAMEWORK)
+            dt, rss, out = run_once(argv, ROOT)
             times.append(dt)
             peak = max(peak, rss)
             last = out
@@ -274,7 +273,7 @@ def machine() -> dict:
 
 def write_baseline(path: str, known: dict, measured: dict, n: int) -> None:
     """The guarded workloads as JSON, with enough context to know what the numbers mean."""
-    sys.path.insert(0, FRAMEWORK)
+    sys.path.insert(0, ROOT)
     from jadart import __version__
     doc = {
         "jadart": __version__,
@@ -362,7 +361,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("workloads", nargs="*", help=f"default: {' '.join(DEFAULT)}")
     ap.add_argument("-n", type=int, default=3, help="repetitions (default 3)")
-    ap.add_argument("-o", "--out", default=os.path.join(FRAMEWORK, "build", "bench"),
+    ap.add_argument("-o", "--out", default=os.path.join(ROOT, "build", "bench"),
                     help="scratch directory for the workloads that write one")
     ap.add_argument("--list", action="store_true", help="list the workloads and exit")
     ap.add_argument("--digest", action="store_true",

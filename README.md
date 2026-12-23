@@ -152,7 +152,7 @@ to read. [HOW-IT-WORKS.md](HOW-IT-WORKS.md) then walks the whole pipeline above 
 
 ```bash
 git clone https://github.com/IR0NBYTE/Jadart.git
-pip install './Jadart/framework[disasm]'   # capstone is optional; the snapshot layer works without it
+pip install './Jadart[disasm]'   # capstone is optional; the snapshot layer works without it
 ```
 
 Python 3.9 or newer. The snapshot layer has no dependencies at all; `[disasm]` pulls in
@@ -537,22 +537,20 @@ What to know before relying on it:
 ## Repository layout
 
 ```
-framework/            jadart itself, plus its test suite
-  jadart/             containers (elf, macho, container, source), the snapshot stream
+jadart/               containers (elf, macho, container, source), the snapshot stream
                       (stream, versions, cids, cidtables, snapshot, clusters, fillwalk,
                       fill, fields, baseobjects, held, program, symbols), the stubs
                       (objstore, vmstubs), the decompiler (disasm, branches, cfg, expr,
                       x64lift, dispatch, callgraph, graph, signatures, ir, ssa, lower,
                       dartspell), the gates (verify), and the CLI (cli, console, export,
                       behavior, diff, hooks, interop, serve, keep, workers, errors)
-  tools/              gen_cids, gen_epoch, gen_objstore, gen_thread_slots, sdk_source,
+tools/                gen_cids, gen_epoch, gen_objstore, gen_thread_slots, sdk_source,
                       tagwatch, build_corpus, measure, cfgcheck, irfuzz, irfuzz_x64,
                       pbfuzz, appsweep, ctfbench, bench, quality, semdiff, fencecheck
-  tests/test_core.py  validation against the FluBench corpus
-flubench/             the controlled corpus: a labelled construct app and its harness
-  app/                the Flutter app whose declared symbols are exact ground truth
-  artifacts/          the arm64 and x86_64 fixtures, clean and --obfuscate
-  corpus/             one build per distinct snapshot hash (regenerate, not committed)
+tests/test_core.py    the suite
+tests/fixtures/       the arm64 and x86_64 fixtures, clean and --obfuscate, and app/, the
+                      Flutter app they are built from
+tests/corpus/         one build per distinct snapshot hash (regenerate, not committed)
 bench/                the scored benchmark and its results
 skills/               the skill for coding agents
 docs/                 usage, support, the Flutter internals explainer, and the logo
@@ -561,7 +559,7 @@ docs/                 usage, support, the Flutter internals explainer, and the l
 ## Tests
 
 ```bash
-cd framework && python3 -m pytest tests -q     # 1407 tests
+python3 -m pytest tests -q                     # 1407 tests
 ./check.sh                                     # the suite, the gates, the measured claims
 ./check.sh --full                              # adds the CFG edge check, determinism, the bench
 ```
@@ -577,8 +575,8 @@ clone runs the suite with no Flutter install. Tests whose fixture is missing ski
 which one. Rebuilding, or extending to more Dart versions, needs Flutter on `PATH`:
 
 ```bash
-bash flubench/build.sh                          # the arm64 clean + obfuscated fixtures
-python3 framework/tools/build_corpus.py --plan  # the multi-version hash table
+bash tests/fixtures/build.sh                          # the arm64 clean + obfuscated fixtures
+python3 tools/build_corpus.py --plan  # the multi-version hash table
 ```
 
 `build_corpus.py` drives `frontend_server_aot` and `gen_snapshot` directly instead of

@@ -464,7 +464,7 @@ dispatch.py         the dispatch table -> selector names
 verify.py           the acceptance gates
 ```
 
-The full list is in [framework/README.md](framework/README.md#modules).
+The full list is in [docs/tool-reference.md](docs/tool-reference.md#modules).
 
-Dev-time harnesses live in `framework/tools/` and nothing under `framework/jadart/` imports
+Dev-time harnesses live in `tools/` and nothing under `jadart/` imports
 them, so the tool itself stays offline and dependency-free.

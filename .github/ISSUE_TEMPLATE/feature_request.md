@@ -21,7 +21,7 @@ A sample of the pseudo-Dart, the CLI flag, or the report you'd want.
 This is the important one. Jadart doesn't ship a capability because it produced plausible
 output; it ships one when something independent confirms it. So: which ground truth, which
 invariant, which acceptance gate? For format work that means the Tier-A gates in
-`framework/jadart/verify.py` on three binaries including an `--obfuscate` build. For
+`jadart/verify.py` on three binaries including an `--obfuscate` build. For
 recovery work it usually means FluBench ground truth or a cross-check that a wrong answer
 couldn't survive.
 

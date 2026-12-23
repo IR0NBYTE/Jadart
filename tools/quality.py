@@ -15,7 +15,7 @@ Percentages are of all lifted lines, so a change that trades one symptom for ano
 visible rather than hidden. `--json` emits the same numbers for scripting, and
 `--baseline FILE` prints a before/after table against a saved run.
 
-    python3 tools/quality.py ../flubench/artifacts/clean/lib/arm64-v8a/libapp.so
+    python3 tools/quality.py tests/fixtures/clean/lib/arm64-v8a/libapp.so
     python3 tools/quality.py LIB --json -o build/before.json
     python3 tools/quality.py LIB --baseline build/before.json
 """
@@ -28,11 +28,10 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-ROOT = os.path.dirname(FRAMEWORK)
-sys.path.insert(0, FRAMEWORK)
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
 
-DEFAULT_LIB = os.path.join(ROOT, "flubench/artifacts/clean/lib/arm64-v8a/libapp.so")
+DEFAULT_LIB = os.path.join(ROOT, "tests/fixtures/clean/lib/arm64-v8a/libapp.so")
 
 #: Same spelling the lifter uses for a register token, so "a bare register survived" here
 #: and "this is a register operand" there cannot drift apart.

@@ -53,11 +53,10 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRAMEWORK = os.path.dirname(HERE)
-ROOT = os.path.dirname(FRAMEWORK)
-sys.path.insert(0, FRAMEWORK)
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
 
-DEFAULT_LIB = os.path.join(ROOT, "flubench/artifacts/clean/lib/arm64-v8a/libapp.so")
+DEFAULT_LIB = os.path.join(ROOT, "tests/fixtures/clean/lib/arm64-v8a/libapp.so")
 
 
 def _entry(stmts, cont, brk, cont_of_loop):

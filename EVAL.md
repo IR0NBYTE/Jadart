@@ -33,7 +33,7 @@ only names. It walks the whole fill pass byte-exactly and resolves the object gr
 recovers not just a flat name list but the structure: `benchWithdraw` is placed inside
 `class BenchAccount`, 1842 named classes with their methods. This is the headline
 decompiler gap (failure taxonomy item 4) being closed at
-Tier 0. Reproduce (from framework/): `python3 -m jadart.cli <libapp.so> --tier0 --filter Bench`.
+Tier 0. Reproduce: `python3 -m jadart.cli <libapp.so> --tier0 --filter Bench`.
 
 Reading:
 - Obfuscation zeroes name recovery (identifiers are stripped from the snapshot; ~43% of
@@ -42,8 +42,8 @@ Reading:
   from a scratch, version-robust parser that fails loud on a version it does not know.
   It walks the whole alloc pass byte-exactly (lands on num_objects)
   and reads the canonical String cluster to recover the identifier pool. Reproduce:
-  `python3 flubench/score.py --truth flubench/artifacts/ground_truth.json --jadart-lib
-  flubench/artifacts/clean/lib/arm64-v8a/libapp.so --label clean`.
+  `python3 bench/recall/score.py --truth tests/fixtures/ground_truth.json --jadart-lib
+  tests/fixtures/clean/lib/arm64-v8a/libapp.so --label clean`.
 - Key eval finding: parsing the 3.12.2 binary against the main (3.13-dev) SDK source
   exposed three format drifts (Closure alloc, Class alloc, cid numbering). Jadart
   handles them per-epoch. This is direct evidence for the version-robustness gap
@@ -53,7 +53,7 @@ Reading:
 
 An adversarial test phase found and fixed three correctness bugs in the Tier 1/2
 disassembly and structuring stages. All are now covered by regression tests
-(framework/tests/test_core.py):
+(tests/test_core.py):
 
 1. ObjectPool annotation offset. PP (X27) is untagged on arm64 and pool entry idx
    sits at byte offset `0x10 + idx*8` (ObjectPool_elements_start_offset=0x10,
@@ -276,7 +276,7 @@ site through a far pool load (the test-phase fix above), and
 .so that still carries a symbol table (an unstripped build intermediate, a debug .so, or a
 matching --split-debug-info file); a fully stripped shipped .so has lost those names.
 Reproduce against any such .so:
-`JADART_REALAPP_LIB=<libapp.so> python3 framework/tests/test_core.py`.
+`JADART_REALAPP_LIB=<libapp.so> python3 tests/test_core.py`.
 
 ## Target resolution: closing a hole in our own fail-loud claim
 
@@ -395,7 +395,7 @@ see, and all of which produce a plausible wrong parse rather than a failure. Tha
 argument for the gates in one sentence.
 
 It also makes the corpus tractable: one build per distinct hash, not one per release.
-`framework/tools/build_corpus.py --plan` prints the table above and marks which are built.
+`tools/build_corpus.py --plan` prints the table above and marks which are built.
 
 ### The Android toolchain is the fragile part, not the Dart one
 
@@ -542,8 +542,8 @@ wall clock, which was taken on the releases named in its row.
 | iOS / Mach-O | parses an App.framework dylib: 2,248 classes, 8,153 members, 11,169 strings, and lifts its bodies |
 | exceptions over both fixtures | 0 over 16,382 ranges |
 
-Reproduce with `python framework/tools/quality.py
-flubench/artifacts/clean/lib/arm64-v8a/libapp.so`.
+Reproduce with `python tools/quality.py
+tests/fixtures/clean/lib/arm64-v8a/libapp.so`.
 
 The first row says `lift` takes about four times what it took on 1.1.0. Which changes made
 it so, what each one bought and what is left to gain is in

@@ -11,7 +11,7 @@ planted instructions themselves run by the same interpreter.
 
 ## Inputs
 
-- The fixture `flubench/artifacts/clean/lib/arm64-v8a/libapp.so` is copied, never written.
+- The fixture `tests/fixtures/clean/lib/arm64-v8a/libapp.so` is copied, never written.
 - `plant.py gen SEED N` generates programs with `gen.py` (seeded). It keeps only
   programs that never throw and fit in 380 bytes. It writes each one over the body of a
   real function of at least 400 bytes, pads the rest with `brk`, and points every `bl` at

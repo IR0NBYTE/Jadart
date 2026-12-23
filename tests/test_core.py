@@ -20,9 +20,9 @@ import unittest  # noqa: E402
 import jadart  # noqa: E402
 import pytest
 
-ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-CLEAN = os.path.join(ROOT, "flubench/artifacts/clean/lib/arm64-v8a/libapp.so")
-OBF = os.path.join(ROOT, "flubench/artifacts/obf/lib/arm64-v8a/libapp.so")
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+CLEAN = os.path.join(ROOT, "tests/fixtures/clean/lib/arm64-v8a/libapp.so")
+OBF = os.path.join(ROOT, "tests/fixtures/obf/lib/arm64-v8a/libapp.so")
 KNOWN_HASH = "ace654289f5abc240509fc941453ebc5"
 @pytest.fixture(scope="module")
 def clean_loaded():
@@ -208,7 +208,7 @@ def test_non_flutter_elf_fails_loud_not_silent():
 
 from jadart.snapshot import walk_isolate  # noqa: E402
 
-# FluBench ground truth (flubench/artifacts/ground_truth.json)
+# FluBench ground truth (tests/fixtures/ground_truth.json)
 GT_CLASSES = ["BenchAccount"]
 GT_FUNCS = ["BenchAccount", "benchCheckSecret", "benchComputeChecksum", "benchDecodeFlag",
             "benchFetchToken", "benchFirstOrDefault", "benchMakeAdder", "benchMakePair",
@@ -2846,7 +2846,7 @@ def test_tier3_attributes_virtual_dispatch():
     assert "(dynamic call)" not in body
 
 
-ARM32 = os.path.join(ROOT, "flubench/app/build/app/intermediates/flutter/release/"
+ARM32 = os.path.join(ROOT, "tests/fixtures/app/build/app/intermediates/flutter/release/"
                            "armeabi-v7a/app.so")
 
 
@@ -2858,7 +2858,7 @@ def _isolate_blob_by_magic(path):
     return raw[offs[-1]:] if offs else None
 
 
-CORPUS = os.path.join(ROOT, "flubench", "corpus")
+CORPUS = os.path.join(ROOT, "tests", "corpus")
 
 
 EPOCH_HASHES = {
@@ -4796,7 +4796,7 @@ def test_documented_exit_codes_are_the_ones_the_cli_returns():
         assert m, "no exit-code sentence"
         return m.group(0)
 
-    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    root = os.path.join(os.path.dirname(__file__), "..")
     docs = {name: open(os.path.join(root, name), encoding="utf-8").read()
             for name in ("README.md", "skills/flutter-reverse-engineering/SKILL.md")}
     docs["--help"] = cli._EXAMPLES
@@ -5075,7 +5075,7 @@ def test_arm32_target_table_is_right_where_it_is_checkable():
     """
     if not _capstone_available():
         _skip("  SKIP test_arm32_target_table_is_right_where_it_is_checkable")
-    arm32 = os.path.join(ROOT, "flubench/corpus/arm32-3.3.4/libapp.so")
+    arm32 = os.path.join(CORPUS, "arm32-3.3.4", "libapp.so")
     if not os.path.exists(arm32):
         _skip("  SKIP test_arm32_target_table_is_right_where_it_is_checkable (no arm32)")
     from jadart import expr as E
@@ -7519,7 +7519,7 @@ def test_the_skill_file_names_only_commands_that_exist():
     import os
     import re as _re
 
-    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    root = os.path.join(os.path.dirname(__file__), "..")
     skill = os.path.join(root, "skills", "flutter-reverse-engineering", "SKILL.md")
     if not os.path.exists(skill):
         _skip("  SKIP test_the_skill_file_names_only_commands_that_exist (no SKILL.md)")
@@ -8099,9 +8099,9 @@ def test_fencecheck_tracked_covers_the_docs_check_sh_names():
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     from fencecheck import tracked
     import shutil
-    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    root = os.path.join(os.path.dirname(__file__), "..")
     with open(os.path.join(root, "check.sh")) as f:
-        step = r'^step "[^"]*" "\$PY" framework/tools/fencecheck\.py --tracked$'
+        step = r'^step "[^"]*" "\$PY" tools/fencecheck\.py --tracked$'
         assert re.search(step, f.read(), re.M), "check.sh no longer runs the fence check"
     if not os.path.exists(os.path.join(root, ".git")) or shutil.which("git") is None:
         _skip("  SKIP test_fencecheck_tracked_covers_the_docs_check_sh_names "
@@ -8123,7 +8123,7 @@ def test_fencecheck_tracked_includes_a_doc_not_yet_added(tmp_path, monkeypatch):
     for key in [k for k in os.environ if k.startswith("GIT_")]:
         monkeypatch.delenv(key)
     repo = tmp_path / "repo"
-    tools = repo / "framework" / "tools"
+    tools = repo / "tools"
     tools.mkdir(parents=True)
     shutil.copy(os.path.join(os.path.dirname(__file__), "..", "tools", "fencecheck.py"),
                 tools / "fencecheck.py")
@@ -8160,7 +8160,7 @@ def test_fencecheck_tracked_refuses_a_copy_inside_another_repository(tmp_path,
     for key in [k for k in os.environ if k.startswith("GIT_")]:
         monkeypatch.delenv(key)      # a hook's GIT_INDEX_FILE must not receive the add
     outer = tmp_path / "outer"
-    tools = outer / "inner" / "framework" / "tools"
+    tools = outer / "inner" / "tools"
     tools.mkdir(parents=True)
     shutil.copy(os.path.join(os.path.dirname(__file__), "..", "tools", "fencecheck.py"),
                 tools / "fencecheck.py")
@@ -9278,7 +9278,7 @@ def test_this_is_not_bound_for_a_static_function():
 
 
 def test_this_is_not_bound_where_no_function_owns_the_code():
-    """`benchCheckSecret` is top-level (flubench/app/lib/constructs.dart:16). The clean
+    """`benchCheckSecret` is top-level (tests/fixtures/app/lib/constructs.dart:16). The clean
     build keeps its Function, whose static bit says x1 is no receiver; the obf build
     discards its Code, so the range has no owner at all, and since the receiver was
     decided by asking whether the owner was static, which a missing owner never is, it
@@ -9706,7 +9706,7 @@ def test_call_graph_refuses_rather_than_returning_an_empty_one():
     from jadart.disasm import UnsupportedArch, load_instructions
     from jadart.callgraph import build_index, function_table
 
-    arm32 = os.path.join(ROOT, "flubench/corpus/arm32-3.3.4/libapp.so")
+    arm32 = os.path.join(CORPUS, "arm32-3.3.4", "libapp.so")
     if not os.path.exists(arm32):
         _skip("  SKIP test_call_graph_refuses_rather_than_returning_an_empty_one (no arm32)")
     image, fr, hdr = load_instructions(arm32)
@@ -11174,7 +11174,7 @@ def test_info_does_not_import_the_disassembler():
     The command exists to be fast and small, and it does not disassemble anything."""
     import subprocess
     code = (
-        "import sys, resource; sys.path.insert(0, 'framework');\n"
+        "import sys, resource; sys.path.insert(0, '.');\n"
         "from jadart import cli;\n"
         "rc = cli.main(['info', %r]);\n"
         "print('capstone' in sys.modules, 'jadart.disasm' in sys.modules)" % CLEAN
@@ -11393,7 +11393,7 @@ def test_symbols_json_mode_is_always_one_json_document():
     for extra in (["-n", "1"], ["--format", "json", "-n", "1"], ["--format", "r2"],
                   ["--format", "ghidra"], ["--format", "ida"]):
         r = subprocess.run([sys.executable, "-m", "jadart", "symbols", CLEAN, "-j"] + extra,
-                           capture_output=True, cwd=os.path.join(ROOT, "framework"))
+                           capture_output=True, cwd=ROOT)
         assert r.returncode == 0, extra
         doc = _json.loads(r.stdout)           # raises if stdout is not one document
         assert doc["ok"] is True
@@ -11749,8 +11749,7 @@ def test_real_binaries_that_carry_an_undecodable_word():
         _skip("  SKIP test_real_binaries_that_carry_an_undecodable_word (no capstone)")
     import glob
     from jadart.disasm import load_instructions, disassemble_range, UNDECODABLE
-    found = sorted(glob.glob(os.path.expanduser(
-        "~/My_MVPs/flutter_re_research/flubench/corpus/arm32-2.19.6/libapp.so")))
+    found = sorted(glob.glob(os.path.join(CORPUS, "arm32-2.19.6", "libapp.so")))
     if not found:
         _skip("  SKIP test_real_binaries_that_carry_an_undecodable_word (no corpus)")
     image, _fr, _hdr = load_instructions(found[0])
@@ -13949,8 +13948,7 @@ def test_arm32_corpus_disasm_conditional_branch_and_call():
     import contextlib
     if not _capstone_available():
         _skip("  SKIP test_arm32_corpus_disasm_conditional_branch_and_call (no capstone)")
-    lib = os.path.expanduser(
-        "~/My_MVPs/flutter_re_research/flubench/corpus/arm32-2.19.6/libapp.so")
+    lib = os.path.join(CORPUS, "arm32-2.19.6", "libapp.so")
     if not os.path.exists(lib):
         _skip("  SKIP test_arm32_corpus_disasm_conditional_branch_and_call (no corpus)")
     from jadart import cli
@@ -13972,8 +13970,7 @@ def test_arm32_corpus_decompile_tier1_labels_conditional_branches():
     if not _capstone_available():
         _skip("  SKIP test_arm32_corpus_decompile_tier1_labels_conditional_branches"
               " (no capstone)")
-    lib = os.path.expanduser(
-        "~/My_MVPs/flutter_re_research/flubench/corpus/arm32-2.19.6/libapp.so")
+    lib = os.path.join(CORPUS, "arm32-2.19.6", "libapp.so")
     if not os.path.exists(lib):
         _skip("  SKIP test_arm32_corpus_decompile_tier1_labels_conditional_branches"
               " (no corpus)")
@@ -14039,7 +14036,7 @@ def _arm64_disasm_sample_sha(key):
     # later in the process. 301 direct edges of the clean fixture went missing in a
     # test that ran after the obf listing (#466).
     from jadart import callgraph  # noqa: F401
-    lib = os.path.join(ROOT, f"flubench/artifacts/{key}/lib/arm64-v8a/libapp.so")
+    lib = os.path.join(ROOT, f"tests/fixtures/{key}/lib/arm64-v8a/libapp.so")
     loaded = disasm.load_instructions(lib)
     image = loaded[0]
     real_load = disasm.load_instructions
@@ -14106,7 +14103,7 @@ def test_the_listing_helper_leaves_no_stand_in_behind():
             "assert getattr(callgraph, 'build_pool_map', disasm.build_pool_map)"
             " is disasm.build_pool_map")
     out = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True,
-                         cwd=os.path.join(ROOT, "framework"))
+                         cwd=ROOT)
     assert out.returncode == 0, out.stderr[-600:]
 
 
@@ -23052,7 +23049,7 @@ def _rows(rows):
 def test_an_incoming_argument_is_named_by_the_register_it_arrived_in():
     """The body read its arguments as the registers they came in, `if (x2 > ...)`, while
     the arity pass already knew x2 was the second register argument. The source is in
-    flubench/app/lib/constructs.dart, so each name below has a right answer."""
+    tests/fixtures/app/lib/constructs.dart, so each name below has a right answer."""
     if not _capstone_available():
         _skip("test_an_incoming_argument_is_named_by_the_register_it_arrived_in"
               " (no capstone)")
@@ -41175,11 +41172,11 @@ def test_guard_entry_names_is_built_once_in_a_session():
     assert getattr(entry_names, "__wrapped__", None) is not None
 
 
-# x86_64 at tier 1 (#448). The fixture is flubench/app built for android-x64-release by
+# x86_64 at tier 1 (#448). The fixture is tests/fixtures/app built for android-x64-release by
 # tools/build_corpus.py with Flutter 3.44.0 (Dart 3.12.0); the obfuscated twin is the
 # same build with --obfuscate.
-CLEAN_X64 = os.path.join(ROOT, "flubench/artifacts/clean-x64/lib/x86_64/libapp.so")
-OBF_X64 = os.path.join(ROOT, "flubench/artifacts/obf-x64/lib/x86_64/libapp.so")
+CLEAN_X64 = os.path.join(ROOT, "tests/fixtures/clean-x64/lib/x86_64/libapp.so")
+OBF_X64 = os.path.join(ROOT, "tests/fixtures/obf-x64/lib/x86_64/libapp.so")
 
 
 def _x64_image(text: bytes):
@@ -45345,7 +45342,7 @@ def test_what_an_allocation_does_not_move_keeps_its_text():
 # The open benchmark (bench/): its harness on ten recorded programs, eight with loops and
 # the first two with none, 16 event sites, scored with Jadart and the disassembly
 # baseline. bench/RULES.md says what the labels mean.
-_BENCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bench")
+_BENCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench")
 _BENCH_PROGRAMS = os.path.join(_BENCH, "programs", "seed_20261215.json.gz")
 _BENCH_IDS = (0, 1, 2, 3, 4, 5, 6, 7, 17, 28)
 

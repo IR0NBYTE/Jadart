@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # FluBench Phase 0 harness: build the corpus, extract ground truth, run Jadart
 # on clean and obfuscated libapp.so, and score name/string recall. PYTHON names the
-# python3 to use, with what framework/ needs installed.
+# python3 to use, with capstone installed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ART="$HERE/artifacts"
+FIX="$(cd "$HERE/../../tests/fixtures" && pwd)"
+ART="$FIX"
 PY="${PYTHON:-python3}"
 
 echo "== 1. build corpus =="
-bash "$HERE/build.sh"
+bash "$FIX/build.sh"
 
 echo "== 2. ground truth =="
-"$PY" "$HERE/groundtruth.py" "$HERE/app/lib/constructs.dart" > "$ART/ground_truth.json"
+"$PY" "$FIX/groundtruth.py" "$FIX/app/lib/constructs.dart" > "$ART/ground_truth.json"
 "$PY" -c "import json;d=json.load(open('$ART/ground_truth.json'));print('  classes',len(d['classes']),'functions',len(d['functions']),'strings',len(d['strings']))"
 
 echo "== 3. run Jadart and score (clean) =="

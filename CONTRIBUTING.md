@@ -18,7 +18,7 @@ You need python3 and nothing else for the core. Disassembly needs capstone.
 
 ```bash
 git clone https://github.com/IR0NBYTE/Jadart.git
-cd Jadart/framework
+cd Jadart
 python3 -m pip install -e '.[disasm,test]'
 
 python3 -m pytest tests -q      # none may fail; README.md, Tests, has the count
@@ -30,12 +30,12 @@ convenience, but pytest is the only collector that cannot miss a test.
 `./check.sh` from the repository root runs the suite, the acceptance gates on both arm64
 fixtures, the measured claims, the code fences of every `.md` and `.markdown` file, added
 or not, and the no-capstone install. `./check.sh --full` adds the CFG edge check, the
-determinism diff and the benchmark against `flubench/bench/baseline.json`. Run it before
+determinism diff and the benchmark against `bench/speed/baseline.json`. Run it before
 you open a pull request. CI runs the same checks on it, all but the benchmark, and a merge
 needs them to pass.
 
 A change that is meant to make something faster, or that has to make something slower,
-retakes the baseline with `python3 tools/bench.py --baseline` from `framework/` and says
+retakes the baseline with `python3 tools/bench.py --baseline` and says
 so in the pull request. The file records the machine it was taken on; the README's "How
 fast" table is generated from it by `tools/measure.py`, so paste that block too.
 
@@ -59,7 +59,7 @@ JADART_REALAPP_LIB=/path/to/libapp.so python3 -m pytest tests -q
 `JADART_EXTRA_BINARIES` does the same for the optional iOS fixtures and other x64 builds:
 a colon-separated list of paths, each one skipped with a message when absent.
 
-Use the tool on something before you change it. Run these from `framework/`:
+Use the tool on something before you change it. Run these from the repository root:
 
 ```bash
 python3 -m jadart verify path/to/libapp.so
@@ -91,7 +91,7 @@ Tier-A gate passes on at least three independently built binaries, one of which 
 python3 -m jadart verify path/to/libapp.so
 ```
 
-The gates (`framework/jadart/verify.py`) cross-check values the snapshot encodes twice in
+The gates (`jadart/verify.py`) cross-check values the snapshot encodes twice in
 independently derived places, so agreement can't survive a misparse: the CLASS alloc cid
 list against the fill pass's own `class_id`s (G3), String alloc lengths against the
 lengths the fill pass re-reads (G4), instance geometry against that cid's Class fields
@@ -109,7 +109,7 @@ back to the machine's own line. Nothing is invented.
 
 ## Adding support for a new Dart version
 
-Each step has a tool. Run them from `framework/`.
+Each step has a tool. Run them from the repository root.
 
 **1. Identify it.** The snapshot version hash is an MD5 over 15 files in `runtime/vm`
 (`tools/make_version.py` in dart-lang/sdk), so you can compute the hash any SDK tag would

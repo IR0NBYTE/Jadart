@@ -106,7 +106,7 @@ import re
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 #: CommonMark ends a line at \n, \r\n or \r and nowhere else. str.splitlines() also
 #: breaks on U+2028, \x0b, \x85 and others, which would let an invisible character make
