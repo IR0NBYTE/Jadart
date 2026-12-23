@@ -49550,6 +49550,28 @@ ret
 
 
 
+def test_a_lift_leaves_nothing_for_the_garbage_collector():
+    # A function inside `_lift_function` that names itself is a cycle, which keeps the
+    # graph, the walk and all they hold of every function until a collection. The text
+    # is the same, and a lift took 3% more CPU for it (#596).
+    import gc
+
+    from jadart import expr
+    rows = [(0x1000, "ldr", "x0, [x1, #7]", ""), (0x1004, "cbz", "x0, #0x100c", ""),
+            (0x1008, "add", "x0, x0, #1", ""), (0x100c, "ret", "", "")]
+    was = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        expr.lift_function(rows)
+        left = [type(o).__name__ for o in gc.get_objects()
+                if isinstance(o, (expr.Lifter, expr.Tier3Graph, expr.State))]
+    finally:
+        if was:
+            gc.enable()
+    assert not left, left
+
+
 if __name__ == "__main__":
     # At EOF, and it has to stay there. `globals()` is read when this block RUNS, so
     # sitting mid-file it collected only the tests defined above it: CI ran 180 of 188
