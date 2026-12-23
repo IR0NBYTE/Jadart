@@ -633,11 +633,7 @@ def test_a_flag_setting_alu_op_prints_the_value_it_wrote():
     # were modelled: `subs x0, x1, x2` printed as arm64 where `sub x0, x1, x2` prints
     # `x1 - x2`, and the register it wrote read as nothing. 262 raw lines on the clean
     # fixture, the only difference being the flag suffix (#239).
-    #
-    # Every other tool splits the two. Ghidra translates one instruction to a sequence of
-    # p-code operations each writing at most one varnode; Binary Ninja lifts the value as
-    # the ordinary definition and puts the flag IL beside it; LLVM's `SUBSWrr` writes its
-    # GPR and carries `implicit-def $nzcv`. So the value comes from the plain twin.
+    # The value comes from the plain twin.
     from jadart.expr import lift_function
     rows = lambda rs: [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rs)]
 
@@ -664,11 +660,8 @@ def test_a_select_reads_a_comparison_from_the_one_block_that_reaches_it():
     # of its 106 declines on the clean fixture, and 78 `csel` lines printed as arm64 while
     # the same select beside its own `cmp` rendered exactly (#239).
     #
-    # The other tools keep the fact in state rather than per block: VEX holds the last
-    # flag-setting op and its operands in guest state and computes the condition where it
-    # is READ, so it crosses an edge like any value. `self._flags` already is such a
-    # thunk, so what was missing is the edge, and it is taken only where the block has
-    # ONE way in, which is the only case with nothing to meet.
+    # The comparison crosses an edge only where the block has one way in, the case with
+    # nothing to meet.
     from jadart.cfg import build_cfg
     from jadart.expr import lift_function
     rows = lambda rs: [(0x1000 + i * 4, mn, op, "") for i, (mn, op) in enumerate(rs)]

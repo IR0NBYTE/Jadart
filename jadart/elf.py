@@ -1,15 +1,14 @@
 """Minimal dependency-free ELF reader, 32- and 64-bit.
 
-Just enough to locate the Dart snapshot blobs in a libapp.so: parse section
-headers and symbol tables, resolve a symbol by name to its virtual address, and
-map a virtual address to a file offset. No external dependencies on purpose, so
-the framework stays trivial to install.
+It locates the Dart snapshot blobs in a libapp.so: it parses section headers and symbol
+tables, resolves a symbol by name to its virtual address, and maps a virtual address to a
+file offset.
 
-The two classes differ only in field widths and, for symbols, in field ORDER:
-ELF64 writes st_name, st_info, st_other, st_shndx, st_value, st_size while ELF32
-writes st_name, st_value, st_size, st_info, st_other, st_shndx. Reading one with
-the other's layout yields plausible nonsense rather than an error, so the layout
-is selected from e_ident[EI_CLASS] and never guessed.
+The two classes differ in field widths and, for symbols, in field order: ELF64 writes
+st_name, st_info, st_other, st_shndx, st_value, st_size while ELF32 writes st_name,
+st_value, st_size, st_info, st_other, st_shndx. Reading one with the other's layout gives
+wrong values and no error, so the layout is selected from e_ident[EI_CLASS] and never
+guessed.
 """
 from __future__ import annotations
 
@@ -43,7 +42,8 @@ def find_magic(data: bytes, limit: int | None = None) -> list[int]:
     """File offsets where the Dart snapshot magic sits, at most `limit` of them.
 
     Pass a limit for anything read from a file: a file of nothing but the magic has one
-    every four bytes, and listing them all took a 32 MB one to 429 MB (#99)."""
+    every four bytes, and listing them all takes many times the file's size in memory
+    (#99)."""
     needle = struct.pack("<I", DART_MAGIC)
     out, start = [], 0
     while limit is None or len(out) < limit:
@@ -57,15 +57,14 @@ def find_magic(data: bytes, limit: int | None = None) -> list[int]:
 
 class ReadBudget:
     """What reading a container's tables has cost so far, in bytes of the file, by kind.
+    charge() raises ContainerError once a kind passes the size of the file.
 
     A table entry or a name is found by an offset the file gives, and nothing stops two
     of them from overlapping. A crafted string table can start a name at every byte of
-    one long string, each a different suffix of it: a 500 KB ELF kept 200M characters
-    of names that way, and a 1.4 MB one with 2,000 section headers on one symbol table
-    took 24s to read it 2,000 times (#95). Tables that do not overlap cannot cost more
-    than the file has bytes, so past that the file is refused. Linkers overlap names
-    only where one is the tail of another: across 4,537 real ELF and Mach-O files the
-    names came to at most 0.45 of the file, the symbol tables to 0.68."""
+    one long string, and many section headers can point at one symbol table (#95).
+    Tables that do not overlap cannot cost more than the file has bytes. Linkers
+    overlap names only where one is the tail of another, and real files stay well under
+    the limit."""
 
     def __init__(self, size: int):
         self.size = size
@@ -103,12 +102,10 @@ class Elf:
             shdr, sym_fmt, sym_size = "<IIIIIIIIII", "<IIIBBH", 16
         self._sym_fmt, self._sym_size = sym_fmt, sym_size
         self._segments = self._program_headers()
-        # A fully stripped .so can carry no section headers at all, and reading the
-        # shstrtab index off an empty list raised "list index out of range" from inside
-        # open_container. That made the magic-scan fallback in parse_libapp unreachable
-        # for exactly the input it exists to handle. There is nothing to name here, so
-        # the reader carries on with no sections and no symbols, and va_to_offset uses
-        # the program headers instead.
+        # A fully stripped .so can carry no section headers at all, so there is no
+        # shstrtab to index. The reader carries on with no sections and no symbols,
+        # va_to_offset uses the program headers, and parse_libapp falls back to the magic
+        # scan.
         if e_shnum == 0 or e_shstrndx >= e_shnum:
             self.sections, self._symtabs, self.symbols = [], [], {}
             return
@@ -124,11 +121,10 @@ class Elf:
         budget = self._budget = ReadBudget(len(d))
 
         def cstr(base, idx):
-            # Bounded on purpose. d.index scans the whole file when the string table is
-            # not NUL-terminated (raising ValueError from the middle of a parse), and
-            # d.find returning -1 would slice to len-1 and hand back a name made of
-            # whatever followed it. Every read is charged to the budget (#95), so the
-            # callers read each offset once.
+            # The search has to end in the file: an unterminated string table would
+            # otherwise raise ValueError from d.index, or have d.find return -1 and slice
+            # a name out of whatever follows. Every read is charged to the budget (#95),
+            # so the callers read each offset once.
             start = base + idx
             if start < 0 or start >= len(d):
                 raise ContainerError(
@@ -234,12 +230,10 @@ class Elf:
         raise ContainerError(f"VA 0x{va:x} not in any loadable section or segment")
 
     def symbol_bytes(self, name: str) -> bytes:
-        # ContainerError, not KeyError. Three callers reach this outside open_container's
-        # own try, so a KeyError here escaped the library as an untyped failure on the
-        # commonest mistake there is: pointing the tool at libflutter.so.
-        # It says only what it knows. Which file a snapshot is in is snapshot.images'
-        # to say: it knows both symbol layouts, and the hint that used to sit here told
-        # the reader of a Dart 3.13 libapp.so to go and find libapp.so (#253).
+        # MissingSymbol and not KeyError, because callers reach this outside
+        # open_container's own try, and pointing the tool at libflutter.so is a common
+        # mistake. The message says only that the symbol is missing. Which file a snapshot
+        # is in is for snapshot.images to say, which knows both symbol layouts (#253).
         sym = self.symbols.get(name)
         if sym is None:
             raise MissingSymbol(f"no symbol {name!r} in this ELF")
@@ -265,6 +259,5 @@ class Elf:
         return find_magic(self.data, limit)
 
 
-# The reader handled only 64-bit when it was written, and the name is used across the
-# codebase and in tests. Keep it pointing at the general class.
+# The older name, used across the codebase and in tests. It covers both widths.
 Elf64 = Elf

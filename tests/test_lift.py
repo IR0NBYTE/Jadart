@@ -501,8 +501,7 @@ def test_an_access_of_sixteen_bytes_says_so_and_not_eight():
     low half and `str q0` an eight-byte write: a 16-byte copy came out character for
     character identical to an 8-byte one and named half the bytes it moved. 195 printed
     assignments on each fixture move sixteen bytes. The width goes in the spelling
-    because this output has no types to put it in, which is where Ghidra puts it
-    (`undefined1 [16]`, sliced `._0_8_`) and where Hex-Rays puts it (`_OWORD`).
+    because this output has no types to put it in.
     """
     from jadart.expr import lift_function
 

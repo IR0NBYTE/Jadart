@@ -1,35 +1,26 @@
-"""The function table and the call graph: what is in here, and what calls what.
+"""The function table and the call graph: what is in the image, and what calls what.
 
-Every disassembler opens on a function list (radare2's `afl`, IDA's Functions window,
-Ghidra's Symbol Tree) and answers "who calls this" (`axt`, Ghidra's References To). jadart
-had neither: `classes` lists members class by class, which leaves out top-level functions
-and everything obfuscation stripped an owner from, and `xrefs` resolved ObjectPool entries
-only. On the clean fixture that is 312 pool references against 34,979 direct calls, so
-the old answer to "where is this used" covered one call site in a hundred.
+`function_table` lists every code range, including the top-level functions and those
+obfuscation stripped of an owner, which the class list leaves out. Each row carries three
+things particular to a Dart AOT image:
 
-WHAT A DART AOT FUNCTION TABLE HAS THAT A NATIVE ONE DOES NOT:
+- Where its name came from: the snapshot, the ELF symbol table, the object store roots,
+  or a match by shape against a reference build. These are evidence of different
+  strength, so the table says which one it is (ORIGINS).
+- The library that owns it. A Dart function belongs to a library url, so the table can
+  group by `package:myapp/main.dart` and separate app code from framework code.
+- Discarded functions. `--obfuscate` drops a function's Code object and keeps its
+  instructions, so these ranges have no name and are listed without one.
 
-  * Provenance. A name here is either read out of the snapshot, backfilled from the ELF
-    symbol table, or matched against a reference build by shape. Those are three different
-    strengths of evidence and the table says which, because a reader who cannot tell an
-    inference from a fact has been misled. IDA and Ghidra show one name column.
-  * The owning library. A Dart function belongs to a library url, so the table groups by
-    `package:myapp/main.dart` rather than by address range, and app code separates from
-    framework code with no reference binary and no list of known packages.
-  * Discarded functions. `--obfuscate` drops a function's Code object while keeping its
-    instructions. Those ranges are real, reachable, and nameless, and they are listed as
-    such rather than omitted.
+`build_index` collects the call edges, of three kinds:
 
-CALL EDGES COME IN THREE KINDS and only the first is a plain `bl`:
+    direct      bl #target
+    indirect    blr xN (blx rN on arm32): closures and virtual dispatch
+    pool        ldr xN, [x27, #off] of a Function, torn off and called later
 
-    direct      bl #target                     34,979 sites on the corpus binary
-    indirect    blr xN (blx rN on arm32)        5,370   closures and virtual dispatch
-    pool        ldr xN,[x27,#off] -> a Function    312   torn off and called later
-
-The indirect ones are where a Dart image differs most from native code. A virtual call
-goes through the dispatch-table register, and jadart already recovers the selector behind
-it, so those sites are attributed by selector rather than left as "indirect". What remains
-genuinely unresolvable is a closure call through a captured context.
+A virtual call goes through the dispatch-table register, and its selector is recovered
+from the table, so those sites are attributed by selector. A closure call through a
+captured context stays unresolved.
 """
 from __future__ import annotations
 
@@ -51,16 +42,14 @@ from .vmstubs import vm_stub_names
 
 @dataclass
 class CallIndex:
-    """Who calls whom, built in one sweep of the instruction image.
+    """Who calls whom, built in one sweep of the instructions image.
 
-    Keyed on pc_offset throughout, because that is the only identifier every range has:
-    a name is optional and a ref exists only for functions that kept their Code object.
+    Keyed on pc_offset throughout, the only identifier every range has: a name is
+    optional, and a ref exists only for functions that kept their Code object.
 
-    Direct and virtual edges are kept apart on purpose. A `bl` names one callee and that
-    is a fact. A virtual site names a selector, and the dispatch table says which classes
-    implement it, so the honest answer is a SET of possible callees. Merging the two would
-    let one `toString` call site add sixty-odd edges indistinguishable from real ones, and
-    "who calls this" would stop meaning anything.
+    Direct and virtual edges are kept apart. A `bl` names one callee. A virtual site names
+    a selector, which the dispatch table maps to a set of possible callees. Merged, one
+    `toString` call site would add dozens of edges that look the same as direct calls.
     """
     callers: dict = field(default_factory=dict)    # target pc -> [caller pc, ...]
     callees: dict = field(default_factory=dict)    # caller pc -> [target pc, ...]
@@ -75,38 +64,32 @@ class CallIndex:
     virtual_sites: int = 0                         # blr sites attributed to a selector
     opaque_sites: int = 0                          # register calls nothing attributed
     undecodable: list = field(default_factory=list)  # pcs of ranges that would not decode
-    #: The (caller pc, target pc) pairs in callers/callees that a pool load made rather
-    #: than a `bl`: a function torn off the pool is called later through a register, so
-    #: a graph that draws it keeps it apart from a direct call (graph.py).
+    #: The (caller pc, target pc) pairs in callers/callees that came from a pool load and
+    #: not a `bl`. A function torn off the pool is called later through a register, so a
+    #: graph draws it apart from a direct call (graph.py).
     pool: set = field(default_factory=set)
     #: Every load of a pool slot holding a Function with code, keyed by that function's
     #: own pc, as [(loading range pc, load pc)]. The pairs in `pool` are matched by name,
-    #: so the first function of a name takes every slot of that name; a report that says
+    #: so the first function of a name takes every slot of that name. A report that says
     #: which code refers to which function reads these instead (`behavior`, #447).
     pool_refs: dict = field(default_factory=dict)
 
 
 @kept
 def own_names(fr):
-    """`fr` as the call graph reads names out of it: with this snapshot's own strings
-    and without its base objects' (baseobjects.py).
+    """`fr` as the call graph reads names out of it: with this snapshot's own strings and
+    without its base objects' (baseobjects.py).
 
-    The graph finds two kinds of edge by name, and neither holds up once the names
-    most functions share are known. A pool slot that names a function is an edge to
-    the first function of that name (build_index), and a virtual site's targets are
-    the functions of whichever name most rows in reach of its offset carry
+    The graph finds two kinds of edge by name. A pool slot that names a function is an
+    edge to the first function of that name (build_index), and a virtual site's targets
+    are the functions of whichever name most rows in reach of its offset carry
     (selector_targets). `==`, `[]`, `[]=`, `get:length` and `<anonymous closure>` are
-    base strings on every release that has a vm snapshot, 581 functions of the clean
-    fixture have the last one alone, and with them the vote names 7,873 targets on
-    that fixture where it named 2,883, for the same 2,580 sites. Measured against the
-    rows themselves (dispatch._placements), 267 of the 286 offsets it settled had no
-    target the table places there before those names were read, and 286 of 296 with
-    them: the vote is not made better or worse by more names, only larger. So the
-    graph keeps the names it had until its edges come from the table's rows, which is
-    its own change, and every other reader of `fr` gets the base names. The pool map
-    the graph reads is built over this as well: a range is decoded where it loads a
-    slot that names a function, and with the closures named that was 8,164 ranges of
-    one 3.11.5 app for 6,356, 0.37 s more in `functions`, for edges it then drops."""
+    base strings on every release that has a vm snapshot, and many functions share
+    them. With those names the vote returns larger sets for the same sites and is no
+    more often right, and more ranges have to be decoded for edges that are then
+    dropped. So the graph leaves the base names out until its edges come from the
+    table's rows. Every other reader of `fr` gets them. The pool map the graph reads is
+    built over this as well."""
     if not getattr(fr, "base_first_ref", 0):
         return fr
     first = fr.first_ref
@@ -115,9 +98,9 @@ def own_names(fr):
 
 
 def _function_slot_pcs(image, fr, arch=None) -> dict:
-    """Pool byte offset to the pc of the Function the slot holds, for every slot that
-    holds a Function with code. The slot's own object, not its name, which many
-    functions share (#447)."""
+    """Pool byte offset -> the pc of the Function the slot holds, for every slot that
+    holds a Function with code. Taken from the slot's own object and not its name,
+    which many functions share (#447)."""
     fns = {ref for ref, _nr, _ow, _kt in fr.functions}
     strings = fr.strings
     out = {}
@@ -132,10 +115,10 @@ def _function_slot_pcs(image, fr, arch=None) -> dict:
 def _function_slots(fr, arch=None) -> dict:
     """Pool byte offset -> function name, for every slot build_pool_map labels `&name`.
 
-    The graph reads nothing else of the pool map, and the map labels every entry: on
-    FluffyChat its strings and lists were 0.4 s of a one-name `functions` (#353). A slot
-    is labelled `&name` where it holds a ref that is not a string and names a function
-    with a name, which is what _pool_label tests, in that order."""
+    The graph reads nothing else of the pool map, and labelling every string and list
+    would cost far more (#353). A slot is labelled `&name` where it holds a ref that is
+    not a string and names a function with a name. _pool_label makes the same tests in
+    the same order."""
     fname = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
     strings = fr.strings
     out = {}
@@ -151,36 +134,24 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
                      reach: set = None, ctx: tuple = None) -> dict:
     """Selector call-site immediate -> the set of functions a site could reach.
 
-    This is what makes a virtual edge real rather than a label. The dispatch table maps
-    array index k to a code_index, and `k = cid + selector_offset`, so walking every class
-    id at one selector offset enumerates exactly the implementations the runtime could
-    land on. It is the same table Tier 3.4 reads for names, decoded once and asked a
-    different question.
+    The dispatch table maps array index k to a code_index, and `k = cid +
+    selector_offset`, so walking every class id at one selector offset gives every
+    implementation the runtime could land on. Only the offsets passed in, those seen at
+    call sites, are resolved.
 
-    Only the offsets actually seen at call sites are resolved. Crossing every class id
-    with every possible offset would be millions of lookups to answer a question nobody
-    asked.
+    The table is packed, and unrelated (class, selector) pairs share its rows, so the walk
+    also returns functions that have nothing to do with the selector. They are filtered by
+    name, as dispatch.build_selector_map does: every real implementation of a selector has
+    the same method name, so the most common name among the candidates is taken as the
+    selector and the other rows are dropped.
 
-    THE PART THAT IS NOT OBVIOUS. `k = cid + selector_offset` is a packing, not a matrix:
-    two different (class, selector) pairs legitimately share a row, so walking every class
-    id at one offset returns the implementations of that selector MIXED WITH whatever
-    unrelated pairs happen to land on the same rows. Taken raw, the median selector came
-    back with 370 targets, which is nonsense for a method a few dozen classes override.
-    The filter is the one Tier 3.4 already trusts for naming: every real implementation of
-    a selector carries the same method name, so the modal name among the candidates is the
-    selector, and rows disagreeing with it are collisions. That drops `toString` from 649
-    candidates to the classes that actually define it.
+    The vote needs names, and an `--obfuscate` build has almost none. `extra_names` (pc ->
+    name) supplies those from signature matching.
 
-    Which means this pass needs NAMES, and an `--obfuscate` build has almost none: the
-    vote has nothing to vote with and virtual resolution collapses to a handful of
-    selectors. `extra_names` (pc -> name) is how signature matching feeds it, so the two
-    features compose instead of each stopping at the same wall.
-
-    `reach` (a set of pcs) passes over every offset whose candidates cannot include one
-    of them: a pc is a candidate at an offset only through a row k that holds it, at the
-    class id `k - sel`, so an offset no such row lines up with has nothing to offer. The
-    offsets that are kept get the whole vote, so their sets are the ones the call without
-    `reach` returns, which is what an overload count needs.
+    `reach` (a set of pcs) passes over every offset whose candidates cannot include one of
+    them: a pc is a candidate at an offset only through a row k that holds it, at the
+    class id `k - sel`. The offsets that are kept get the whole vote, so their sets are
+    the ones the call without `reach` returns, which an overload count needs.
 
     `ctx` is what _selector_ctx returned for the same `reach`, for a caller that has
     already read the table once.
@@ -208,8 +179,8 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
                 if ci is not None and 0 < ci <= npc:
                     slot = ci - 1               # slot = code_index - 1
                     pc = image.pcs[slot]
-                    # A matched name is only a selector once its class qualifier is off:
-                    # the vote compares method names, not `Class.method`.
+                    # The vote compares method names, so the class qualifier of a matched
+                    # `Class.method` comes off.
                     nm = slot_name.get(slot) or ""
                     if not nm and extra_names:
                         nm = extra_names.get(pc, "").rsplit(".", 1)[-1]
@@ -218,9 +189,8 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
         if not named:
             continue                            # nothing to vote with: leave unresolved
         top = named.most_common(2)
-        # Same rule as dispatch.build_selector_map: a tie is not a winner. most_common
-        # settles one by insertion order, which would attribute the call site to whichever
-        # name happened to be counted first.
+        # Same rule as dispatch.build_selector_map: a tie has no winner. most_common would
+        # settle it by insertion order.
         if len(top) > 1 and top[1][1] == top[0][1]:
             continue
         winner, _n = top[0]
@@ -231,9 +201,9 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
 
 
 def _selector_ctx(image, fr, reach: set = None):
-    """What selector_targets reads before it votes: (entries, slot names, class ids, the
-    same as a set, and the rows holding a pc of `reach` or None), or None when the
-    snapshot has no dispatch table. Split out so that a query naming one function reads
+    """What selector_targets reads before it votes: (entries, slot names, class ids,
+    the same as a set, and the rows holding a pc of `reach` or None), or None when the
+    snapshot has no dispatch table. Separate so that a query naming one function reads
     the table once for both the questions it asks of it (_settle_dispatch)."""
     from .dispatch import find_dispatch_table, _slot_names
     if not image.data or not image.data_length:
@@ -252,8 +222,8 @@ def _selector_ctx(image, fr, reach: set = None):
                 if ci is not None and 0 < ci <= npc and image.pcs[ci - 1] in reach]
         if len(rows) > len(cids):
             rows = None                         # the test would cost more than the vote
-    # With no row to line up with, every offset is passed over and nothing is voted, so
-    # the names the vote reads are not read either.
+    # With no row that holds a pc of `reach`, every offset is passed over and nothing is
+    # voted, so the names are not read either.
     slot_name = {} if rows == [] else _slot_names(own_names(fr), image)
     return entries, slot_name, cids, cidset, rows
 
@@ -264,36 +234,31 @@ def build_index(image, fr=None, virtual: bool = True,
     """One pass over every code range, collecting direct, pool-mediated and virtual edges.
 
     A direct call whose target is not the start of a known range, or one the instruction
-    word and capstone do not confirm, is counted rather than recorded: mostly calls into
-    a stub's inner entries (arm32's write-barrier wrappers), and silently dropping them
-    would make the edge counts look complete when they are not.
+    word and capstone do not confirm, is counted in `unresolved` and not recorded. These
+    are mostly calls into a stub's inner entries (arm32's write-barrier wrappers).
 
-    Virtual sites need the dispatch table, which is decoded after the sweep so that only
-    the selector offsets actually used get resolved.
+    The dispatch table is read after the sweep, so that only the selector offsets in use
+    get resolved.
 
-    Only the ranges that need operands are decoded. A `bl` is one fixed opcode, so direct
-    edges come straight off the raw words (A64Words). The other two kinds need text: a
-    virtual site is read by detect_dispatch off decoded instructions, and a pool-mediated
-    call needs its load resolved. So a range goes through capstone only when it holds a
-    `blr` beside a load from the dispatch table, or a pool access that could name a
-    function, which is about a fifth of the ranges in a real image.
-    Everything else is answered from the words, and the answer is the same one: capstone
-    decodes every word of every range on all sixteen arm64 binaries in the corpus, so the
-    words it would have printed a `bl` for are exactly the words read here.
+    On arm64 only the ranges that need operands are decoded. A `bl` is one fixed opcode,
+    so direct edges come straight off the raw words (A64Words). The other two kinds need
+    text: detect_dispatch reads a virtual site off decoded instructions, and a
+    pool-mediated call needs its load resolved. So a range goes through capstone only when
+    it holds a `blr` beside a load from the dispatch table, or a pool access that could
+    name a function.
 
     `only` (a set of pcs) builds the part of the graph that touches those ranges and no
     more: their callers, callees and register calls, the virtual sites that may reach
-    them, and the selector sets they belong to, each one what the whole graph holds for
-    them. Every range is still read, since any one of them may call these, but one that
-    is not in `only` is decoded only where a call into `only` could hide in it: a pool
-    load naming one of them, or a dispatch site whose offset can reach one of them
-    (_settle_dispatch). Nothing about any other range is complete, its dispatch sites
-    included. This is what a query naming one function pays instead of the whole image.
+    them, and the selector sets they belong to, each what the whole graph holds for them.
+    Every range is still read, since any one of them may call these, but a range outside
+    `only` is decoded only where a call into `only` could be in it: a pool load naming one
+    of them, or a dispatch site whose offset can reach one of them (_settle_dispatch).
+    Nothing about any other range is complete, its dispatch sites included.
     """
     idx = CallIndex()
     ranges = image.all_ranges
-    # Fail the way the full decode did, and before any work: an image that could not be
-    # decoded must not come back as a graph of only its direct calls.
+    # Raise before any work: an image that cannot be decoded must not come back as a graph
+    # of only its direct calls.
     arch_name = require_decoder(image) if ranges else None
     starts = {cr.pc_offset for cr in ranges}
     own = own_names(fr) if fr is not None else None
@@ -316,14 +281,14 @@ def build_index(image, fr=None, virtual: bool = True,
     # x86_64 reads a pool slot through r15 in any instruction (disasm.x64_pool_offset).
     x64 = arch_name == "x64"
     fn_offsets = set(fn_by_pool) | set(slot_pc)
-    # The pool entries that name a range in `only`: the one way into it besides a `bl`
-    # that a range outside it can hold.
+    # The pool entries that name a range in `only`. Besides a `bl` and a dispatch site, a
+    # load of one of these is the only way into it.
     into = fn_offsets if only is None else {
         off for off, nm in fn_by_pool.items() if name_to_pc.get(nm) in only} | {
         off for off, pc in slot_pc.items() if pc in only}
 
-    # With `only`, a range outside it that is decoded for its dispatch sites alone is
-    # put off until the offsets that can reach `only` are known (_settle_dispatch).
+    # With `only`, a range outside it that would be decoded for its dispatch sites alone
+    # is put off until the offsets that can reach `only` are known (_settle_dispatch).
     deferred = [] if only is not None and words is not None and want_virtual else None
     for cr in ranges:
         src = cr.pc_offset
@@ -337,43 +302,39 @@ def build_index(image, fr=None, virtual: bool = True,
             _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
             continue
         if deferred is not None and keep is not None and not rw.need_pool:
-            # Its direct edges and blr count come off the words whether it is decoded
-            # or not, so they are taken now, in range order as the decoded path does.
+            # Its direct edges and `blr` count come off the words whether it is decoded or
+            # not, so they are taken now, which keeps them in range order.
             _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
             deferred.append((cr, rw.last_blr))
             continue
         # detect_dispatch answers each `blr` from the instructions before it, so a range
-        # decoded only for dispatch can stop at its last `blr`. Nothing past that point
-        # could change a site, and it is a little under a third of what they hold.
+        # decoded only for dispatch can stop at its last `blr`.
         limit = MAX_INSNS if rw.need_pool else rw.last_blr
         try:
             dis = disassemble_range(image, cr, limit)
         except (MissingDisassembler, UnsupportedArch):
-            # Not per-range noise: capstone is absent, or this is arm32 and there is no
-            # decoder for it. Swallowing it once per range built an EMPTY call graph and
-            # presented it as fact, every arm32 function came back with zero callers,
-            # which reads as "nothing calls this" rather than "we cannot see calls here".
+            # No range can be decoded: capstone is absent, or the architecture has no
+            # decoder. Skipping each range would build an empty graph, which reads as
+            # "nothing calls this".
             raise
         except Exception:
-            # One range that will not decode must not take the graph down with it, but it
-            # must not vanish either: a function missing from the graph reads as "nothing
-            # calls this" when the truth is that nothing could look. Recorded by pc so the
-            # caller can say how many and which.
+            # One range that will not decode must not stop the graph, and must not vanish
+            # from it either: a missing function would read as one that nothing calls.
+            # Recorded by pc so that the caller can say how many and which.
             idx.undecodable.append(cr.pc_offset)
             continue
         if rw.need_virtual:
             _add_sites(idx, src, detect_dispatch(dis))
         if not rw.need_pool:
-            # Decoded for detect_dispatch alone. The words already hold every `bl` and
-            # `blr` in order, so re-reading them from text would only cost the time.
+            # Decoded for detect_dispatch alone: the words already gave every `bl` and
+            # `blr` in order.
             _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
             continue
         # A pool-mediated edge interleaves with the direct ones in instruction order and
-        # shares their dedupe, so a range that may have one keeps the whole decoded walk.
-        # A call is what the instruction word says it is, as in disasm: the mnemonic
-        # test this replaced (`bl` only) dropped arm32's `blls`, `bleq` and `blne`, a
-        # quarter of its direct edges (#44). One whose target the word and capstone do
-        # not confirm is counted like one to anything that is not a range.
+        # shares their dedupe, so a range that may have one is read from its decoded rows
+        # throughout. What is a call is decided by the instruction word: arm32 has
+        # conditional calls (`blls`, `bleq`, `blne`) that a test for `bl` misses (#44). A
+        # call whose target the word and capstone do not confirm is counted as unresolved.
         far, seen = {}, set()
         for (addr, mn, op), (kind, t) in zip(dis, row_kinds(image, dis)):
             op = op or ""
@@ -383,8 +344,7 @@ def build_index(image, fr=None, virtual: bool = True,
                 else:
                     _direct_edge(idx, src, t, starts, seen, keep)
             elif indirect_call(image, addr, mn):
-                # Off the word: `mn == "blr"` knew only arm64's name, and every function
-                # of every arm32 build read 0 indirect sites, so 0 opaque ones too (#54).
+                # Read off the word, since `blr` is arm64's name alone (#54).
                 idx.indirect[src] = idx.indirect.get(src, 0) + 1
             elif (fn_by_pool or slot_pc) and (x64 or mn in ("ldr", "ldur")):
                 md = None if x64 else _mem_base_disp(op)
@@ -393,7 +353,7 @@ def build_index(image, fr=None, virtual: bool = True,
                     off = md[1]
                 elif md and md[0] in far:
                     off = far[md[0]] + md[1]
-                # A function torn out of the pool is a reference to it even though the
+                # A function loaded from the pool is a reference to it even though the
                 # call happens later through a register, so it belongs in the graph.
                 own_pc = slot_pc.get(off) if off is not None else None
                 if own_pc is not None and (keep is None or own_pc in keep):
@@ -417,10 +377,9 @@ def build_index(image, fr=None, virtual: bool = True,
         sel_targets = _settle_dispatch(idx, image, fr, words, deferred, only,
                                        extra_names, detect_dispatch)
 
-    # Every register call the dispatch detector could not attribute is a closure call or
-    # a call through a captured context, and on arm32, where the detector reads only
-    # arm64's `blr` off x21, a virtual call as well. Counting them is the difference
-    # between "we resolved the indirect calls" and knowing how many are left.
+    # A register call the dispatch detector could not attribute is a closure call or a
+    # call through a captured context. On arm32 it can be a virtual call too, since the
+    # detector reads only arm64's `blr` off x21.
     idx.opaque_sites = sum(idx.indirect.values()) - idx.virtual_sites
 
     if want_virtual and idx.sites:
@@ -451,11 +410,11 @@ def _add_sites(idx: CallIndex, src: int, disp: dict) -> None:
 
 
 #: How many (offset, row) tests, and then (offset, class id) votes, _settle_dispatch may
-#: make before it gives the narrowing up and decodes every range it put off, as the
-#: whole graph does. The rows are the table rows holding a pc of `only`, at most one per
-#: class id (_selector_ctx), and the offsets at most the distinct values the put-off
-#: ranges spell, so on a crafted image either could reach millions; a name inherited by
-#: thousands of classes is cheaper decoded than tested.
+#: make before it stops narrowing and decodes every range it put off, as the whole graph
+#: does. The rows are the table rows holding a pc of `only`, at most one per class id
+#: (_selector_ctx), and the offsets are at most the distinct values the put-off ranges
+#: spell, so on a crafted image either could reach millions. A name inherited by thousands
+#: of classes is also cheaper to decode than to test.
 SETTLE_TESTS = 1 << 22
 
 
@@ -463,23 +422,23 @@ def _settle_dispatch(idx: CallIndex, image, fr, words, deferred: list, only: set
                      extra_names, detect_dispatch) -> dict:
     """Decode the put-off ranges whose dispatch sites can reach `only`, and no others.
     Returns the selector sets voted on the way (offset -> pcs), each the whole set
-    selector_targets gives that offset with `reach=only`.
+    selector_targets gives that offset with `reach=only`, or None when it could not narrow
+    and decoded every range.
 
-    A query naming one function used to decode every range with a dispatch site, about
-    7,200 of FluffyChat's 88,618, only to learn which selector offsets they call, since a
-    virtual caller count and an overload count are true only over the offsets some site
-    really uses (#353). Most of those sites call selectors that cannot reach `only`, and
-    which ones those are is a question about the table, not about the sites.
+    A virtual caller count and an overload count are right only over the offsets some site
+    uses, so the sites have to be known. Most of them call selectors that cannot reach
+    `only`, and the table can tell which without decoding them (#353).
 
-    So the order is turned around. A site's offset is a number the range spells: an
-    add or sub immediate onto the class id, or a value a move put in the register added,
-    or nothing at all (a copy of the class id, offset 0). _dispatch_values reads every
-    such number off a range's words, a superset of what detect_dispatch can return for
-    it. The vote then runs over those numbers, passing over the ones no row of `only`
-    lines up with as selector_targets does, and a range is decoded when it spells an
-    offset whose set holds a pc of `only`. A range that spells none of them has no site
-    that can reach `only`, so leaving it undecoded changes no count of `only`'s rows.
-    The ranges in `only` are put off by build_index never, so their own sites, which a
+    A site's offset is a number the range spells: an add or sub immediate onto the class
+    id, a value a move put in the register added, or nothing at all (a copy of the class
+    id, offset 0). _dispatch_values reads every such number off a range's words, a
+    superset of what detect_dispatch can return for it. The vote runs over those numbers,
+    passing over the ones no row of `only` lines up with as selector_targets does, and a
+    range is decoded when it spells an offset whose set holds a pc of `only`. A range that
+    spells none of them has no site that can reach `only`, so leaving it undecoded changes
+    no count of `only`'s rows.
+
+    build_index never puts off a range that is in `only`, so their own sites, which a
     callee graph reads (graph._virtual_callees), are all there.
     """
     from .dispatch import ORIGIN_ELEMENT_ARM64
@@ -491,9 +450,9 @@ def _settle_dispatch(idx: CallIndex, image, fr, words, deferred: list, only: set
         values = [_dispatch_values(words, cr.pc_offset, lim) for cr, lim in deferred]
     cand = set().union(*values) if values else set()
     if values:
-        # The vote's own reach test, taken first so that it can be bounded. Offsets
-        # already seen at a decoded site are voted as well: the sets returned stand in
-        # for selector_targets over every offset build_index saw.
+        # The vote's own reach test, made first so that it can be bounded. Offsets already
+        # seen at a decoded site are voted as well: the sets returned stand in for
+        # selector_targets over every offset build_index saw.
         cand.update(off for ss in idx.sites.values() for _a, off in ss)
         rows, cidset = ctx[4], ctx[3]
         if len(cand) * max(1, len(rows)) > SETTLE_TESTS:
@@ -553,14 +512,15 @@ def _bitmask_imm(w: int):
 
 def _dispatch_values(words, pc_offset: int, nwords: int) -> frozenset:
     """Every selector offset detect_dispatch could read in the first `nwords` words from
-    `pc_offset`, and more: a superset is all _settle_dispatch needs, and a value missing
+    `pc_offset`, and more. _settle_dispatch needs only a superset, and a value missing
     here would hide a site, so each number is taken with both signs and at both widths.
 
     detect_dispatch takes an offset from three places. An `add` or `sub` immediate onto
-    the class id, twelve bits, shifted left by twelve or not. A register added to it whose
-    value a `mov` with an immediate set, which capstone prints for movz, movn and an orr
-    of a logical immediate with the zero register; a 32-bit one is read masked to 32
-    bits. And a copy of the class id, offset 0, which no word spells."""
+    the class id, twelve bits, shifted left by twelve or not. A register added to it
+    whose value was set by a `mov` with an immediate, which is what capstone prints for
+    movz, movn and an orr of a logical immediate with the zero register; a 32-bit one
+    is read masked to 32 bits. And a copy of the class id, offset 0, which no word
+    spells."""
     data = words.words
     first = pc_offset // 4
     out = {0}
@@ -620,24 +580,21 @@ def _direct_edge(idx: CallIndex, src: int, t: int, starts: set, seen: set,
 def _far_pool_hit(words: A64Words, first: int, nwords: int, fn_set: set) -> bool:
     """Whether any load off a far pool base in this window could name a function.
 
-    A far load is two instructions, `add xD, x27, #hi` then `ldr xT, [xD, #lo]`, and the
-    second one does not mention x27, so it is not a candidate and the whole window is
-    walked instead.
+    A far load is two instructions, `add xD, x27, #hi` then `ldr xT, [xD, #lo]`. The
+    second does not mention x27, so it is not a candidate and the whole window is walked.
 
-    What this may forget has to be a subset of what the decoded path forgets, or it would
-    miss a load the decoded path resolves and lose an edge. The decoded path drops a base
-    whenever an instruction's first operand spells that register, which includes a store
-    or a compare that only reads it. This drops a base only when a 64-bit load writes it,
-    which is one of those cases. Dart builds a far load as `add x16, x27, #hi` then
-    `ldr x16, [x16, #lo]`, reusing x16 at once, and dropping the base there keeps a later
-    unrelated load off x16 from reading as a pool entry. With _word_load reading every
-    load exactly that saves little, one range in 8,194 on the clean fixture, but it is the
-    same rule the decoded path applies, so the two agree on which bases are live.
+    A base may be forgotten here only where the decoded path forgets it too, or an edge
+    would be lost. The decoded path drops a base whenever an instruction's first operand
+    spells that register, which includes a store or a compare that only reads it. Here a
+    base is dropped only when a 64-bit load writes it, which is one of those cases. Dart
+    builds a far load as `add x16, x27, #hi` then `ldr x16, [x16, #lo]`, reusing x16 at
+    once, and dropping the base there keeps a later unrelated load off x16 from reading as
+    a pool entry.
 
     Register 31 is never dropped. As a load destination it is spelled `xzr` and as a base
     `sp`: `add sp, x27, #hi; ldr xzr, [x0]; ldr x1, [sp, #8]` still reads through sp in
-    the decoded path, and dropping it here would lose that edge. An SVE load off a far
-    base goes unread for the reason _read_words gives.
+    the decoded path. An SVE load off a far base goes unread for the reason _read_words
+    gives.
     """
     far = {}
     data = words.words
@@ -674,29 +631,24 @@ def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool)
     """Read one range off its raw words into a _RangeWords. The two flags say what, if
     anything, still needs the range decoded.
 
-    The window is the one disassemble_range reads, `size or 512` bytes capped at
-    MAX_INSNS instructions, so a range is scanned over exactly the words capstone would
-    have been handed.
+    The window is the one disassemble_range reads, `size or 512` bytes capped at MAX_INSNS
+    instructions.
 
-    need_virtual is a `blr` in a range that also loads from the dispatch table, when
-    virtual sites are wanted, because only detect_dispatch can say which selector it
-    calls. need_pool is a pool load, direct or far, whose offset is an entry that names a
-    function. A missed one would read as "nothing calls this", which is the one answer
-    the graph must not give by accident, so pool loads are read with _word_load and
-    _word_add_pp, which say exactly what the decoded path reads out of capstone's text for
-    every scalar and floating point `ldr`, `ldur` and `add` from x27.
+    need_virtual is set for a `blr` in a range that also loads from the dispatch table,
+    when virtual sites are wanted, because only detect_dispatch can say which selector it
+    calls. It attributes a `blr` only when its register came out of an indexed load off
+    x21, so in a range with no such load every `blr` is a closure call, and counting them
+    is enough.
 
-    The shapes they do not read are the scalable ones: SVE `ldr z0, [x27]` and
-    `ldr p0, [x27]`, and SME `ldr za[w12, 0], [x27]`. They sit outside that encoding
-    group, and at displacement zero the decoded path would resolve them. Dart AOT emits
-    none of them, and a vector, predicate or matrix loaded out of the object pool would
-    not be a function reference if it did, so the edge that would be missed is one that
-    should never have been drawn.
+    need_pool is set for a pool load, direct or far, whose offset is an entry that names a
+    function. A missed one would read as "nothing calls this", so pool loads are read with
+    _word_load and _word_add_pp, which read what the decoded path does for every scalar
+    and floating point `ldr`, `ldur` and `add` from x27.
 
-    A `blr` with no dispatch load anywhere in its range is answered here. detect_dispatch
-    attributes a `blr` only when its register came out of an indexed load off x21, so
-    such a range gives it nothing to find: every one of its calls is a closure call, and
-    the count of them is all the graph keeps.
+    They do not read the scalable forms: SVE `ldr z0, [x27]` and `ldr p0, [x27]`, and SME
+    `ldr za[w12, 0], [x27]`, which the decoded path would resolve at displacement zero.
+    Dart AOT emits none of them, and a vector, predicate or matrix loaded from the pool
+    would not be a function reference.
     """
     end = min(len(image.text), cr.pc_offset + (cr.size or 512))
     nwords = min(max(0, end - cr.pc_offset) // 4, MAX_INSNS)
@@ -719,11 +671,11 @@ def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool)
                 need_pool = ld[1] in fn_offsets
             elif _word_add_pp(w) is not None:
                 far = True                   # the load that uses it is not a candidate
-            # anything else with 27 in bits 5-9 is not an ldr, ldur or add from the pool,
-            # which are the only three the decoded path resolves
-        # Whatever is left is a pool word nothing asked about (no function entries, or
-        # the range already needs a decode) or a 0xD6 word that is not a plain blr: ret,
-        # br, or blraaz and its kin, which the decoded path does not count either.
+            # Anything else with 27 in bits 5-9 is not an ldr, ldur or add from the pool,
+            # the only three the decoded path resolves.
+        # What is left is a pool word nothing asked about (no function entries, or the
+        # range already needs a decode) or a 0xD6 word that is not a plain blr: ret, br,
+        # or blraaz and its kin, which the decoded path does not count either.
     if far and not need_pool:
         need_pool = _far_pool_hit(words, first, nwords, fn_offsets)
     return _RangeWords(targets, nblr, bool(want_virtual and nblr and dispatch), need_pool,
@@ -738,12 +690,11 @@ def _graph(image, fr, extra_names, only) -> CallIndex:
     """build_index for `functions` and `xrefs`: the whole graph, or the part about the
     ranges in `only`.
 
-    A session keeps the whole graph and never a part, so a part is not there to be
-    read as the whole. The whole one answers for a part too, since a part holds for its
-    ranges what the whole holds for them, except where a range would not decode: the
-    whole drops that range's calls and names it in a note, and a part decodes fewer
-    ranges and may never have tried it. With one of those in the image a part is
-    built here as it is outside a session."""
+    A session keeps the whole graph and never a part, so that a part is never read as
+    the whole. The whole one also answers for a part, which holds the same edges for
+    its ranges. The exception is an image with a range that would not decode: the whole
+    graph drops that range's calls and names it in a note, where a part might never
+    have tried it. The part is then built here, as it is outside a session."""
     if only is None:
         return build_index(image, fr, extra_names=extra_names)
     if extra_names is None and in_session():
@@ -773,15 +724,14 @@ class Func:
         return self.name or f"sub_0x{self.pc_offset if self.va is None else self.va:x}"
 
 
-#: Where a name came from, strongest evidence first. `snapshot` was serialised into the
-#: binary; `symtab` was backfilled from the ELF symbol table on a dwarf_stack_traces_mode
-#: build; `roots` is a runtime stub placed by its index in the snapshot's object-store
-#: root run, which is read out of this binary but means something only through a table
-#: generated per release (objstore.py, #234), or by its index in the vm snapshot's
-#: root run and the bytes it shares with the isolate's copy, through a table of the
-#: same kind (vmstubs.py, #462); `signature` was matched against a
-#: reference binary and is an inference, not a reading. Keeping them apart is the whole
-#: point of showing an origin column.
+#: Where a name came from, strongest evidence first.
+#:
+#: `snapshot` was serialized into the binary. `symtab` came from the ELF symbol table on a
+#: dwarf_stack_traces_mode build. `roots` is a runtime stub placed through a table
+#: generated per release, either by its index in the snapshot's object store root run
+#: (objstore.py, #234), or by its index in the vm snapshot's root run and the bytes it
+#: shares with the isolate's copy (vmstubs.py, #462). `signature` was matched against a
+#: reference binary and is an inference.
 ORIGINS = ("snapshot", "symtab", "roots", "signature", "anonymous")
 
 
@@ -826,10 +776,8 @@ def range_names(image, fr, matched: dict = None) -> dict:
 def owner_class(fr, owner):
     """The Class a function's owner stands for. Function.owner is a Class or a
     PatchClass, and a PatchClass wraps the class it stands for (raw_object.h, its first
-    ref), as fillwalk reads it for Field.owner. A function behind one is no less its
-    class's: on kazumi 2,971 functions with code, `get`, `post` and `_dispatchRequest`
-    among them, had no class and no library without this hop, and on tsdm 5,647, among
-    them drift's field initializers (#447)."""
+    ref), as fillwalk reads it for Field.owner. Without this a function behind a
+    PatchClass would have no class and no library (#447)."""
     return getattr(fr, "patch_class", {}).get(owner, owner)
 
 
@@ -882,23 +830,20 @@ def function_table(image, fr, hdr=None, sigs: str = None, only=None) -> tuple:
 
     `only` is a test on a row's name, origin and library, the columns that need no call
     graph. With it the graph is built for the rows it keeps (build_index's `only`), and
-    every other row comes back with None in its call columns rather than a count nobody
-    computed. A query for one name then costs a read of the image, not the whole graph.
+    every other row has None in its call columns.
 
-    `notes` is a list of things the caller should print beside the table: ranges that
-    were dropped from the graph, or a library attribution that could not be made. They
-    are gaps in the output, and a gap that is not named reads as a fact.
+    `notes` is a list of gaps the caller should print beside the table: ranges that were
+    dropped from the graph, or a library attribution that could not be made.
 
     `graph_error` is None when the call graph was built, and the exception when it could
-    not be: arm32 has no instruction decoder, and capstone is an optional extra. Both are
-    returned rather than raised because the LIST still works there, names, sizes and
-    owning libraries all come from the snapshot, which is target-independent. Only the
-    columns that need decoded instructions are missing, and the caller says so instead of
-    printing zeros that read as "nothing calls this".
+    not be: capstone is an optional extra, and an architecture may have no decoder. It is
+    returned and not raised because the names, sizes and libraries come from the snapshot
+    and are still right. The caller has to say that the call columns are missing, since
+    their zeros would read as "nothing calls this".
 
     A session keeps the whole table and reads a narrowed query off it: the rows `only`
     keeps hold the same counts in both, and the caller prints no others. `_graph` says
-    when that is not so, and the narrowed table is then built as it is anywhere else.
+    when that is not so, and the narrowed table is then built as it is outside a session.
     """
     if only is not None and not sigs and in_session():
         whole = _table(image, fr, hdr, None, None)
@@ -933,16 +878,16 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
                 if cr is not None and lib == MIXIN_DEDUP:
                     # A mixin application's code was written in the mixin's library, and
                     # the dedup library would count it as Dart's own. Where its script
-                    # proves no library, the synthetic one is printed as it is.
+                    # proves no library, the synthetic one is kept.
                     if placed is None:
                         placed = script_libraries(fr)
                     lib = placed.get(function_script(fr, ow), lib)
                 if cr is not None and lib:
                     lib_by_pc[cr.pc_offset] = lib
         except JadartError as e:
-            # Every function then prints with no library, which is indistinguishable from
-            # a snapshot that records none. Say why instead. Anything that is not a
-            # JadartError is a defect in this program and propagates to the caller.
+            # Every function then prints with no library, as it would for a snapshot that
+            # records none, so the note says why. Anything that is not a JadartError is a
+            # defect in this program and propagates to the caller.
             lib_by_pc = {}
             notes.append(f"library attribution unavailable: {e}")
 
@@ -966,8 +911,8 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
         more = f" and {len(idx.undecodable) - 5} more" if len(idx.undecodable) > 5 else ""
         notes.append(f"{len(idx.undecodable)} code ranges would not decode and are absent "
                      f"from the call graph: {shown}{more}")
-    # How many implementations share a target's selector. 1 means a virtual site reaching
-    # it has exactly one possible landing, which is as good as a direct edge.
+    # How many implementations share a target's selector. With 1, a virtual site reaching
+    # it can land nowhere else.
     share = {}
     for _off, tgts in idx.sel_targets.items():
         for t in tgts:
@@ -988,15 +933,13 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
 
 
 def callers_of(image, fr, targets, extra_names: dict = None) -> dict:
-    """target pc -> {"direct": [CodeRange], "virtual": [CodeRange], "overloads": int},
-    for the `xrefs` of a function.
+    """target pc -> {"direct": [CodeRange], "virtual": [CodeRange], "overloads": int}, for
+    the `xrefs` of a function.
 
-    Direct and virtual are reported separately because they answer different questions. A
-    direct entry calls this function. A virtual entry reaches this SELECTOR, and
-    `overloads` says how many implementations share it: 1 means the site can only land
-    here, 82 means it is one of eighty-two `toString`s and the site may never reach this
-    one at runtime. Collapsing the two would turn a certainty into a maybe with no way to
-    tell which is which.
+    A direct entry calls this function. A virtual entry calls its selector, and
+    `overloads` says how many implementations share that: with 1 the site can only land
+    here, with 82 it may never reach this one at runtime. The two are kept apart so that a
+    reader can tell which is certain.
     """
     idx = _graph(image, fr, extra_names, set(targets))
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
@@ -1017,23 +960,23 @@ def callers_of(image, fr, targets, extra_names: dict = None) -> dict:
 
 def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
     """For `behavior` (#447): each target pc to {"direct": [(caller pc, site pc)],
-    "virtual": [(caller pc, site pc)], "reference": [(caller pc, load pc)]}.
+    "virtual": [(caller pc, site pc)], "reference": [(caller pc, load pc)]}. callers_of
+    gives the calling functions; this gives the instructions.
 
-    callers_of says which functions call a target; a report a reviewer acts on also
-    needs the instruction. A direct call is a `bl` word of the caller that branches to
-    the target, read over the window build_index read. Where the words are not arm64
-    the caller's rows are decoded and read as build_index reads them (row_kinds), and a
-    caller whose call is not found there is given with None rather than a guess (#448).
+    A direct call is a `bl` word of the caller that branches to the target, read over the
+    window build_index read. Where the words are not arm64 the caller's rows are decoded
+    and read as build_index reads them (row_kinds), and a caller whose call is not found
+    there is given with None as its site (#448).
 
-    A pool load of a slot holding the target is a reference, not a call: a tear-off or
-    a closure's function, called later or never. It is matched by the slot's own
-    Function (CallIndex.pool_refs), never by name, since the graph's pool pairs give
-    every slot of a name to the first function of that name.
+    A pool load of a slot holding the target is a reference and not a call: a tear-off or
+    a closure's function, called later or never. It is matched by the slot's own Function
+    (CallIndex.pool_refs), never by name, since the graph's pool pairs give every slot of
+    a name to the first function of that name.
 
     A virtual site is given only when every row the dispatch table holds at its
     selector offset, named or not, is the target, so it can land nowhere else. The
-    graph's own set keeps the implementations whose name wins a vote among the rows,
-    which a nameless row never joins (selector_targets)."""
+    graph's own set is not enough: it keeps the implementations whose name wins a vote
+    among the rows, which a nameless row never joins (selector_targets)."""
     want = set(targets)
     idx = _graph(image, fr, extra_names, want)
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}

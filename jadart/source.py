@@ -1,33 +1,21 @@
-"""What a command was pointed at, read once and never unpacked.
+"""What a command was pointed at, read once and never unpacked to disk.
 
-A user has an APK. The snapshot is one member inside it, and every command has to get at
-that member before it can do anything. jadart used to get there by copying the member into
-a temp directory, reading the copy back, and removing the directory at exit. That is a
-write, a read and a delete to answer a question about bytes that were already on disk.
+The input is a snapshot binary, a directory holding one, or an APK or IPA with the
+snapshot as a member. The output is a Source: the bytes, and where they came from. Since
+Android Gradle Plugin 3.6 a release APK stores native libraries uncompressed so the loader
+can map them in place, so `libapp.so` is read with no inflate. A container that deflates
+its libraries is inflated in memory.
 
-The copy is not needed. Since Android Gradle Plugin 3.6 a release APK stores native
-libraries uncompressed so the loader can map them in place, so `libapp.so` comes straight
-out of the central directory with no inflate at all: 1 ms for 4.2 MB on the XORGate build.
-A container that does deflate its libraries still works, zipfile inflates into memory, and
-the result is still one read rather than three filesystem operations.
+No temporary copy is written, for three reasons:
 
-Three things follow from not writing the copy, and they are the point of this module:
+- A killed process leaves nothing behind. An `atexit` hook that removes a copy
+  does not run on SIGKILL, on `os._exit`, or when the machine loses power.
+- jadart runs where it cannot write: a read only container, a sandbox with no
+  writable temp, a CI step with a read only workspace.
+- An error names what the user typed. `app.apk!lib/arm64-v8a/libapp.so` gives the
+  container and the member picked out of several ABIs.
 
-  A killed process leaves nothing behind. The temp directory was removed by an `atexit`
-  hook, which does not run on SIGKILL, on `os._exit`, or when the machine loses power.
-  Every such death leaked a full copy of the snapshot into the temp directory, and they
-  accumulate silently because nothing goes looking for them.
-
-  jadart runs where it cannot write. A read only container, a sandbox with no writable
-  temp, a CI step with a read only workspace: all of them ran the tool today and got an
-  OSError from a copy nobody asked for.
-
-  An error names what the user typed. A message about `/var/folders/x/T/jadart-ab12/
-  libapp.so` tells a reader nothing. `app.apk!lib/arm64-v8a/libapp.so` tells them the
-  container, the member, and that the member was the one picked out of several ABIs.
-
-The readers take `str | Source` rather than only `Source`, so `jadart.parse_libapp(path)`
-keeps the signature it documents, and nothing that already had a path has to learn a type.
+The readers take `str | Source`, so `jadart.parse_libapp(path)` accepts a plain path.
 """
 from __future__ import annotations
 
@@ -41,11 +29,9 @@ from .errors import InputError
 # Preferred first: arm64 is what jadart lifts, and what nearly every shipped app carries.
 ABI_ORDER = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
-#: Ceiling on a member read out of an untrusted container. A declared size is free to
-#: write into a zip and costs the writer nothing, so it is checked before the read rather
-#: than discovered by watching this process grow. The number is the one that used to guard
-#: the extraction to disk, so no container that works today stops working; what changed is
-#: that it now bounds memory instead of bounding the write.
+#: Ceiling on a member read out of an untrusted container. A declared size costs the
+#: writer of a zip nothing, so it is checked before the read. It bounds the memory the
+#: read can take.
 MAX_SNAPSHOT_BYTES = 1_500_000_000
 
 #: An IPA keeps the snapshot here instead.
@@ -55,20 +41,18 @@ _IOS_MEMBER_SUFFIX = "App.framework/App"
 _CHUNK = 1 << 20
 
 
-# eq=False keeps identity comparison: the payload is the whole snapshot, and a stray
-# `==` between two of these would be a 60 MB memcmp that reads like a cheap test.
+# eq=False keeps identity comparison: the payload is the whole snapshot, and `==` between
+# two of these would compare all of it.
 @dataclass(frozen=True, eq=False)
 class Source:
-    """A snapshot binary in memory, and enough about where it came from to say so.
+    """A snapshot binary in memory, and where it came from.
 
     `origin` is what the user typed. `path` is the file on disk when one exists, which is
     every case except a member read out of a container. `member` names the member, or the
     file found inside a directory, and is what the `// x from y` line reports.
 
-    `label` is the only one of the four a caller should print, and it stays openable
-    wherever it can: a real path when there is one, and `container!member` when the bytes
-    exist nowhere but here. A reader who pastes it into another command gets either a file
-    or an obvious explanation, never a path that quietly does not exist."""
+    `label` is the only one of the four a caller should print: the real path when there
+    is one, and `container!member` when the bytes have no file of their own."""
 
     data: bytes
     origin: str
@@ -86,8 +70,8 @@ class Source:
 def read_binary(target) -> Source:
     """`str | Source` -> Source. A Source is already read; a path is read now.
 
-    Every reader starts with this line, so a caller may hand any of them a path, a Source,
-    or the container the Source came out of, and get the same answer."""
+    Every reader starts with this line, so a caller may hand any of them a path, a
+    Source, or the container the Source came out of."""
     if isinstance(target, Source):
         return target
     return open_source(target)
@@ -112,11 +96,11 @@ def binary_path(path):
 
 
 def open_source(path) -> Source:
-    """Accept what a user actually has and return the snapshot bytes.
+    """Read the snapshot bytes from a binary, a directory holding one, or an APK or IPA. A
+    Source is returned as it is.
 
-    An APK or IPA is a zip, so the snapshot can be read straight out of it. jadx takes
-    the container rather than making you unzip first, and asking a user to know that
-    `lib/arm64-v8a/libapp.so` is the interesting member is a poor greeting."""
+    An APK or IPA is a zip, so the snapshot member is found and read in place. Raises
+    InputError where the path does not exist, cannot be read or holds no snapshot."""
     if isinstance(path, Source):
         return path
 
@@ -127,9 +111,8 @@ def open_source(path) -> Source:
         return _read_file(cand, origin=path)
 
     if not os.path.exists(path):
-        # Before os.stat, which raised FileNotFoundError: the commonest failure of all
-        # (a typo in a path) escaped every `except jadart.JadartError` the package
-        # docstring tells callers to write.
+        # An InputError, so that a typo in a path is caught by the `except
+        # jadart.JadartError` the package docstring tells callers to write.
         raise InputError(f"{path}: no such file or directory")
     if not zipfile.is_zipfile(path):
         return _read_file(path, origin=path)       # a .so / .dylib / App binary
@@ -137,11 +120,11 @@ def open_source(path) -> Source:
 
 
 def _read_file(path: str, origin: str) -> Source:
-    """A binary the user named, or found for them inside a directory they named.
+    """A binary the user named, or one found inside a directory they named.
 
     Either way the bytes have a file behind them, so `path` is set and `label` is that
-    file. A directory also records which member was found, because the user asked about a
-    tree and deserves to be told which of its four ABIs answered."""
+    file. For a directory `member` records which file was found, so the output can say
+    which ABI was read."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
@@ -176,18 +159,15 @@ def _read_member(path: str) -> Source:
 
 
 def _read_member_bytes(fh, declared: int) -> bytes:
-    """Inflate a member a megabyte at a time, never further than it said it would go.
+    """Inflate a member a megabyte at a time, never further than its declared size.
 
     `ZipExtFile.read()` with no argument asks zlib for up to a gigabyte in one call and
-    only then truncates the result to the declared size, so the size check the caller has
-    already done is consulted after the memory has been spent rather than before. A 199 KB
-    archive declaring a four byte member and holding a 200 MB deflate stream reached 422 MB
-    of resident memory that way; read in bounded pieces it reaches 26 MB and fails on the
-    member's own CRC, which is the honest answer for an archive like that.
+    only then truncates the result to the declared size, so a small archive that
+    understates its member could still take that memory. Read in bounded pieces, it fails
+    on the member's own CRC.
 
-    The loop stops at the declared size rather than at MAX_SNAPSHOT_BYTES because the
-    caller refuses anything over the cap before this runs, and a second test against a
-    ceiling the bytes cannot reach would look like a guard while guarding nothing."""
+    The loop stops at the declared size, which the caller has already held to
+    MAX_SNAPSHOT_BYTES."""
     out = bytearray()
     while len(out) < declared:
         chunk = fh.read(min(_CHUNK, declared - len(out)))
@@ -206,10 +186,9 @@ def _pick_member(path: str, names: list) -> str:
     if cands:
         return cands[0]
 
-    # A debug build has no AOT snapshot at all: the Dart code ships as kernel bytecode
-    # that the JIT loads at runtime. Saying so is worth a line, because "no snapshot
-    # found" otherwise reads as a jadart limitation rather than as a fact about the
-    # build, and the two need completely different tools.
+    # A debug build has no AOT snapshot: the Dart code ships as kernel bytecode that the
+    # JIT loads at runtime. The error says so, because "no snapshot found" would read as a
+    # limit of jadart.
     if any(n.endswith("flutter_assets/kernel_blob.bin") for n in names):
         raise InputError(
             f"{path}: a debug/JIT build. Its Dart code is kernel bytecode in "

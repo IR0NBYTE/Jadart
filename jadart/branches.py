@@ -1,21 +1,17 @@
 """Which instructions carry a PC-relative code address, read from the instruction word.
 
 capstone is handed each range at its pc_offset, so a branch prints its target as a
-pc_offset (`bl #0xb8334`). Only the print layer turns that into a virtual address, and it
-used to decide which operands to turn from the mnemonic text: a list that named arm64's
-spelling (`b.eq`) and missed arm32's (`beq`, `blls`), so in `disasm` over every range of
-arm32-2.19.6, 48,839 of the 85,944 PC-relative branches stayed pc_offsets beside virtual
-addresses. The Dart VM's own disassembler decides from the encoding, and so does this: on
-both instruction sets the class of a PC-relative branch or address is fixed by the top
-byte of the word (bits 31:24), and its target by the immediate field.
+pc_offset (`bl #0xb8334`), and the print layer turns that into a virtual address. Which
+operands to turn is decided here from the encoding and not from the mnemonic, whose
+spelling differs by target (`b.eq` on arm64, `beq` and `blls` on arm32). On both
+instruction sets the class of a PC-relative branch or address is fixed by the top byte of
+the word (bits 31:24), and its target by the immediate field. x86_64 is read from its
+opcode bytes.
 
-No capstone here, so this works in an install without it. The tables were checked against
-capstone over all 2^32 words of each instruction set, each decoded at two bases: every
-decodable word of a byte the table names prints an address that moves with the base, and
-no word of any other byte does (536,870,912 such words on each set, no exception). That
-proves it for one capstone build, the 5.0.9 wheel. For any other, each target is also
-checked per row against the last number capstone printed, and a disagreement leaves the
-operand exactly as printed rather than trusting either side.
+This module does not import capstone, so it works in an install without it. The tables
+were checked against one capstone build, the 5.0.9 wheel, over all 2^32 words of each
+instruction set. For any other build, each target is also checked per row against the last
+number capstone printed, and on a disagreement the operand is left as printed.
 """
 from __future__ import annotations
 
@@ -59,7 +55,7 @@ CLASS = {"arm": _a32_table(), "arm64": _a64_table()}
 
 #: Classes whose operand is a code address in this image, and so is printed as one. ADRP
 #: (a page) and the literal loads (data) are PC-relative too and stay as capstone printed
-#: them, which is what the text rule did.
+#: them.
 CODE_ADDRESS = {"arm": frozenset({JUMP, CJUMP, CALL, CCALL}),
                 "arm64": frozenset({JUMP, CJUMP, CALL, B54, ADR})}
 _MASK = {"arm": 0xFFFFFFFF, "arm64": 0xFFFFFFFFFFFFFFFF}
@@ -77,17 +73,17 @@ KINDS = {JUMP: "jump", CJUMP: "cjump", CALL: "call", CCALL: "ccall"}
 #: x86_64 has no word to read a class off, so its branches are read from the first opcode
 #: byte, as the SDK emits them (assembler_x64.cc): `E8` call and `E9` jump with a rel32,
 #: `EB` jump and `70` to `7F` conditional jumps with a rel8, `0F 80` to `0F 8F`
-#: conditional jumps with a rel32. The SDK is not known to write `E0` to `E3`, the
-#: `loopne`, `loope`, `loop` and `jrcxz` that test the count register, all with a rel8,
-#: and they are conditional jumps too (#589).
+#: conditional jumps with a rel32. `E0` to `E3` are `loopne`, `loope`, `loop` and `jrcxz`,
+#: which test the count register, all with a rel8. The SDK is not known to write them, and
+#: they are read as conditional jumps too (#589).
 _X64_REL8 = {0xEB: JUMP, **{b: CJUMP for b in (*range(0x70, 0x80), *range(0xE0, 0xE4))}}
 _X64_REL32 = {0xE8: CALL, 0xE9: JUMP}
 
-#: The prefixes that may sit in front of a branch and change neither what it is nor
-#: where it goes: `F2` (`bnd`), `F3` (the `repz` of `repz ret`), `3E` (`notrack`), the
-#: other segment prefixes, `67`, which only says which count register `loop` and `jrcxz`
-#: read (disasm.Rows.ecx), and a REX byte. `66` is not one: it makes the displacement 16
-#: bits on some machines, so a branch behind it is no branch here (#448, #589).
+#: The prefixes that may precede a branch and change neither what it is nor where it goes:
+#: `F2` (`bnd`), `F3` (the `repz` of `repz ret`), `3E` (`notrack`), the other segment
+#: prefixes, `67`, which only says which count register `loop` and `jrcxz` read
+#: (disasm.Rows.ecx), and a REX byte. `66` is left out: it makes the displacement 16 bits
+#: on some machines, so a branch behind it is not read as one (#448, #589).
 _X64_PREFIX = frozenset({0xF2, 0xF3, 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x67,
                          *range(0x40, 0x50)})
 
@@ -101,9 +97,9 @@ def _x64_opcode(text, pc: int) -> int:
     return i
 
 
-#: The mnemonic of a row disasm prints for a byte of x86_64 it could not place, one per
-#: byte after a lost sweep (disasm.UNDECODABLE_BYTE). Its byte opens no instruction, so
-#: no branch is read off it (#448).
+#: The mnemonic of a row disasm prints for an x86_64 byte after the sweep lost its place,
+#: one per byte (disasm.UNDECODABLE_BYTE). Such a byte starts no instruction, so no branch
+#: is read off it (#448).
 UNDECODABLE_BYTE = ".byte"
 
 
@@ -136,18 +132,17 @@ def arch_name(image) -> str:
     """The instruction set this image's rows were decoded as.
 
     An image with no resolved target decodes as arm64 (disasm.require_decoder), so its
-    words are read that way here too: the rows and the words have to be read alike."""
+    words must be read as arm64 here too."""
     a = getattr(image, "arch", None)
     return a.name if a is not None else "arm64"
 
 
 def indirect_call(image, pc: int, mn: str = "") -> bool:
-    """Whether the word at `pc` calls through a register: `blr xN` on arm64, `blx rN` on
-    arm32 under any condition. Read off the word, as row_kinds reads a direct call, so
-    arm32 is not left out by a mnemonic test that knew only arm64's name (#54). Agrees
-    with capstone on every such word of both fixtures and the 13 arm32 corpus builds.
+    """Whether the instruction at `pc` calls through a register: `blr xN` on arm64, `blx
+    rN` on arm32 under any condition, an indirect call on x86_64. Read off the word, as
+    row_kinds reads a direct call, because the mnemonic differs by target (#54).
 
-    A `.byte` row (`mn`) is no instruction: its byte is the start of nothing (#448)."""
+    `mn` is the row's mnemonic. A `.byte` row is no instruction and gives False (#448)."""
     if mn == UNDECODABLE_BYTE:
         return False
     if arch_name(image) == "x64":
@@ -210,10 +205,10 @@ def _agrees(op: str, t: int, arch: str, size: int) -> bool:
 
 
 def code_target(image, pc_offset: int, op: str):
-    """The pc_offset the operand of the instruction at `pc_offset` names as a code address,
-    or None. None unless all three agree: the word is a PC-relative branch (or `adr`), the
-    target its immediate field gives is the last number capstone printed, and it lies
-    inside the image."""
+    """The pc_offset the operand of the instruction at `pc_offset` names as a code
+    address, or None. All three must hold: the word is a PC-relative branch (or `adr`),
+    the target its immediate field gives is the last number capstone printed, and that
+    target is inside the image."""
     arch = arch_name(image)
     if arch == "x64" and pc_offset >= 0:
         cls, t = x64_branch(image.text, pc_offset)
@@ -244,7 +239,7 @@ def row_kinds(image, rows) -> list:
     if arch == "x64":
         out = []
         for pc, mn, op in rows:
-            # A `.byte` row follows a lost sweep, and its byte opens no branch (#448).
+            # A `.byte` row starts no instruction, so no branch is read off it (#448).
             ok = pc >= 0 and mn != UNDECODABLE_BYTE
             cls, t = x64_branch(image.text, pc) if ok else (NONE, None)
             kind = KINDS.get(cls)
@@ -285,10 +280,10 @@ def a32_exit(w: int):
     """(condition, is_return) when the A32 word `w` writes PC and is not a call or a
     PC-relative branch, else None. condition is "" for one that always does.
 
-    These end a block with no successor in the function: a return (`pop {fp, pc}`,
-    `bx lr`, `mov pc, lr`, `ldr pc, [sp], #4`) or an indirect jump (`ldr pc, [r4, #3]`,
-    `bx r2`). Read off the word, because the mnemonic test this replaced knew `bx` and
-    not `pop {fp, pc}`, arm32's usual return, nor any conditional form (#45).
+    These end a block with no successor in the function: a return (`pop {fp, pc}`, `bx
+    lr`, `mov pc, lr`, `ldr pc, [sp], #4`) or an indirect jump (`ldr pc, [r4, #3]`, `bx
+    r2`). Read off the word, because so many mnemonics can do it, each with conditional
+    forms (#45).
 
     - BX: 0x012FFF1m. A return when m is lr. (BLX rm, 0x012FFF3m, is a call.)
     - LDM with PC in the register list. A return when the base is sp, as `pop` is.

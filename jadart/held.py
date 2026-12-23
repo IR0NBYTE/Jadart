@@ -1,17 +1,15 @@
 """What an ObjectPool slot holds, read from the snapshot.
 
-One reader for the three places that ask: `xrefs pool` says what any slot holds (#443),
-and the lifter prints a slot loaded as a double by its number (#362) and a slot holding
-a const instance by its class and fields (#363), where before all three said
-`pool_0x...`.
+`xrefs pool` asks what any slot holds (#443). The lifter prints a slot loaded as a double
+by its number (#362), and a slot holding a const instance by its class and fields (#363).
 
-Everything here comes out of the binary and is printed, so it is bounded the way names
-and literals already are: a string is cut and escaped by fill.quoted, a name comes
-through fr.names, an instance is spelled to at most _CUT characters and _DEPTH levels
-(an instance can name itself), and each answer is worked out once per object. Where the
-snapshot does not say what a thing is, this says what it does know, a class id or a ref,
-and no more: a field the class keeps unboxed is `?`, since its bits alone do not say
-whether they are an int or a double, and an object of the vm snapshot is only a ref.
+Everything here comes out of the binary and is printed, so it is bounded: a string is cut
+and escaped by fill.quoted, a name comes through fr.names, an instance is spelled to at
+most _CUT characters and _DEPTH levels (an instance can name itself), and each answer is
+worked out once per object. Where the snapshot does not say what a thing is, the answer is
+the class id or the ref. A field the class keeps unboxed is `?`, since its bits alone do
+not say whether they are an int or a double, and an object of the vm snapshot is only a
+ref.
 """
 from __future__ import annotations
 
@@ -23,9 +21,9 @@ _M64 = 0xFFFFFFFFFFFFFFFF
 #: The quiet NaN `double.nan` is on every target Dart compiles for (0.0 / 0.0 on arm64
 #: and x64 alike). Another NaN has bits no literal gives back, so it is not printed.
 _NAN = 0x7FF8000000000000
-#: The longest an instance is spelled, as printed, and how deep it opens the instances
-#: it names. Past either it ends `...`, so a crafted instance that names itself, or a
-#: long chain of them, costs this much and no more.
+#: The longest an instance is spelled, as printed, and how deep it opens the instances it
+#: names. Past either it ends `...`, which bounds the cost of a crafted instance that
+#: names itself or a long chain of them.
 _CUT = 200
 _DEPTH = 2
 #: How long a string a field holds may print inside an instance, quoted.
@@ -125,8 +123,8 @@ class Holdings:
         return val if kind == "ref" else None
 
     def text(self, off: int, label=None):
-        """The slot as `xrefs pool` heads it: the pool map's label where it has one, so
-        a string slot answers as it always has, else what `slot` says, in one line."""
+        """The slot as `xrefs pool` heads it, in one line: the pool map's label where
+        it has one, else what `slot` says. None where `off` is not a slot."""
         if label is not None:
             return label
         got = self.slot(off)
@@ -177,8 +175,8 @@ class Holdings:
 
     def _alike(self, ref: int, text: str) -> bool:
         """Whether another instance a slot names spells as `ref` does. Only an instance
-        of a class with the same name can, so those are the only ones spelled; which
-        class each slot's instance has is its cluster's, known without reading it."""
+        of a class with the same name can, so only those are spelled. The class of each
+        slot's instance is its cluster's, known without reading the instance."""
         if self._groups is None:
             t = self._tab()
             cid_of = getattr(self._insts, "cid_of", None)
@@ -294,10 +292,10 @@ class Holdings:
     def _slots(self, bitmap: int, fields):
         """(offset, unboxed, value) for each field of an instance, in order.
 
-        On a 64-bit target with compressed pointers a slot is four bytes, and an unboxed
-        field fills the two slots of its word, each written as its own 32 bits: an int
-        or a double is one field here, its word put back together low half first, and
-        not two halves."""
+        On a 64-bit target with compressed pointers a slot is four bytes, and an
+        unboxed field fills the two slots of its word, each written as its own 32 bits.
+        Such an int or double is yielded as one field, its word put back together low
+        half first."""
         t = self._tab()
         hw, cws = t["hw"], t["cws"]
         per = max(1, self._word() // cws)

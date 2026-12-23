@@ -1,24 +1,19 @@
-"""Acceptance gates: is this snapshot being parsed with the RIGHT grammar?
+"""Acceptance gates: checks that a snapshot was parsed with the right grammar.
 
-The alloc-pass self-check (`assigned == num_objects`) is necessary but not sufficient. It
-passes on a build whose pointer model we have no grammar for, because the wrong grammar
-reads the same NUMBER of varints. So "it parsed" is not evidence that a profile is correct,
-and claiming support for a new epoch or target on that basis would be claiming too much.
-
-A stronger claim is possible because the snapshot encodes a number of values twice, in
-independently-derived places. The alloc pass and the fill pass each read the class list;
-Function objects carry a code_index that must agree with the instructions table; the header
-states a table length the rodata also implies. None of these agreements can survive a
-misparse, and none of them need an external oracle. That matters: the only byte-exact
-oracle jadart ever had (per-cluster offsets from an outside dump) is not something a
-shipped copy can consult.
+The self-check of the alloc pass (`assigned == num_objects`) is necessary but not
+sufficient: a wrong grammar can read the same number of varints. The gates use the values
+a snapshot encodes twice, in places derived independently. The alloc pass and the fill
+pass each read the class list; a Function's code_index must agree with the instructions
+table; the header states a table length the rodata also implies. A misparse breaks these
+agreements, and checking them needs nothing outside the binary.
 
 Tier A gates are byte-exact: a failure means the grammar is wrong. Tier B gates are
-plausibility checks that report but never gate, because they can pass on a wrong parse.
+plausibility checks that are reported and never decide the verdict, because they can pass
+on a wrong parse.
 
-A target counts as SUPPORTED only when every Tier-A gate passes on at least three
-independent binaries built with that SDK, including one --obfuscate build, on both the vm
-and isolate snapshots. Anything less is a hypothesis.
+Call a target supported only when every Tier A gate passes on at least three independent
+binaries built with that SDK, including one --obfuscate build, on both the vm and isolate
+snapshots.
 
     jadart verify <libapp.so>
 """
@@ -59,17 +54,13 @@ class VerifyReport:
 
     @property
     def supported(self) -> bool:
-        """Every Tier-A gate that could run must pass, and at least one must have run."""
+        """Whether every Tier A gate that could run passed, and at least one ran."""
         ran = [g for g in self.tier_a if not g.skipped]
         return bool(ran) and all(g.passed for g in ran)
 
     def render(self, verbose: bool = False) -> str:
-        """One line when everything passed, the whole table when it did not.
-
-        A gate that passed is not news. Printing twenty two lines to say so buries the
-        one line that matters and trains the reader to skip all of it, which is exactly
-        the habit this tool should not be building. Failures always print in full, and
-        `-v` prints the table on demand.
+        """The report as text: a short summary when every Tier A gate that ran passed, and
+        the whole table when one failed or `verbose` is set.
         """
         ran = [g for g in self.tier_a if not g.skipped]
         bad = [g for g in ran if not g.passed]
@@ -101,8 +92,8 @@ class VerifyReport:
         return "\n".join(out)
 
 
-#: Mnemonics whose first operand is a SOURCE, so they do not kill a tracked register.
-#: The same list expr.py keeps for the same reason (`cmp x1, x2` has no destination).
+#: Mnemonics whose first operand is a source, so they do not end the tracking of a
+#: register (`cmp x1, x2` has no destination). expr.py keeps the same list.
 _NO_DEST_VERIFY = frozenset({"cmp", "cmn", "tst", "teq", "ccmp", "ccmn", "fcmp", "fcmpe",
                              "str", "stur", "stp", "strb", "strh", "sturb", "sturh",
                              "b", "bl", "blr", "br", "ret", "cbz", "cbnz", "tbz", "tbnz"})
@@ -113,39 +104,35 @@ def _g(gate, tier, passed, checks, detail="", skipped=""):
                       detail=detail, skipped=skipped)
 
 
-#: `[base]`, `[base, #imm]` and `[base, index]`, with the second operand captured raw so
-#: the register-offset form is recognised rather than skipped. See getter_field_load.
+#: `[base]`, `[base, #imm]` and `[base, index]`. The second operand is captured raw so
+#: that the register-offset form is recognised too. See getter_field_load.
 _MEM = re.compile(r"\[\s*(\w+)\s*(?:,\s*([^\],]+?)\s*)?\]")
 _IMM = re.compile(r"#(-?(?:0x)?[0-9a-fA-F]+)")
 
 
 def _wide_reg(r):
-    """The destination is a whole register, so the value loaded is not a compressed one."""
+    """Whether the destination is a whole register, so the value loaded is not a
+    compressed one."""
     return r[:1] in ("x", "d", "s", "q", "r")
 
 
 def _reg64(r):
-    #: w1 and x1 are the same register, so a write through the 32-bit name has to
-    #: kill the 64-bit one. Not doing that let `add x1, x1, HEAP`, the pointer
-    #: decompression AFTER the field load, leave x1 still marked as the receiver.
+    #: w1 and x1 are the same register, so a write through the 32-bit name has to end the
+    #: tracking of the 64-bit one. Otherwise x1 would still count as the receiver after
+    #: the field load, when `add x1, x1, HEAP` decompresses the pointer.
     return "x" + r[1:] if (r[:1] == "w" and r[1:].isdigit()) else r
 
 
 def getter_field_load(dis, recv0="x1", frame=("x15", "x29")):
-    """(byte offset, is_wide) for the field load in an implicit getter, or None.
+    """(byte offset, is_wide) for the field load in an implicit getter, or None where the
+    shape is not one this reads. A gate must not score a case it cannot read.
 
-    Not "the first [x1, #imm]", which is what this was and which read three
-    different things wrong. The receiver arrives in x1 (program.receiver_for), but
-    a getter with a frame reloads it (`ldr x0, [x15]`), a getter without one may
-    copy it (`mov x0, x1`), and an offset too large for a 9-bit displacement is
-    materialised in a register first (`mov x17, #0x15f; ldr w1, [x0, x17]`).
-    Missing the last of those made the reader skip the real load and take the
-    LATER `ldur d0, [x1, #7]`, the payload of the boxed double it had just
-    loaded, reporting field 0x8 for a field at 0x160 on xyz.deepdaikon.xeonjia.
-    The gate fired and the defect was in the gate, which is the right way round.
-
-    Returns None rather than a guess wherever the shape is not one of these; a
-    gate that cannot read a case must not score it."""
+    The load is not always the first `[x1, #imm]`. The receiver arrives in x1
+    (program.receiver_for), but a getter with a frame reloads it (`ldr x0, [x15]`), one
+    without may copy it (`mov x0, x1`), and an offset too large for a 9-bit
+    displacement is put in a register first (`mov x17, #0x15f; ldr w1, [x0, x17]`).
+    Missing that last form would skip the field load and take a later one, `ldur d0,
+    [x1, #7]`, which reads the payload of the boxed double just loaded."""
     recv = {recv0}
     consts = {}
     for _pc, mn, ops in dis:
@@ -181,32 +168,31 @@ def getter_field_load(dis, recv0="x1", frame=("x15", "x29")):
 
 
 def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="") -> list:
-    """Evaluate every gate we can from an already-completed walk."""
+    """Run every gate on a completed walk and return the GateResults. A gate whose
+    input is missing is returned as skipped."""
     import collections
     from . import cids as C
 
     gates = []
-    # Cids read back out of the RO data image are raw numbers, so naming them needs the
+    # Cids read out of the RO data image are raw numbers, so naming them needs the
     # numbering this snapshot was built with, not the bundled one.
     table = hdr.epoch.cid_table
     by_name = collections.defaultdict(list)
     for cl in clusters:
         by_name[cl.name].append(cl)
 
-    # G3: the class list is encoded twice
-    # The CLASS cluster's alloc pass reads a list of predefined cids; the fill pass then
-    # reads each Class object's own class_id. Two different encodings (signed varint list vs
-    # per-object field) of the same information, so they must agree elementwise.
+    # G3: the class list is encoded twice. The alloc pass of the CLASS cluster reads a
+    # list of predefined cids, and the fill pass reads each Class object's own class_id.
+    # The two must agree elementwise.
     cls_clusters = by_name.get("ClassCid", [])
     pre = next((cl.predefined_cids for cl in cls_clusters if cl.predefined_cids), None)
     layout = getattr(hdr.epoch, "roots", None)
     if pre is None and layout is not None and layout.class_cids:
-        # From 3.13 the alloc pass carries no cid list to compare, and the same fact is
-        # encoded somewhere else instead: the roots hold one Class per predefined cid,
-        # read in cid order (ProgramDeserializationRoots::ReadRoots), and each of those
-        # Class objects states its own id in the fill pass. They sit behind 1,357 other
-        # roots, so a root run off by a single ref puts every class on its neighbour's
-        # cid, and a wrong cid table or a wrong Class fill does the same.
+        # From 3.13 the alloc pass carries no cid list. The roots hold one Class per
+        # predefined cid instead, read in cid order
+        # (ProgramDeserializationRoots::ReadRoots), and each of those Class objects states
+        # its own id in the fill pass. A root run off by a single ref puts every class on
+        # its neighbour's cid, and a wrong cid table or a wrong Class fill shows here too.
         from .objstore import class_roots
         pairs = class_roots(image, fr, hdr.epoch) if image is not None else None
         if pairs is None:
@@ -235,12 +221,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         f"{len(pre)} predefined"
                         + (f"; first mismatch at {bad[0]}" if bad else "")))
 
-    # G4: String lengths are encoded twice
-    # The alloc pass reads each string's (length, is_two_byte); the fill pass reads the same
-    # header again before the bytes. This pins the alloc->fill boundary to the byte: a
-    # one-byte slip makes the very first string's length disagree.
-    # Compared elementwise against what the fill walk read (FillResult.string_lengths).
-    # Counting only the alloc side would make FAIL unreachable.
+    # G4: String lengths are encoded twice. The alloc pass reads each string's (length,
+    # is_two_byte), and the fill pass reads the same header again before the bytes. This
+    # pins the boundary between the two passes to the byte. The comparison is elementwise
+    # against FillResult.string_lengths: counting only the alloc side could never fail.
     total, bad = 0, []
     for cl in by_name.get("StringCid", []):
         alloc = cl.lengths or []
@@ -264,11 +248,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                     (f"{len(bad)} disagreements; first: {bad[0]}" if bad else ""),
                     skipped="" if total else "no String cluster read by the fill pass"))
 
-    # G17: a sized object's length is encoded twice, from 3.13
-    # A Closure, a ContextScope and a LocalVarDescriptors each state their length in the
-    # alloc pass and again at the head of their fill, the way a String does, and the fill
-    # sizes its reads by its own copy. So the stream stays in step whatever the alloc
-    # copy says, and only comparing the two notices one that lies.
+    # G17: a sized object's length is encoded twice, from 3.13. A Closure, a ContextScope
+    # and a LocalVarDescriptors each state their length in the alloc pass and again at the
+    # head of their fill. The fill sizes its reads by its own copy, so the stream stays in
+    # step whatever the alloc copy says, and only this comparison notices a wrong one.
     if getattr(hdr.epoch, "fill_sized", None):
         total17, bad17 = 0, []
         for cl in clusters:
@@ -291,12 +274,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                          if bad17 else ""),
                         skipped="" if total17 or bad17 else "no sized cluster"))
 
-    # G4b: the same pinning for RO-data strings
-    # Uncompressed targets have no stream-based String cluster, so G4 can't run and the
-    # suite would quietly lose a gate on the target that needs the most scrutiny.
-    # The ROData equivalent: offsets must be strictly increasing and land on objects whose
-    # tag word actually decodes to a string cid. A wrong alignment shift or a misread delta
-    # puts them on non-string tags almost immediately.
+    # G4b: the same check for RO-data strings. Uncompressed targets have no String cluster
+    # in the stream, so G4 cannot run on them. Here the offsets must be strictly
+    # increasing and land on objects whose tag word decodes to a string cid. A wrong
+    # alignment shift or a misread delta lands on other tags almost at once.
     from .clusters import RODATA as _RODATA
     ro_str = [cl for cl in clusters if cl.pattern == _RODATA
               and cl.name in ("StringCid", "OneByteStringCid", "TwoByteStringCid")]
@@ -330,9 +311,9 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         + (f"; {bad4} bad" if bad4 else ""),
                         skipped="" if blob else "needs the snapshot blob"))
 
-    # G5: every ref id is in range
-    # ReadRefId is self-resynchronising, so a desync yields plausible-looking ids; what it
-    # cannot do is keep them all inside [0, num_objects].
+    # G5: every ref id is in range. ReadRefId resynchronises by itself, so a walk that
+    # lost its place still yields plausible ids, but they do not all stay inside [0,
+    # num_objects].
     lo, hi, bad = 0, hdr.num_objects, 0
     for ref, name_ref, owner_ref, _kt in fr.functions:
         for r in (name_ref, owner_ref):
@@ -346,10 +327,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
     gates.append(_g("G5 ref ids in range", "A", bad == 0, checked,
                     f"0 <= ref <= {hi}" + (f"; {bad} out of range" if bad else "")))
 
-    # G6: instance geometry is encoded twice
-    # An INSTANCE cluster's alloc pass reads (next_field_offset, instance_size) for the cid;
-    # the Class object for that same cid carries (instance_size, next_field_offset) in its
-    # fill data. The order differs between the two, which is a useful trap in itself.
+    # G6: instance geometry is encoded twice. The alloc pass of an INSTANCE cluster reads
+    # (next_field_offset, instance_size) for the cid, and the Class object of that cid
+    # carries (instance_size, next_field_offset) in its fill data. The order differs
+    # between the two.
     from .clusters import INSTANCE as _INSTANCE
     pairs = bad6 = 0
     for cl in clusters:
@@ -366,10 +347,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                     + (f"; {bad6} mismatched" if bad6 else ""),
                     skipped="" if pairs else "no INSTANCE cluster with a Class object"))
 
-    # G7: Function.code_index agrees with the instructions table
-    # GetCodeAndEntryPointByIndex: instructions-table slot == code_index - 1, in both the
-    # discarded and the Code-cluster case. The Function fill pass and the Code fill pass
-    # derive that number independently, so agreement ties them together.
+    # G7: Function.code_index agrees with the instructions table.
+    # GetCodeAndEntryPointByIndex: instructions-table slot == code_index - 1, for
+    # discarded Code and for the Code cluster. The Function fill and the Code fill each
+    # give that number independently.
     if image is None:
         gates.append(_g("G7 code_index vs instr slot", "A", False, 0,
                         skipped="needs the instructions image (--verify on a .so)"))
@@ -391,10 +372,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         + (f"; {bad7} mismatched" if bad7 else ""),
                         skipped="" if checked7 else "no function has both halves"))
 
-    # G8: the header's table length is implied by the rodata
-    # instr_table_len is stated in the header; the InstructionsTable rodata separately holds
-    # length and first_entry_with_code. One equality validates the five header varints, the
-    # data-image alignment, and the rodata header layout at once.
+    # G8: the header's table length is implied by the rodata. The header states
+    # instr_table_len, and the InstructionsTable rodata holds length and
+    # first_entry_with_code. Their agreement checks the five header varints, the
+    # data-image alignment and the rodata header layout at once.
     if image is None:
         gates.append(_g("G8 instr_table_len vs rodata", "A", False, 0,
                         skipped="needs the instructions image"))
@@ -406,9 +387,8 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         f"{image.first_code} = {implied}" if ok else
                         f"header {hdr.instr_table_len} != {implied}"))
 
-    # G10: canonical-set table shape
-    # The canonical set is a power-of-two open-addressed table plus two sentinel slots, and
-    # its gap list has to fit inside it. The most fragile sub-grammar in the alloc pass.
+    # G10: canonical-set table shape. The canonical set is a power-of-two open-addressed
+    # table plus two sentinel slots, and its gap list has to fit inside it.
     csl = [(cl, cl.csl) for cl in clusters if cl.csl]
     bad10 = []
     for cl, (table_length, first_element, gaps) in csl:
@@ -421,10 +401,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                     f"{len(csl)} canonical sets" + (f"; {bad10[0]}" if bad10 else ""),
                     skipped="" if csl else "no canonical-set clusters"))
 
-    # G11: the dispatch table closes the byte chain
-    # Anchored on the Code cluster's first ref (which the serializer writes into the table
-    # header), and it must consume the stream to its exact end. Together with G4 this pins
-    # the whole stream: start, alloc->fill boundary, and end.
+    # G11: the dispatch table ends where the stream does. The table is anchored on the
+    # Code cluster's first ref, which the serializer writes into its header, and it must
+    # consume the stream to its exact end. With G4 this pins the start of the stream, the
+    # boundary between alloc and fill, and the end.
     if dispatch is None:
         gates.append(_g("G11 dispatch anchor + exact end", "A", False, 0,
                         skipped="needs the instructions image"))
@@ -435,12 +415,11 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         f"table at 0x{pos:x}, {len(entries)} entries, ends exactly at "
                         f"0x{end:x}" if ok else f"ends 0x{end:x}, stream ends 0x{expected_end:x}"))
 
-    # G12: a field's offset lands inside its own class
-    # A Field object records where it lives, `Smi::New(Field::TargetOffsetOf(field))`,
-    # app_snapshot.cc:2238, and its owner Class separately records how big an instance is.
-    # The two are written by different clusters from different sources, so a field placed
-    # outside its own object means one of them is being misread. Instance fields only: a
-    # static's number is a field-table id and is bounded by nothing here.
+    # G12: a field's offset lands inside its own class. A Field object records where it
+    # lives, `Smi::New(Field::TargetOffsetOf(field))`, app_snapshot.cc:2238, and its owner
+    # Class records how big an instance is. Different clusters write the two, so a field
+    # outside its own object means one of them is misread. Instance fields only: a
+    # static's number is a field-table id, which the class size does not bound.
     from .fields import recover_fields
     layout = recover_fields(fr, hdr.arch)
     gates.append(_g("G12 field offset vs instance size", "A",
@@ -449,13 +428,12 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                     + (f"; {layout.out_of_range} outside" if layout.out_of_range else ""),
                     skipped="" if layout.declared else "no instance Field object survived"))
 
-    # G14: the compiler agrees with the metadata about where the field is
-    # An ImplicitGetter's entire body is one load of the field it reads (its Function.data
-    # IS that Field, raw_object.h Function::data), so the displacement the code generator
-    # emitted and the offset the serialiser wrote are two encodings of one number produced
-    # by two halves of the compiler that never consult each other. This is the check that
-    # makes printing the NAME defensible rather than merely self-consistent: nothing in the
-    # snapshot alone could catch an off-by-one in the units of `target_offset_`.
+    # G14: the compiled code agrees with the metadata about where the field is. The body
+    # of an ImplicitGetter is one load of the field it reads (its Function.data is that
+    # Field, raw_object.h Function::data). So the displacement in the code and the offset
+    # in the snapshot are independent encodings of one number. Nothing in the snapshot
+    # alone would catch an error in the units of `target_offset_`, which would print field
+    # names on the wrong slots.
     is_arm32 = bool(hdr.arch and hdr.arch.name == "arm")
     frame = ("r13", "r11") if is_arm32 else ("x15", "x29")
     recv0 = "r1" if is_arm32 else "x1"
@@ -491,14 +469,14 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                 checked14 += 1
                 if first != want:
                     bad14 += 1
-                # G15: the same getter says how WIDE the slot is, and the owner's
-                # unboxed-fields bitmap says the same thing from the other side.
+                # G15: the same getter says how wide the slot is, and so does the owner's
+                # unboxed-fields bitmap.
                 ow = owner_of.get(fld)
                 cid = cid_of.get(ow, cid_of.get(fr.patch_class.get(ow, -1), None))
                 bm = fr.class_unboxed.get(cid) if cid is not None else None
                 if bm is None or hdr.arch.compressed_word_size == hdr.arch.word_size:
                     # On an uncompressed target a tagged load is already word-wide, so the
-                    # register width says nothing and this gate has no signal to read.
+                    # register width says nothing.
                     continue
                 checked15 += 1
                 if bool((bm >> (want // hdr.arch.compressed_word_size)) & 1) != bool(wide):
@@ -513,23 +491,23 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                             f"{checked14} implicit getters load the offset their Field "
                             f"records" + (f"; {bad14} disagree" if bad14 else ""),
                             skipped="" if checked14 else "no implicit getter has code"))
-            # G15: the unboxed-fields bitmap vs the width the code generator used
-            # `host_bitmap.Set(host_offset / kCompressedWordSize)` (object.cc:3915) marks a
-            # slot as holding a raw int or double, and a getter for such a slot loads a
-            # whole register where a tagged slot loads 32 bits and decompresses. Two sources
-            # again, and this is the one that says whether `field_0x8` is a pointer.
+            # G15: the unboxed-fields bitmap vs the width of the load.
+            # `host_bitmap.Set(host_offset / kCompressedWordSize)` (object.cc:3915) marks
+            # a slot that holds a raw int or double. A getter for such a slot loads a
+            # whole register, where a tagged slot loads 32 bits and decompresses. This is
+            # what says whether `field_0x8` is a pointer.
             gates.append(_g("G15 unboxed bitmap vs load width", "A", bad15 == 0, checked15,
                             f"{checked15} getters load the width the bitmap implies"
                             + (f"; {bad15} disagree" if bad15 else ""),
                             skipped="" if checked15
                             else "no getter on a compressed target to read a width from"))
 
-    # G16: the stub table agrees with the Code fill about where two stubs are
-    # From 3.13 the Code fill opens with the LazyCompile and UnknownDartCode stubs by ref,
-    # and the roots hold the same two Code objects at the indexes the release's stub list
-    # gives those names. A table generated from the wrong list, one stub inserted or lost
-    # or the run starting one slot off, moves at least one of them, and the names the
-    # lifter prints for every stub after it would belong to a neighbour.
+    # G16: the stub table agrees with the Code fill about where two stubs are. From 3.13
+    # the Code fill opens with the LazyCompile and UnknownDartCode stubs by ref, and the
+    # roots hold the same two Code objects at the indexes the release's stub list gives
+    # those names. A table from the wrong list, with a stub inserted or lost or the run
+    # starting one slot off, moves at least one of them, and every stub after it would
+    # print under a neighbour's name.
     if getattr(hdr.epoch, "code_stub_refs", False):
         from .objstore import stub_anchors
         anchors = stub_anchors(image, fr, hdr.epoch)
@@ -550,14 +528,14 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                                   "inside the root run")))
 
     # ---- Tier B ------------------------------------------------------------------------
-    # G13: the isolate snapshot's base objects are the vm snapshot's objects. The two
-    # snapshots chain: the vm one is deserialised first, and the isolate one numbers its
-    # own objects from num_base_objects + 1 (clusters.py, next_ref). The VM asserts the
-    # equality at load with a release FATAL, so it is a format invariant, and the two
-    # numbers come out of two separately parsed headers, which is what makes it a check.
+    # G13: the isolate snapshot's base objects are the vm snapshot's objects. The vm
+    # snapshot is deserialised first, and the isolate one numbers its own objects from
+    # num_base_objects + 1 (clusters.py, next_ref). The VM asserts the equality at load
+    # with a release FATAL, so it is a format invariant, and the two numbers come from
+    # separately parsed headers.
     fixed = getattr(hdr.epoch, "base_objects", None)
     if fixed is not None:
-        # One snapshot, so there is no vm one to chain from: the base objects are the
+        # There is one snapshot, so no vm one to compare with: the base objects are the
         # roots AddBaseObjects names, and the header has to state that many.
         ok = (hdr.num_base_objects == fixed)
         gates.append(_g("G13 base objects vs fixed roots", "B", ok, 1,
@@ -567,9 +545,9 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
         gates.append(_g("G13 base objects vs vm snapshot", "B", False, 0,
                         skipped="no vm snapshot in this container"))
     else:
-        # `refused` is why the vm snapshot was not read where it was not (baseobjects.
-        # refusal): the counts can agree over a vm snapshot that does not walk, and
-        # then every name only it states is missing from every listing.
+        # `refused` is why the vm snapshot was not read, where it was not
+        # (baseobjects.refusal). The counts can agree over a vm snapshot that does not
+        # walk, and then every name only it states is missing from every listing.
         rel = "==" if hdr.num_base_objects == vm.num_objects else "!="
         ok = rel == "==" and not refused
         gates.append(_g("G13 base objects vs vm snapshot", "B", ok, 1,
@@ -578,7 +556,8 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         + (f"; the vm snapshot is not read: {refused}" if refused
                            else "")))
 
-    # G2: no unknown bits set in cluster tags.
+    # G2: no cluster has a negative cid. `TagLayout.decode` masks the cid, so this holds
+    # for every cluster read from a tag.
     stray = [cl.cid for cl in clusters if cl.cid < 0]
     gates.append(_g("G2 cluster tags decode", "B", not stray, len(clusters),
                     f"{len(clusters)} clusters, all cids non-negative"))
@@ -595,10 +574,8 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
 
 
 def verify_file(path) -> VerifyReport:
-    """Full-pipeline verification of one .so, or of the container holding one.
-
-    The source is read once here and handed to both readers below. They each used to open
-    the file for themselves, which on an APK meant reading the same member twice."""
+    """The VerifyReport of one .so, or of the container holding one. The source is read
+    once and handed to both readers below."""
     from .disasm import load_instructions
     from .dispatch import find_dispatch_table
     from .clusters import walk_alloc
@@ -607,7 +584,8 @@ def verify_file(path) -> VerifyReport:
 
     src = read_binary(path)
     image, fr, hdr = load_instructions(src)
-    # re-walk the alloc pass to keep the Cluster objects (load_instructions discards them)
+    # Walk the alloc pass again to have the Cluster objects, which load_instructions
+    # discards.
     data = image.data
     st = ReadStream(data, 52)
     st.read_cstring()
@@ -623,9 +601,8 @@ def verify_file(path) -> VerifyReport:
         pos, entries, end = found
         dispatch = (pos, entries, end, image.data_length)
 
-    # The vm snapshot is a second header in the same container. parse_libapp reads both;
-    # a stripped binary found by the magic scan may carry only the isolate one, and then
-    # G13 has nothing to compare against and says so.
+    # The vm snapshot is a second header in the same container. A stripped binary found by
+    # the magic scan may carry only the isolate one, and G13 is then skipped.
     from .snapshot import parse_libapp
     vm = parse_libapp(src, strict=False).get("vm")
 

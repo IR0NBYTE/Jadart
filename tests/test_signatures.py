@@ -304,7 +304,7 @@ def test_signature_generated_forwarders_are_excluded():
 def test_signature_native_thunks_are_never_signed():
     """dart:core wraps many different natives in one identical thunk whose only
     distinguishing operand is a pool slot the runtime patches to null. Signing those
-    invents names; Ghidra calls the same mitigation Auto Fail."""
+    invents names."""
     if not _capstone_available():
         _skip("  SKIP test_signature_native_thunks_are_never_signed (no capstone)")
     from jadart.signatures import normalise, _NATIVE_KINDS

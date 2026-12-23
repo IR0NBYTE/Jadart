@@ -1,15 +1,8 @@
-"""Whole-binary export: point it at an app, get a browsable source tree.
+"""Whole-binary export: writes everything recovered from an app as a source tree.
 
-Every other command needs you to already know a name. That is backwards for a first look
-at an unknown binary, which is what a decompiler is usually for. This takes an APK, an IPA,
-a libapp.so or an iOS App binary and writes out everything it can recover.
-
-The layout follows jadx, rather than inventing one:
-
-  jadx -d out app.apk        ->  out/sources/<package path>/Class.java
-
-It puts decompiled code in a directory tree that mirrors the program's own package
-structure, and drops supporting dumps beside it. So:
+The input is an APK, an IPA, a libapp.so or an iOS App binary. Decompiled code goes under
+sources/, in directories that mirror the program's own packages, and the supporting dumps
+go beside it:
 
     out/
       sources/                    one file per library, mirroring its url
@@ -27,15 +20,13 @@ structure, and drops supporting dumps beside it. So:
       selectors.txt               virtual-dispatch selector offsets -> names
       summary.txt                 what was recovered, and what was not
 
-jadx's split between what it decompiles and what it merely extracts is the idea worth
-borrowing; copying its output is not. Only the Flutter asset bundle is written out, because
-it is the only part jadart leaves more readable than the zip did, it decodes the gzipped
-NOTICES and the binary AssetManifest. Everything else is inventoried in container.txt and
-attributed to the tool that owns it.
+Of the container's other files only the Flutter asset bundle is written out, because its
+gzipped NOTICES and binary AssetManifest are decoded on the way. The rest is listed in
+container.txt with the tool that reads it.
 
-The url -> path mapping: strip `package:`, put `dart:core` under `dart/core.dart`, name a
-generated file from its `.dart_tool` directory on, and give an obfuscated library its
-token as a filename.
+A library url becomes a path by these rules: `package:` is stripped, `dart:core` goes to
+`dart/core.dart`, a generated file is named from its `.dart_tool` directory on, and an
+obfuscated library has its token as a filename.
 """
 from __future__ import annotations
 
@@ -50,22 +41,19 @@ import sys
 import unicodedata
 from typing import NamedTuple
 
-#: Every text file jadart writes is UTF-8 with LF endings, on every platform.
-#: Without the explicit encoding Python uses the locale one, and a Windows console
-#: at cp1252 aborted an export partway through on the first recovered string it
-#: could not represent. Recovered text is arbitrary bytes out of someone else's
-#: binary, so it is escaped rather than allowed to fail, and the newline is pinned
-#: so the same input exports to the same bytes wherever it runs.
+#: Every text file jadart writes is UTF-8 with LF endings, on every platform, so the same
+#: input exports to the same bytes wherever it runs. The locale's encoding may be unable
+#: to represent a recovered string, which is arbitrary bytes out of the binary, so the
+#: encoding is fixed and what it cannot hold is escaped.
 TEXT_OUT = {"encoding": "utf-8", "errors": "backslashreplace", "newline": "\n"}
 
 
 def is_framework(url: str) -> bool:
     """True for a library that ships with Dart or Flutter rather than with the app.
 
-    Both spellings have to be matched. A library the snapshot names by url gives
-    "dart:core", but the internal patch libraries carry no url at all and are identified by
-    their dotted name instead ("dart.core", "dart._internal"). Matching only the colon form
-    lets several hundred VM classes through a filter that claims to show app code."""
+    Both spellings have to be matched: "dart:core" for a library the snapshot names by
+    url, and the dotted name ("dart.core", "dart._internal") for the internal patch
+    libraries, which carry no url."""
     return (url.startswith("dart:") or url.startswith("dart.")
             or url.startswith("package:flutter"))
 
@@ -80,10 +68,9 @@ def library_path(url: str) -> str:
         i = url.find("/.dart_tool/")
         rel = url[i + 1:] if i >= 0 else url.rsplit("/", 1)[-1]
     elif re.fullmatch(r"dart\.[\w.]+", url):
-        # Internal patch libraries carry a NAME and no url, in dotted form: dart.core,
-        # dart._internal. They own the private VM classes (_RegExp, _SendPort), so
-        # skipping them would drop several hundred classes. Land them beside their
-        # dart: siblings.
+        # Internal patch libraries carry a dotted name and no url: dart.core,
+        # dart._internal. They own the private VM classes (_RegExp, _SendPort), so they
+        # are placed beside their dart: siblings.
         rel = "dart/" + url[len("dart."):].replace(".", "/") + ".dart"
     else:
         # obfuscated builds reduce the url to a token with no path in it
@@ -93,39 +80,35 @@ def library_path(url: str) -> str:
     return _safe_relpath(rel)
 
 
-#: Windows treats these as devices whatever the extension, so a library called `con`
-#: would produce a file that cannot be created or opened. COM0, LPT0 and the superscript
-#: digits are among them too.
+#: Windows treats these as devices whatever the extension, so a library called `con` would
+#: give a file that cannot be created or opened. COM0, LPT0 and the superscript digits are
+#: among them too.
 _WIN_RESERVED = frozenset(
     ["con", "prn", "aux", "nul"]
     + [f"{d}{i}" for d in ("com", "lpt") for i in "0123456789\u00b9\u00b2\u00b3"])
-#: Illegal in a Windows filename; the control range is illegal everywhere worth caring,
-#: and a lone surrogate is no character at all, so no filesystem can name a file with it.
+#: Illegal in a Windows filename. A lone surrogate is no character, so no filesystem can
+#: name a file with it.
 _BAD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f\ud800-\udfff]')
-#: A component longer than this is refused by most filesystems, and the library url is
-#: attacker-controlled text out of the snapshot. In UTF-8 bytes, which is what ext4
-#: counts: 120 characters of a four-byte script came to 480, past its 255.
+#: The longest path component, in UTF-8 bytes, which is what ext4 counts towards its limit
+#: of 255. The library url is untrusted text out of the snapshot.
 _MAX_COMPONENT = 120
-#: The longest relative path a library is written to, in UTF-8 bytes. A url nests as
-#: deep as it likes, and with the output directory a long one passed the 1024 bytes
-#: macOS takes in one path (#96). Real ones come to 71 at most; see _safe_relpath for
-#: what gives way.
+#: The longest relative path a library is written to, in UTF-8 bytes. A url can nest to
+#: any depth, and macOS takes 1024 bytes in one path, the output directory included (#96).
+#: `_safe_relpath` says what gives way.
 _MAX_PATH = 400
-#: The most directories a library path goes down. Real ones go 3 deep at most, and each
-#: directory is one more thing to make on disk and to remember while paths are checked.
+#: The most directories a library path goes down. Each one has to be made on disk and
+#: remembered while paths are checked.
 _MAX_DEPTH = 16
 
 
 def _safe_relpath(rel: str, fallback: str = "unnamed.dart") -> str:
     """A library url turned into a relative path that cannot leave the output directory.
-    An asset's name too (#104), with a `fallback` of its own for a name that comes to
-    nothing.
+    Also used for an asset's name (#104). `fallback` is the filename for a name that comes
+    to nothing.
 
-    Splitting on "/" alone was POSIX-only thinking: on Windows a backslash is also a
-    separator, so `package:foo\\..\\..\\evil` kept its `..` as part of a single
-    component here and then escaped once the OS resolved it. Everything else below is the
-    same class of problem, a name coming out of an untrusted binary and being trusted as
-    a filename.
+    The name comes out of an untrusted binary. It is split on the backslash as well as
+    "/", since Windows takes both as separators and a `..` between backslashes would
+    otherwise escape there.
     """
     parts = []
     raws = re.split(r"[/\\]", rel)
@@ -136,13 +119,13 @@ def _safe_relpath(rel: str, fallback: str = "unnamed.dart") -> str:
         # a drive letter or a trailing dot/space, both of which Windows strips silently
         p = p.rstrip(". ")
         if len(p.encode("utf-8")) > _MAX_COMPONENT - 1:
-            # cut on a character, and the cut can leave a dot or a space at the end; one
-            # byte short of the bound, for the `_` below
+            # Cut on a character, one byte short of the bound to leave room for the `_`
+            # below. The cut can leave a dot or a space at the end.
             p = p.encode("utf-8")[:_MAX_COMPONENT - 1].decode("utf-8", "ignore")
             p = p.rstrip(". ")
         if not p:
             continue
-        # After the cut, which can leave a bare `nul` where there was more
+        # After the cut, which can leave a bare `nul` where there was more.
         stem = p.split(".", 1)[0].lower()
         if stem in _WIN_RESERVED:
             p = "_" + p
@@ -154,9 +137,8 @@ def _safe_relpath(rel: str, fallback: str = "unnamed.dart") -> str:
         # The file's own name came to nothing, and the directory above it is not a file.
         parts.append(fallback)
     # Too deep or too long: the deepest directories give way and the file keeps its name,
-    # so the package it is in still leads the path. Counted as it goes, since a url can
-    # hold a great many components and joining them again for each one dropped is
-    # quadratic.
+    # so the path still starts with its package. The length is counted as it goes, since
+    # joining a url's many components again for each one dropped is quadratic.
     room = _MAX_PATH - len(parts[-1].encode("utf-8"))
     keep = []
     for p in parts[:-1][:_MAX_DEPTH]:
@@ -168,28 +150,27 @@ def _safe_relpath(rel: str, fallback: str = "unnamed.dart") -> str:
 
 
 def _fold(rel: str) -> str:
-    """The form two paths are the same file under somewhere: macOS and Windows ignore
-    case, and macOS also ignores how an accented character is composed. Unicode's
-    canonical caseless match, which composed forms are not: `\u0391\u0342\u0345` and
-    `\u0391\u0342\u0399` are one file on APFS, and composed they fold apart."""
+    """The form under which two paths are the same file on some platform: macOS and
+    Windows ignore case, and macOS also ignores how an accented character is composed.
+    This is Unicode's canonical caseless match. It has to decompose, since composed
+    forms of one APFS name can fold apart."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", rel).casefold())
 
 
 def unique_paths(rels, reserved=()) -> dict:
     """Each path, mapped to the path it is written to. `reserved` are paths jadart writes
-    itself beside them, which a path that lands on one gives way to (#104).
+    itself beside them, and a path that lands on one gives way to it (#104).
 
-    Two libraries can need one file, and one can need for a file what another needs for a
-    directory. Obfuscation names libraries by short tokens, and `Ahd` and `ahd` are one
-    file on macOS and Windows: the second overwrote the first, and the obfuscated fixture
-    lost 99 of its 307 libraries without a word. `package:a/b` writes `a/b.dart`, and
-    `package:a/b.dart/c` then needs `a/b.dart` as a directory, which ended the export
-    with exit 3 (#96). So every path is held to be unique under _fold, the first in
-    sorted order keeps its own, a path some library needs as a directory keeps it for
-    that, and the file that gives way takes `~N` before `.dart` (or its last extension),
-    never a name another has. Same output on every platform, since the rule ignores which
-    one it is. Assets take the same rule: an APK's `Logo.txt` and `logo.txt` were one file
-    too."""
+    Two libraries can need one file: obfuscated names such as `Ahd` and `ahd` are one file
+    on macOS and Windows. And one library can need as a file what another needs as a
+    directory: `package:a/b` writes `a/b.dart`, and `package:a/b.dart/c` needs `a/b.dart`
+    as a directory (#96).
+
+    So every path is made unique under `_fold`. The first in sorted order keeps its
+    own, and a path some library needs as a directory keeps it for that. The file that
+    gives way takes `~N` before `.dart` (or its last extension), never a name another
+    has. The rule ignores the platform, so the output is the same on all of them.
+    Assets take the same rule."""
     rels = sorted(set(rels))
     return dict(zip(rels, unique_each(rels, reserved)))
 
@@ -207,8 +188,8 @@ def needed_dirs(rels) -> set:
 
 def unique_each(rels, reserved=()) -> list:
     """unique_paths for a list that can hold one path more than once, as an archive's
-    members can: the result is in the list's order, and each copy after the first, in
-    the list's order, is a file of its own."""
+    members can. The result is in the list's order, and each copy after the first is a
+    file of its own."""
     names = {_fold(r) for r in rels} | {_fold(r) for r in reserved}
     dirs = needed_dirs(set(rels))
     taken, nxt = {_fold(r) for r in reserved}, {}
@@ -221,9 +202,8 @@ def unique_each(rels, reserved=()) -> list:
             head, name = os.path.split(r)
             stem, ext = ((name[:-5], ".dart") if name.endswith(".dart")
                          else os.path.splitext(name))
-            # Each base counts on from where it got to: ten thousand spellings of one
-            # name in different cases, or ten thousand copies of it, would otherwise try
-            # every number again each time.
+            # Each base counts on from where it got to. Starting again at 2 would be
+            # quadratic for many copies of one name.
             base = _fold(os.path.join(head, stem))
             n = nxt.get(base, 2)
             while True:
@@ -239,9 +219,8 @@ def unique_each(rels, reserved=()) -> list:
 
 
 #: Every name an export writes at the top of its directory (the layout above, and
-#: container.py's assets). The writers only ever add files, so a second export into one
-#: directory kept the first one's files beside its own, readable names of a clean build
-#: next to an obfuscated tree, with nothing saying which run wrote which (#595).
+#: container.py's assets). The writers only add files, so an earlier export has to be
+#: removed first or the two trees would mix (#595).
 EXPORT_NAMES = ("sources", "assets", "assets.txt", "container.txt", "strings.txt",
                 "pool.txt", "constants.txt", "selectors.txt", "summary.txt")
 
@@ -254,10 +233,10 @@ def _previous_export(outdir: str) -> list:
 
 
 def _wrote_summary(outdir: str) -> bool:
-    """Whether `outdir` holds the summary.txt an export writes: its first line names the
-    source and its second the epoch, as `export` writes them. Only that proves the names
-    beside it are an export's. A directory holding `assets/` or `sources/` without one is
-    someone else's, a Flutter project say, and `--replace` must not remove them."""
+    """Whether `outdir` holds the summary.txt an export writes: its first line names
+    the source and its second the epoch. Only that proves the names beside it are an
+    export's. An `assets/` or `sources/` without one may be the user's own, in a
+    Flutter project say, and `--replace` must not remove it."""
     try:
         with open(os.path.join(outdir, "summary.txt"), encoding="utf-8",
                   errors="replace") as fh:
@@ -268,8 +247,8 @@ def _wrote_summary(outdir: str) -> bool:
 
 
 def _remove_previous(outdir: str, names: list) -> None:
-    """Take away what an earlier export wrote, and only that. Anything else the
-    directory holds is the user's and stays."""
+    """Remove what an earlier export wrote, and only that. Anything else in the
+    directory is the user's and stays."""
     import shutil
     for n in names:
         p = os.path.join(outdir, n)
@@ -285,17 +264,14 @@ def _remove_previous(outdir: str, names: list) -> None:
 
 def _check_outdir(outdir: str, replace: bool = False) -> list:
     """Refuse an output directory that cannot be one, before anything is recovered.
+    Returns the names an earlier export left there, for the caller to remove just before
+    it writes the first file, so a bad input never costs the old tree.
 
-    It is user input, and a file in its place, or under it, raised the OSError from
-    os.makedirs only once the binary had been read, which the CLI calls a bug in jadart
-    (#96). Anything this cannot see, a directory it may not write say, is caught where
-    the files are written and is the same InputError.
-
-    A directory that already holds an export is refused too, unless `replace` says to
-    write over it (#595), and only when its summary.txt says an export wrote it: the
-    names alone may be the user's (`_wrote_summary`). Returns what the earlier export
-    left, for the caller to take away just before it writes the first file, so a bad
-    input never costs the old tree."""
+    It raises InputError where the path, or one above it, is a file (#96), and where
+    the directory already holds an export, unless `replace` is given (#595). `replace`
+    counts only when the summary.txt says an export wrote it, since the names alone may
+    be the user's (`_wrote_summary`). What cannot be seen here, such as a missing write
+    permission, is the same InputError where the files are written."""
     if os.path.lexists(outdir) and not os.path.isdir(outdir):
         raise InputError(f"{outdir}: is not a directory, so jadart cannot export into it")
     old = _previous_export(outdir)
@@ -310,7 +286,7 @@ def _check_outdir(outdir: str, replace: bool = False) -> list:
     while not os.path.lexists(up):
         parent = os.path.dirname(up)
         if parent == up:
-            # the root itself is missing: a drive or a share that is not there
+            # The root itself is missing: a drive or a share that is not there.
             raise InputError(f"{outdir}: cannot export there: {up} does not exist")
         up = parent
     if not os.path.isdir(up):
@@ -320,8 +296,8 @@ def _check_outdir(outdir: str, replace: bool = False) -> list:
 
 @contextlib.contextmanager
 def _writing(outdir: str, path: str):
-    """open(path, "w") for a file of the export, with a failure to write it (permission,
-    a full disk) an InputError naming the output directory rather than a bug report."""
+    """open(path, "w") for a file of the export. A failure to write it (permission, a
+    full disk) is an InputError naming the output directory."""
     try:
         with open(path, "w", **TEXT_OUT) as fh:
             yield fh
@@ -338,8 +314,7 @@ def _makedirs(outdir: str, path: str) -> None:
                          f"{exc.strerror or exc}: {exc.filename or path}") from exc
 
 
-#: Bytes of code a worker has to have for itself to be worth starting: about a third of
-#: a second of lifting.
+#: The least code, in bytes, that makes a worker process worth starting.
 _JOB_CODE = 64 << 10
 
 
@@ -356,11 +331,12 @@ class _Code(NamedTuple):
 
 
 def _function_notes(fr):
-    """(owner ref, function ref) -> the comment over a function printed outside its
-    class: the class, and for a closure the functions it is written in, outermost last.
+    """A function (owner ref, function ref) -> the comment over a function printed outside
+    its class: the class, and for a closure the functions it is written in, outermost
+    last.
 
     A ClosureData names the function its closure was made in (raw_object.h,
-    parent_function), and an obfuscated build keeps null there for most."""
+    parent_function). An obfuscated build keeps null there for most."""
     from .callgraph import owner_class
     from .program import _KIND_INDEX
     S = fr.names
@@ -385,8 +361,8 @@ def _function_notes(fr):
 
 
 def _stub_notes(fr):
-    """Owner ref -> what a Code that no Function owns is: the VM gives an allocation stub
-    its Class for owner and a type testing stub its type."""
+    """A function from an owner ref to what the Code is when no Function owns it: the
+    VM gives an allocation stub its Class for owner and a type testing stub its type."""
     S = fr.names
     classes = {ref: S.get(nr, "") for ref, nr, _cid, _s in fr.classes}
     kinds = ("TypeCid", "FunctionTypeCid", "RecordTypeCid", "TypeParameterCid")
@@ -400,9 +376,9 @@ def _stub_notes(fr):
 
 
 def _kept(lines, spans) -> dict:
-    """{helper: {"lines", "bodies"}} for each of dartspell.KEPT: the lines of the bodies
-    at `spans` (start, end) of `lines` that call it, and how many bodies hold any. Per
-    piece, and added up in order, so the counts are the same whatever `jobs` is."""
+    """{helper: {"lines", "bodies"}} for each of dartspell.KEPT: how many lines of the
+    bodies at `spans` (start, end) of `lines` call it, and how many bodies hold any.
+    Counted per piece and added up in order, so the counts do not depend on `jobs`."""
     from .dartspell import KEPT, kept
     out = {w: {"lines": 0, "bodies": 0} for w in KEPT}
     for a, b in spans:
@@ -418,12 +394,12 @@ def _kept(lines, spans) -> dict:
 
 
 def _rendered(render_piece, ks: list, size, jobs):
-    """Yield for each item of `ks`, in order, what a worker process rendered of it, and
-    None where it is the caller's to render: every one where a single process is asked
-    for, or is all there can be. An item is a class, or a _Code.
+    """Yield for each item of `ks`, a class or a _Code, in order, what a worker process
+    rendered of it, or None where the caller has to render it. Every item is None where a
+    single process is asked for or is all there can be.
 
-    The items go out in runs of about the same amount of code, as many as there can be
-    (workers.MAX_PIECES), so that no worker is left with a long one at the end."""
+    The items go out in up to workers.MAX_PIECES runs of about the same amount of code,
+    so that no worker is left with a long one at the end."""
     from .workers import MAX_PIECES, automatic, can_fork, spread
     if jobs is None:
         jobs = automatic()
@@ -452,25 +428,22 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     Every code range of the binary is printed once. A function its class does not list,
     because the snapshot gives it a PatchClass for owner, comes after the classes of its
-    library, and what no library is known for goes to sources/_ranges/ by address.
+    library, and code no library is known for goes to sources/_ranges/ by address.
     `max_methods` cuts each class there, which the class and summary.txt then say.
 
-    `jobs` is how many processes render them, None for as many as suit the machine
+    `jobs` is how many processes render, None for as many as suit the machine
     (workers.automatic). The tree is the same whatever it is: this process does all the
     writing, in order, and renders itself what a worker could not.
 
-    `dart` prints tier 3 in the spelling the Dart parser takes (dartspell): the same
-    text, token for token, and `dartspell.unspell` gives the default tree back.
+    `dart` prints tier 3 in the spelling the Dart parser takes (dartspell): the same text,
+    token for token, and `dartspell.unspell` gives the default tree back.
 
-    `container` is the apk/ipa the snapshot came out of, when there was one. The Dart is
-    one file out of a hundred in a shipped app, and the assets beside it, pinned
-    certificates, backend config, bundled models, are usually the next thing anyone
-    wants, so they are unpacked too. See container.py for the layout.
+    `container` is the apk/ipa the snapshot came out of, when there was one. Its Flutter
+    assets are unpacked and the rest is inventoried (container.py).
 
-    An `outdir` that already holds an export is refused, unless `replace` is given: then
-    what the earlier export wrote (EXPORT_NAMES) is removed just before the first file
-    is written, so the directory holds what this one writes and nothing of the last
-    (#595)."""
+    An `outdir` that already holds an export is refused, unless `replace` is given:
+    then what the earlier export wrote (EXPORT_NAMES) is removed just before the first
+    file is written (#595)."""
     from .branches import exits, row_kinds
     from .vmstubs import thread_jumps
     from .disasm import (load_instructions, disassemble_range, build_pool_map,
@@ -495,8 +468,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
-    # Load once. decompile_class re-reads the whole snapshot per class, which is fine for
-    # one class and unusable for seventeen hundred.
+    # Loaded once for every class: program.decompile_class reads the whole snapshot again
+    # on each call.
     pc_to_name, signote = names_with_signatures(image, fr, sigs)
     pool_map = build_pool_map(fr, getattr(image, "arch", None))
     arity = make_arity_resolver(image) if tier >= 3 else None
@@ -595,9 +568,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         if k.super_name and k.super_name != "Object":
             head += f" extends {k.super_name}"
         out = [head + " {"]
-        # By offset, not by name: a reader arriving from `x2.field_0x18` in a body wants to
-        # scan the column of offsets, and the order the fields sit in the object is also
-        # the order they were declared in.
+        # By offset, not by name: a reader coming from `x2.field_0x18` in a body scans the
+        # column of offsets, and it is also the order the fields were declared in.
         seen_f = {}
         for m in k.members:
             if m.kind == "field":
@@ -618,9 +590,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     anonymous = len(prog.classes) - len(named)
     unattributed = None
     if orphans and not app_only:
-        # A class with no library at all still gets written, in its own file. Silently
-        # dropping classes from a tree that looks complete is the worst option here. A
-        # library whose url is `_unattributed` lost its classes to these (#96).
+        # A class with no library is written too, in a file of its own, so that no class
+        # goes missing without a word. The name must not be one a library's url already
+        # has (#96).
         libs = dict(libs)
         unattributed, n = "_unattributed", 2
         while unattributed in libs:
@@ -630,16 +602,17 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         libs = {u: ks for u, ks in libs.items() if not is_framework(u)}
 
     # What the classes above do not list. Function.owner can be a PatchClass, and a
-    # function behind one goes after the classes of its library, which is its class's or,
-    # for what the kernel moved, its script's (callgraph). It is not put in the class: the
-    # snapshot keeps it out, and what is printed there is the class's own list.
+    # function behind one goes after the classes of its library: its class's or, for what
+    # the kernel moved, its script's (callgraph). It is not put in the class, because what
+    # is printed there is the class's own list in the snapshot.
     from .callgraph import (MIXIN_DEDUP, function_script, owner_class, range_names,
                             script_libraries)
     everywhere, by_script = prog.libraries(), script_libraries(fr)
     library_of = {k.ref: url for url, ks in everywhere.items() for k in ks}
     listed = {k.ref for k in named}
-    # Classes that get printed. `-a` leaves out dart:mixin_deduplication, whose classes
-    # can hold functions of the app's own scripts: no class there lists those.
+    # The classes that get printed. `-a` leaves out dart:mixin_deduplication, whose
+    # classes can hold functions of the app's own scripts, and no printed class lists
+    # those.
     shown = {k.ref for ks in libs.values() for k in ks} & listed
     note = _function_notes(fr)
     beside: dict = {}                           # library url -> its _Codes
@@ -670,8 +643,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     for codes in beside.values():
         codes.sort(key=lambda c: (c.note.split(", ")[0], c.name, c.ref))
 
-    # The rest has an address and perhaps a name, the one `lift` gives it. Under `-a` what
-    # belongs to a library of the app is kept, its allocation stubs, and no other.
+    # The rest has an address and perhaps a name, the one `lift` gives it. Under `-a` only
+    # what belongs to a library of the app is kept, such as its allocation stubs.
     names = range_names(image, fr)
     lost = {c.ref: c.note for c in homeless}
     stub_note = _stub_notes(fr)
@@ -692,19 +665,20 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             lost.get(cr.owner_ref) or stub_note(cr.owner_ref)))
     nowhere = sum(c.cr is None for c in homeless)
 
-    # The earlier export goes only now, before the first file is written and after every
-    # input (`--sigs` too) has been read and the program recovered, so neither a bad input
-    # nor a failure on the way costs the old tree (#595).
+    # The earlier export is removed only here, once every input (`--sigs` too) has been
+    # read and the program recovered, so neither a bad input nor a failure on the way
+    # costs the old tree (#595).
     _remove_previous(outdir, old)
     src = os.path.join(outdir, "sources")
     _makedirs(outdir, src)
 
-    # Group by output path before writing. Two library objects can map to one path: an
-    # internal patch library (name "dart.core") is the same logical library as its public
-    # side (url "dart:core"), so they belong in one file rather than clobbering each other.
-    # A cut url is named after what is left of it: the mark ends in `\... (N chars)`,
-    # whose backslash _safe_relpath splits on, which made a directory where another url
-    # had made a file (#94).
+    # Group by output path before writing. An internal patch library (name "dart.core")
+    # and its public side (url "dart:core") are one logical library and map to one path,
+    # so they share a file.
+    #
+    # A cut url is named after what is left of it: the mark of the cut ends in a backslash
+    # and a count, and `_safe_relpath` splits on the backslash, which would make a
+    # directory of it (#94).
     from .fill import uncut
     by_path: dict = {}
     for url, ks in sorted(libs.items()):
@@ -745,9 +719,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     room = headroom() if jobs != 1 else 0
 
     def render_piece(ks) -> list:
-        # In a worker. Tier 3 prints a body flat when its recursion runs out, so the
-        # limit moves by the calls between here and where `render` is called
-        # below, and a body has the depth it would have had there (cli._answer).
+        # In a worker. Tier 3 prints a body flat when its recursion runs out, so the limit
+        # moves by the difference in call depth between here and where `render` is called
+        # below, and a body gets the same depth in both (cli._answer).
         sys.setrecursionlimit(sys.getrecursionlimit() + room - headroom())
         out = []
         for k in ks:
@@ -792,19 +766,16 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     from .fill import printable
     with _writing(outdir, os.path.join(outdir, "strings.txt")) as fh:
-        # Escaped, so one recovered string is one line. Literals contain newlines and NULs,
-        # and writing them raw makes the dump binary as far as grep is concerned.
-        # The literals as read, not the names view `S` is: printable() escapes them.
+        # Escaped, so that one recovered string is one line: literals contain newlines and
+        # NULs. These are the literals as read, not the names view `S`, because
+        # printable() escapes them.
         for s in sorted(set(own_strings(fr))):
             fh.write(printable(s) + "\n")
     with _writing(outdir, os.path.join(outdir, "pool.txt")) as fh:
         for off, entry in sorted(pool_map.items()):
             fh.write(f"0x{off:x}\t{entry}\n")
-    # The elements behind every `const[N] @0xOFF{...}` label pool.txt and the lifted
-    # bodies print. Without this the label is a pointer to nothing: a reader following
-    # `const[200] @0x60d8` into pool.txt found the same truncated label again, and the 200
-    # values existed only behind the Python API. A table lookup is half an answer without
-    # the table.
+    # The elements behind every `const[N] @0xOFF{...}` label in pool.txt and the lifted
+    # bodies, where the list is cut short.
     from .disasm import const_lists, const_listing
     consts = const_lists(fr, getattr(image, "arch", None))
     if consts:
@@ -829,17 +800,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     stats["selectors"] = len(selectors or {})
 
     from .container import unpack
-    # A directory resolves to a "container" that holds nothing to unpack. Reporting
-    # `0 files` three times reads as a failure; having no container is not one.
-    #
-    # `members` is the test because it is the same one container.py uses to decide whether
-    # to write container.txt, and the summary block below is what points the reader at
-    # that file. Gating the two on different things is how you get a summary that describes
-    # a file nobody wrote, or a file nothing mentions. The previous test read `resources`
-    # and `native`, which no version of unpack has ever returned. A container with assets
-    # never noticed, because `or` stops at the first truthy value; a directory, or an apk
-    # carrying no flutter_assets, reached the second name and exited 3, which claims a bug
-    # in jadart rather than naming the input.
+    # A directory resolves to a "container" that holds nothing to unpack, and reporting
+    # zero files for it would read as a failure. `members` is also what container.py tests
+    # before it writes container.txt, so the summary points at that file exactly when it
+    # exists.
     c = unpack(container, outdir) if container else None
     stats["container"] = c if c and c["members"] else None
 
@@ -851,8 +815,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         if dart:
             fh.write("spelling    --dart: spelled to parse as Dart; it is not a "
                      "program, and dartspell.unspell gives the default text back\n")
-            # What of it a Dart tool cannot read, so a change to the printer that sends
-            # lines through the fallback shows here and not only to a grep (#602).
+            # What of it a Dart tool cannot read, so that a printer change that sends more
+            # lines through the fallback shows here (#602).
             what = {"asm": "instructions the lifter does not model",
                     "verbatim": "lines with no spelling, kept as printed"}
             for w in KEPT:                  # a helper with no line here is a KeyError
@@ -869,8 +833,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             fh.write(f"            {stats['orphans']} had no library and went to "
                      f"sources/{went}\n")
         elif stats["orphans"]:
-            # `-a` keeps the app's own libraries, so these are not written; saying they
-            # went to a file pointed at one that does not exist.
+            # `-a` keeps only the app's own libraries, so these are not written anywhere.
             fh.write(f"            {stats['orphans']} had no library and are left out "
                      f"with the framework (-a)\n")
         if stats["renamed"]:
@@ -908,10 +871,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             fh.write(f"\nContainer:  {c['members']} "
                      f"member{'' if c['members'] == 1 else 's'}, "
                      f"{c['bytes'] / 1e6:.1f} MB uncompressed\n")
-            # assets/ is only created when something is written into it, so naming it
-            # here on a container that carried none sends the reader to a path that does
-            # not exist. `jadart export` prints the same summary to the terminal and has
-            # always guarded it this way; this is the file catching up.
+            # assets/ is created only when something is written into it, so it is named
+            # only then.
             if c["assets"]:
                 fh.write(f"  assets      {c['assets']} files "
                          f"({c['assets_bytes'] / 1e6:.1f} MB) -> assets/\n")

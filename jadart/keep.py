@@ -1,32 +1,27 @@
 """What `jadart serve` keeps between two commands on one binary.
 
-A command spends nearly all of its time on work that does not depend on what was asked:
-walking the snapshot, the pool map, the dispatch table, the field and cast tables. `lift`
-of a 200 byte function on a 26 MB app is 1.35 s of that and 0.004 s of lifting (#352).
-A process that answers one command and exits has nowhere to keep it, so nothing is kept
-there, and `kept` is then one test of a module global and the call it wraps.
+Most of a command's time goes to work that does not depend on the question: the snapshot
+walk, the pool map, the dispatch table, the field and cast tables. `jadart serve` opens a
+Session on the bytes it read, and a function marked `kept` then runs once and returns the
+same result to every later call that asks the same question about the same binary. Outside
+a session `kept` calls the function and keeps nothing.
 
-`jadart serve` opens a Session on the bytes it read and answers many commands in one
-process. Inside it, a function marked `kept` runs once and hands the same result to every
-later call that asks the same question about the same binary.
+A result never leaves the process. Nothing is written to disk and nothing is read back, so
+no crafted or stale file can stand in for an answer.
 
-The answer never leaves the process that worked it out of the bytes. Nothing is written
-to disk and nothing is read back, so there is no stored form for a crafted, stale or
-foreign file to stand in for.
-
-What may be kept is what no caller changes. Every kept result is read by its callers and
-by the lifter and written by none of them (tests/test_serve.py compares a kept answer with
-a fresh one, command by command). A table a caller does write to is built inside one kept
-function per way it is finished: fields.lift_tables takes `accessors` because `lift`
-folds accessor names into the field layout and `decompile` does not.
+Only a result that no caller changes may be kept (tests/test_serve.py compares a kept
+answer with a fresh one, command by command). A table a caller does write to is built
+inside one kept function per way it is finished: fields.lift_tables takes `accessors`
+because `lift` folds accessor names into the field layout and `decompile` does not.
 
 A call is answered from the session only when every argument is one of
   the Source the session was opened on (by its bytes, whatever path named them),
   an object a kept function of this session returned (by identity),
   None, a bool, an int, or an Arch (by value).
-Anything else is a question about something the session does not hold: a path, a
-signature library, a dict built for one call. It runs as it always has and is not kept,
-so a session grows by one entry per kept function and flag, never per request.
+
+With any other argument (a path, a signature library, a dict built for one call) the call
+runs as usual and is not kept, so a session grows by one entry per kept function and flag,
+never per request.
 """
 from __future__ import annotations
 
@@ -82,8 +77,8 @@ def open_session(data: bytes) -> Session:
 
 
 def in_session() -> bool:
-    """Whether results are being kept here, which is when the first question may do the
-    work of every later one."""
+    """Whether a session is open, so that work done for this call is kept for later
+    ones."""
     return _live is not None
 
 

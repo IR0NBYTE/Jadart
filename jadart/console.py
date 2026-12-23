@@ -1,11 +1,11 @@
 """Terminal output helpers for the CLI: optional colour and one error format.
 
-Colour is decided per stream, not once for the process. stdout is usually piped into
-grep or a file while stderr stays on the terminal, and each should keep its own answer.
-`configure()` is called once from main before any command runs.
+Colour is decided per stream, because stdout is often piped into grep or a file while
+stderr stays on the terminal. `configure()` is called once from main before any command
+runs.
 
-The palette is deliberately small. Dim for addresses and comment lines, bold for
-headings, red for the error prefix. Nothing else earns a colour.
+The styles are few: dim for addresses and comment lines, bold for headings, red for the
+error prefix.
 """
 from __future__ import annotations
 
@@ -27,10 +27,10 @@ _err = False
 def _resolve(mode: str, stream) -> bool:
     """Decide colour for one stream.
 
-    `always` wins over everything, including NO_COLOR, because an explicit flag should
-    beat the environment. Otherwise NO_COLOR set to any value at all disables colour,
-    which is what the no-color.org convention asks for. TERM=dumb means the terminal
-    can't render the escapes, so treat it as not a terminal.
+    `always` wins over everything, including NO_COLOR, because an explicit flag beats the
+    environment. Otherwise NO_COLOR set to any value disables colour, as the no-color.org
+    convention asks. TERM=dumb means the terminal can't render the escapes, so it is
+    treated as not a terminal.
     """
     if mode == "never":
         return False
@@ -56,7 +56,7 @@ def configure(mode: str = "auto", stdout=None, stderr=None) -> None:
 
 def force(out: bool, err: bool) -> None:
     """Set colour for both streams outright. `jadart serve` writes for a terminal it
-    cannot see, so the process that asked says what its own two streams resolved to."""
+    cannot see, so the client says what its own two streams resolved to."""
     global _out, _err
     _out, _err = bool(out), bool(err)
 
@@ -82,21 +82,20 @@ def dim(text: str) -> str:
 
 
 def heading(text: str) -> str:
-    """A section title. Printed bold, never decorated with rules or boxes."""
+    """A section title, printed bold."""
     return paint(text, "bold")
 
 
 def comment(text: str) -> str:
-    """A `//` banner line. These are metadata about the listing, not the listing."""
+    """A `//` line, which is about the listing and not part of it. Printed dim."""
     return paint(text, "dim")
 
 
 def error(msg) -> None:
     """Report a failure on stderr as `jadart: <msg>`.
 
-    Every diagnostic in the tool goes through here, so the prefix is spelled once and
-    scripts can match on it. Colour covers the prefix only, leaving the message itself
-    greppable when stderr is a terminal.
+    The prefix is spelled only here, so scripts can match on it. Only the prefix is
+    coloured, which leaves the message greppable when stderr is a terminal.
     """
     prefix = paint("jadart:", "bold", "red", stream_err=True)
     print(f"{prefix} {msg}", file=sys.stderr)

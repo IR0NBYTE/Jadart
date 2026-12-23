@@ -1,34 +1,33 @@
 """Minimal dependency-free Mach-O 64 reader (iOS / macOS Dart AOT snapshots).
 
-Same job as elf.py, different container: locate the `_kDart*` blobs, resolve a symbol to a
-virtual address, map a VA to a file offset. Presents the same surface elf.py does, so the
-rest of jadart doesn't know or care which container it was handed.
+Same job as elf.py for another container: locate the `_kDart*` blobs, resolve a symbol to
+a virtual address, map a VA to a file offset. It presents the same surface as elf.py, so
+the rest of jadart does not depend on which container it was handed.
 
 Since Flutter 3.44.4 the iOS `App.framework/App` is produced by gen_snapshot's own Mach-O
-writer (`--snapshot_kind=app-aot-macho-dylib`) rather than by assembling and linking through
-Xcode, so a production-identical artifact can be built with nothing but the cached
-`ios-release/gen_snapshot_arm64`. The blobs live in `__TEXT,__const` (snapshot data) and
+writer (`--snapshot_kind=app-aot-macho-dylib`), without assembling and linking through
+Xcode, so the cached `ios-release/gen_snapshot_arm64` is enough to build a
+production-identical artifact. The blobs live in `__TEXT,__const` (snapshot data) and
 `__TEXT,__text` (instructions), under the same symbol names ELF uses.
 
-The one real difference from ELF: Mach-O symbols carry no size. `nlist_64` has no
-equivalent of `st_size`, so a symbol's extent has to be derived. Taking "up to the next
-symbol" is wrong here. Thousands of function symbols sit inside the instructions blob, so
-that rule would truncate the image to its first function. An extent instead runs to the
-end of its section, tightened only by the next `_kDart*` boundary symbol in that section.
-That gives exact extents for the data blobs (VmSnapshotData ends where IsolateSnapshotData
-begins) and the full image for the instructions.
+Mach-O symbols carry no size: `nlist_64` has no equivalent of `st_size`, so a symbol's
+extent has to be derived. It cannot end at the next symbol, because thousands of function
+symbols sit inside the instructions blob and the image would stop at its first function.
+An extent runs to the end of its section, tightened only by the next `_kDart*` boundary
+symbol in that section. That gives exact extents for the data blobs (VmSnapshotData ends
+where IsolateSnapshotData begins) and the full image for the instructions.
 
 Dart 3.13 writes one snapshot under `_kDartSnapshotData` and `_kDartSnapshotText` in both
-containers (snapshot.py). The boundary rule above already covers those names, since it
-keys on the `kDart` prefix, but it is read from the SDK and not measured: no 3.13 Mach-O
-has been through this reader.
+containers (snapshot.py). The boundary rule covers those names, since it keys on the
+`kDart` prefix, but this is read from the SDK and not measured: no 3.13 Mach-O has been
+through this reader.
 """
 from __future__ import annotations
 
 import struct
 
-# container.py imports errors.py and the stdlib and nothing else, so this is a
-# downward edge: no cycle, and the container vocabulary stays in one place.
+# errors.py imports nothing from the package, so this makes no cycle, and macho.py needs
+# no import of container.py to raise these.
 from .errors import ContainerError, MissingSymbol, NotReadYet
 from dataclasses import dataclass
 
@@ -119,12 +118,12 @@ class MachO64:
                     so += 80
             elif cmd == LC_SYMTAB:
                 symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", d, off + 8)
-                # The entries that fit in the file, which is where reading them stopped.
+                # Only the entries that fit in the file are read.
                 nsyms = min(nsyms, max(0, (len(d) - symoff) // 16))
                 budget.charge("symbol tables", nsyms * 16)
                 stop = min(len(d), stroff + strsize)
-                # The name offsets read so far in this table. Another symbol at one adds
-                # nothing, the first of a name being the one kept, so it is skipped:
+                # The name offsets read so far in this table. The first symbol of a name
+                # is the one kept, so another symbol at the same offset is skipped:
                 # reading the name again, or only making its alias and looking both up,
                 # costs its length for every symbol on it.
                 named = set()
@@ -136,10 +135,10 @@ class MachO64:
                         continue
                     named.add(n_strx)
                     # Bounded by the declared string-table size. Unbounded, a table with
-                    # no NUL scans the whole file, and find returning -1 sliced to len-1
-                    # and produced a name made of whatever followed the real one. A scan
-                    # that finds no NUL costs as much as one that does, so both are
-                    # charged, and never less than nothing for a start past the table.
+                    # no NUL scans the whole file, and find returning -1 would slice a
+                    # name out of whatever follows the real one. A scan that finds no NUL
+                    # costs as much as one that does, so both are charged. The charge is
+                    # never negative, for a start past the table.
                     start = stroff + n_strx
                     end = d.find(b"\x00", start, stop)
                     budget.charge("names in the string tables",
@@ -150,12 +149,12 @@ class MachO64:
                     if not nm:
                         continue
                     # Keep the name exactly as written: the snapshot blobs are spelled
-                    # `_kDartIsolateSnapshotData` in BOTH containers, so stripping Mach-O's
-                    # C underscore here would break every existing lookup.
+                    # `_kDartIsolateSnapshotData` in both containers, so stripping
+                    # Mach-O's C underscore here would break every lookup.
                     if nm not in self.symbols:
                         self.symbols[nm] = Symbol(nm, n_value, 0)   # size derived on demand
-                    # ...but also accept the de-underscored spelling for --disasm by name,
-                    # where a user reasonably types the Dart symbol without the prefix.
+                    # Also accept the spelling without the underscore, for --disasm by
+                    # name, where a user may type the Dart symbol without the prefix.
                     alias = nm[1:] if nm.startswith("_") else None
                     if alias and alias not in self.symbols:
                         self.symbols[alias] = Symbol(alias, n_value, 0)
@@ -183,12 +182,12 @@ class MachO64:
             raise ContainerError(
                 f"symbol {name} at 0x{sym.value:x} is not in a mapped section")
         end = sec.addr + sec.size
-        # Tighten to the next snapshot boundary symbol in the same section, but NOT to the
-        # next symbol generally: that would cut the instructions image at its first
-        # function. Only the _kDart* blobs delimit each other. Between sym and the end of
-        # its section is inside the section already; looking the section up again for each
-        # boundary symbol scanned every section per symbol, which a crafted file made cost
-        # their product (#95).
+        # Tighten to the next snapshot boundary symbol in the same section, never to the
+        # next symbol of any kind, which would cut the instructions image at its first
+        # function. An address between `sym` and the end of its section is inside the
+        # section already. Looking the section up for each boundary symbol would scan
+        # every section per symbol, which a crafted file can make cost their product
+        # (#95).
         for other in self.symbols.values():
             if (other.value > sym.value and other.value < end
                     and other.name.lstrip("_").startswith("kDart")):
@@ -241,16 +240,11 @@ def raise_arm64e(seen: str):
 def open_container(data: bytes):
     """Return an ELF (32- or 64-bit) or MachO64 reader for `data`, whichever it is.
 
-    Fails loud rather than guessing: an unrecognised container is reported with its magic,
-    and the case jadart still can't read (fat Mach-O) says so specifically instead of
-    surfacing as a generic parse error much later.
-
-    Every failure leaves here as `ContainerError`, including the ones the header parsers
-    raise as `ValueError` and the ones a short file raises as `struct.error`. This is the
-    only door into a container, so it is where the promise in the package docstring,
-    typed failures, catchable without matching on messages, is actually kept. A truncated
-    libapp.so used to escape all the way to a caller as `struct.error` from elf.py, which
-    no documented `except` clause mentions."""
+    Raises ContainerError for every failure, including the ones the header parsers
+    raise as ValueError and the ones a short file raises as struct.error, so that a
+    caller can catch it by type as the package docstring promises. An unrecognised
+    container is reported with its magic, and a fat Mach-O, which jadart cannot read,
+    is named as such."""
     from .elf import Elf
     _refuse_by_name(data)
     try:

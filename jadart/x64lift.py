@@ -1,39 +1,37 @@
-"""x86_64 rows as the three operand rows expr.py lifts (#589).
+"""Translates x86_64 rows into the three operand rows expr.py lifts (#589).
 
-expr.py reads one machine: three operand arithmetic, loads and stores apart from it,
-flags a compare sets and a branch reads, null, the heap base and the dispatch table in
-registers. Every rule it has about a wrong value is written against that machine. This
-module does not repeat them for a second one: it rewrites each x86_64 instruction into
-rows of that shape that do exactly what the instruction does, and the lifter runs on
-those. What comes back is renamed, so a body reads `rax` and `rdi`, and an instruction
-that stays raw prints as x86_64 wrote it.
+expr.py reads one machine: three operand arithmetic, loads and stores apart from it, flags
+a compare sets and a branch reads, and null, the heap base and the dispatch table in
+registers. All its rules about wrong values are written against that machine. This module
+rewrites each x86_64 instruction into rows of that shape that do exactly what the
+instruction does, and the lifter runs on those. The result is renamed, so a body reads
+`rax` and `rdi`, and an instruction that stays raw prints as x86_64 wrote it.
 
-The rows are arm64's spelling and arm64's register names. Neither is a claim about the
-binary: x0 here is rax, and `X64_REG` is the whole mapping.
+The rows use arm64's spelling and register names, which say nothing about the binary: x0
+here is rax, and `X64_REG` is the whole mapping.
 
-THE RULE IS THE LIFTER'S: an unknown is fine and a wrong value never is. So a row is
-written only where it computes what the instruction computes, for every input. Anything
-else becomes an `asm` row, which prints as the machine wrote it and names every register
-the instruction may write, and `stasm` where it may write memory as well. A mnemonic this
-module does not know writes every register there is and any memory.
+The rule is the lifter's: an unknown is fine and a wrong value never is. A row is written
+only where it computes what the instruction computes, for every input. Anything else
+becomes an `asm` row, which prints as the machine wrote it and names every register the
+instruction may write, or `stasm` where it may write memory as well. A mnemonic this
+module does not know is taken to write every register and any memory.
 
-FLAGS. x86_64 sets them on nearly every arithmetic instruction and reads few. Each
-reader, `jcc`, `setcc` and `cmovcc`, is traced back to the one instruction whose flags
-reach it on every path (`_flow`), and only then does that instruction write a flag row.
-Where two reach it, a call is in between, or the setter leaves the flag undefined or
-spells it in no way the lifter reads, a `flags` row drops what is known and the condition
-prints as `?`.
+Flags. x86_64 sets them on nearly every arithmetic instruction and reads few. Each reader,
+`jcc`, `setcc` and `cmovcc`, is traced back to the one instruction whose flags reach it on
+every path (`_flow`), and only then does that instruction write a flag row. Where two
+reach it, a call is in between, or the setter leaves the flag undefined or in a form the
+lifter cannot read, a `flags` row drops what is known and the condition prints as `?`.
 
-THE STACK. `call` pushes the return address and `push rbp` one word more, where arm64
+The stack. `call` pushes the return address and `push rbp` one word more, where arm64
 pushes FP and LR as a pair. SP in these rows is where arm64's would be: rsp in a frame,
-and rsp + 8, past the return address, before one is built (`_flow`). So an incoming
-stack argument is at FP + 0x10 and an outgoing one at SP, as the lifter looks for them.
-A function that puts rsp somewhere no constant says while it has no frame is the
-exception: SP is rsp all through it.
+and rsp + 8, past the return address, before one is built (`_flow`). So an incoming stack
+argument is at FP + 0x10 and an outgoing one at SP, where the lifter looks for them. The
+exception is a function that sets rsp to something other than a constant offset while it
+has no frame: there SP is rsp throughout.
 
-ADDRESSES. The lifter steps from a row to the next by four. The rows are numbered that
-way from BASE, which no pc_offset reaches, and `Rows.real` says which instruction each
-one came from; labels and jumps are turned back in the text.
+Addresses. The lifter steps from a row to the next by four. The rows are numbered that way
+from BASE, which no pc_offset reaches, and `Rows.real` says which instruction each one
+came from. Labels and jumps are turned back in the text.
 """
 from __future__ import annotations
 
@@ -43,28 +41,27 @@ import re
 
 from .cfg import _LEAVES, _X64_COUNT, TRAPS, _bare
 
-#: Where the rows of a function are numbered from: past any pc_offset an image has, so
-#: a target outside the function stays its own and is never taken for one of these.
+#: Where the rows of a function are numbered from. It is past any pc_offset an image has,
+#: so a target outside the function is never taken for one of these rows.
 BASE = 1 << 44
 
-#: Where a call of a stub by its entry in the thread goes, as far as a target says: a
-#: place no function has, so what asks a call's target for its function finds none. The
-#: call's own address, which stood there, made every stack check a call of the function
-#: to itself that hands over nothing (#571, #589).
+#: The target given to a call of a stub through its entry in the thread. No function is at
+#: this address, so looking the target up finds none. With the call's own address, every
+#: stack check would read as the function calling itself (#571, #589).
 _THREAD = BASE - 4
 
 #: General registers by number, as capstone spells each width -> the row's register.
 _NUM = {"ax": 0, "di": 1, "si": 2, "dx": 3, "10": 4, "bx": 5, "8": 6, "9": 7, "cx": 8,
         "11": 16, "12": 24, "13": 25, "14": 26, "15": 27, "bp": 29, "sp": 15}
-#: Free in the machine's file and so used for what an instruction computes on the way:
-#: a memory operand's value, an address, half of an exchange.
+#: Row registers no x86_64 register maps to, used for what an instruction computes on the
+#: way: a memory operand's value, an address, half of an exchange.
 _TEMPS = ("x9", "x10", "x11", "x12", "x13", "x14")
 _FTEMPS = tuple(f"d{i}" for i in range(16, 30))
-#: Where rbx, r12 and r13 are while a C function runs, which gives them back as it found
-#: them (kAbiPreservedCpuRegs, constants_x64.h): no call writes these three.
+#: Where rbx, r12 and r13 are kept while a C function runs. C code preserves them
+#: (kAbiPreservedCpuRegs, constants_x64.h), and no call writes the registers used here.
 _SAVED = {"x5": "x23", "x24": "x19", "x25": "x20"}
-#: An address computed for one access. Not among the temporaries, so an access never
-#: takes the register its own operand's value is in.
+#: An address computed for one access. It is not among the temporaries, so an access never
+#: takes the register that holds its own operand's value.
 _ADDR = "x17"
 
 
@@ -91,12 +88,12 @@ X64_REG = {f"x{n}": "r" + name for name, n in _NUM.items()}
 X64_REG.update({f"d{i}": f"xmm{i}" for i in range(16)})
 X64_REG.update(dict.fromkeys((*_TEMPS, *_FTEMPS, *_SAVED.values(), _ADDR), "tmp"))
 
-#: The words a body prints for the machine's registers, at any width, and for a value no
-#: register of it holds: a name out of the binary that is one is not printed as a value
+#: The words a body prints for the machine's registers, at any width, and for a value none
+#: of them holds. A name from the binary that is one of these is not printed as a value
 #: (expr._spells_own).
 OWN_WORDS = frozenset((*REGISTERS, *X64_REG.values(), *(f"ymm{i}" for i in range(16))))
 
-#: Every register a call or an instruction nothing is known of may write.
+#: Every register that a call or an unknown instruction may write.
 VOLATILE = frozenset([x for x in X64_REG if x[0] == "x"
                       and x not in ("x15", "x29", "x26", "x27", *_SAVED.values())]
                      + ["x30"] + [f"d{i}" for i in range(32)])
@@ -109,8 +106,8 @@ _XMM = re.compile(r"xmm(\d+)$")
 
 
 class _Mem:
-    """A memory operand. `ok` is False where it is no address of these rows: a segment
-    override, `rip`, an address computed in 32 bits, or a size with no load."""
+    """A memory operand. `ok` is False where these rows cannot express its address: a
+    segment override, `rip`, an address computed in 32 bits, or a size with no load."""
     __slots__ = ("bits", "base", "index", "scale", "disp", "ok")
 
     def __init__(self, bits, base, index, scale, disp, ok):
@@ -150,7 +147,7 @@ def _memory(tok: str):
         else:
             base = r[0]
     bits = _BITS.get(m.group(1), 0)
-    if index == "x15":              # rsp is no index; `[rax + rsp]` is it as the base
+    if index == "x15":              # rsp cannot be an index, only the base
         if scale == 1 and base is not None:
             base, index = index, base
         else:
@@ -159,13 +156,13 @@ def _memory(tok: str):
 
 
 def _split(op: str) -> list:
-    """The operands. No comma sits inside an x86_64 one."""
+    """The operands. No x86_64 operand has a comma inside it."""
     return [p.strip() for p in op.split(",")] if op else []
 
 
 # -- flags ---------------------------------------------------------------------------
 
-#: A condition as x86_64 spells it -> one spelling for each.
+#: A condition as x86_64 spells it -> one spelling for each condition.
 _CC = {"e": "e", "z": "e", "ne": "ne", "nz": "ne", "l": "l", "nge": "l", "ge": "ge",
        "nl": "ge", "le": "le", "ng": "le", "g": "g", "nle": "g", "b": "b", "nae": "b",
        "c": "b", "ae": "ae", "nb": "ae", "nc": "ae", "be": "be", "na": "be", "a": "a",
@@ -177,27 +174,27 @@ _NOT = {"e": "ne", "ne": "e", "l": "ge", "ge": "l", "le": "g", "g": "le", "b": "
 
 _ORDER = {"e": "eq", "ne": "ne", "l": "lt", "ge": "ge", "le": "le", "g": "gt",
           "s": "mi", "ns": "pl", "o": "vs", "no": "vc"}
-#: After `a - b`. The carry of x86_64 is the borrow, of arm64 its negation, and each
-#: one's conditions are spelled for its own: `jb` is `b.lo`.
+#: After `a - b`. x86_64's carry is the borrow and arm64's is its negation, and each
+#: machine's conditions are spelled for its own carry: `jb` is `b.lo`.
 _SUB = {**_ORDER, "b": "lo", "ae": "hs", "a": "hi", "be": "ls"}
-#: After `a + b` both carries are the carry out. `ja` and `jbe` read it with Z the other
-#: way round from `hi` and `ls`, and no one condition of arm64 is either.
+#: After `a + b` the carry is the carry out on both machines. `ja` and `jbe` combine it
+#: with Z the other way round from `hi` and `ls`, so no arm64 condition matches them.
 _ADD = {**_ORDER, "b": "hs", "ae": "lo"}
 #: `inc` and `dec` leave the carry as it was.
 _STEP = dict(_ORDER)
-#: `and`, `or`, `xor` and `test` clear the carry and the overflow, as `cmp r, #0` leaves
-#: them, but for a carry arm64 sets there: `ja` is then "not zero" and `jbe` "zero".
+#: `and`, `or`, `xor` and `test` clear the carry and the overflow. `cmp r, #0` does too,
+#: except that arm64 sets the carry there, so `ja` is "not zero" and `jbe` "zero".
 _LOGIC = {**{k: v for k, v in _ORDER.items() if k not in ("o", "no")},
           "a": "ne", "be": "eq"}
 _TST = {"e": "eq", "ne": "ne", "s": "mi", "ns": "pl", "a": "ne", "be": "eq"}
 #: After `comisd`, which reads unordered as below and equal at once. `fcmp` reads it as
 #: neither, and lt, le, ge and gt are true and false on a NaN where jb, jbe, jae and ja
-#: are. `je` and `jne` need the `jp` pair (`_cond`).
+#: are. `je` and `jne` need the `jp` pair (`_reader`).
 _FCMP = {"p": "vs", "np": "vc", "a": "gt", "ae": "ge", "b": "lt", "be": "le"}
-#: The same where a `jp` on the way has shown that neither side is NaN.
+#: The same where an earlier `jp` has shown that neither side is NaN.
 _FCMP_ORDERED = {"a": "gt", "ae": "ge", "b": "mi", "be": "ls", "e": "eq", "ne": "ne"}
 
-#: What a mnemonic does to the flags where it sets ones these rows can hold.
+#: How each mnemonic sets the flags, for those whose flags these rows can hold.
 _SETS = {"cmp": "sub", "sub": "sub", "neg": "sub", "add": "add", "and": "logic",
          "or": "logic", "xor": "logic", "test": "logic", "inc": "step", "dec": "step",
          "shl": "shift", "sal": "shift", "shr": "shift", "sar": "shift",
@@ -215,11 +212,11 @@ xorps xorpd andps andpd andnps andnpd orps orpd pxor pand por pandn roundsd roun
 unpcklps unpcklpd unpckhps unpckhpd shufps shufpd pshufd cmppd cmpps rcpps rsqrtps
 insertps extractps pextrd pextrq pinsrd pinsrq
 """.split())
-#: String moves, with or without a `rep`: rdi, rsi and rcx move, and memory at rdi.
+#: String moves, with or without a `rep`. They write rdi, rsi and rcx, and memory at rdi.
 _STRING = re.compile(r"(?:rep |repe |repne )?(movs|stos)[bwdq]$")
 
-#: What the rest reads and writes: the first operand is written and read, the others are
-#: read, and no other register is touched. A flag they leave is not one of the above.
+#: Mnemonics that read and write their first operand, only read the others, and touch no
+#: other register. The flags they leave are not ones these rows hold.
 _FIRST_DST = frozenset("""
 adc sbb rol ror rcl rcr shld shrd bsf bsr btr bts btc bswap popcnt tzcnt lzcnt
 movq movd movhlps movlhps movhpd movlpd movhps movlps movmskpd movmskps pmovmskb
@@ -231,8 +228,8 @@ cmpps rcpps rsqrtps insertps extractps pextrd pextrq pinsrd pinsrq sqrtsd sqrtss
 addss subss mulss divss
 """.split())
 
-#: The ones that write their first operand whole and do not read it: a register of 32
-#: bits or more, or the low half of an xmm register, all these rows know of one.
+#: The ones that write their first operand whole and do not read it: a register of 32 bits
+#: or more, or the low half of an xmm register, which is all these rows track of one.
 _WRITES_ONLY = frozenset("""
 mov movabs movzx movsx movsxd lea movq movmskpd movmskps pmovmskb cvtsd2si cvtss2si
 cvttsd2si cvttss2si popcnt tzcnt lzcnt movups movaps movupd movapd movdqa movdqu
@@ -243,20 +240,20 @@ _DIGIT = re.compile(r"#(-?)0x(?=\d(?![0-9a-f]))")
 _JCC = re.compile(r"j([a-z]+)$")
 _SETCC = re.compile(r"set([a-z]+)$")
 _CMOV = re.compile(r"cmov([a-z]+)$")
-#: The moves compiled code has between a compare and what reads it.
+#: The moves that compiled code puts between a compare and what reads it.
 _MOVES = frozenset("""
 mov movabs movzx movsx movsxd lea movsd movss movaps movups movapd movupd xchg
 """.split())
 _ROW_REG = re.compile(r"\b([xwds])(\d+)\b")
 _STOPS = TRAPS | _LEAVES | {"retn", "jmp"}
-#: `frame` of every row of a function where SP is rsp, in a frame or not (`_flow`).
+#: The `frame` of every row in a function where SP is rsp throughout (`_flow`).
 _RSP = 1 << 20
 
 
 def _reads_flags(mn: str):
     """The condition a row reads, or None."""
     if mn in _X64_COUNT:
-        return None                 # `_i_count` says what `loope` reads: nothing known
+        return None                 # `_i_count` handles what `loope` reads
     if mn[0] == "j" and mn != "jmp":
         m = _JCC.match(mn)
         return _CC.get(m.group(1), "?") if m else "?"
@@ -268,9 +265,9 @@ def _reads_flags(mn: str):
 
 
 class Rows(list):
-    """The rows the lifter reads, (address, mnemonic, operands, note), and beside them
-    what `disasm.Annotated` keeps and the way back: `real` is each row's instruction,
-    `text` the instruction as x86_64 wrote it."""
+    """The rows the lifter reads, (address, mnemonic, operands, note), with what
+    `disasm.Annotated` keeps and the way back to the binary: `real` maps each row to
+    its instruction."""
 
     end = None
 
@@ -295,7 +292,7 @@ class Rows(list):
         """The row that stands for `addr`, or `addr` where none does."""
         if addr is None:
             return None
-        if addr >= self.stop:       # past an instruction cut, in rows not decoded
+        if addr >= self.stop:       # past a cut: rows that are not decoded
             return BASE + 4 * len(self) + addr - self.stop
         return self.at.get(addr, addr)
 
@@ -306,12 +303,13 @@ _SUSPENDS = re.compile(r"_iso_stub_(?:Await|AwaitWithTypeCheck|YieldAsyncStar"
 
 
 def _resumed(ann):
-    """`ann` with the return after each suspending call out of the way.
+    """`ann` with the return after each suspending call replaced by `nop`.
 
-    The stub gives the future to the caller by coming back to it, `mov rsp, rbp; pop
-    rbp; ret`, and once it has a value goes on at the instruction after those five bytes
-    (SuspendStubABI::kResumePcDistance, constants_x64.h). On arm64 it is 0 and there is
-    no such return. Read as code, `await f(); g();` printed `return await f();`."""
+    The stub gives the future to the caller by returning to `mov rsp, rbp; pop rbp;
+    ret`, and once it has a value resumes at the instruction after those five bytes
+    (SuspendStubABI::kResumePcDistance, constants_x64.h). On arm64 the distance is 0
+    and there is no such return. Read as code, the return would end the function at the
+    `await`."""
     out = None
     for i in range(len(ann) - 4):
         r = ann[i]
@@ -327,8 +325,9 @@ def _resumed(ann):
 
 
 def _unprefixed(ann):
-    """`ann` with no prefix on a branch, a call or a trap: `bnd jmp`, `notrack call` and
-    `repz ret` go where the bare ones do, and `spelled` prints each as it was (#589)."""
+    """`ann` with no prefix on a branch, a call or a trap. `bnd jmp`, `notrack call`
+    and `repz ret` go where the bare ones do, and `spelled` prints each with its prefix
+    (#589)."""
     out = None
     for i, r in enumerate(ann):
         if " " in r[1]:
@@ -345,12 +344,12 @@ def _jumps(mn: str) -> bool:
 
 
 def _is_string(mn: str, ops) -> bool:
-    """Whether the row is a string move. `movsd` is the SSE move too, of an xmm."""
+    """Whether the row is a string move. `movsd` is also an SSE move, of an xmm."""
     return bool(_STRING.match(mn)) and not any(o[:3] == "xmm" for o in ops)
 
 
 class _Tr:
-    """One function's rewriting."""
+    """Rewrites one function."""
 
     def __init__(self, ann, mono=None, cut=None, plain=(), raw=()):
         ann = _resumed(_unprefixed(ann))
@@ -376,12 +375,12 @@ class _Tr:
                 self.leaders.add(j)
             if r[1] in _STOPS or _jumps(r[1]):
                 self.leaders.add(i + 1)
-        #: where a jump goes, or a caller
+        #: where a jump goes, or an entry
         self.targets = {self._target(i) for i in range(self.n)}
         self.targets.update(ann[i][0] for i in self.entries)
         self.next_temp = self.next_ftemp = 0
         self.zero, self.table, self.aligned = set(), set(), False
-        #: temporaries a compare that waits is of, and the reader it waits for (`_hold`)
+        #: the temporaries of a compare that waits, and the reader it waits for (`_hold`)
         self.busy, self.held = set(), {}
         self._flow()
 
@@ -414,7 +413,8 @@ class _Tr:
                 and i + 1 not in self.leaders)
 
     def _word(self, mn, tok):
-        """Whether `push tok` or `pop tok` is one these rows model: of a whole word."""
+        """Whether these rows model `push tok` or `pop tok`, which has to move a whole
+        word."""
         r, m = REGISTERS.get(tok), _memory(tok)
         if mn == "pop":
             return r is not None and r[1] == 64 and r[0] != "x15"
@@ -422,7 +422,8 @@ class _Tr:
                 if m is not None else _number(tok) is not None)
 
     def _loses_sp(self, i):
-        """Whether row `i` writes rsp and not by a constant these rows add to it."""
+        """Whether row `i` changes rsp by anything other than a constant these rows can
+        add."""
         mn, ops = self.ann[i][1], self.ops[i]
         stack = mn[:4] == "push" or mn[:3] == "pop" and mn != "popcnt"
         if not (stack or mn in ("leave", "enter") or "sp" in self.ann[i][2]):
@@ -440,13 +441,13 @@ class _Tr:
         return "x15" in self._raw_form(i)[0]
 
     def _flow(self):
-        """What reaches each row: `frame`, how many frames are open there, -1 for none,
-        and `flag`, (the row whose flags are live, whether a `jp` has shown its two
-        doubles are ordered), or None.
+        """Work out what reaches each row. `frame` is how many frames are open there, -1
+        for none. `flag` is (the row whose flags are live, whether a `jp` has shown its
+        two doubles are ordered), or None.
 
-        SP in the rows is rsp + 8 where `frame` is -1. Where a row out of a frame puts
-        rsp somewhere no constant says, or a path in a frame meets one out of it, that
-        does not hold: SP is rsp all through such a function, `_RSP` (#581)."""
+        SP in the rows is rsp + 8 where `frame` is -1. That fails where a row outside a
+        frame sets rsp to a value no constant gives, or where a path in a frame meets
+        one outside it. In such a function SP is rsp all through, `_RSP` (#581)."""
         n = self.n
         frame, flag = [_UNSEEN] * n, [_UNSEEN] * n
 
@@ -498,9 +499,9 @@ class _Tr:
                         if taken == (mn in ("jnp", "jpo")) and to != i + 1:
                             f = (fl[0], True)
                     give(j, fr, f)
-            # A catch entry or the code past a trap, which no row runs into, is in the
-            # frame its function builds.
-            # A `nop` in front of an entry, which pads it to its offset, is in no frame.
+            # No row runs into a catch entry or the code past a trap. Such code is in the
+            # frame its function builds. A `nop` that pads an entry to its offset is in no
+            # frame.
             while fresh < n and (frame[fresh] is not _UNSEEN
                                  or self.ann[fresh][1] == "nop"):
                 fresh += 1
@@ -534,8 +535,8 @@ class _Tr:
     # -- writing rows ------------------------------------------------------------
 
     def put(self, mn, op="", to=None, note=""):
-        """One row. A number up to 9 is spelled in decimal, as capstone does: the
-        lifter reads some rows as text, `stur x1, [x0, #7]` for a Mint's value."""
+        """Append one row. A number up to 9 is spelled in decimal, as capstone does:
+        the lifter reads some rows as text, `stur x1, [x0, #7]` for a Mint's value."""
         if "#" in op:
             op = _DIGIT.sub(r"#\1", op)
         self.out.append((mn, op, to, note))
@@ -558,7 +559,7 @@ class _Tr:
     def run(self) -> Rows:
         first, groups = {}, []
         i, n = 0, self.n
-        # The int3 that fill a function up to its alignment are no code of it.
+        # The int3 that pad a function up to its alignment are not part of its code.
         while (n > 1 and self.ann[n - 1][1] == "int3" and self.ann[n - 2][1] in _STOPS
                 and self.ann[n - 1][0] not in self.targets):
             n -= 1
@@ -594,8 +595,8 @@ class _Tr:
         for k, ((mn, op, to, note), i) in enumerate(zip(self.out, self.src)):
             a, real = BASE + 4 * k, self.ann[i][0]
             if to is not None:
-                # A call's target stays a pc_offset: a function that calls itself is
-                # asked about by it, as any other callee is.
+                # A call's target stays a pc_offset, so a function that calls itself is
+                # looked up as any other callee is.
                 t = to if mn == "bl" else at.get(
                     to, BASE + size + to - self.stop
                     if self.cut and self.stop <= to < self.cut else to)
@@ -619,8 +620,8 @@ class _Tr:
         return "w" + reg[1:] if bits <= 32 else reg
 
     def address(self, m):
-        """The row's memory operand for `m`, a `[xB, #d]`, written with an add in front
-        of it where there is an index. None where it is no address of these rows."""
+        """The row's memory operand for `m`, `[xB, #d]`, after an add that computes the
+        base where there is an index. None where these rows cannot express the address."""
         if not m.ok:
             return None
         disp = m.disp
@@ -644,8 +645,8 @@ class _Tr:
         return f"[{base}, #{disp:#x}]" if disp else f"[{base}]"
 
     def constant(self, m):
-        """What the thread holds at `m` that arm64 has in a register: a pair of the rows
-        that put it in a register `{d}`, for 64 and for 32 bits; None for another."""
+        """The row (mnemonic, operands) that puts in a register what the thread holds
+        at `m`, where arm64 keeps that value in one. None for anything else."""
         if m.base != "x26" or m.index is not None or not m.ok:
             return None
         for name, x, w in (("null", ("mov", "{x}, x22"), ("mov", "{w}, w22")),
@@ -660,8 +661,8 @@ class _Tr:
         return None
 
     def load(self, m, d, signed=0):
-        """Load `m` into register `d`, whole for a 32 or 64 bit operand and zero
-        extended below that, or sign extended to `signed` bits. False where it cannot."""
+        """Load `m` into register `d`: whole for a 32 or 64 bit operand, zero extended
+        below that, or sign extended to `signed` bits. False where it cannot."""
         got = None if signed else self.constant(m)
         if got is not None:
             self.put(got[0], got[1].format(x=d, w="w" + d[1:]))
@@ -680,7 +681,7 @@ class _Tr:
         return True
 
     def store(self, m, s):
-        """Store the low bits of register `s` in `m`."""
+        """Store the low bits of `s` in `m`. False where it cannot."""
         mn = {8: "sturb", 16: "sturh", 32: "stur", 64: "stur"}.get(m.bits)
         at = self.address(m) if mn else None
         if at is None:
@@ -694,8 +695,8 @@ class _Tr:
         return self.ann[self.i][3] if m.base == "x27" else ""
 
     def value(self, tok, bits):
-        """(the register an operand's value is in, or "#imm"), or None. `bits` is the
-        operation's width, of which an immediate is a sign extended number."""
+        """The register an operand's value is in, or "#imm", or None. `bits` is the
+        operation's width, and an immediate is sign extended from it."""
         r = REGISTERS.get(tok)
         if r is not None:
             if r[2] or r[1] != bits:
@@ -724,8 +725,8 @@ class _Tr:
     # -- what is not modelled ----------------------------------------------------
 
     def raw(self, defs=(), uses=(), mem=None, any_mem=False):
-        """The instruction as it is, with the registers it may write and reads, and the
-        memory it may write: `mem`, an operand, or any."""
+        """Write the instruction as it is, with the registers it may write and reads,
+        and the memory it may write: the operand `mem`, or any."""
         if mem is not None and ("x15" in defs or "x29" in defs):
             mem, any_mem = None, True
         op = " ".join(sorted(set(defs))) + "|" + " ".join(sorted(set(uses)))
@@ -736,7 +737,7 @@ class _Tr:
             if at is not None:
                 self.put("stasm", f"{op}, {at}")
             else:
-                # An address in no register these rows can follow: any memory at all.
+                # The rows cannot follow the address, so any memory may be written.
                 self.put("stasm", op)
         else:
             self.put("asm", op)
@@ -759,7 +760,7 @@ class _Tr:
         return [r for r in (m.base, m.index) if r] if m is not None else []
 
     def generic(self, i):
-        """The raw row of instruction `i`, by what is known of its mnemonic."""
+        """Write the raw row of instruction `i`, from what is known of its mnemonic."""
         self.raw(*self._raw_form(i))
 
     def _raw_form(self, i):
@@ -798,7 +799,7 @@ class _Tr:
             return [] if mem is not None else self._regs(ops[0]), uses, mem, False
         if bare == "xchg":
             return uses if mem is None else self._regs(ops[1]), uses, mem, False
-        # Every register there is, and any it names that no call writes.
+        # Unknown: every volatile register, and any it names that no call writes.
         every = _EVERY.split()
         return every + [r for o in ops if _memory(o) is None for r in self._regs(o)], (
             every + uses), None, True
@@ -810,7 +811,8 @@ class _Tr:
         each condition reads them."""
         w = lambda r: r if r[0] == "#" else self._w(r, bits)
         if b == f"#{-(1 << bits - 1)}":
-            # Adding what is no number of this width would overflow the other way.
+            # The negated number does not fit this width: `cmn` would overflow the other
+            # way.
             t = self.temp()
             self.put("mov", f"{w(t)}, {b}")
             b = t
@@ -826,10 +828,10 @@ class _Tr:
         """Keep the comparison instruction `i` wrote where its readers find it.
 
         The lifter reads a branch's condition off the row in front of it, and drops a
-        comparison once a register it is of is written. x86_64 has moves between a
-        compare and its reader, which touch no flag: `test al, 1; mov esi, 0x3c; je`. So
-        an operand one of them writes over is copied first, and the row that compares
-        waits for the branch. Only where all that is in between is such moves."""
+        comparison once one of its registers is written. x86_64 has moves, which touch
+        no flag, between a compare and its reader: `test al, 1; mov esi, 0x3c; je`. So
+        an operand one of them overwrites is copied first, and the comparison waits for
+        the branch. This is done only where nothing but such moves is in between."""
         want = [j for j in self.readers.get(i, ()) if j > i]
         end = i + 1
         while end < self.n and end not in self.leaders:
@@ -880,7 +882,7 @@ class _Tr:
             self.held[last] = (mn, op) if jumps else None
 
     def _release(self, i):
-        """The comparison that waited for row `i`, and the end of its temporaries."""
+        """Write the comparison that waited for row `i`, and free its temporaries."""
         if i not in self.held:
             return
         row = self.held.pop(i)
@@ -898,9 +900,9 @@ class _Tr:
         self.put(mn, op)
 
     def _reader(self, i, cc):
-        """The condition row `i` reads as arm64 spells it, or None. `("vs", c)` and
+        """The condition row `i` reads, as arm64 spells it, or None. `("vs", c)` and
         `("vc", c)` are two conditions, on a comparison of doubles that may be NaN:
-        `je` is either and `jne` is both."""
+        `je` holds on either and `jne` needs both."""
         fl = self.flag[i]
         if fl is None:
             return None
@@ -927,7 +929,7 @@ class _Tr:
         mark, src = len(self.out), len(self.src)
         kept = i in self.kept and mn not in _STOPS and not _jumps(mn)
         if m is None or kept or m(i, mn, ops) is False:
-            # Nothing half written: what was put for it goes, and the row stays raw.
+            # Drop any rows half written for it and keep the instruction raw.
             del self.out[mark:], self.src[src:]
             self.means.pop(i, None)
             self.generic(i)
@@ -938,7 +940,7 @@ class _Tr:
         return None if r is None or r[1] not in bits or r[0] == "x15" else r[:2]
 
     def _bits(self, *toks):
-        """The width of an operation, from the first operand that says one."""
+        """The width of an operation, from the first operand that gives one, or 0."""
         for t in toks:
             r = REGISTERS.get(t)
             if r is not None:
@@ -949,7 +951,7 @@ class _Tr:
         return 0
 
     def _set(self, mn, d, bits, *rest):
-        """`mn d, ...` at the operation's width; an immediate as it is."""
+        """Write `mn d, ...` at the operation's width, an immediate as it is."""
         def show(t):
             return self._w(t, bits) if t[0] == "x" else t
         self.put(mn, ", ".join([self._w(d, bits)] + [show(t) for t in rest]))
@@ -959,7 +961,7 @@ class _Tr:
         self.put("nop")
 
     def _low(self, d, s, bits):
-        """Put the low `bits` of `s` in `d` and leave the rest of it."""
+        """Put the low `bits` of `s` in `d` and keep the rest of `d`."""
         t = self.temp()
         self.put("and", f"{t}, {s}, #{(1 << bits) - 1:#x}")
         self.put("and", f"{d}, {d}, #{-(1 << bits):#x}")
@@ -1002,8 +1004,8 @@ class _Tr:
         if reg == "x15":
             return bits == 64 and self._to_sp(s)
         if d == s and bits == 32:
-            # The low half moved to itself, which does nothing but clear the upper one:
-            # how `x & 0xffffffff` is compiled.
+            # A 32 bit register moved to itself only clears the upper half, which is how
+            # `x & 0xffffffff` is compiled.
             self._set("and", reg, 64, reg, "#0xffffffff")
             return
         mem = _memory(s)
@@ -1089,11 +1091,11 @@ class _Tr:
         if m.base == "x15" and d != "x15" and fr < 0:
             disp -= 8
         base, sh = m.base, {1: 0, 2: 1, 4: 2, 8: 3}[m.scale]
-        # A copy that one more row adds to: into a register the address does not read
-        # from again, which `d` is once the first row has read both.
+        # Where there is an index the first row reads both registers and writes `d`, so
+        # `d` can be the base of the row that adds the displacement.
         if m.index is None:
             if base is None:
-                # A number, of which a 32 bit register takes the low half and no sign.
+                # A constant. A 32 bit register takes its low half, with no sign.
                 n = disp & 0xFFFFFFFF if bits == 32 else disp
                 self._set("mov", d, 64, f"#{n:#x}")
                 return
@@ -1153,8 +1155,8 @@ class _Tr:
         self._wrote((r[0],))
 
     def _i_count(self, i, mn, ops):
-        """The jumps on the count register, which `loop` takes one off first. A flag one
-        of them reads was set before that, and is not asked for: it prints as `?`."""
+        """The jumps on the count register, which `loop` decrements first. A flag that
+        one of them reads was set before that and is not traced: it prints as `?`."""
         c = "w8" if mn == "jecxz" or self.ann[i][0] in getattr(
             self.ann, "ecx", ()) else "x8"
         t = _number(ops[0])
@@ -1171,7 +1173,7 @@ class _Tr:
         self.put("b.eq" if mn == "loope" else "b.ne", to=t)
 
     def _i_away(self, i, mn, ops):
-        """A return or a jump that puts back more than an address (cfg._LEAVES)."""
+        """A return or a jump that restores more than an address (cfg._LEAVES)."""
         self.put("asm", f"|{_EVERY}")
         self.put("br", "x30")
 
@@ -1202,7 +1204,7 @@ class _Tr:
                 if n < 0:
                     arm, n = ("sub" if arm == "add" else "add"), -n
             self.put(arm, f"x15, x15, #{n:#x}")
-            # The C ABI's own alignment, which only code about to call C makes.
+            # The C ABI's stack alignment, which only code about to call C makes.
             self.aligned = arm == "and" and n == (1 << 64) - 16
             return
         if m is not None:
@@ -1245,7 +1247,7 @@ class _Tr:
         self._compute(i, arm, kind, wants, d, d, b, bits)
 
     def _compute(self, i, arm, kind, wants, d, a, b, bits):
-        """`arm d, a, b`, and its flags where something reads them."""
+        """Write `arm d, a, b`, and its flags where something reads them."""
         if arm == "add" and a == b and not wants:
             arm, b = "lsl", "#1"
         if b[0] == "#":
@@ -1297,7 +1299,8 @@ class _Tr:
         if k is None:
             if ops[1] != "cl":
                 return False
-            # The machine takes the count's low bits, and a Dart shift all of it.
+            # The machine takes only the count's low bits, and a Dart shift takes all of
+            # it.
             t = self.temp()
             self._set("and", t, bits, "x8", f"#{bits - 1:#x}")
             self._set(arm, d, bits, d, t)
@@ -1316,7 +1319,8 @@ class _Tr:
             self.means[i] = {"b": "ne", "ae": "eq"}
         elif wants and wants <= {"o", "no"} and arm == "lsl" and k == 1:
             # Twice the value overflows where its top two bits differ, which is where
-            # adding half the range to it goes past the top: the test of a new Smi.
+            # adding half the range to it goes past the top. This is the test of a new
+            # Smi.
             t = self.temp()
             self.put("add", f"{self._w(t, bits)}, {self._w(d, bits)}, "
                             f"#{1 << (bits - 2):#x}")
@@ -1325,7 +1329,8 @@ class _Tr:
         elif wants and wants <= {"e", "ne", "s", "ns"}:
             after = {k: _LOGIC[k] for k in wants}
         if arm == "lsr" and bits == 32 and k == 12:
-            # The class id of a header word, as arm64 takes it out (`detect_dispatch`).
+            # The class id of a header word, extracted as arm64 does it
+            # (`detect_dispatch`).
             self._set("ubfx", d, 64, d, "#0xc", "#0x14")
         else:
             self._set(arm, d, bits, d, f"#{k:#x}")
@@ -1385,7 +1390,8 @@ class _Tr:
             self.raw(["x0"] if mn == "cbw" else ["x3"], ["x0", "x3"])
 
     def _i_idiv(self, i, mn, ops):
-        # Only of rax widened into rdx right before it: any other dividend has 128 bits.
+        # Only where rax was widened into rdx right before: any other dividend has 128
+        # bits.
         bits = self._bits(ops[0])
         if (not i or i in self.leaders
                 or self.ann[i - 1][1] != {32: "cdq", 64: "cqo"}.get(bits)):
@@ -1417,8 +1423,8 @@ class _Tr:
         self.compared(i, _SUB, a, b, bits)
 
     def _narrow_cmp(self, i, ops, bits, wants):
-        """A compare of bytes or half words, both extended to 32 bits: with zeros where
-        an unsigned order or equality is asked, with the sign for a signed one."""
+        """A compare of bytes or half words, both extended to 32 bits: with zeros for
+        equality or an unsigned order, with the sign for a signed one."""
         if wants <= {"e", "ne", "b", "ae", "a", "be"}:
             signed = False
         elif wants <= {"e", "ne", "l", "ge", "le", "g"}:
@@ -1449,7 +1455,7 @@ class _Tr:
             return
         (a, b), n = ops, _number(ops[1])
         if bits < 32:
-            # Of the low bits alone, which a mask leaves; the sign is another bit.
+            # Only the low bits are tested, which a mask leaves. The sign is another bit.
             if not wants <= {"e", "ne", "a", "be"}:
                 return False
             ra, rb = REGISTERS.get(a), REGISTERS.get(b)
@@ -1517,7 +1523,7 @@ class _Tr:
             return False
         stub = (self.through.get(m.disp) if m.base == "x26" and m.index is None else None)
         if stub is not None:
-            # Every stack check calls the stub this way here, where arm64 calls it.
+            # Stack checks call the stub through the thread; arm64 calls it directly.
             self.put("bl", to=_THREAD, note=f"  ; -> _iso_stub_{stub}Stub")
             return
         if (m.base in table and m.index is not None and m.scale == 8
@@ -1534,7 +1540,7 @@ class _Tr:
 
     def _safepoint(self, i, r):
         """Whether the call at `i` is the slow way into or out of a safepoint, which
-        gives every register back but r11 (GenerateEnterSafepointStub): `lock cmpxchg
+        preserves every register but r11 (GenerateEnterSafepointStub): `lock cmpxchg
         [thread + state], r11; mov r11, rax; pop rax; cmp r11, state; je past; mov r11,
         [thread + stub]; mov r11, [r11 + 7]; call r11` (EnterFullSafepoint and
         ExitFullSafepoint, assembler_x64.cc)."""
@@ -1562,7 +1568,7 @@ class _Tr:
         r, m = REGISTERS.get(ops[0]), _memory(ops[0])
         if r is None:
             if m is None or m.bits != 64 or not self.load(m, _ADDR):
-                # Where it goes is not read, and it goes: a jump these rows cannot name.
+                # The target is not read: this is a jump these rows cannot name.
                 self.put("asm", "|" + " ".join(self._regs(ops[0])))
                 self.put("br", "x30")
                 return
@@ -1599,7 +1605,7 @@ class _Tr:
                 self.raw(() if d is None else (d[0],), self._regs(ops[0]),
                          _memory(ops[0]) if d is None else None)
                 return
-            # Zero already, or made so by a `movzx` of the byte right after.
+            # Zero already, or made so by the `movzx` of the byte right after.
             whole = d[0] in self.zero or (
                 self._is(i, 1, "movzx", None, ops[0])
                 and self._reg(self.ops[i + 1][0]) == (d[0], 32))
@@ -1623,8 +1629,8 @@ class _Tr:
             self.raw(self._regs(ops[0]), self._regs(ops[0]) + self._regs(ops[1]))
             return
         if any(d[0] in self._regs(o) for o in self.ops[self.flag[i][0]]):
-            # `cmp rbx, rax; cmovl rbx, rax` writes a register it compared, and the
-            # lifter drops a comparison at the row that does.
+            # `cmp rbx, rax; cmovl rbx, rax` writes a register it compared, and the lifter
+            # drops a comparison at the row that does.
             t = self.temp()
             self._set("csel", t, d[1], s, d[0], got)
             self.put("mov", f"{d[0]}, {t}")
@@ -1638,7 +1644,7 @@ class _Tr:
         return m.group(1) if m else None
 
     def _fp(self, tok, kind):
-        """The register a double (`d`) or single (`s`) operand is in."""
+        """The register a double (`d`) or single (`s`) operand is in, or None."""
         n = self._x(tok)
         if n is not None:
             return kind + n
@@ -1736,8 +1742,8 @@ class _Tr:
         return len(got) == len(ops) and all(w is None or w == g for w, g in zip(ops, got))
 
     def _idiom(self, i) -> int:
-        """The rows from `i` that compiled code writes as one thing and arm64 writes in
-        rows expr.py knows as that thing: how many of them were written, or 0."""
+        """Rewrite a sequence from `i` that compiled code uses for one operation into
+        the rows expr.py knows for it. Returns how many instructions it took, or 0."""
         f = _IDIOMS.get(self.ann[i][1])
         if f is None:
             return 0
@@ -1752,8 +1758,8 @@ class _Tr:
     def _d_barrier(self, i):
         """The write barrier: `mov r11b, [obj - 1]; shr r11d, 2; and r11d, [thread +
         mask]; test [val - 1], r11b; je past; call stub` (StoreBarrier,
-        assembler_x64.cc). It leaves r11 with neither side a value of the program, and
-        the row the lifter hides it at writes that register."""
+        assembler_x64.cc). It leaves nothing of the program's in r11, and the row at
+        which the lifter hides the barrier writes that register."""
         t8 = REGISTERS.get(self.ops[i][0])
         obj = _memory(self.ops[i][1])
         if t8 is None or t8[1] != 8 or t8[2] or obj is None or obj.disp != -1:
@@ -1785,23 +1791,23 @@ class _Tr:
         return 6
 
     def _through_thread(self, ops):
-        """Whether a call's operands are the entry of a barrier stub in the thread, which
-        is how a deferred unit calls one (`ThreadSlots.barriers`, #575)."""
+        """Whether a call's operands are the entry of a barrier stub in the thread,
+        which is how a deferred unit calls one (`ThreadSlots.barriers`, #575)."""
         m = _memory(ops[0]) if ops else None
         slots = getattr(self.ann, "thread_slots", None)
         return (slots is not None and m is not None and m.ok and m.bits == 64
                 and m.base == "x26" and m.index is None and m.disp in slots.barriers)
 
     def _entered(self, i):
-        """Whether a jump goes to row `i`; one after a jump starts a block all the
-        same, which `leaders` counts."""
+        """Whether a jump goes to row `i`. `leaders` is wider: it also has each row
+        after a jump."""
         return self.ann[i][0] in self.targets
 
     def _d_box(self, i):
         """A 64-bit integer boxed: `lea rax, [s + s]; mov rbx, s; sar rbx, 30; add rbx,
-        1; cmp rbx, 2; jb past; call AllocateMint`. The tag is right where the jump is
-        taken and the call writes over it where it is not, so arm64's `sbfiz`, which
-        keeps 31 bits, puts the same value there on both."""
+        1; cmp rbx, 2; jb past; call AllocateMint`. The tagged value matters only where
+        the jump is taken, since the call overwrites it otherwise, so arm64's `sbfiz`,
+        which keeps 31 bits, gives the same result."""
         m = _memory(self.ops[i][1])
         s = m.base if m is not None else None
         if (self.ops[i][0] != "rax" or s is None or m.index != s or m.scale != 1
@@ -1815,7 +1821,7 @@ class _Tr:
                 and self._is(i, 5, "jb", None) and i + 6 < self.n
                 and self.wants.get(i + 4) == {"b"} and len(self.readers[i + 4]) == 1):
             return 0
-        # A function with no frame of its own makes one around the call.
+        # A function with no frame of its own builds one around the call.
         c = i + 6 + 2 * (self.ann[i + 6][1] == "push" and self._is(i + 6, 1, "mov", "rbp",
                                                                    "rsp"))
         if (c >= self.n or self.ann[c][1] != "call"
@@ -1831,8 +1837,8 @@ class _Tr:
         return 6
 
     def _d_untag(self, i):
-        """A Smi untagged, `movsxd d, s; sar d, 1`, and with it the test of its tag
-        where the value may be a Mint, `jae past`: the carry is the bit shifted out."""
+        """A Smi untagged, `movsxd d, s; sar d, 1`. Where the value may be a Mint this
+        is also the test of its tag, `jae past`: the carry is the bit shifted out."""
         d, s = REGISTERS.get(self.ops[i][0]), REGISTERS.get(self.ops[i][1])
         if (d is None or s is None or d[1] != 64 or s[1] != 32 or "x15" in (d[0], s[0])
                 or not self._is(i, 1, "sar", self.ops[i][0], "1")):
@@ -1860,9 +1866,9 @@ class _Tr:
         return 2
 
     def _d_class_id(self, i):
-        """The class id out of an object's header, `mov r32, [obj - 1]; shr r32, 12`:
-        the header read whole and bits 12 to 31 taken, as arm64 does. The bits above 31
-        are not among them, so the wider read says no more than the machine's."""
+        """The class id out of an object's header, `mov r32, [obj - 1]; shr r32, 12`.
+        As on arm64, the header is read whole and bits 12 to 31 are taken. The wider
+        read is safe because the bits above 31 are not used."""
         r = REGISTERS.get(self.ops[i][0])
         m = _memory(self.ops[i][1])
         if (r is None or r[1] != 32 or m is None or m.bits != 32 or m.disp != -1
@@ -1893,10 +1899,12 @@ class _Tr:
         return 2
 
     def _d_check(self, i):
-        """The stack check of a function with no frame. The limit is compared with rsp,
-        which is 8 below what these rows call SP there, and reads as arm64's check does
-        only where that is all it is for: the branch goes to a call of a stack overflow
-        stub, in a frame of its own, and back."""
+        """The stack check of a function with no frame.
+
+        It compares the limit with rsp, which is 8 below what these rows call SP there.
+        So it is written as arm64's check only where it is nothing but a stack check:
+        the branch goes to a call of a stack overflow stub, in a frame of its own, and
+        back."""
         m, slots = _memory(self.ops[i][1]), getattr(self.ann, "thread_slots", None)
         if (self.ops[i][0] != "rsp" or self.frame[i] != -1 or m is None or not m.ok
                 or slots is None or m.base != "x26" or m.index is not None
@@ -1927,7 +1935,7 @@ class _Tr:
         return 2
 
     def _d_restore(self, i):
-        """...and popped, `movups x, [rsp]; add rsp, 0x10`."""
+        """A whole FPU register popped, `movups x, [rsp]; add rsp, 0x10`."""
         d = self._x(self.ops[i][0])
         if (d is None or self.ops[i][1] != "xmmword ptr [rsp]"
                 or self.frame[i] < 0 or not self._is(i, 1, "add", "rsp", "0x10")
@@ -1937,9 +1945,9 @@ class _Tr:
         return 2
 
     def _d_sign(self, i):
-        """A double negated or made positive: the thread's pointer to a mask, `mov r,
-        [thread + slot]; movups t, [r]; xorpd t, x`, or `andpd` for the magnitude. Either
-        operand of the last row may be the mask, being the same sum both ways."""
+        """A double negated or made positive: `mov r, [thread + slot]; movups t, [r];
+        xorpd t, x`, where the thread holds a pointer to the mask, or `andpd` for the
+        magnitude. Either operand of the last row may be the mask."""
         r, m = self._reg(self.ops[i][0], (64,)), _memory(self.ops[i][1])
         if r is None or m is None or m.base != "x26" or m.index is not None or not m.ok:
             return 0
@@ -1973,7 +1981,7 @@ class _Tr:
         return 0
 
 
-#: The method of a mnemonic that shares one.
+#: Mnemonic -> the `_i_` method it shares with others.
 _METHOD = {**dict.fromkeys(TRAPS, "trap"), **dict.fromkeys(_X64_COUNT, "count"),
            **dict.fromkeys(_LEAVES - {"ret", "br", "bx"}, "away"),
            "movabs": "mov", "movsxd": "movsx", "inc": "step", "dec": "step",
@@ -1988,14 +1996,14 @@ _METHOD = {**dict.fromkeys(TRAPS, "trap"), **dict.fromkeys(_X64_COUNT, "count"),
            **dict.fromkeys(("cvtsd2ss", "cvtss2sd"), "fcvt"),
            **dict.fromkeys(("comisd", "ucomisd", "comiss", "ucomiss"), "fcmp")}
 _Tr._i_alu_ = _Tr._alu
-#: The first row of each shape `_Tr._idiom` reads.
+#: The first mnemonic of each sequence `_Tr._idiom` reads.
 _IDIOMS = {"mov": ("_d_barrier", "_d_class_id", "_d_sign"), "lea": ("_d_box",),
            "movsxd": ("_d_untag",), "test": ("_d_bit",), "cmp": ("_d_check",),
            "sub": ("_d_save",),
            "movups": ("_d_restore",)}
 
 _UNSEEN = object()
-#: Modelled below, and raw with the first operand written where one form of it is not.
+#: Modelled above, and raw with the first operand written where one form of it is not.
 _PLAIN = frozenset("""
 mov movabs movzx movsx movsxd lea not cvtsi2sd cvtsd2ss cvtss2sd addsd subsd mulsd divsd
 movsd movss movaps movups movapd movupd movdqa movdqu imul pop
@@ -2004,14 +2012,14 @@ movsd movss movaps movups movapd movupd movdqa movdqu imul pop
 
 def translate(ann, mono=None, cut_end=None, plain=(), raw=()) -> Rows:
     """The rows expr.py reads for the annotated x86_64 rows `ann` (module docstring).
-    `plain` is the instructions no shape of several is read from, and `raw` those that
-    stay as they are, both by their place in `ann`."""
+    `plain` has the instructions not to be read as part of a longer sequence, and `raw`
+    those to keep as they are, both by their place in `ann`."""
     return _Tr(ann, mono, cut_end, plain, raw).run()
 
 
 def bare(image, dis) -> Rows:
-    """The rows of a function as `translate` writes them, for what reads one apart from
-    a lift: no notes, and what the release's thread holds."""
+    """The rows of a function as `translate` writes them, for callers outside a lift:
+    no notes, but with what the release's thread holds."""
     from .branches import row_kinds
     from .disasm import annotate
     from .vmstubs import thread_slots
@@ -2021,9 +2029,10 @@ def bare(image, dis) -> Rows:
 
 
 def over_c(rows) -> list:
-    """`rows` with each C call one row that writes what its ABI lets it write. The rows
-    `_i_call` puts around one copy rbx, r12 and r13 out and back, and a copy is no read:
-    an FFI trampoline of one argument read as handed one in rbx too, the fourth (#589)."""
+    """`rows` with each C call as one row that writes what its ABI lets it write. The
+    rows `_i_call` puts around a call copy rbx, r12 and r13 out and back. Those copies
+    are not reads: otherwise an FFI trampoline of one argument appears to take one in
+    rbx too (#589)."""
     out, n = list(rows), len(_SAVED)
     to = [f"{b}, {a}" for a, b in _SAVED.items()]
     back = [f"{a}, {b}" for a, b in _SAVED.items()]
@@ -2040,11 +2049,11 @@ def over_c(rows) -> list:
 
 class Callers:
     """Who calls a function directly, and the rows after each such call, for
-    expr.make_return_resolver. A `call` is the byte E8 and four of displacement, and so
-    is much else, so the index holds each place that could be one, and one is taken as a
-    call only where the caller's own instructions have it (`_calls`)."""
+    expr.make_return_resolver. A `call` is the byte E8 and four of displacement, which
+    other bytes can match by chance. So the index holds each place that could be a
+    call, and one counts only where the caller's own instructions have it (`_calls`)."""
 
-    #: How many instructions are read at a time.
+    #: How many instructions are decoded at a time.
     STEP = 16
 
     def __init__(self, image, ranges):
@@ -2079,8 +2088,8 @@ class Callers:
         return got
 
     def _window(self, k, pc) -> Rows:
-        """The rows of the next STEP instructions of range `k` from `pc`. What the frame
-        and the flags are there is not known, and neither is what is asked of them."""
+        """The rows of the next STEP instructions of range `k` from `pc`. The frame and
+        the flags there are not known, nor which flags are read later."""
         from .disasm import CodeRange, disassemble_range
         end = self.ranges[k].pc_offset + (self.ranges[k].size or 0)
         if not self.ranges[k].pc_offset <= pc < end:
@@ -2096,10 +2105,10 @@ class Callers:
         return [r[:3] for r in self._window(k, site + 5)[:most]]
 
     def walk(self, site, k, most):
-        """(where the rows after the call at `site` begin, address -> (mnemonic,
-        operands) from there on, `most` rows in all), or (None, _) where the range has
-        no direct call there. The rows are read as they are asked for, and a jump's
-        operand says where the rows it goes to will be."""
+        """(where the rows after the call at `site` begin, a function from an address
+        to (mnemonic, operands) from there on, `most` rows in all), or (None, _) where
+        the range has no direct call there. Rows are read as they are asked for, and a
+        jump's operand says where the rows it goes to will be."""
         rows, goes, bases = {}, {}, {}
 
         def enter(pc):
@@ -2133,7 +2142,7 @@ class Callers:
 # -- the lift ------------------------------------------------------------------------
 
 class _Show:
-    """What the lifter prints a row's place with, for `spelled` to find it by."""
+    """Prints a row's address as a marker that `spelled` finds and replaces."""
 
     def __init__(self, show):
         self.show = show
@@ -2151,7 +2160,7 @@ class _Show:
 
 
 class _Real:
-    """A resolver by pc_offset, asked by the lifter about its own first row too."""
+    """A resolver by pc_offset that also accepts the address of a row."""
 
     def __init__(self, of, rows):
         self._of, self._rows = of, rows
@@ -2164,8 +2173,8 @@ class _Real:
         return _Real(got, self._rows) if callable(got) else got
 
 
-#: How many times a function is lifted with a few more instructions kept as they are
-#: before every one left of the kind is. Compiled code takes two at most.
+#: How many times a function is lifted again, each time with a few more instructions kept
+#: raw, before all that are left are. Compiled code takes two at most.
 _AGAIN = 4
 
 
@@ -2173,9 +2182,9 @@ def lift(ann, *, arch, show=None, cut_end=None, returns=None, arity=None, mono=N
          **more):
     """`expr.lift_function` for x86_64 rows.
 
-    An instruction that several rows stand for may be modelled in part: a row of it the
-    lifter keeps as it is prints the instruction, and the others then say a second time
-    what it did. So a function where that happened is lifted again with the instruction
+    An instruction that several rows stand for may end up modelled in part: a row the
+    lifter keeps raw prints the whole instruction, and the others then repeat part of
+    what it did. A function where that happened is lifted again with the instruction
     kept whole (`_torn`)."""
     from . import expr as E
     plain, raw = set(), set()
@@ -2209,9 +2218,9 @@ _HELPERS = frozenset(_TEMPS + _FTEMPS + (_ADDR, "x30"))
 
 
 def _torn(lines, rows, def_use) -> set:
-    """The instructions, (place, how many), one row of which `lines` print as it is
-    where another row of theirs has a say: any but one that works out an address or a
-    value for it, in a register of this module's, before it."""
+    """The instructions, (place, how many), that `lines` print raw from one row while
+    another of their rows also has an effect. A row before it that only works out an
+    address or a value for it, in one of this module's registers, does not count."""
     out = set()
     for ln in lines:
         for m in _MARKED.finditer(ln):
@@ -2219,7 +2228,7 @@ def _torn(lines, rows, def_use) -> set:
             i, took, ks = rows.group[a]
             k = (a - BASE) // 4
             if rows[k][1] == "br" and took == 1:
-                continue            # the jump itself, by what its load put in x17
+                continue            # the jump itself, through what its load put in x17
             if rows[ks[-1]][1] == "br" and rows[k][1] == "asm":
                 continue            # a jump these rows cannot name
             if took > 1 or k != ks[-1] or any(
@@ -2232,9 +2241,9 @@ def _torn(lines, rows, def_use) -> set:
 # -- the text ------------------------------------------------------------------------
 
 #: What `spelled` reads in a line: a string literal, which stays; a label, or a function
-#: with no name, by an address; a row's place; a register that stands alone, not a
-#: field's or a method's name, which a dot is in front of, nor the start of a word, nor
-#: the name of a named argument, `x1: `.
+#: with no name, by its address; a row's place; and a register that stands alone. A
+#: register name after a dot is a field or a method, one inside a word is not a register,
+#: and one before a colon, `x1: `, is a named argument.
 _TOKEN = re.compile(r"""('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")"""
                     r"|\b((?:L|sub)_)0x([0-9a-f]{12,})\b"
                     "|\x03([0-9a-f]+)\x04"
@@ -2253,9 +2262,9 @@ def _register(t: str) -> str:
 
 
 def spelled(lines, rows: Rows, ann, show=None) -> list:
-    """The lifter's lines about `rows` as lines about the binary: the registers under
-    their own names, the labels at the instructions they are, and an instruction kept
-    as it is as x86_64 wrote it."""
+    """The lifter's lines about `rows` turned into lines about the binary: registers
+    under their own names, labels at the instructions they stand for, and each raw
+    instruction as x86_64 wrote it."""
     where = getattr(show, "address", lambda a: f"0x{a:x}")
 
     def token(m):
@@ -2291,7 +2300,7 @@ def spelled(lines, rows: Rows, ann, show=None) -> list:
         i, _took, ks = rows.group[at]
         k = (at - BASE) // 4
         if rows[k][1] == "br" and k > ks[0] and rows[k - 1][1] == "asm":
-            continue                # its instruction is the line before
+            continue                # the line before is its instruction
         pad = ln[:len(ln) - len(ln.lstrip())]
         held = [_TOKEN.sub(token, h) for h in _HOLDS.split(ln[m.end():].strip()) if h]
         held = [h for h in held if not h.startswith("tmp ")

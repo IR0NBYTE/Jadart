@@ -96,9 +96,8 @@ def test_a_named_stub_agrees_with_what_its_body_does():
     another in place, where the count and the Code positions both still fit. The body says
     otherwise: a stub named as a throw cannot contain a `ret` (all 17 of them on each
     fixture have none), and one named as an allocation has to be able to return, by a
-    `ret` or by the tail jump `AllocateUnhandledException` ends with. This is also the
-    structural reading on its own terms, which is how Ghidra and LLVM decide a function
-    cannot return, kept as a check here because it needs a disassembly (#234)."""
+    `ret` or by the tail jump `AllocateUnhandledException` ends with. It is a check here
+    and not in the lift because it needs a disassembly (#234)."""
     if not _capstone_available():
         _skip("  SKIP test_a_named_stub_agrees_with_what_its_body_does (no capstone)")
     from jadart.disasm import load_instructions, disassemble_range

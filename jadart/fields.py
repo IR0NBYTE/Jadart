@@ -1,48 +1,41 @@
-"""Field layout: the offset -> name map a release AOT snapshot still carries.
+"""Field layout: the map from offset to field name that a release AOT snapshot still
+carries, and the values whose class is known well enough to use it.
 
-The project has held, in README/HOW-IT-WORKS and in DESIGN's limits section, that field
-names do not survive AOT, on the evidence that every surviving `Field` object is a static.
-That evidence is wrong, and the correction is measured rather than argued: on the 3.12.2
-corpus binary 245 of the 420 surviving `Field` objects are INSTANCE fields, and across the
-44 cached third-party apps that jadart can place (2.19.6 through 3.12.2) it is 36,555 of
-59,160, or 61.8%. Each one still records where it lives.
+A `Field` object that survives tree shaking records where its field lives.
+`FieldSerializationCluster::WriteFill` (app_snapshot.cc:2205) writes four refs, then
+`Write<uint32_t>(kind_bits_)`, then one more ref (:2234-2239):
 
-WHERE THE NUMBER COMES FROM. `FieldSerializationCluster::WriteFill` (app_snapshot.cc:2205)
-writes four refs, then `Write<uint32_t>(kind_bits_)`, then one more ref (:2234-2239):
+    if (Field::StaticBit::decode(kind_bits_))
+      WriteFieldValue("id", host_offset_or_field_id)
+    else
+      WriteFieldValue("offset", Smi::New(TargetOffsetOf(field)))
 
-    if (Field::StaticBit::decode(kind_bits_)) WriteFieldValue("id", host_offset_or_field_id)
-    else                                      WriteFieldValue("offset", Smi::New(TargetOffsetOf(field)))
-
-so for an instance field that last ref points at a Smi holding `Field::TargetOffsetOf`,
-which is `target_offset_` (object.h:13484), which is the field's byte offset divided by
+For an instance field that last ref points at a Smi holding `Field::TargetOffsetOf`, which
+is `target_offset_` (object.h:13484), the field's byte offset divided by
 `kCompressedWordSize` (object.h:13475-13502). Smis are serialised in the Mint cluster and
-their values are written in the ALLOC pass (app_snapshot.cc:5365), which is why
+their values are written in the alloc pass (app_snapshot.cc:5365), which is why
 `clusters.py` keeps them.
 
-WHY IT IS SAFE TO PRINT THE NAME. Two independent checks, both byte-exact, neither of them
-a plausibility argument:
+Two independent checks stand behind a name:
 
-  * the offset must land inside the owner's own instance geometry, `instance_header_words
-    <= word_offset < next_field_offset`, and `next_field_offset` is read from the Class
-    object and cross-checked against the INSTANCE cluster by G6. Measured across the 44
-    apps: 32,205 in range, 0 out of range.
-  * an ImplicitGetter's whole body is one load of the field it reads, so the displacement
-    in its compiled code and the offset in its Field object are two encodings of the same
-    number that were produced by different halves of the compiler. Measured: 0 disagreements
-    (verify.py G14), and the same getter's register WIDTH agrees with the owner's
-    unboxed-fields bitmap on all 58 it can be read from (G15).
+  * The offset must land inside the owner's own instance geometry, `instance_header_words
+    <= word_offset < next_field_offset`. `next_field_offset` is read from the Class object
+    and cross-checked against the Instance cluster by G6.
+  * An ImplicitGetter's whole body is one load of the field it reads, so the displacement
+    in its compiled code and the offset in its Field object are two encodings of one
+    number, written by different parts of the compiler. verify.py compares them (G14), and
+    compares the getter's register width with the owner's unboxed-fields bitmap (G15).
 
-WHAT IT DOES NOT DO. It names a slot only where the base's class is known. `this` in a
-method whose owner class resolves is one such base, `recover_allocations` below adds a
-second, and `recover_casts` a third, on the edges after a cast. Everything else stays
-`field_0x8`, because a name attributed to the wrong class is worse than an offset: the
-reader can see that an offset is opaque and cannot see that a name is wrong.
+A slot is named only where the class of the base is known. `this` in a method whose owner
+class resolves is one such base, `recover_allocations` adds a second, and `recover_casts`
+a third, on the edges after a cast. Everything else stays `field_0x8`: a reader can see
+that an offset is opaque and cannot see that a name is wrong.
 
-WHICH CLASS `this` IS. `Function::Owner` (object.cc:11358) answers it in two steps: the
-owner is a Class, or it is a PatchClass and the class is the one it wraps. The second
-step is what places a method whose script is not its class's, which is every member a
-mixin application takes from its mixin and every member a patch file adds to a core
-class, and `_place_patched` below takes it under three refusals of its own.
+`Function::Owner` (object.cc:11358) says which class `this` is. The owner is a Class, or
+it is a PatchClass and the class is the one it wraps. The second case is a method whose
+script is not its class's: every member a mixin application takes from its mixin, and
+every member a patch file adds to a core class. `_place_patched` handles it, under three
+refusals of its own.
 """
 from __future__ import annotations
 
@@ -53,11 +46,11 @@ from dataclasses import dataclass, field as _dcfield
 from .keep import kept
 
 #: Field::StaticBit, object.h:4938-4940. `ConstBit` is bit 0 with no explicit position and
-#: `StaticBit = ConstBit::kNextBit`, so bit 1. Not trusted on faith: every field this bit
-#: calls an instance field has to place inside its owner's instance geometry, and the whole
-#: map is refused if any one of them does not (see `recover_fields`). A bit that moved in
-#: some future epoch would mislabel statics as instance fields, and their ids are dense
-#: small integers that would fail that check immediately.
+#: `StaticBit = ConstBit::kNextBit`, so bit 1. The position is checked: every field this
+#: bit calls an instance field has to fall inside its owner's instance geometry, and one
+#: that does not refuses the whole map (`recover_fields`). If the bit moved, statics would
+#: be read as instance fields, and their ids are dense small integers that would fail that
+#: check.
 _STATIC_BIT = 1
 
 
@@ -65,12 +58,12 @@ _STATIC_BIT = 1
 class FieldInfo:
     """One recovered field. Every value here was read from the snapshot."""
     name: str
-    owner: str          # the class that DECLARES the slot, not the one being accessed
+    owner: str          # the class that declares the slot, not the one accessed
     offset: int         # byte offset within the instance
     inherited: bool = False
-    #: The slot holds a RAW int or double rather than a tagged pointer, per the owner's
-    #: unboxed-fields bitmap. Read, not inferred, and cross-checked against the width the
-    #: code generator used in the field's implicit getter (verify.py G15).
+    #: The slot holds a raw int or double, not a tagged pointer, per the owner's
+    #: unboxed-fields bitmap. verify.py G15 checks it against the width of the field's
+    #: implicit getter.
     unboxed: bool = False
 
 
@@ -78,14 +71,14 @@ class FieldInfo:
 class FieldLayout:
     """Per-class instance-field maps, plus why anything was dropped.
 
-    `by_class` is keyed by Class ref and holds the FULL map for that class, its own fields
-    and every field it inherits, because a load at offset 8 of a subclass is a load of the
-    superclass's slot 2 and the reader wants the name either way."""
+    `by_class` is keyed by Class ref and holds the full map for that class: its own
+    fields and every field it inherits, since a load off a subclass may be of a
+    superclass's slot."""
     by_class: dict = _dcfield(default_factory=dict)     # class ref -> {byte off -> FieldInfo}
     class_name: dict = _dcfield(default_factory=dict)   # class ref -> name
     func_owner: dict = _dcfield(default_factory=dict)   # function ref -> class ref
     offset_of: dict = _dcfield(default_factory=dict)    # Field ref -> its byte offset
-    #: Counters, so a caller can say what happened instead of only what worked.
+    #: Counters, so a caller can report what was dropped as well as what was placed.
     declared: int = 0          # instance fields with a name and an offset
     placed: int = 0            # ...of those, the ones inside their owner's geometry
     out_of_range: int = 0      # ...and the ones that were not, which refuse the whole map
@@ -104,11 +97,11 @@ class FieldLayout:
         return {} if not m else {off: fi.name for off, fi in m.items()}
 
     def add_accessor_names(self, acc) -> int:
-        """Merge accessor-derived names in, under the offsets the map has no entry for.
+        """Add accessor-derived names at the offsets the map has no entry for, and return
+        how many were added.
 
-        Never over an entry a `Field` object put there: where both speak they agree, and
-        `recover_accessors` refuses the whole channel if they ever do not, so this adds
-        and does not overwrite (#240)."""
+        An entry a `Field` object put there is never overwritten. Where both speak they
+        agree, because `recover_accessors` refuses the whole channel otherwise (#240)."""
         added = 0
         for cls, offs in acc.by_class.items():
             m = self.by_class.setdefault(cls, {})
@@ -123,10 +116,8 @@ class FieldLayout:
     def for_function(self, func_ref) -> dict:
         """{byte offset -> field name} for the receiver of `func_ref`.
 
-        Empty when the function's owner does not resolve to a class, which is the case for
-        every code range on a dwarf_stack_traces_mode build. That is the right answer
-        there: without an owner there is no class, and without a class an offset names
-        nothing."""
+        Empty when the function's owner does not resolve to a class, which is the case
+        for every code range on a dwarf_stack_traces_mode build."""
         owner = self.func_owner.get(func_ref)
         return self.for_class(owner) if owner is not None else {}
 
@@ -134,10 +125,9 @@ class FieldLayout:
 def recover_fields(fr, arch) -> FieldLayout:
     """Build the instance-field layout from a completed fill walk.
 
-    Fail-closed: if any field this reads places outside its owner's instance geometry, the
-    whole map is refused rather than partially trusted, because one offset landing outside
-    the object says the grammar or the StaticBit position is wrong and the offsets that DID
-    land inside got there by arithmetic that is equally suspect."""
+    If any field falls outside its owner's instance geometry, the whole map is refused.
+    One such offset says the grammar or the StaticBit position is wrong, and the
+    offsets that did land inside came from the same read."""
     out = FieldLayout()
     if not fr.field_meta or arch is None:
         out.refused = "no Field cluster in this snapshot"
@@ -154,8 +144,8 @@ def recover_fields(fr, arch) -> FieldLayout:
         cls_super[ref] = super_ref
     cls_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}
 
-    # Field.owner is a Class or a PatchClass (object.h Field::owner); the PatchClass hop is
-    # what places the fields of the patched core libraries.
+    # Field.owner is a Class or a PatchClass (object.h Field::owner). The PatchClass step
+    # places the fields of the patched core libraries.
     def owner_class(ref):
         if ref in cls_cid:
             return ref
@@ -189,9 +179,8 @@ def recover_fields(fr, arch) -> FieldLayout:
             unboxed=bool((bitmap >> word_off) & 1))
 
     if out.out_of_range:
-        # An offset outside the object is not a field. One of them means the number being
-        # read is not the number this claims to read, and every other offset came out of
-        # the same read.
+        # One offset outside the object means the number read is not a field offset, and
+        # every other offset came out of the same read.
         return FieldLayout(class_name=out.class_name, declared=out.declared,
                            placed=0, out_of_range=out.out_of_range, no_owner=out.no_owner,
                            refused=f"{out.out_of_range} field offsets fall outside their "
@@ -226,11 +215,11 @@ def recover_fields(fr, arch) -> FieldLayout:
 
 
 #: The kinds of Function whose first argument is an instance of the class they belong to,
-#: by the SDK's own definition of the kind (raw_object.h FOR_EACH_RAW_FUNCTION_KIND): a
+#: by the SDK's definition of each kind (raw_object.h FOR_EACH_RAW_FUNCTION_KIND): a
 #: method, an accessor, a generative constructor, and the implicit accessors "for instance
 #: fields". A closure's first argument is the closure, and a dispatcher or forwarder takes
-#: its arguments off the stack, so none of those is here; a static method or a factory is
-#: excluded by its StaticBit rather than by its kind.
+#: its arguments off the stack, so none of those is here. A static method or a factory is
+#: excluded by its StaticBit, not by its kind.
 _RECEIVER_KINDS = ("RegularFunction", "GetterFunction", "SetterFunction", "Constructor",
                    "ImplicitGetter", "ImplicitSetter")
 
@@ -239,36 +228,26 @@ def _place_patched(fr, out: FieldLayout, cls_cid: dict) -> None:
     """Give a method whose owner is a PatchClass the class that PatchClass wraps.
 
     `Function.owner` is a Class or a PatchClass, and `Function::Owner` (object.cc:11358 at
-    3.12.2, :11109 at 3.13.0)
-    resolves the second to `wrapped_class` (`patched_class` through 3.1, the same first
-    ref). A PatchClass owns a member whose script is not its class's. On the clean 3.12.2
-    fixture 1,145 functions have one, and of the 397 this places 346 belong to a mixin
-    application, whose members come out of the mixin's own file
-    (`SemanticsAnnotationsMixin.describeSemanticsConfiguration`, the bindings), and 43 to
-    a core class a patch file adds to (`StringBuffer`). Reading the owner as a Class only
-    left all of them with no receiver class, so nothing off `this` in them could be
-    named. `recover_fields` already takes this hop for `Field.owner`, and dispatch.py for
-    the class a table row belongs to; this is the third reader and the same fact.
+    3.12.2, :11109 at 3.13.0) resolves the second to `wrapped_class` (`patched_class`
+    through 3.1, the same first ref). A PatchClass owns a member whose script is not its
+    class's: a member of a mixin application, which comes from the mixin's own file, or
+    one a patch file adds to a core class such as `StringBuffer`. `recover_fields` takes
+    the same step for `Field.owner`, and dispatch.py for the class a table row belongs to.
 
-    THREE REFUSALS, because the hop is a statement about `this` and not only about an
-    owner:
+    Placing a function here is a statement about its `this`, so three things can refuse
+    it:
 
-      * the function has to BE an instance function. Its StaticBit is calibrated per
-        snapshot (program.static_bit) and that can fail, in which case nothing here says
-        which functions take a receiver and none is placed. Two of the seven real apps
-        measured for #240 are in that state, both 3.11.5.
-      * its kind has to be one whose first argument is the receiver (`_RECEIVER_KINDS`).
-      * and where the function still carries its signature, the signature has to agree.
+      * It has to be an instance function. Its StaticBit is calibrated per snapshot
+        (program.static_bit). Where that fails, as on some 3.11.5 apps, nothing says which
+        functions take a receiver and none is placed.
+      * Its kind has to be one whose first argument is the receiver (`_RECEIVER_KINDS`).
+      * Where the function still carries its signature, the signature has to agree.
         `FunctionType.parameter_types[0]` of an instance function is the receiver's own
         type, serialised by the FunctionType cluster and resolved through `Type`'s class
-        id, so it shares nothing with `PatchClass.wrapped_class` but the answer. Measured
-        over both fixtures and five real apps (2.19.6, 3.3.4, 3.5.4, 3.6.2, 3.12.2,
-        3.13.0): 337 of 337 agree, 0 disagree, and the 42,716 functions a Class owns that
-        say it too agree 42,716 times, which is the control. ONE disagreement places none,
-        the rule `recover_fields` applies to an offset outside its owner: every hop was
-        read the same way.
+        id, so it is independent of `PatchClass.wrapped_class`. One disagreement places
+        none, since every owner was read the same way.
 
-    A function this declines keeps `for_function() == {}`, which is what it had."""
+    A function this declines keeps `for_function() == {}`."""
     wrapped = fr.patch_class
     cand = [(ref, wrapped[ow], kt) for ref, _n, ow, kt in fr.functions
             if ow not in cls_cid and wrapped.get(ow) in cls_cid]
@@ -316,28 +295,27 @@ def _receiver_type_class(fr, func_ref, by_cid: dict):
 
 
 # --------------------------------------------------------------------------------------
-# A SECOND base whose class the snapshot states: the result of an allocation.
+# A second base whose class the snapshot states: the result of an allocation.
 
 #: A64 `MOVZ Xd, #imm16, LSL #hw*16` and `MOVK Xd, #imm16, LSL #hw*16`, 64-bit forms.
 #: sf=1, opc=10 for MOVZ and 11 for MOVK, then 100101, so the top nine bits decide.
 _MOV_MASK, _MOVZ64, _MOVK64 = 0xFF800000, 0xD2800000, 0xF2800000
 
 #: `AllocateObjectABI::kTagsReg` (constants_arm64.h), the register an allocation stub
-#: leaves the new object's header word in for the shared stub to store. Pinned to R2
-#: rather than searched for, so the cid check below is a REFUTATION and not a hunt for
-#: any immediate in the body that happens to carry the right bits: all 921 stubs on both
-#: 3.12.2 fixtures load their tags word into x2.
+#: leaves the new object's header word in for the shared stub to store. Pinned to R2, not
+#: searched for, so that the class id check below can fail: a search would accept any
+#: immediate in the body that happens to carry the right bits.
 _TAGS_REG = 2
 
-#: UntaggedObject::tags_, the two fields of it this reads. The class id is bits 12..31,
-#: the same field `expr.detect_dispatch` already extracts with `ubfx cid, tags, #0xc,
-#: #0x14` on every epoch the lifter runs on. The size tag is bits 8..11, holding
-#: instance_size / kObjectAlignment, and 0 where the size does not fit in four bits.
+#: The two fields of UntaggedObject::tags_ this reads. The class id is bits 12..31, which
+#: `expr.detect_dispatch` extracts with `ubfx cid, tags, #0xc, #0x14` on every epoch the
+#: lifter runs on. The size tag is bits 8..11, holding instance_size / kObjectAlignment,
+#: and 0 where the size does not fit in four bits.
 _CID_POS, _CID_BITS = 12, 20
 _SIZE_POS, _SIZE_BITS = 8, 4
 
-#: How far into a stub the tags word is looked for. Every one of the 921 stubs on each
-#: 3.12.2 fixture is three or five instructions long.
+#: How far into a stub the tags word is looked for. The stubs read on 3.12.2 are three or
+#: five instructions long.
 _MAX_STUB_WORDS = 16
 
 
@@ -346,7 +324,7 @@ class AllocSite:
     """One allocation stub: what `new` of this class leaves in the result register."""
     class_ref: int
     name: str                 # the owner class's name, as printed
-    fields: dict              # byte offset -> field name, the owner's FULL map
+    fields: dict              # byte offset -> field name, the owner's full map
     instance_size: int        # bytes, the bound an access off this result must respect
     #: The tags word the stub's own rows build for the new instance, the one whose class
     #: id and size were checked against the owner. None for a site built by hand.
@@ -368,13 +346,13 @@ class AllocLayout:
     refused: str = ""          # non-empty when the map is deliberately empty
     #: pool byte offset -> (name, pc offset or None) for every pool slot that holds a
     #: Function: what a closure allocation loads into its function register
-    #: (`closure_functions`). Read beside the stubs and independent of them, so a
-    #: refused stub map keeps it.
+    #: (`closure_functions`). It does not depend on the stubs, so a refused stub map keeps
+    #: it.
     closures: dict = _dcfield(default_factory=dict)
-    #: The release's class id table (cidtables.py), which names a class the VM
-    #: predefines from the class id in a header word the code builds itself: an object
-    #: allocated in line has no stub to name it (expr.Lifter._inline_new, #360). Read
-    #: beside the stubs and independent of them, as `closures` is.
+    #: The release's class id table (cidtables.py). It names a class the VM predefines
+    #: from the class id in a header word the code builds itself: an object allocated in
+    #: line has no stub to name it (expr.Lifter._inline_new, #360). Kept when the stub map
+    #: is refused, as `closures` is.
     cid_table: object = None
 
 
@@ -382,9 +360,8 @@ def _tags_immediate(words) -> int | None:
     """The value a run of MOVZ/MOVK builds in `_TAGS_REG`, or None.
 
     MOVZ starts a value and zeroes the rest of the register; MOVK replaces one halfword
-    of it. Anything else writing the register, or a MOVK with no MOVZ before it, means the
-    word this is trying to read is not being built here, and None is the only answer that
-    does not invent one."""
+    of it. A MOVK with no MOVZ before it means the word is not being built here, and
+    gives None."""
     acc = None
     for w in words:
         kind = w & _MOV_MASK
@@ -403,10 +380,12 @@ def _tags_immediate(words) -> int | None:
 
 
 def _tags_x64(dis) -> int | None:
-    """The same word where an x86_64 stub builds it, or None: `mov r8d, #tags` first and
-    a jump last, with nothing but moves into rdx and r9 between them
-    (AllocateObjectABI::kTagsReg, constants_x64.h, GenerateAllocationStubForClass). The
-    padding after the jump is no instruction of the stub (#589)."""
+    """The same word where an x86_64 stub builds it, or None.
+
+    The stub is `mov r8d, #tags` first and a jump last, with nothing but moves into rdx
+    and r9 between them (AllocateObjectABI::kTagsReg, constants_x64.h,
+    GenerateAllocationStubForClass). The padding after the jump is not part of the stub
+    (#589)."""
     rows = [(mn, op) for _a, mn, op in dis if mn != "int3"]
     if not rows or rows[-1][0] != "jmp" or rows[0][0] not in ("mov", "movabs"):
         return None
@@ -422,8 +401,8 @@ def _tags_x64(dis) -> int | None:
 
 
 #: What the VM names a closure that has no name of its own (Symbols::AnonymousClosure,
-#: symbols.h, the same string from 2.19.6 to 3.13.0). It says nothing about which
-#: closure, so one is printed by where its code is.
+#: symbols.h, the same string from 2.19.6 to 3.13.0). It does not say which closure, so
+#: one is printed by where its code is.
 ANONYMOUS_CLOSURE = "<anonymous closure>"
 
 
@@ -431,26 +410,21 @@ def closure_functions(image, fr) -> dict:
     """pool byte offset -> (name, pc offset or None) for each pool slot holding a
     Function.
 
-    A closure is allocated by a stub that takes the closure's Function in a register,
-    and compiled code loads that Function from the object pool (AllocateClosureInstr's
+    A closure is allocated by a stub that takes the closure's Function in a register, and
+    compiled code loads that Function from the object pool (AllocateClosureInstr's
     function input is a constant, il.cc). So the slot says which function the closure
-    runs, and it is a Function object in every release read here: a closure function
-    for a function literal or a local function, an implicit closure function for a
-    tear-off of a method. On the clean fixture 941 of 942 allocation sites load such a
-    slot; 591 hold an anonymous closure, 47 a named one and 303 an implicit one.
+    runs: a closure function for a function literal or a local function, an implicit
+    closure function for a tear-off of a method.
 
-    From the Function to its code there are two ways and one of them is not enough.
-    The Code whose owner is the Function is what `image.code_ranges` is keyed on, and
-    136 of those 941 have none: instructions two functions share are kept once, under
-    one owner (dedup_instructions). The Function's own `code_index` is the statement
-    the VM itself follows, instructions-table slot `code_index - 1`, 0 where it has no
-    code (Deserializer::GetCodeByIndex, the rule dispatch.py and verify's G7 read);
-    all 941 have one. The same field is written by every release from 2.19.6 to
-    3.13.0, so nothing here depends on the epoch.
+    The code is found through the Function's own `code_index`, as the VM does:
+    instructions-table slot `code_index - 1`, 0 where it has no code
+    (Deserializer::GetCodeByIndex, the rule dispatch.py and verify's G7 read).
+    `image.code_ranges`, keyed on the owner of a Code, is not enough: instructions two
+    functions share are kept once, under one owner (dedup_instructions). Every release
+    from 2.19.6 to 3.13.0 writes `code_index`.
 
-    The name is the snapshot's, escaped and cut as every name is (`fr.names`). Keyed
-    like `build_pool_map`, by the offset a load off PP carries. One entry a slot at
-    most, each a dict lookup."""
+    The name is the snapshot's, escaped and cut as every name is (`fr.names`). The key
+    is the offset a load off PP carries, as in `build_pool_map`."""
     from .disasm import pool_byte_offset
     names = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
     pcs = image.pcs
@@ -468,43 +442,32 @@ def closure_functions(image, fr) -> dict:
 def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
     """Per-class allocation stubs, so a field loaded off one's result can be named.
 
-    WHY THERE IS A CLASS HERE AT ALL. `Code::owner()` is the Function, Class or
-    AbstractType the code belongs to (object.h), and the VM sets a CLASS as the owner of
-    exactly one kind of code: that class's allocation stub, which
-    `StubCode::GetAllocationStubForClass` builds and `Class::allocation_stub_` holds. So a
-    `bl` to a Code object the snapshot says a Class owns allocates an instance of that
-    class, and the class of the value in the result register is read rather than guessed.
-    921 of the 8,194 Code objects on the clean 3.12.2 fixture are such stubs, called from
-    3,185 sites.
+    `Code::owner()` is the Function, Class or AbstractType the code belongs to (object.h),
+    and the VM sets a Class as the owner of exactly one kind of code: that class's
+    allocation stub, which `StubCode::GetAllocationStubForClass` builds and
+    `Class::allocation_stub_` holds. So a `bl` to a Code object that a Class owns
+    allocates an instance of that class.
 
-    WHY IT IS SAFE TO ACT ON. The stub's own body says which class it allocates, and it
-    says so in a form nothing here produced. Each one loads the header word the new object
-    will carry into `AllocateObjectABI::kTagsReg` and tail-branches to the shared stub
-    that stores it:
+    The stub's own body confirms it. Each one loads the header word of the new object into
+    `AllocateObjectABI::kTagsReg` and tail-branches to the shared stub that stores it:
 
         mov  x2, #0x401c          ; tags: class id 804 in bits 12..31
         movk x2, #0x32, lsl #16
         b    #...                 ; the shared AllocateObject stub
 
-    Bits 12..31 of that immediate are the class id, and they have to be the owner Class's
-    own class id. Measured over both 3.12.2 fixtures: 921 of 921, with 0 disagreements,
-    and ONE disagreement refuses the whole map, because a stub whose header word names
-    another class says `Code.owner` does not mean what this reads it to mean and every
-    other owner was read the same way. Bits 8..11 are a second, independent agreement:
-    they hold instance_size / kObjectAlignment, which matches the owner's instance size
-    from the Class cluster on all 916 where a four-bit field can hold it (the other 5 and
-    any disagreement drop that one stub, not the map, because that bit position is not
-    load-bearing anywhere else in the tool).
+    Bits 12..31 of that immediate have to be the owner Class's own class id. One
+    disagreement refuses the whole map, because it says `Code.owner` does not mean what
+    this reads it to mean, and every other owner was read the same way. Bits 8..11 hold
+    instance_size / kObjectAlignment and have to match the owner's instance size from the
+    Class cluster wherever four bits can hold it. A disagreement there drops that one
+    stub, because nothing else in the package depends on that bit position.
 
-    AND WHAT STILL REFUSES. The name comes out of the owner's field map, so a slot whose
-    `Field` object was tree-shaken has none and keeps its offset: of the 7,504 accesses
-    this attributes on the clean fixture, 692 are named and 6,812 are not. Every one of
-    the 7,504 lands inside the owner's instance size, which is the check `recover_fields`
-    applies to the map itself, and the lifter drops the whole attribution for a base where
-    one does not (expr.Lifter._alloc_field, which fires 0 times on either fixture).
+    The names come out of the owner's field map, so a slot whose `Field` object was
+    tree-shaken keeps its offset. The lifter drops the attribution for a base where any
+    access falls outside the owner's instance size (expr.Lifter._alloc_field).
 
-    On x86_64 the stub is `mov r8d, #tags; jmp ...` and `_tags_x64` reads it, which needs
-    the disassembler. Empty on arm32: the lifter does not run there
+    On x86_64 the stub is `mov r8d, #tags; jmp ...` and `_tags_x64` reads it, which
+    needs the disassembler. Empty on arm32, where the lifter does not run
     (expr.LIFTABLE_ARCHS)."""
     out = AllocLayout()
     arch = getattr(image, "arch", None)
@@ -528,16 +491,14 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
         seen.setdefault(cr.pc_offset, {})[owner] = (cid, cr)
     for pc, claims in seen.items():
         if len(claims) > 1:
-            # Two DIFFERENT classes claiming one range cannot both be right, and nothing
-            # here says which is, so neither is named. Keyed by owner, so two Code objects
-            # of the same class are one claim rather than a false ambiguity.
+            # Two different classes claiming one range cannot both be right, and nothing
+            # here says which is, so neither is named. The claims are keyed by owner, so
+            # two Code objects of one class are one claim.
             out.ambiguous += len(claims)
             continue
         owner, (cid, cr) = next(iter(claims.items()))
-        # A size bound, because `size` and `pc_offset` both come out of the file. Every
-        # stub on both fixtures is three or five instructions, so anything outside that is
-        # not stub-shaped, and this is also what stops a range claiming megabytes from
-        # turning into a word list that long.
+        # `size` and `pc_offset` both come out of the file. A longer range is not a stub,
+        # and the bound stops a crafted one from becoming a word list of megabytes.
         if not (0 < cr.size <= 4 * _MAX_STUB_WORDS) or pc < 0:
             out.unreadable += 1
             continue
@@ -567,10 +528,9 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
             continue
         name = layout.class_name.get(owner, "")
         if not name:
-            # The class id is proven and the field map would still be the right one, but
-            # with no name for the class there is nothing to print at the allocation, and
-            # a field name off a value whose provenance the reader cannot see is a name
-            # with no way to check it.
+            # The class id is proven, but with no name for the class nothing can be
+            # printed at the allocation, and the reader could not check a field name
+            # printed off its result.
             out.unnamed += 1
             continue
         m = layout.by_class.get(owner)
@@ -593,9 +553,8 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
 # A slot whose `Field` object survived without a readable name, named by its accessor.
 
 #: How many instructions an accessor may be and still be read. An implicit getter is two
-#: to fourteen, a setter carries the write barrier and sometimes a covariance check, and
-#: every one on both 3.12.2 fixtures is well inside this. It also bounds the CFG and the
-#: fixpoint below, since the words come out of the file.
+#: to fourteen; a setter carries the write barrier and sometimes a covariance check. It
+#: also bounds the CFG and the fixpoint below, since the words come out of the file.
 _MAX_ACCESSOR_WORDS = 48
 
 #: The two kinds whose name the compiler derives from the field and whose body it builds
@@ -607,7 +566,7 @@ _ACCESSOR_ARGS = {"ImplicitGetter": 1, "ImplicitSetter": 2}
 class AccessorNames:
     """{class ref: {byte offset: name}} read out of implicit accessors."""
     by_class: dict = _dcfield(default_factory=dict)
-    #: Counters, so a caller can say what happened rather than only what worked.
+    #: Counters, so a caller can report what was dropped as well as what was added.
     agreed: int = 0            # the accessor's Field names itself, and the same way
     body_agreed: int = 0       # the body reaches the receiver at the Field's own offset
     disagreed: int = 0         # either of those contradicted, which refuses the channel
@@ -620,51 +579,42 @@ def recover_accessors(image, fr, layout: FieldLayout) -> AccessorNames:
     """Name a slot whose `Field` object survives but whose name does not read, from the
     implicit accessor the compiler made for that Field.
 
-    WHERE THE NAME IS. `KernelLoader::GenerateFieldAccessors` (kernel_loader.cc) makes an
-    instance field's getter and setter as `kImplicitGetter` and `kImplicitSetter`
-    Functions named `get:` and `set:` plus the field's own name, and calls
-    `set_accessor_field(field)` on each, so the Function's `data` IS the Field
-    (`Function::accessor_field`, object.cc). `FlowGraphBuilder::BuildGraphOfFieldAccessor`
-    (kernel_to_il.cc) then builds the whole body from that Field: load it off parameter
-    0, or store parameter 1 into it. So an implicit accessor names exactly one slot, its
-    own Field's, and the offset comes from the Field object, not from the code.
+    `KernelLoader::GenerateFieldAccessors` (kernel_loader.cc) makes an instance field's
+    getter and setter as `kImplicitGetter` and `kImplicitSetter` Functions named `get:`
+    and `set:` plus the field's own name, and calls `set_accessor_field(field)` on each,
+    so the Function's `data` is the Field (`Function::accessor_field`, object.cc).
+    `FlowGraphBuilder::BuildGraphOfFieldAccessor` (kernel_to_il.cc) builds the whole body
+    from that Field: load it off parameter 0, or store parameter 1 into it. So an implicit
+    accessor names exactly one slot, and the offset comes from the Field object, not from
+    the code.
 
-    Such a Field usually names itself and is already in the map. Where it does not, its
-    name is a string the VM snapshot holds, a base object the isolate snapshot refers to
+    Most such Fields name themselves and are already in the map. Where one does not, its
+    name is a string the vm snapshot holds, a base object the isolate snapshot refers to
     and never writes (`end`, `start`, `state`, `r`, `g`, `b`), while the accessor's name
-    `get:g` is written into the isolate snapshot. All 19 such Fields on the clean fixture
-    are that case, and that is the whole of this channel's reach. Where the vm snapshot
-    is read (baseobjects.py) those Fields name themselves too and this adds nothing, 0
-    names on the clean fixture for 164 agreements: it is what names them in a file whose
-    vm snapshot is refused or not exported.
+    `get:g` is written into the isolate snapshot. Where the vm snapshot is read
+    (baseobjects.py) those Fields name themselves too, so this matters for a file whose vm
+    snapshot is refused or not exported.
 
-    WHAT IT USED TO DO, AND WHY THAT WAS A GUESS (#258). This read every `get:` and `set:`
-    Function whatever its kind, and took the one offset its body touched. A HAND-WRITTEN
-    setter's name is not its slot's: Dart forbids a field and a setter of one name in one
-    class, so `set capacity` stores into `_capacity`, and 56 of the 61 offsets this named
-    on the clean fixture came from such setters, `this.capacity`, `this.locale` and
-    `this.ellipsis` among them. Its store rule did not ask what the base register held
-    either, so `RenderAnimatedSize.set:reverseDuration`, which stores into the controller
-    it loads, named the receiver's offset 44, and the agreement check below refused the
-    channel on all six real apps measured for #240. Its 40 agreements were all implicit.
+    Only the implicit kinds are read. A hand-written setter's name is not its slot's: Dart
+    forbids a field and a setter of one name in one class, so `set capacity` stores into
+    `_capacity` (#258).
 
-    WHAT SAYS IT IS RIGHT. Two checks, each against a second encoding, and ONE
-    contradiction of either refuses the whole channel, the rule `recover_fields` applies
-    to itself:
+    Two checks compare a name with a second encoding, and one contradiction of either
+    refuses the whole channel:
 
-      * where the Field's own name DOES read, it has to be the accessor's name with the
-        prefix taken off. 145 of 145 on the clean fixture, 78 of 78 on the obf one.
-      * the body, read from the entry convention by `_receiver_accesses`, has to reach
-        the receiver at the Field's own offset and nowhere else for a store (a getter: a
-        load there and nothing else). That is G14 extended to setters and to a base that
-        is proved to be the receiver rather than assumed to be x1.
+      * Where the Field's own name does read, it has to be the accessor's name with the
+        prefix taken off.
+      * The body, read from the entry convention by `_receiver_accesses`, has to reach the
+        receiver at the Field's own offset: a setter stores there and nowhere else, a
+        getter loads there and does nothing else. The base has to be proved to be the
+        receiver, not assumed from being x1.
 
-    A body that cannot be read that way, an accessor whose Code was deduplicated into
-    another Function's, a Field with no offset or an offset outside its owner, and an
-    accessor whose owner is not the Field's owner are declined, not guessed.
+    An accessor is declined, and names nothing, where its body cannot be read that way,
+    its Code was deduplicated into another Function's, its Field has no offset, or its
+    owner is not the Field's owner.
 
-    Tier 3 only, arm64 and x86_64 only, and empty without a disassembler, because the
-    field map itself is stdlib and this reads compiled bodies."""
+    Tier 3 only, arm64 and x86_64 only, and empty without a disassembler: the field map
+    itself needs only the standard library, and this reads compiled bodies."""
     out = AccessorNames()
     arch = getattr(image, "arch", None)
     if arch is None or getattr(arch, "name", None) not in ("arm64", "x64"):
@@ -780,22 +730,24 @@ def _receiver_accesses(dis, nargs: int, arch: str = "arm64"):
     """{("ld" | "st", byte offset)} for the accesses `dis` makes through the receiver, or
     None where that cannot be said.
 
-    Read from the entry CONVENTION and nothing else. The receiver is parameter 0, and a
-    function takes it either in x1 (the register convention, `kCpuRegistersForArgs`) or
-    on the stack, the first of `nargs` pushed arguments and so at entry-SP plus 8 *
-    (nargs - 1): `ldr x1, [x15, #8]` in a frameless setter, `[x29, #0x18]` after the
-    frame is built. Compiled code reads neither home under the other convention, since
-    neither holds anything there, so both are taken as the receiver at entry.
+    `dis` is (addr, mn, op) from the entry calls land on, so a monomorphic entry's class
+    check is not part of it. On x86_64 it is the lifter's rows (`_lifted`), where x1 is
+    rdi and holds the receiver too.
 
-    A must-analysis over the body's CFG: a register holds the receiver at an instruction
-    only if it does on every path there. It follows the value through `mov`, through a
-    spill to a frame slot and the reload after a call, and through SP and FP moving by
-    known amounts; any other write of a register forgets it, and a call forgets the
-    registers a call may clobber. An access through a receiver register with an index or
-    a writeback it cannot read makes the answer None, because a receiver access this
-    cannot place could be the one that matters. `dis` is (addr, mn, op) from the entry
-    calls land on, so a monomorphic entry's class check is not part of it. On x86_64 it
-    is the lifter's rows (`_lifted`), where x1 is rdi and holds the receiver too."""
+    The receiver is parameter 0. A function takes it either in x1 (the register
+    convention, `kCpuRegistersForArgs`) or on the stack, the first of `nargs` pushed
+    arguments and so at entry-SP plus 8 * (nargs - 1): `ldr x1, [x15, #8]` in a frameless
+    setter, `[x29, #0x18]` after the frame is built. Compiled code does not read one home
+    under the other convention, since it holds nothing there, so both are taken as the
+    receiver at entry.
+
+    This is a must-analysis over the body's CFG: a register holds the receiver at an
+    instruction only if it does on every path there. It follows the value through
+    `mov`, through a spill to a frame slot and the reload after a call, and through SP
+    and FP moving by known amounts. Any other write of a register forgets it, and a
+    call forgets the registers a call may clobber. An access through a receiver
+    register with an index or a writeback it cannot read makes the answer None, because
+    that access could be the one that matters."""
     from .cfg import TRAPS, build_cfg
     from .expr import TARGETS, use_target
     with use_target(TARGETS[arch]):
@@ -914,7 +866,7 @@ def _receiver_walk(rows, nargs, build_cfg, traps):
             else:
                 fp = v
             return _pack(regs, homes, sp, fp, consts)
-        # A call clobbers what a call may (expr._A64_CLOBBERS); the frame slots it leaves,
+        # A call clobbers what a call may (expr._A64_CLOBBERS). The frame slots stay,
         # because a spill slot is this frame's own and a callee writes below its SP.
         kill(E._def_use(mn, op)[0])
         return _pack(regs, homes, sp, fp, consts)
@@ -958,13 +910,13 @@ def _pack(regs, homes, sp, fp, consts):
 
 
 # --------------------------------------------------------------------------------------
-# A THIRD base whose class the snapshot states: the value a cast has just let through.
+# A third base whose class the snapshot states: the value a cast has just let through.
 
 #: Class::ImplementedBit and Class::AbstractBit in UntaggedClass::state_bits_. ConstBit is
 #: bit 0, ImplementedBit the next one, then two two-bit fields, then AbstractBit
-#: (object.h). Neither position is taken on trust: `recover_casts` checks the first
-#: against every class's `interfaces` array and the second against every class that owns
-#: an allocation stub, and refuses the channel on one disagreement.
+#: (object.h). `recover_casts` checks the first against every class's `interfaces` array
+#: and the second against every class that owns an allocation stub, and refuses the
+#: channel on one disagreement.
 _IMPLEMENTED = 1 << 1
 _ABSTRACT_BIT = 1 << 6
 
@@ -980,28 +932,23 @@ _TTS_STUB_RE = re.compile(r"_iso_stub_Default(?:Nullable)?TypeTestStub")
 _NOT_A_LAYOUT = ("FutureOrCid", "NullCid", "NeverCid", "DynamicCid", "VoidCid",
                  "InstanceCid")
 
-#: The class ids a check may accept without saying anything about a layout: null, which
-#: a cast to a nullable type lets through and no field is read off, and three types no
-#: value has. The compiler's subtype ranges treat them as "don't care", as they do an
-#: abstract class and an unused id (compiler/backend/il.cc, CidCheckerForRanges::
-#: MayInclude), so a check may span them.
+#: The class ids a check may accept without saying anything about a layout: null, which a
+#: cast to a nullable type lets through and no field is read off, and three types no value
+#: has. The compiler's subtype ranges may span them, as they may an abstract class and an
+#: unused id (compiler/backend/il.cc, CidCheckerForRanges::MayInclude).
 _NO_LAYOUT_CIDS = ("NullCid", "NeverCid", "DynamicCid", "VoidCid")
 
 #: Bounds for reading one stub's paths, past which it is not read. No stub of a closed
-#: class on the two fixtures or the seven app-sweep libraries reaches either.
+#: class in the binaries read reaches either.
 _STUB_MAX_INSNS = 512
 #: The site marker for a call through the entry point x8's Type holds.
 _INDIRECT = "indirect"
 
-#: The cast analysis's work budget, in units per instruction of the body: a unit is one
-#: entry of a state a meet reads or a redefinition scans, and one instruction walked.
-#: Past it the body is declined, which names nothing and is always safe. Measured with
-#: no budget over the 3,890 bodies the analysis runs on in the two fixtures and the seven
-#: app-sweep libraries, the most any spends is 316 per instruction (a 2,919-instruction
-#: FluffyChat body), the 99th percentile 191 to 208 per binary and the median 64 to 80,
-#: and 55.5M units cost 5.9 s of CPU, about 107 ns each. So 1,000 is three times the
-#: most a real body spends, and caps the analysis near 0.1 ms per instruction, 0.43 s at
-#: the 4,000-instruction cut, whatever a crafted body does to the state it carries.
+#: The cast analysis's work budget, in units per instruction of the body. A unit is one
+#: entry of a state that a meet reads or a redefinition scans, or one instruction walked.
+#: Past it the body is declined, which names nothing and is always safe. The limit is
+#: about three times the most any real body was seen to spend, and it bounds the time a
+#: crafted body can take.
 _CAST_WORK_PER_INSN = 1000
 #: Sweeps over the blocks in reverse postorder before the fixpoint counts as not found.
 _CAST_SWEEPS = 64
@@ -1015,12 +962,12 @@ _CID_TOP = 1 << 20       # class ids are 20 bits of the header word (bits 12..31
 
 @dataclass(frozen=True, eq=False)
 class CastClass:
-    """A class whose every subtype EXTENDS it, so its own map names a slot of any value
+    """A class whose every subtype extends it, so its own map names a slot of any value
     a cast to it let through."""
     class_ref: int
     name: str
     cid: int
-    fields: dict              # field name by byte offset, the class's FULL map
+    fields: dict              # field name by byte offset, the class's full map
     subclasses: frozenset     # the class id of the class and of every class extending it
     bound: int                # bytes: the largest instance among those, 0 if one varies
 
@@ -1048,11 +995,13 @@ class CastLayout:
 
 
 def _cid_ok(c: int, cc: CastClass, casts: CastLayout) -> bool:
-    """Whether a check accepting class id `c` is consistent with every value it lets
-    through being null or an instance of `cc`: c is the class's own id or a subclass's,
-    an id no layout is read off (null, a type no value has, an abstract class), or an id
-    the class table leaves unused above the VM's own. An id the table does not hold BELOW
-    them is a VM class this snapshot does not describe, and counts against the cast."""
+    """Whether a check that accepts class id `c` is consistent with every value it lets
+    through being null or an instance of `cc`.
+
+    It is where c is the class's own id or a subclass's, an id no layout is read off
+    (null, a type no value has, an abstract class), or an id the class table leaves
+    unused above the VM's own. An id below those that the table does not hold is a VM
+    class this snapshot does not describe, and counts against the cast."""
     if c in cc.subclasses or c in casts.free:
         return True
     return c not in casts.known and c >= casts.predefined
@@ -1064,14 +1013,14 @@ def _stub_accepts(dis, smi_cid: int, null_cid: int):
     tests x0 and returns, or tail-calls through the thread, and nothing else.
 
     Every path is followed, with the constraint its branches put on x0's class id: the
-    Smi test of bit 0, the null test against NULL_REG (x22), and compares of the class id
-    loaded from x0's header, `ldur xT, [x0, #-1]; ubfx xC, xT, #0xc, #0x14`, biased by a
-    `sub`. A path that reaches `ret` adds its constraint to the answer. A path that ends
-    in `br` through a word the thread holds, `ldr x16, [THR, #k]` or a Code loaded off
-    the thread and its entry point, hands the instance to the runtime's check against the
-    type in x8 and adds nothing. Anything else, a call, a branch out of the stub, a write
-    to a register TypeTestABI preserves, refuses the stub: what it accepts is then not
-    read, and nothing is proved through it."""
+    Smi test of bit 0, the null test against NULL_REG (x22), and compares of the class
+    id loaded from x0's header, `ldur xT, [x0, #-1]; ubfx xC, xT, #0xc, #0x14`, biased
+    by a `sub`. A path that reaches `ret` adds its constraint to the answer. A path
+    that ends in `br` through a word the thread holds, `ldr x16, [THR, #k]` or a Code
+    loaded off the thread and its entry point, hands the instance to the runtime's
+    check against the type in x8 and adds nothing. A call, a branch out of the stub, or
+    a write to a register TypeTestABI preserves refuses the stub, and nothing is proved
+    through it."""
     if not dis or len(dis) > _STUB_MAX_INSNS:
         return None
     from . import expr as E
@@ -1185,7 +1134,7 @@ def _stub_accepts(dis, smi_cid: int, null_cid: int):
             continue
         if mn in ("add", "sub") and len(ops) in (3, 4):
             # A bias too wide for an immediate is moved into a register first, `mov x17,
-            # #-0x1229; add x9, x9, x17`, so a register holding a constant is one too.
+            # #-0x1229; add x9, x9, x17`, so a register holding a constant counts as one.
             d, s = E.canon(ops[0]), E.canon(ops[1])
             if ops[2].startswith("#"):
                 k = E._imm(ops[2])
@@ -1263,8 +1212,8 @@ def _cid_taken(cond: str, bias: int, k: int):
 
 
 def _cmp_imm(ops, E):
-    """The immediate a `cmp xR, #k` or `cmp xR, #k, lsl #12` compares against, or None:
-    a class id past 4095 is the second form, `cmp x9, #1, lsl #12` for class 4096."""
+    """The immediate a `cmp xR, #k` or `cmp xR, #k, lsl #12` compares against, or None.
+    A class id past 4095 takes the second form: `cmp x9, #1, lsl #12` for class 4096."""
     k = E._imm(ops[1]) if ops[1].strip().startswith("#") else None
     if k is not None and len(ops) == 3:
         k = k << 12 if ops[2].strip() == "lsl #12" else None
@@ -1282,45 +1231,45 @@ def _const_taken(cond: str, c: int, k: int) -> bool:
 def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
     """The classes a cast proves a value's layout for, and the type-testing stubs.
 
-    WHAT A CAST PROVES. An `as C`, an implicit downcast and a covariant parameter check
-    compile to `AssertAssignable`: inline class-id checks that jump past the stub on the
-    classes the compiler enumerated, then a call to the destination type's type-testing
-    stub with the instance in x0 and the `Type` in x8 (TypeTestABI, the same registers
-    from 2.19.6 to 3.13.0), which returns only when the value is assignable and throws
-    otherwise (flow_graph_compiler.cc GenerateAssertAssignable, GenerateTTSCall). So past
-    the call, and past every inline check that jumped to the same place, the value is null
-    or an instance of a subtype of C.
+    An `as C`, an implicit downcast and a covariant parameter check compile to
+    `AssertAssignable`: inline class-id checks that jump past the stub on the classes the
+    compiler enumerated, then a call to the destination type's type-testing stub with the
+    instance in x0 and the `Type` in x8 (TypeTestABI, the same registers from 2.19.6 to
+    3.13.0). The stub returns only when the value is assignable and throws otherwise
+    (flow_graph_compiler.cc GenerateAssertAssignable, GenerateTTSCall). So past the call,
+    and past every inline check that jumped to the same place, the value is null or an
+    instance of a subtype of C.
 
-    WHY THAT NAMES A SLOT ONLY FOR SOME C. A subtype that IMPLEMENTS C has a layout of
-    its own; only one that EXTENDS it keeps C's fields at C's offsets. The VM records
-    which is which: `ClassHiearchyUpdater::MarkImplemented` (class_finalizer.cc) sets
+    That names a slot only for some C. A subtype that implements C has a layout of its
+    own; only one that extends it keeps C's fields at C's offsets. The VM records which is
+    which: `ClassHiearchyUpdater::MarkImplemented` (class_finalizer.cc) sets
     `is_implemented` on every class some class lists as an interface or a mixin, and on
     each of its superclasses, so a class with the bit clear has no subtype that does not
-    extend it. The compiler leans on exactly that: where the bit is clear the specialised
-    stub reads the type arguments at C's own offset off any instance that passed
-    (type_testing_stubs.cc:974). The bit is `Class::state_bits_`, which the serializer
+    extend it. Where the bit is clear the compiler's specialised stub itself reads the
+    type arguments at C's own offset off any instance that passed
+    (type_testing_stubs.cc:974). The bit is in `Class::state_bits_`, which the serializer
     writes whole.
 
-    THREE CROSS-CHECKS, each of which refuses rather than guesses.
+    Three cross-checks can refuse:
 
     * Every class's `interfaces` array is read, and each interface it names, and that
       class's superclasses, must carry the implemented bit. One that does not refuses
-      the whole channel, the rule `recover_fields` applies to an offset outside its
-      owner: the bit and the arrays would then not mean what they are read to mean. So
-      does a table whose arrays name no interface at all while classes carry the bit.
+      the whole channel, because the bit and the arrays then do not mean what they are
+      read to mean. So does a table whose arrays name no interface at all while classes
+      carry the bit.
     * The abstract bit says which class ids no instance has, which a check may accept
       without counting against a cast. A class that owns an allocation stub has
       instances, so one of those carrying the bit refuses the channel too.
     * A type-testing stub specialised for one type is a Code object whose owner is that
       Type, and the compiler built its inline ranges from the same hierarchy this reads.
-      So each one's own code is read (`_stub_accepts`): a stub that accepts a class id
-      outside its class's subclasses (`_cid_ok`) refuses that class everywhere, since
-      the compiler then knows a subtype this table does not. A stub whose code does not
-      read proves nothing, and nor does a shared default stub whose code does not read
-      as one, since only its name says what it is.
+      So each one's own code is read (`_stub_accepts`), and a stub that accepts a class
+      id outside its class's subclasses (`_cid_ok`) refuses that class everywhere: the
+      compiler then knows a subtype this table does not. A stub whose code does not read
+      proves nothing. Nor does a shared default stub whose code does not read as one,
+      since only its name says what it is.
 
-    The pool's `Type` objects are what x8 is loaded from, and `cast_accesses` checks the
-    owner of a specialised stub against x8 at every call."""
+    The pool's `Type` objects are what x8 is loaded from, and `cast_accesses` checks
+    the owner of a specialised stub against x8 at every call."""
     out = CastLayout()
     arch = getattr(image, "arch", None)
     if arch is None or getattr(arch, "name", None) not in ("arm64", "x64"):
@@ -1470,8 +1419,8 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
         else:
             out.tts[pc] = frozenset(owners)
     stats["classes refused by their own stub"] = len(leaky)
-    # The shared stubs, which only their names say are type-testing stubs: each has to
-    # read as one that accepts nothing but null itself and hands the rest to the runtime.
+    # Only their names say the shared stubs are type-testing stubs, so each has to read as
+    # one that accepts nothing but null itself and hands the rest to the runtime.
     nulls = ((out.null_cid, out.null_cid),)
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
     defaults = set()
@@ -1507,61 +1456,60 @@ _FLAG_WRITERS = frozenset({"cmp", "cmn", "tst", "fcmp", "fcmpe", "ccmp", "ccmn",
 
 def cast_accesses(blocks, entry, casts: CastLayout, cross=None, moves=None, clash=(),
                   stats=None, proofs=None, slow=(), raw=None) -> dict:
-    """{(instruction address, base register): CastClass} for every field access whose
-    base a cast proves the class of, on every path to it.
+    """{(instruction address, base register): CastClass} for every field access whose base
+    a cast proves the class of, on every path to it. Empty where the analysis declines the
+    body.
 
-    A forward must-analysis over the body's CFG, `_receiver_walk`'s shape with value
-    numbers: each register and each frame slot holds a value number, a value number
-    carries the classes a cast proved for it, and two paths meet by intersection, so a
-    fact that reaches an access holds on every path there. A location that holds a
-    different value on each path, each proven a class, holds a value proven that class,
-    and gets a value number of the join's own (`meet`). It is seeded in two places and
-    nowhere else:
+    A forward must-analysis over the body's CFG, like `_receiver_walk` but with value
+    numbers. Each register and each frame slot holds a value number, a value number
+    carries the classes a cast proved for it, and two paths meet by intersection. A
+    location that holds a different value on each path, each proven a class, holds a value
+    proven that class, and gets a value number of the join's own (`meet`). Facts are
+    seeded in two places only:
 
-      * the instruction after a call to a type-testing stub, for the value in x0, when
+      * The instruction after a call to a type-testing stub, for the value in x0, when
         x8 holds a pool `Type` of a class every subtype of which extends it
-        (`recover_casts`). The stub is either one specialised for that very Type, a
-        Code the Type in x8 owns, or a shared default stub; `recover_casts` has read
-        the code of each, and one that did not read is not called a stub here. Or it
-        is the one the Type in x8 holds, called through its entry point (`_INDIRECT`),
-        the call a destination with type arguments gets.
-      * an inline class-id check that jumps to the same instruction, `ldur xT, [xV,
-        #-1]; ubfx xC, xT, #0xc, #0x14; [sub xC, xC, #lo;] cmp xC, #n; b.eq|b.ls`, for the
-        value in xV, when every class id it accepts passes `_cid_ok`: the class's own, a
-        subclass's, or one no layout is read off. An id outside that set is a
-        counterexample, and the cast seeds nothing at all. The Smi test
-        `LoadClassIdMayBeSmi` puts in front, `mov xC, #kSmiCid; tbz wV, #0`, is read as
-        what it is, the class id of a Smi.
+        (`recover_casts`). The stub is one specialised for that very Type, a Code the
+        Type in x8 owns; or a shared default stub; or the one the Type in x8 holds,
+        called through its entry point (`_INDIRECT`), the call a destination with type
+        arguments gets. `recover_casts` has read the code of the first two kinds, and
+        one that did not read is not taken for a stub here.
+      * An inline class-id check that jumps to the same instruction, `ldur xT, [xV,
+        #-1]; ubfx xC, xT, #0xc, #0x14; [sub xC, xC, #lo;] cmp xC, #n; b.eq|b.ls`, for
+        the value in xV, when every class id it accepts passes `_cid_ok`. An id that
+        does not is a counterexample, and the cast then seeds nothing at all. The Smi
+        test `LoadClassIdMayBeSmi` puts in front, `mov xC, #kSmiCid; tbz wV, #0`, is
+        read as the class id of a Smi.
 
     The value is followed through register copies and through the frame slots it is
-    spilled to and reloaded from, and forgotten wherever it is redefined, at a call for
+    spilled to and reloaded from. It is forgotten wherever it is redefined, at a call for
     the registers a call may clobber, at a store that may write its slot, and at every
     move of the frame. A type-testing stub keeps only the registers TypeTestABI says it
-    keeps, whether or not it proves anything. `cross`, `moves` and `clash` are
-    `_frame_plan`'s: a store through SP forgets every frame slot `_frame_plan` says it may
-    reach, the bytes the lifter drops for it (sixteen more either side where it writes
-    back), one it cannot place forgets them all, and so does a move of FP. A block that
-    something the CFG does not reach from the entry flows into, a catch handler or an
-    unchecked entry, is entered knowing nothing, since the runtime enters those with a
-    register file this does not see. The paths
-    `strip_boilerplate` cut are not that, and are walked like any other: a stack check's
-    slow path (`slow`, entered from the branch it turned into a nop) and the Mint path a
-    box-or-tag check takes (entered from the `b` it made of a `b.eq`; `raw` holds both
-    originals).
+    keeps, whether or not it proves anything.
 
-    An access the result then names has to fit: one at or past the largest instance
-    size among the class's subclasses says the proof or the tracking is wrong, and the
-    whole body is refused, the rule `_alloc_field` applies to an allocation.
+    `cross`, `moves` and `clash` are `_frame_plan`'s. A store through SP forgets every
+    frame slot `_frame_plan` says it may reach, the bytes the lifter drops for it (sixteen
+    more either side where it writes back). One it cannot place forgets them all, and so
+    does a move of FP.
 
-    WHAT IT MAY COST. The walk sweeps the blocks in reverse postorder, so a sweep meets
-    each edge once, and a fact carries the classes proven and not the casts that proved
-    them unless `proofs` asks. Every state entry a meet reads or a redefinition scans is
-    charged to a budget of `_CAST_WORK_PER_INSN` per instruction, and a body that spends
-    it is declined with nothing named: the analysis costs at most a fixed multiple of
-    the body's size, whatever a crafted body does to it.
+    A block that something the CFG does not reach from the entry flows into, a catch
+    handler or an unchecked entry, is entered knowing nothing, since the runtime enters
+    those with a register file this does not see. The paths `strip_boilerplate` cut are
+    walked like any other: a stack check's slow path (`slow`, entered from the branch it
+    turned into a nop) and the Mint path a box-or-tag check takes (entered from the `b` it
+    made of a `b.eq`). `raw` holds both originals.
+
+    A named access at or past the largest instance size among the class's subclasses says
+    the proof or the tracking is wrong, and the whole body is refused, as `_alloc_field`
+    does for an allocation.
+
+    Every state entry a meet reads or a redefinition scans is charged to a budget of
+    `_CAST_WORK_PER_INSN` per instruction, and a body that spends it is declined with
+    nothing named. So the cost is at most a fixed multiple of the body's size, whatever a
+    crafted body does.
 
     `proofs`, when handed a dict, gets {(address, base, byte offset): the call sites of
-    the casts that proved it}, for measuring; the lifter does not ask."""
+    the casts that proved it}, for measuring. The lifter does not ask."""
     from . import expr as E
     if not casts.pool:
         return {}
@@ -1586,8 +1534,8 @@ def cast_accesses(blocks, entry, casts: CastLayout, cross=None, moves=None, clas
         # The call a destination with type arguments gets, through the stub its Type
         # holds: `ldr x9, [x8, #7]; ldr x3, [PP, #k]; blr x9` (GenerateIndirectTTSCall,
         # flow_graph_compiler_arm64.cc). Offset 7 is `type_test_stub_entry_point_`, the
-        # first field of an AbstractType (raw_object.h). Whether x8 holds a pool Type is
-        # the walk's to check, at the call.
+        # first field of an AbstractType (raw_object.h). The walk checks at the call
+        # whether x8 holds a pool Type.
         for k, (a, mn, op, _note) in enumerate(b.insns):
             if mn != "blr" or k < 1:
                 continue
@@ -1665,18 +1613,19 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                slow=frozenset(), raw=None, budget=None, track=False):
     """One run of the analysis `cast_accesses` describes. Returns ({(addr, base, byte
     offset): (CastClass, the sites proving it)}, the call sites a counterexample
-    declines), or None.
+    declines), or None where no fixpoint was found.
 
-    A value number's facts are a frozenset of (class ref, call site) pairs: two paths
-    keep a class both prove, with the sites of either, so the class is what holds and
-    the sites say where it came from. Only where `track` asks, for measuring: otherwise
-    every site is 0, so a fact is one pair per class however many casts prove it.
+    A value number's facts are a frozenset of (class ref, call site) pairs: two paths keep
+    a class both prove, with the sites of either. The sites are recorded only where
+    `track` asks, for measuring. Otherwise every site is 0, so a fact is one pair per
+    class however many casts prove it.
 
     Every entry a meet reads and a redefinition scans is charged to `budget`, and
     `_OverBudget` ends the walk once it is spent."""
     # The registers a cast proves nothing about: the untagged roles, and the null
     # register, a tagged object that passes a nullable cast and has none of the class's
-    # fields. It left the untagged set in #330 and is kept out of this walk by name.
+    # fields. The untagged set does not hold the null register, so it is added by name
+    # (#330).
     fixed = E._UNTAGGED | {r for r, role in E.ROLE.items() if role == "NULL"}
 
     def charge(n):
@@ -1763,8 +1712,8 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                 del locs[k]
 
         def tts(a, seed):
-            # TypeTestABI: the stub hands back the instance, the type and the two type
-            # argument vectors and nothing else, and the flags are its own.
+            # TypeTestABI: the stub preserves the instance, the type and the two type
+            # argument vectors and nothing else, and it writes the flags.
             for r in [r for r in locs if isinstance(r, str) and r not in E._T.tts_keeps]:
                 del locs[r]
             for r in [r for r in sym if r not in E._T.tts_keeps]:
@@ -1999,7 +1948,8 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
         return (locs, facts, sym, cur[0], frozenset(fptr)), exits
 
     def edge(state, src, dst, record):
-        """The state on the edge from src to dst: a cid check's verdict, a Smi test's."""
+        """The state on the edge from src to dst, with what a class-id check or a Smi
+        test at the end of src proves there."""
         last = blocks[src].insns[-1] if blocks[src].insns else None
         if last is None:
             return state
@@ -2057,10 +2007,10 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
         charge(len(lx) + len(ly) + len(fx) + len(fy) + len(sx))
         locs = {k: v for k, v in lx.items() if ly.get(k) == v}
         # A location that holds a different value on each path, each proven the same
-        # class, holds a value proven that class all the same: two casts on two paths,
-        # or a copy on one and a reload of the spill on the other. It gets a value number
-        # of its own, this join's, and whatever held that number before held an older
-        # value under it and is forgotten, its facts and its symbols with it.
+        # class, holds a value proven that class: two casts on two paths, or a copy on one
+        # and a reload of the spill on the other. It gets a value number of this join's
+        # own. Whatever held that number before held an older value under it and is
+        # forgotten, with its facts and its symbols.
         phis = {}
         for k, v in lx.items():
             w = ly.get(k)
@@ -2086,10 +2036,10 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
         flags = gx if gx == gy and not (gx and gx[0][1:2] and gx[0][1] in stale) else None
         return locs, facts, sym, flags, px | py
 
-    # Sweeps in reverse postorder, each block's state the meet of its predecessors' at
-    # the time it is reached, until a sweep changes nothing. A predecessor not yet
-    # walked is left out, the optimistic start a must-analysis takes; every one is walked
-    # in the first sweep, so each later sweep meets each edge once.
+    # Sweeps in reverse postorder, each block's state the meet of its predecessors' at the
+    # time it is reached, until a sweep changes nothing. A predecessor not yet walked is
+    # left out, the optimistic start a must-analysis takes. Every one is walked in the
+    # first sweep, so each later sweep meets each edge once.
     order, seen, todo = [], set(), [(entry, False)]
     while todo:
         x, done = todo.pop()
@@ -2111,8 +2061,8 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
             ins = [edge(OUT[p], p, a, False) for p in preds[a]
                    if p in OUT and a in blocks[p].succ]
             ins += [EXITS[p][a] for p in preds[a] if a in EXITS.get(p, {})]
-            # The entry is entered with nothing known, and so is a block a path the
-            # entry does not reach flows into.
+            # Nothing is known at the entry, nor in a block that has a predecessor the
+            # entry does not reach.
             if a == entry or any(p not in reach for p in preds[a]):
                 ins.append(nothing)
             if not ins:
@@ -2146,8 +2096,9 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
     out = {}
     for (a, base, off, cs) in found:
         classes = {by_class[c] for c, _s in cs if c in by_class}
-        # Two casts of one value to two classes: one extends the other, and the deeper
-        # one's map is the larger. Two that do not are a contradiction, and name nothing.
+        # When one value was cast to two classes and one extends the other, the deeper
+        # one's map is the larger. Two unrelated classes are a contradiction and name
+        # nothing.
         deep = [c for c in classes
                 if all(o is c or cast_extends(c, o) for o in classes)]
         if len(deep) != 1:
@@ -2161,8 +2112,8 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
 
 
 def cast_extends(c: CastClass, o: CastClass) -> bool:
-    """True when class `c` extends class `o`: every class extending c extends o, c's own
-    id among them."""
+    """True when class `c` extends class `o` or is `o`: c's id and those of every class
+    extending it are all among o's."""
     return c.subclasses <= o.subclasses
 
 
@@ -2171,9 +2122,9 @@ def lift_tables(image, fr, accessors: bool) -> tuple:
     """(layout, allocs, casts): the three tables tier 3 reads beside the selectors.
 
     `accessors` folds the implicit accessors' names into the field layout before the
-    other two are built over it, which is what `lift` and `ffi` have always done and
-    `decompile` has not. The two are kept apart, in a `jadart serve` session as well,
-    so neither command's output moves (keep.py)."""
+    other two are built over it. `lift` and `ffi` ask for that and `decompile` does
+    not. The two results are kept apart, in a `jadart serve` session as well, so
+    neither command's output changes with the other (keep.py)."""
     layout = recover_fields(fr, getattr(image, "arch", None))
     if accessors:
         layout.add_accessor_names(recover_accessors(image, fr, layout))

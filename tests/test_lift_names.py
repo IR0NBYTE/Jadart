@@ -453,10 +453,6 @@ def test_every_name_the_body_reads_is_bound_somewhere_in_it():
     name, and no substitution reaches that target's lines. `_carry_out` now counts such a
     register as escaped, the same way it counts one an exit writes back, so the loop keeps
     the name and the declaration stays.
-
-    This is the invariant SSA gives a decompiler for free, and why Ghidra cannot print
-    one: its `ClangVariableDecl` tokens come from the HighVariables the body uses, so a
-    declaration is derived from the variable set rather than emitted where the value is.
     """
     if not _capstone_available():
         _skip("  SKIP test_every_name_the_body_reads_is_bound_somewhere_in_it")

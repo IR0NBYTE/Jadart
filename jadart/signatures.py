@@ -1,49 +1,32 @@
-"""Naming library code whose names were stripped, by matching its shape against
-reference builds where the names survived.
+"""Names library code whose names were stripped, by matching its shape against reference
+builds where the names survived.
 
-WHY THIS EXISTS. jadart recovers ~73% of function names on an ordinary Flutter build,
-straight out of the snapshot. On a `--obfuscate` build that collapses to ~2%: Dart's
-obfuscator renames dart:core and the Flutter framework too, so `toRadixString` and
-`padLeft` are not merely hidden, they are absent from the binary. Nothing in the file
-can be parsed into them.
+An `--obfuscate` build renames dart:core and the Flutter framework along with the app, so
+names like `toRadixString` are absent from the binary. The code of those functions is
+still there, and it is the same code every app of that Dart release ships.
 
-But the *code* of those functions is still there, and it is the same code every app of
-that Dart release ships. So the names can come from somewhere else: a reference build
-where they survive. That is what this module does.
+A signature is made from the first instructions of a function (`WINDOW`) and holds three
+hashes, matched strongest first:
 
-THE IDEA IS GHIDRA'S Function ID, not the implementation. Ghidra hashes each function
-twice, once with operands masked (robust to relinking) and once with constants kept (tells
-near-identical variants apart), and disambiguates what is left using the call graph: two
-functions with identical bodies that call different subfunctions are told apart by their
-callees. Entries known to be undiscriminating are marked Auto Fail and never matched.
-Every one of those ideas is used below. docs/dev/architecture.md says what differs.
+  * `ctx`: the pooled hash plus the shapes of the functions it calls directly;
+  * `pooled`: the instructions with what each object-pool load
+    (`ldr xN, [x27, #off]`) reads added to it. A string literal survives obfuscation, so
+    `[PP:"time of request: "]` is the strongest evidence on the builds that need it;
+  * `body`: the instructions alone, with the operands that move between builds masked.
 
-WHAT WE DO DIFFERENTLY, because the target is Dart AOT rather than native object code:
+It refuses what cannot be told apart: a function with too few distinctive instructions
+(`MIN_SCORE`), a wrapper that jumps through a native pool entry, a compiler-generated
+forwarder, and any hash that two names claim. Many Dart calls are indirect jumps through a
+pool entry and not a `bl`, so `ctx` often has few callees to add.
 
-  * Ghidra masks constant operands because it cannot say what they mean. We can. An arm64
-    Dart function reaches its constants through the object pool (`ldr xN, [x27, #off]`),
-    and jadart already resolves that offset to the string or function it names. So where
-    Ghidra keeps a raw immediate, we key on the *resolved referent*: `[PP:"time of
-    request: "]`. String literals survive obfuscation untouched, which makes them the
-    single strongest signal available on exactly the builds that need it most.
+Only library code gets a name. An app's own functions appear in no reference build and
+stay anonymous.
 
-  * The pool also tells us an entry's KIND (a tagged ref, a raw immediate, a native
-    function, or empty). That is stable across builds of the same source and costs
-    nothing to include.
+A matched name is inferred from a different binary, not read from this one, and every
+caller must keep the two apart: `Match.level` says how it was reached, and `MARK` ends the
+name wherever it is printed.
 
-  * Ghidra's parent/child relation walks call edges. Ours does too, but a Dart AOT call is
-    often an indirect jump through a pool entry rather than a `bl`, so the direct-call
-    graph is thinner than in native code. We use it where it exists and lean on the pool
-    referents where it does not.
-
-WHAT THIS WILL NEVER DO. It names library code, not the program. An app's own functions
-appear in no reference build, so they stay anonymous, exactly as FLIRT names libc and not
-your `main`. That is the useful half of the split: after a match pass, what is still
-unnamed is the part somebody wrote.
-
-HONESTY. A matched name is an inference from a different binary, not a fact read out of
-this one. Every caller must keep the two apart; `Match.level` says how it was reached and
-renderers mark matched names so a reader can see which is which.
+The idea is that of Ghidra's Function ID. See docs/dev/architecture.md.
 """
 from __future__ import annotations
 
@@ -65,35 +48,32 @@ from .disasm import (MAX_INSNS, MissingDisassembler, UnsupportedArch, build_pool
 _IMM = re.compile(r"#-?(?:0x[0-9a-f]+|\d+)")
 
 # A call or a branch scores nothing towards a function being distinctive: a body made of
-# calls looks like every other body made of calls. Ghidra excludes calls and no-ops from
-# its instruction-count threshold for the same reason.
+# calls looks like every other body made of calls.
 _UNSCORED = frozenset(("bl", "blr", "b", "br", "ret", "nop", "b.eq", "b.ne", "b.lt",
                        "b.le", "b.gt", "b.ge", "b.hi", "b.hs", "b.lo", "b.ls", "b.mi",
                        "b.pl", "b.vs", "b.vc", "b.al"))
 
 # A function that only sets up an arguments descriptor and jumps through a native pool
-# entry carries no shape of its own: dart:core generates the same wrapper for many
-# different natives, and the pool entry that would tell them apart holds a null that the
-# runtime patches on load. Recognising the shape is cheaper and more honest than
-# discovering the collision later, so these never enter a library (Ghidra's Auto Fail).
+# entry has no shape of its own. dart:core generates the same wrapper for many natives,
+# and the pool entry that would tell them apart holds a null that the runtime patches on
+# load. These never enter a library.
 _NATIVE_KINDS = frozenset(("native", "empty"))
 
-# How far into a function to look. Long enough to be distinctive, short enough that a
-# tail difference (an inlined callee that only one build chose to inline) does not throw
-# the whole match away.
+# How many instructions of a function to look at. Enough to be distinctive, and few enough
+# that a difference in the tail, such as a callee only one build inlined, does not lose
+# the match.
 WINDOW = 24
 
-# Minimum scored instructions for a function to be worth signing at all.
+# The fewest scored instructions a function must have to be signed.
 MIN_SCORE = 10
 
 
 def _pool_kinds(fr) -> dict:
     """ObjectPool byte offset -> a stable description of what the entry holds.
 
-    build_pool_map only labels strings and function names, because that is all a human
-    reader wants in a listing. For matching we also want the entries it leaves out: an
-    immediate's value and an entry's kind are both stable across builds of the same
-    source, and they are all that separates some functions.
+    build_pool_map labels only strings and function names. An immediate's value and an
+    entry's kind are also stable across builds of the same source, and for some functions
+    they are the only difference.
     """
     out = {}
     for idx, (kind, val) in enumerate(fr.pool):
@@ -105,11 +85,11 @@ def _pool_kinds(fr) -> dict:
 def normalise(dis, pool_map: dict, pool_kinds: dict, window: int = WINDOW):
     """Turn a disassembled range into (body, pooled, score, calls, is_native_thunk).
 
-    `body`   masks every operand that legitimately moves between two builds of the same
-             source: pc-relative branch displacements, and pool offsets (the pool is laid
-             out differently in every build).
-    `pooled` is `body` with each pool reference replaced by what it actually points at,
-             which is the discriminating detail `body` throws away.
+    `body` masks every operand that moves between two builds of the same source:
+    pc-relative branch displacements, and pool offsets, since the pool is laid out
+    differently in every build. `pooled` is `body` with what each pool reference points at
+    added to it. `score` counts the instructions that are not calls or branches, and
+    `calls` are the targets of the direct ones.
     """
     body, pooled, score, calls = [], [], 0, []
     far_base = {}
@@ -126,8 +106,8 @@ def normalise(dis, pool_map: dict, pool_kinds: dict, window: int = WINDOW):
                 if pool_kinds.get(off) in _NATIVE_KINDS:
                     native_thunk = True
 
-        # Track the far-load base registers exactly as annotate() does, and drop one the
-        # moment anything overwrites it, an untracked clobber turns a later load into a
+        # Track the far-load base registers as annotate() does, and drop one as soon as
+        # anything overwrites it. A missed overwrite would turn a later load into a
         # reference to a pool entry that was never read.
         fb = _add_imm_from_pp(op) if mn == "add" else None
         if fb is not None:
@@ -151,10 +131,9 @@ def normalise(dis, pool_map: dict, pool_kinds: dict, window: int = WINDOW):
 def _h(parts) -> int:
     """FNV-1a over the joined parts.
 
-    Deliberately NOT Python's hash(): that is salted per process for strings, so a library
-    written today would miss every entry when read back tomorrow, and the file format
-    would be silently worthless. Signature files have to mean the same thing in every run
-    on every machine, so the hash is spelled out here.
+    Python's hash() is salted per process for strings, so a library written in one run
+    would match nothing in the next. A signature file has to mean the same thing in every
+    run on every machine.
     """
     h = 0xCBF29CE484222325
     for b in "\n".join(str(p) for p in parts).encode("utf-8", "surrogatepass"):
@@ -177,10 +156,9 @@ class Sig:
 def signatures(image, fr, window: int = WINDOW, min_score: int = MIN_SCORE) -> dict:
     """pc_offset -> Sig for every range in the image worth signing.
 
-    Two passes, because a context hash needs its callees' body hashes: the first pass
-    signs every range on its own, the second folds in the callees. One level deep only.
-    Deeper is possible and buys little: by the second level the shapes being folded in
-    are mostly the same runtime stubs for every function in the binary.
+    Two passes, because a context hash needs its callees' body hashes: the first signs
+    every range on its own, and the second adds the callees. One level deep only: at the
+    second level the callees are mostly the same runtime stubs for every function.
     """
     pool_map = build_pool_map(fr, getattr(image, "arch", None))
     kinds = _pool_kinds(fr)
@@ -190,9 +168,9 @@ def signatures(image, fr, window: int = WINDOW, min_score: int = MIN_SCORE) -> d
         try:
             dis = disassemble_range(image, cr, max_insns=window)
         except (MissingDisassembler, UnsupportedArch):
-            # Same reason as callgraph.build_index: caught per range this returns an
-            # empty signature set, so `--sigs` on arm32 would quietly match nothing and
-            # look like a library with no entries for this binary.
+            # Not skipped like the errors below: caught per range, this would give an
+            # empty signature set, and `--sigs` on such a target would match nothing
+            # without an error. callgraph.build_index does the same.
             raise
         except Exception:
             continue
@@ -218,29 +196,27 @@ def signatures(image, fr, window: int = WINDOW, min_score: int = MIN_SCORE) -> d
 _AT = re.compile(r"@\d+")     # per-build private-library id, not part of the source name
 
 #: Compiler-generated forwarders, excluded from every library. `dyn:+`, `dyn:-` and
-#: `dyn:*` are the dynamic-invocation forwarders for those operators; they are emitted
-#: from one template and differ only in an operand this normalisation masks, so within a
-#: single reference build four of thirty of their shape groups already carry more than one
-#: name. Nothing is lost by dropping them: the name only says "dynamic call forwarder",
-#: which the call site already shows. Ghidra reaches for Auto Fail on the same grounds.
+#: `dyn:*` are the dynamic-invocation forwarders for those operators. They come from one
+#: template and differ only in an operand that is masked here, so their shapes carry more
+#: than one name. The name would only say "dynamic call forwarder", which the call site
+#: already shows.
 _GENERATED = ("dyn:",)
 
 
 def is_signable(name: str) -> bool:
-    # A name holding a line break cannot be written on its line of the library: save()
-    # puts each name raw after a tab, so `\n` split the entry and load() refused the whole
-    # file. Names come from the reference binary, so only a crafted one has such a name,
-    # and leaving that one function unsigned costs nothing (#49). Nor one past NAME_CUT:
-    # one string names any number of functions and the library writes it once for each,
-    # and no real name comes near it, 157 characters at most over the corpus (#94).
+    # save() puts each name raw on a line of its own, so a name with a line break would
+    # split the entry and load() would refuse the whole file (#49). A name past NAME_CUT
+    # is left out too: one string can name any number of functions, and the library writes
+    # it once for each (#94).
     return (not name.startswith(_GENERATED) and "\n" not in name and "\r" not in name
             and len(name) <= NAME_CUT)
 
 
 def base_name(n: str) -> str:
-    """`_debugPrintTask@126110992` and `_debugPrintTask@114110992` are the same function.
-    The trailing number is a per-build id for the private library that owns it, so it
-    differs between two builds of identical source and must not count as a disagreement."""
+    """The name without the per-build id of the private library that owns it:
+    `_debugPrintTask@126110992` and `_debugPrintTask@114110992` are the same function.
+    The id differs between two builds of identical source and must not count as a
+    disagreement."""
     return _AT.sub("", n)
 
 
@@ -248,10 +224,9 @@ def base_name(n: str) -> str:
 class Library:
     """Signatures from one or more reference builds, indexed for lookup.
 
-    A hash that two reference builds disagree about is dropped rather than guessed at.
-    That is the whole reason to ingest more than one reference: with a single build,
-    a shape shared by two functions is invisible, because only one of them survived
-    tree-shaking to claim it.
+    A hash that more than one name claims is dropped. More than one reference helps to
+    find these: in a single build only one of two functions with the same shape may have
+    survived tree-shaking.
     """
     by_ctx: dict = field(default_factory=dict)
     by_pooled: dict = field(default_factory=dict)
@@ -264,8 +239,8 @@ class Library:
 
 
 def _index(pairs) -> tuple:
-    """Collapse (hash -> names seen) to (hash -> the one name), dropping every hash that
-    more than one name claims."""
+    """Collapse (hash, name) pairs to {hash: the one name}, dropping every hash that
+    more than one name claims. Also returns how many were dropped."""
     seen = {}
     for h, name in pairs:
         seen.setdefault(h, set()).add(name)
@@ -284,8 +259,8 @@ def build(paths, window: int = WINDOW, min_score: int = MIN_SCORE,
         if progress:
             progress(path)
         image, fr, hdr = load_instructions(_resolve(path))
-        # As written: the library holds names as the binary has them, and whatever prints
-        # one escapes it there (merge, the call graph), so it is never escaped twice.
+        # As written in the binary. Whatever prints a name escapes it there (merge, the
+        # call graph), so it is never escaped twice.
         names = function_name_by_pc(image, fr, raw=True)
         sigs = signatures(image, fr, window, min_score)
         n = 0
@@ -320,8 +295,8 @@ class Match:
 
 
 #: How a match was reached, strongest first. `context` agreed on the shape, on everything
-#: its pool entries point at, AND on the shapes of the functions it calls; `shape` agreed
-#: on the masked instruction sequence alone.
+#: its pool entries point at and on the shapes of the functions it calls. `pool` agreed on
+#: the first two, and `shape` on the masked instruction sequence alone.
 LEVELS = ("context", "pool", "shape")
 
 
@@ -348,19 +323,15 @@ def match(image, fr, lib: Library, window: int = WINDOW,
 # Folding matches into the names a binary carries itself
 # ---------------------------------------------------------------------------
 
-#: Marks a name this binary does not contain. Everything without it was read out of the
-#: snapshot or the ELF symbol table and is a fact; everything with it was inferred from a
-#: different binary that happened to have the same code, and is right around 99% of the
-#: time rather than always. A reader who cannot tell those apart has been misled, so the
-#: mark is not optional and renderers must not strip it.
+#: Marks a name this binary does not contain. A name without it was read out of the
+#: snapshot or the ELF symbol table. A name with it was inferred from a different binary
+#: with the same code, and can be wrong, so renderers must not strip the mark.
 MARK = "~"
 
 
 def merge(pc_to_name: dict, matches: dict) -> tuple:
-    """Fold matched names into recovered ones. Returns (merged, added).
-
-    A name the binary carries always wins over a matched one, even when they disagree:
-    the binary is evidence and the library is inference.
+    """Fold matched names into recovered ones. Returns (merged, added). A name the binary
+    carries always wins over a matched one, even when they disagree.
     """
     merged = copy.copy(pc_to_name)      # and what a disasm.Names holds beside them
     added = 0
@@ -374,9 +345,9 @@ def merge(pc_to_name: dict, matches: dict) -> tuple:
 
 
 def names_with_signatures(image, fr, sigs_path: str | None) -> tuple:
-    """The pc -> name map every renderer uses, with a signature library folded in when
-    one was asked for. Returns (pc_to_name, note) where note is a one-line summary for
-    the output header, or None when no library was used."""
+    """(pc_to_name, note): the pc -> name map every renderer uses, with the signature
+    library at `sigs_path` folded in when one is given. `note` is a one-line summary
+    for the output header, or None when no library was used."""
     pc_to_name = function_name_by_pc(image, fr)
     if not sigs_path:
         return pc_to_name, None
@@ -396,12 +367,10 @@ FORMAT = "jadart-signatures-1"
 
 
 def check_out(path: str, refs=()) -> None:
-    """Refuse a path save() cannot write to, or must not, before anything is built.
-
-    Building reads every reference first, which takes a while on real apps, and a wrong
-    `-o` used to come out only after that, as an OSError the CLI reported as a bug in
-    jadart (#97). This catches what can be seen up front, a directory read only to
-    someone else excepted; save() turns anything else into the same InputError."""
+    """Refuse a path save() cannot write to, or must not, with an InputError before
+    anything is built, since building reads every reference first (#97). `refs` are the
+    references, which the library must not overwrite. What cannot be seen here, such as
+    a missing write permission, is the same InputError from save()."""
     from .errors import InputError
     if not path:
         raise InputError("-o is empty: it names the file to write the library to")
@@ -416,8 +385,8 @@ def check_out(path: str, refs=()) -> None:
     if not stat.S_ISDIR(st.st_mode):
         raise InputError(f"{path}: cannot write the library there: {parent} is not a "
                          f"directory")
-    # `signatures ref.so -o ref.so` wrote the library over the reference it was read from,
-    # and so did an `-o` naming the libapp.so inside a reference given as a directory.
+    # A reference can be given as a directory, so `-o` is also compared with the binary
+    # inside it.
     from .source import binary_path
     if os.path.exists(path):
         for ref in refs:
@@ -431,25 +400,24 @@ def check_out(path: str, refs=()) -> None:
 
 
 def save(lib: Library, path: str) -> None:
-    """Write `lib` to `path`. An output path is user input, so a failure to write it is
-    an InputError naming the path, not a builtin exception (#97)."""
+    """Write `lib` to `path`. A failure to write is an InputError naming the path
+    (#97)."""
     from .errors import InputError
     try:
         f = open(path, "w", encoding="utf-8")
     except OSError as exc:
         raise InputError(f"{path}: cannot write the library there: "
                          f"{exc.strerror or exc}") from exc
-    # A descriptor of its own, so what was written can still be found once `f` is closed,
-    # whatever the path names by then.
+    # A descriptor of its own, so that the file written can still be reached once `f` is
+    # closed, whatever the path names by then.
     fd = os.dup(f.fileno())
     try:
         with f:
             f.write(f"# {FORMAT}\n")
             for src, dart, n in lib.sources:
-                # The source is a path, shown and never matched on, so a line break in it
-                # is spelled out rather than allowed to end the line, and so is a byte
-                # that is not UTF-8, which raised UnicodeEncodeError, a bug report, from
-                # the path.
+                # The source is a path that is shown and never matched on. A line break in
+                # it is escaped so that it cannot end the line, and so is a byte that is
+                # not UTF-8, which could not be written.
                 src = src.encode("utf-8", "backslashreplace").decode("utf-8")
                 src = src.replace("\r", "\\r").replace("\n", "\\n")
                 f.write(f"# from\t{dart}\t{n}\t{src}\n")
@@ -468,13 +436,13 @@ def save(lib: Library, path: str) -> None:
 
 
 def _discard(fd: int, path: str) -> None:
-    """Undo a library save() could not finish: on a full disk, say, or at Ctrl-C.
+    """Undo a library save() could not finish, on a full disk or at Ctrl-C.
 
-    A library cut short loads as a smaller one with nothing to say so, which names fewer
-    functions without a word. So the file is emptied through its own descriptor, which
-    reaches it behind a symlink or a hard link too, and load() refuses an empty file.
-    Then it is removed, but only while the path still names that same plain file: a
-    pipe, a device or a link is not ours to remove, and nor is a file put there since."""
+    A library cut short would load as a smaller one with no error. So the file is
+    emptied through its own descriptor, which also reaches it behind a symlink or a
+    hard link, and load() refuses an empty file. Then it is removed, but only while the
+    path still names that same plain file: a pipe, a device, a link or a file put there
+    since is not ours to remove."""
     try:
         os.ftruncate(fd, 0)
     except OSError:
@@ -489,23 +457,20 @@ def _discard(fd: int, path: str) -> None:
 
 
 #: A body line as save() writes it: a table tag, the shape hash as 16 hex digits, a name.
-#: int(h, 16) alone would also take `+1`, ` 1` or `1_0`, which save() never writes. A name
-#: can be empty: build() keeps base_name(), which is '' for a name that is only
-#: `@<digits>`.
+#: int(h, 16) alone would also take `+1`, ` 1` or `1_0`. A name can be empty: base_name()
+#: gives '' for a name that is only `@<digits>`.
 _ENTRY = re.compile(r"([cpb])\t([0-9a-f]{16})\t(.*)")
 #: A `# from` line. The count is bounded because int() refuses a string of more than
 #: 4300 digits with a ValueError of its own.
 _SOURCE = re.compile(r"# from\t([^\t]*)\t([0-9]{1,18})\t(.*)")
-#: The longest line load() reads. A name or a path is far shorter, and without a bound a
-#: line with no newline after a valid header, `<(printf '# jadart-signatures-1\n'; cat
-#: /dev/zero)` say, was read until memory ran out (#49).
+#: The longest line load() reads. A name or a path is far shorter, and without a bound an
+#: endless line after a valid header would be read until memory ran out (#49).
 MAX_LINE = 1 << 20
 
 
 def load(path: str) -> Library:
-    """Read a library save() wrote. A `--sigs` path is user input, so anything wrong with
-    it is an InputError naming the path, and the line, rather than a builtin exception
-    the CLI would report as a bug in jadart."""
+    """Read a library save() wrote. Anything wrong with the file is an InputError
+    naming the path and, for a bad line, its number."""
     from .errors import InputError
     try:
         st = os.stat(path)
@@ -519,12 +484,12 @@ def load(path: str) -> Library:
     tables = {"c": lib.by_ctx, "p": lib.by_pooled, "b": lib.by_body}
     header = f"# {FORMAT}".encode()
     try:
-        # Bytes, decoded a line at a time, so a line that is not UTF-8 can be named. A
-        # pipe (`--sigs <(zcat lib.sig.gz)`) reads like a file.
+        # Bytes, decoded a line at a time, so that a line that is not UTF-8 can be named.
+        # A pipe (`--sigs <(zcat lib.sig.gz)`) reads like a file.
         with open(path, "rb") as f:
-            # No more of the first line than the header and its line end: a file that
-            # does not start with the header, even /dev/zero or a large one with no
-            # newline, is refused without being read to its end.
+            # No more of the first line than the header and its line end, so that a file
+            # without the header, even an endless one, is refused without being read to
+            # its end.
             head = f.readline(len(header) + 2)
             if head.rstrip(b"\r\n") != header:
                 raise InputError(f"{path}: not a jadart signature file (it starts "

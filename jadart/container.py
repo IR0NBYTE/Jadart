@@ -1,38 +1,27 @@
 """Read the APK or IPA around the snapshot: extract its assets, inventory the rest.
 
-`export` recovers the Dart. That is one file out of a hundred in a real app, and everything
-an analyst wants next is in the others: the certificate the app pins against, the JSON that
-names the backend, the model it ships, the manifest that says whether it allows cleartext
-traffic. jadx already draws this line, `sources/` for the code it decompiles, `resources/`
-for everything else, and the split is right. What changes for Flutter is where the line
-falls, because a Flutter APK holds two programs:
+`export` recovers the Dart, which is one file of the container. A Flutter APK holds two
+programs and their data:
 
     lib/<abi>/libapp.so            the Dart, which is what jadart decompiles
-    classes.dex                    the Android embedding, which is jadx's job
+    classes.dex                    the Android embedding
     assets/flutter_assets/         the Dart side's data, in Flutter's own formats
     AndroidManifest.xml, res/      the Android container
 
-The idea is borrowed; the implementation should not be. Copying `res/`, `META-INF/` and
-three copies of a 10 MB Flutter engine out of the zip would add nothing to bytes the user
-already has, and `unzip` and apktool do it better. So only the part jadart improves is
-written out, and everything else is inventoried and handed to whichever tool owns it:
+Only the asset bundle is written out, because it is the only part jadart leaves more
+readable than the zip did. Everything else is counted and listed with what reads it:
 
     sources/        decompiled Dart                     (written by export)
     assets/         the Flutter asset bundle, unwrapped and decoded
     assets.txt      what each asset is, and which are worth opening first
     container.txt   everything else in the container, and what reads it
 
-Two of Flutter's own formats are decoded rather than copied, because a byte-for-byte copy
-of either is useless to a reader:
-
-`NOTICES.Z` is gzip. Inside is every licence of every package the app links, which is a
-complete third-party dependency inventory, often the fastest way to learn that an app
-bundles a particular crypto or analytics library. Nobody thinks to gunzip a file with that
-extension, so it is unpacked here and the package names are pulled out beside it.
-
-`AssetManifest.bin` is Flutter's StandardMessageCodec. This one is not optional: Flutter
-stopped shipping the readable `AssetManifest.json` after 3.10, so on any current app the
-binary is the ONLY index of what the app declares as an asset.
+Two of Flutter's own formats are decoded, because a byte-for-byte copy of either cannot be
+read as text. `NOTICES.Z` is gzip, and holds the licence of every package the app links:
+it is unpacked, and the package names are listed beside it. `AssetManifest.bin` is
+Flutter's StandardMessageCodec. Flutter stopped shipping the readable `AssetManifest.json`
+after 3.10, so on a current app the binary is the only index of what the app declares as
+an asset.
 """
 from __future__ import annotations
 
@@ -48,27 +37,25 @@ import shutil
 import zipfile
 import zlib
 
-#: Every text file jadart writes is UTF-8 with LF endings, on every platform.
-#: Without the explicit encoding Python uses the locale one, and a Windows console
-#: at cp1252 aborted an export partway through on the first recovered string it
-#: could not represent. Recovered text is arbitrary bytes out of someone else's
-#: binary, so it is escaped rather than allowed to fail, and the newline is pinned
-#: so the same input exports to the same bytes wherever it runs.
+#: Every text file jadart writes is UTF-8 with LF endings, on every platform, so the same
+#: input exports to the same bytes wherever it runs. The locale encoding, cp1252 on a
+#: Windows console, cannot represent every recovered string, and what cannot be encoded is
+#: escaped so that it does not abort the export.
 TEXT_OUT = {"encoding": "utf-8", "errors": "backslashreplace", "newline": "\n"}
 
 # Anything bigger than this is not being unpacked from an untrusted container.
 MAX_MEMBER = 1_500_000_000
 MAX_TOTAL = 4_000_000_000
-#: NOTICES.Z is a licence text file. Anything past this is a decompression bomb, not a
-#: licence: the whole Flutter framework's notices come to a few hundred KB.
+#: NOTICES.Z is a licence text file, and the whole Flutter framework's notices come to a
+#: few hundred KB. Anything past this is treated as a decompression bomb.
 MAX_NOTICES = 64_000_000
 #: AssetManifest.bin nests lists and maps, and the reader recurses once per level. Flutter
-#: writes two. A crafted file nesting thousands raises RecursionError, which is neither a
-#: ContainerError nor catchable by anyone following the documented API.
+#: writes two. A crafted file nesting thousands would raise RecursionError, which is not a
+#: ContainerError.
 MAX_MANIFEST_DEPTH = 64
 
 
-# ── Flutter's StandardMessageCodec ──────────────────────────────────────────
+# -- Flutter's StandardMessageCodec ------------------------------------------
 
 _NULL, _TRUE, _FALSE, _I32, _I64, _BIGINT, _F64 = 0, 1, 2, 3, 4, 5, 6
 _STR, _U8, _I32L, _I64L, _F64L, _LIST, _MAP, _F32L = 7, 8, 9, 10, 11, 12, 13, 14
@@ -157,7 +144,7 @@ def decode_asset_manifest(raw: bytes):
     return _Reader(raw).value()
 
 
-# ── NOTICES ────────────────────────────────────────────────────────────────
+# -- NOTICES ----------------------------------------------------------------
 
 _SEP = "-" * 80
 
@@ -184,7 +171,7 @@ def notice_packages(text: str) -> list:
     return out
 
 
-# ── type sniffing ──────────────────────────────────────────────────────────
+# -- type sniffing ----------------------------------------------------------
 
 _MAGIC = (
     (b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF8", "gif"),
@@ -197,7 +184,7 @@ _MAGIC = (
     (b"\x1aE\xdf\xa3", "webm/mkv"), (b"TFL3", "tflite model"),
 )
 
-# Names that are worth a second look on any app: material an analyst is usually hunting for.
+# Names worth a second look on any app.
 _NOTABLE = ("cert", "key", "token", "secret", "password", "credential", "config", "api",
             "firebase", "google-services", ".env", "private", "keystore", "jks", "p12",
             "pem", "seed", "license", "auth")
@@ -228,15 +215,14 @@ def sniff(name: str, head: bytes) -> tuple:
     return kind, notable
 
 
-# ── routing ────────────────────────────────────────────────────────────────
+# -- routing ----------------------------------------------------------------
 
 def asset_path(member: str):
     """Where a flutter_assets member lands under `assets/`, or None if it is not one.
 
-    Matching is on path segments rather than on container type, so an APK's
-    `assets/flutter_assets/...` and an IPA's
-    `Frameworks/App.framework/flutter_assets/...` are handled by one rule with neither
-    special-cased. `.` and `..` are dropped before anything is written.
+    Matching is on path segments, so an APK's `assets/flutter_assets/...` and an IPA's
+    `Frameworks/App.framework/flutter_assets/...` follow one rule. `.` and `..` are
+    dropped before anything is written.
     """
     norm = member.replace("\\", "/")
     if norm.endswith("/"):
@@ -248,9 +234,8 @@ def asset_path(member: str):
     return posixpath.join(*rest) if rest else None
 
 
-# Each bucket is (label, what actually reads it). Naming the right tool is more use than
-# a worse copy of its output, jadart does not decode AXML or Android resources, and
-# pretending otherwise by dumping the raw blobs helps nobody.
+# Each bucket is (label, what reads it). jadart does not decode AXML or Android resources,
+# so it names a tool for them and does not dump the raw blobs.
 GROUPS = (
     ("dart snapshot", "the Dart, which is what jadart just decompiled"),
     ("flutter engine", "the Flutter runtime itself, not this app's code"),
@@ -266,12 +251,10 @@ GROUPS = (
 def group_of(member: str) -> str:
     """Which inventory bucket a non-asset container member belongs to.
 
-    A Flutter app ships three kinds of native code and they want three different answers.
-    Two are the platform's: the snapshot jadart just read, and the engine, which is
-    Flutter's own binary and not this app at all. The third is the app's, and it is the
-    one an analyst usually needs next, `package:ffi` targets and plugin JNI both land
-    there, and in a CTF it is routinely where the check actually lives. Leaving it in
-    `other` says "nothing here", which is the opposite of true.
+    A Flutter app ships three kinds of native code: the snapshot, the engine, which is
+    Flutter's own binary, and the app's own libraries, where `package:ffi` targets and
+    plugin JNI land. The last have a bucket of their own because an analyst usually needs
+    them next, and `other` would hide them.
     """
     parts = [p for p in member.replace("\\", "/").split("/") if p not in ("", ".", "..")]
     if not parts:
@@ -283,8 +266,8 @@ def group_of(member: str) -> str:
                                           and "Flutter.framework" in parts):
         return "flutter engine"
     # Anything else compiled: `lib/<abi>/*.so` on Android, a `.dylib` or the Mach-O at the
-    # root of a `<Name>.framework` on iOS. Matched by shape rather than by name, so a
-    # library nobody has heard of is still routed rather than silently pooled.
+    # root of a `<Name>.framework` on iOS. Matched by shape, so a library with an unknown
+    # name is still routed.
     if (base.endswith((".so", ".dylib"))
             or (len(parts) >= 2 and parts[-2] == base + ".framework")):
         return "native library"
@@ -308,12 +291,11 @@ def abi_of(member: str):
 def unpack(container: str, outdir: str) -> dict:
     """Write outdir/assets/ and inventory the rest of `container`. Returns a stats dict.
 
-    Only the Flutter asset bundle is extracted, because it is the only part jadart leaves
-    more readable than the zip did. Everything else is counted and attributed to the tool
-    that owns it.
-
-    A directory or a bare .so is not a container and yields an empty result rather than an
-    error: `export` is expected to work on all of them.
+    Only the Flutter asset bundle is extracted. Everything else is counted and attributed
+    to the tool that reads it. A directory or a bare .so is not a container and yields an
+    empty result, because `export` has to work on those too. Raises ContainerError for an
+    archive that cannot be read or is past the size limits, and InputError where the
+    output cannot be written.
     """
     stats = {"assets": 0, "assets_bytes": 0, "notable": [], "abis": [], "packages": 0,
              "declared_assets": 0, "members": 0, "bytes": 0, "groups": {}, "renamed": []}
@@ -321,12 +303,11 @@ def unpack(container: str, outdir: str) -> dict:
         return stats
 
     total, inventory, groups = 0, [], {}
-    # Everything zipfile raises on a malformed or hostile archive is turned into a
-    # ContainerError here: BadZipFile for a broken central directory or a failed CRC,
-    # zlib.error mid-stream, NotImplementedError for a compression method it does not
-    # have, RuntimeError for an encrypted member, and OSError reading it. None of those
-    # are catchable by a caller following the documented API. What goes wrong writing
-    # the output is the output's, not the archive's: an InputError naming it (#104).
+    # Everything zipfile raises on a malformed or hostile archive becomes a ContainerError
+    # here: BadZipFile for a broken central directory or a failed CRC, zlib.error
+    # mid-stream, NotImplementedError for a compression method it does not have,
+    # RuntimeError for an encrypted member, and OSError reading it. A failure writing the
+    # output is an InputError naming the output (#104).
     try:
         return _unpack_members(container, outdir, stats, total, inventory, groups)
     except ContainerError:
@@ -370,15 +351,14 @@ def _unpack_members(container, outdir, stats, total, inventory, groups):
                     f"{MAX_TOTAL / 1e9:.1f} GB; refusing to continue.")
             wanted.append((info, rel, _safe_relpath(rel, fallback="unnamed")))
 
-        # One asset written over another lost it without a word, and one whose file
-        # another needed as a directory refused the whole archive after the sources were
-        # written (#104). Asset paths take the library rule (export.unique_each), a name
-        # the archive holds twice is two files, and the files jadart writes beside them
-        # are taken first: from the members named exactly NOTICES.Z and
-        # AssetManifest.bin, which is what Flutter writes. A name that only differs in
-        # case is an asset like any other, where asking the filesystem whether NOTICES.Z
-        # exists said yes to notices.z on macOS and no on Linux. And where an asset needs
-        # one of jadart's names as a directory, jadart does without that file.
+        # Every asset gets a file of its own, and none is written where another needs a
+        # directory (#104). Asset paths take the library rule (export.unique_each), and a
+        # name the archive holds twice is two files. The names jadart writes beside them
+        # are taken first, and only for members named exactly NOTICES.Z and
+        # AssetManifest.bin, which is what Flutter writes. The test is on the archive's
+        # names, because a filesystem that ignores case would take notices.z for
+        # NOTICES.Z. Where an asset needs one of jadart's names as a directory, jadart
+        # does without that file.
         safe = [s for _info, _rel, s in wanted]
         dirs = needed_dirs(safe)
         first = {}
@@ -445,8 +425,8 @@ def _makedirs(outdir: str, path: str) -> None:
 
 def _copy_out(container: str, outdir: str, z, info, dest: str) -> bytes:
     """Write one member to `dest` and return its first 64 bytes, for sniff(). A failure
-    reading it is the archive's and one writing it the output's, so the two are told
-    apart here, where it is still known which was which."""
+    reading it is the archive's and a failure writing it is the output's, so the two
+    are told apart here."""
     head = b""
     with z.open(info) as src, _writing(outdir, dest, "wb") as out:
         while True:
@@ -464,11 +444,7 @@ def _copy_out(container: str, outdir: str, z, info, dest: str) -> bytes:
 
 
 def _write_container_map(outdir: str, container: str, stats: dict):
-    """container.txt: what else is in here, and which tool reads it.
-
-    Someone opening an unfamiliar app needs orientation more than a second copy of bytes
-    they already have. Two lines naming jadx and apktool are worth more than the 37 MB of
-    Flutter engine and Android resources that copying everything used to produce.
+    """container.txt: what else is in the container, and which tool reads it.
     """
     def plural(n):
         return "file " if n == 1 else "files"
@@ -477,8 +453,8 @@ def _write_container_map(outdir: str, container: str, stats: dict):
     out = [f"{os.path.basename(container)}: {stats['members']} members, "
            f"{stats['bytes'] / 1e6:.1f} MB uncompressed\n",
            "\njadart handled\n"]
-    # The snapshot belongs here, not below: listing it again under "also in here" reads as
-    # something left undone, when the whole point is that it was done.
+    # The snapshot is listed as handled and left out of "also in here", where it would
+    # read as something left undone.
     which = (f" ({snap_b / 1e6:.1f} MB across {snap_n} ABIs, one of them read)"
              if snap_n > 1 else f" ({snap_b / 1e6:.1f} MB)")
     out.append(f"  the Dart snapshot{which}\n      -> sources/\n")
@@ -504,13 +480,12 @@ def _write_container_map(outdir: str, container: str, stats: dict):
 
 
 def _expand_notices(outdir: str, adir: str, src) -> int:
-    """NOTICES.Z is gzip. Unpack it and list the packages beside it.
+    """Unpack NOTICES.Z, which is gzip, and list the packages beside it. Returns how many
+    packages it names, or 0 where there is no file or it does not decompress.
 
-    Read through GzipFile in chunks rather than gzip.decompress, because the compressed
-    size says nothing about the expanded size: a 400 KB member of nothing but zeroes
-    expands to 419 MB, and decompress() had already built the whole bytes object before
-    anything could look at it. Measured on a crafted APK: 1.68 GB resident and 838 MB
-    written before the cap existed.
+    Raises ContainerError past MAX_NOTICES. The compressed size says nothing about the
+    expanded size, so it is read through GzipFile in chunks: gzip.decompress would build
+    the whole result before its size could be checked.
     """
     if src is None:                 # no NOTICES.Z, or an asset needs its names (#104)
         return 0
@@ -543,11 +518,12 @@ def _expand_notices(outdir: str, adir: str, src) -> int:
 
 
 def _expand_manifest(outdir: str, adir: str, src, plain, decoded: bool) -> int:
-    """Decode AssetManifest.bin. Current Flutter ships no readable manifest at all.
+    """Decode AssetManifest.bin and return how many assets it declares, or 0 where it
+    cannot be read. Current Flutter ships no readable manifest.
 
     `src` and `plain` are where the members named AssetManifest.bin and
-    AssetManifest.json were written, or None, and `decoded` is False where an asset needs
-    the decoded file's name as a directory (#104)."""
+    AssetManifest.json were written, or None, and `decoded` is False where an asset
+    needs the decoded file's name as a directory (#104)."""
     if src is None:
         if plain is not None:
             try:

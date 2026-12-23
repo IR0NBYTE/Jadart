@@ -1,25 +1,23 @@
 """Hand what Jadart recovers to IDA, Ghidra, radare2 and Frida, on addresses they can use.
 
-Every address here is built one way: the exported symbol the isolate instructions image
-starts at, plus Jadart's pc_offset. That is the address a disassembler shows, and at run
-time it is where that export was loaded plus the same offset. Checked on 58 ELF builds
-and an iOS dylib, 546,037 ranges, with no disagreement; see InstrImage in disasm.py.
+Every address is the exported symbol the isolate instructions image starts at, plus
+Jadart's pc_offset. A disassembler shows that address, and at run time it is where the
+export was loaded plus the same offset (InstrImage in disasm.py).
 
-The generated scripts never carry absolute addresses. Each one resolves the anchor symbol
-inside the tool, compares a few bytes of known code against what it expects, and applies
-nothing if either fails. A database that was rebased still lines up, and a script run
-against the wrong build refuses instead of naming the wrong code. An absolute address in
-the script would mislabel a rebased load without saying so.
+The generated scripts carry no absolute addresses. Each one resolves the anchor symbol
+inside the tool, compares a few bytes of known code with what it expects, and applies
+nothing if either fails. So a rebased database still lines up, and a script run against
+the wrong build refuses.
 
-Names are made safe per tool, because Dart names are not identifiers: they carry `@`,
-`:`, `|`, `-`, `+`, and a stripped build's symbol table adds spaces. IDA refuses those
-unless told otherwise, and radare2 runs a shell for `|` and writes a file for `>` when a
-name reaches its command line unquoted. So every tool gets a name reduced to
-`[A-Za-z0-9_]` with the virtual address appended, which also keeps them unique where
-Dart repeats a name (`build` 90 times on one fixture), and the name as written travels
-only as data: base64 in radare2, a decoded string in IDA and Ghidra.
+Names are made safe per tool, because Dart names are not identifiers: they carry `@`, `:`,
+`|`, `-`, `+`, and a stripped build's symbol table adds spaces. IDA refuses those unless
+told otherwise, and radare2 runs a shell for `|` and writes a file for `>` when a name
+reaches its command line unquoted. So those two get a name reduced to `[A-Za-z0-9_]` after
+a prefix. Ghidra rejects only whitespace and control characters, so its names keep the
+punctuation. Every name carries the virtual address, which keeps it unique where Dart
+repeats one. The Dart name, escaped and cut, is in the comment, and travels as base64.
 
-The Frida output only observes. It logs what a function is called with and what it
+The Frida output only observes: it logs what a function is called with and what it
 returns, and changes nothing.
 """
 from __future__ import annotations
@@ -32,7 +30,7 @@ from dataclasses import dataclass
 from .errors import InputError
 from .fill import NAME_CUT, visible  # hooks imports visible from here too
 
-#: Bumped whenever a field of the `symbols` JSON changes meaning or goes away.
+#: Raised whenever a field of the `symbols` JSON changes meaning or goes away.
 FORMAT_VERSION = 1
 
 FORMATS = ("json", "ida", "ghidra", "r2")
@@ -40,7 +38,7 @@ FORMATS = ("json", "ida", "ghidra", "r2")
 
 @dataclass
 class CodeSymbol:
-    """One code range, with every address a tool might want and where its name came from."""
+    """One code range, with its addresses and where its name came from."""
     pc_offset: int              # into the isolate instructions image, as everywhere in Jadart
     size: int
     va: int                     # anchor value + pc_offset: what a disassembler shows
@@ -52,10 +50,9 @@ class CodeSymbol:
     library: str
     kind: str                   # the Function kind (RegularFunction, ClosureFunction, ...)
     static: bool | None         # None when the static bit could not be calibrated
-    #: Why `entry_offset` is None, when the reason is this binary rather than the target.
-    #: Empty with a None entry means the architecture has no offset in AOT_ENTRY_OFFSET,
-    #: which is a fact about Jadart; a reason here is a fact about the snapshot, and the
-    #: two must not be reported with the same sentence.
+    #: Why `entry_offset` is None, when the reason is this binary. Empty with a None entry
+    #: means AOT_ENTRY_OFFSET has no offset for the architecture, which is a limit of
+    #: Jadart. The two are reported in different words.
     entry_error: str = ""
 
     @property
@@ -70,12 +67,14 @@ class CodeSymbol:
         return f"{self.owner}.{self.name}" if self.owner else self.name
 
     def as_json(self) -> dict:
-        """The names as written: `name`, `owner` and `library` each cut at NAME_CUT
-        characters, and `qualified` the cut owner and name joined. A class name comes
-        back in every function of the class and a library url in every function of the
-        library, so one long name printed whole made the document that count times its
-        length (#94). `cut`, present only then, gives the full length of each field it
-        cut; no name a compiler wrote comes near it."""
+        """The symbol as JSON, names as written. `name`, `owner` and `library` are each
+        cut at NAME_CUT characters, and `qualified` is the cut owner and name joined.
+        `cut`, present only when something was cut, gives the full length of each such
+        field.
+
+        A class name is repeated in every function of the class and a library url in
+        every function of the library, so one long name printed whole would multiply
+        the size of the document (#94)."""
         cut = {}
 
         def part(field, text):
@@ -100,20 +99,18 @@ class CodeSymbol:
 
 
 def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = None) -> list:
-    """Every code range as a CodeSymbol, sorted by address.
+    """Every code range as a CodeSymbol, sorted by address. Raises InputError when the
+    binary has no anchor symbol, or when every range starts outside the instructions
+    image.
 
-    Names and origins follow `jadart functions` exactly (0 differences over 9 binaries).
-    Libraries do not: this reaches the class through the Code object's owner and through
-    PatchClass, so patched library code keeps its class, and a range `functions` leaves
-    without a library gets one here (1868 of 8194 on the clean fixture, 904 of 8188 on the
-    obfuscated one, 2312 of 11051 on the iOS dylib). It also adds the owner class and the
-    kind and static bit of the Function behind the range.
+    Names and origins are those of `jadart functions`. Libraries can differ: this reaches
+    the class through the Code object's owner and through PatchClass, so patched library
+    code keeps its class, and a range `functions` leaves without a library can have one
+    here.
 
-    A range that starts outside the instructions image is dropped rather than given an
-    address, so the returned list can be shorter than `image.all_ranges`. How many were
-    dropped is appended to `notes` when one is passed, because a shorter list that says
-    nothing reads as a binary with fewer functions. If every range is outside, there is no
-    answer to give and that is raised instead."""
+    A range that starts outside the image is dropped, so the list can be shorter than
+    `image.all_ranges`. How many were dropped is appended to `notes` when one is
+    passed."""
     if image.anchor_va is None:
         raise InputError(
             f"this binary has no {image.anchor_symbol} symbol, so there is no anchor to "
@@ -122,7 +119,7 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
     from .program import build_program, static_bit, _FUNCTION_KINDS
     from .signatures import MARK
 
-    # As written: each is escaped where it is printed, and the original travels in base64.
+    # As written: each is escaped where it is printed.
     names = function_name_by_pc(image, fr, raw=True)
     snapshot_pcs = set()
     for ref, name_ref, _ow, _kt in fr.functions:
@@ -167,31 +164,29 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
             kind = _FUNCTION_KINDS[idx] if idx < len(_FUNCTION_KINDS) else ""
             static = bool((kt >> sbit) & 1) if sbit is not None else None
         elif cr.owner_ref in by_ref:
-            # The Code object belongs to a class rather than a function. That is a fact
-            # about the snapshot; what the code does is not named here.
+            # The Code object belongs to a class and not to a function. What the code does
+            # is not named here.
             k = by_ref[cr.owner_ref]
             owner, library = k.name, k.library
-        # Absent means no monomorphic entry. For ranges with a Code object that is the
-        # payload_info bit; for ranges without one (an obfuscated build discards most Code
-        # objects) it rests on DiscardCodeObjects keeping the Code of everything in
-        # functions_called_dynamically_, checked on the obfuscated arm64 fixture, where
-        # none of the 6421 such ranges carries the miss handler. No obfuscated arm32 or
-        # iOS build exists here to check it on a second target.
+        # Absent means no monomorphic entry. For a range with a Code object that is the
+        # payload_info bit. For a range without one (an obfuscated build discards most
+        # Code objects) it rests on DiscardCodeObjects keeping the Code of everything in
+        # functions_called_dynamically_. That has been checked on obfuscated arm64 only,
+        # not on arm32 or iOS.
         entry = (image.entry_offsets or {}).get(pc, 0)
-        # A range that starts outside the image is not code this binary carries, so there
-        # is no address to give for it. Giving one anyway would put a name, and an r2 or
-        # IDA command, on an address the instructions image does not cover.
+        # A range that starts outside the image has no address in this binary. Giving it
+        # one would put a name, and an r2 or IDA command, on an address the image does not
+        # cover.
         if not 0 <= pc < len(image.text):
             dropped += 1
             continue
-        # Sizes come from the snapshot too. No real binary has a range running past the
-        # end of the image (0 on the clean, obfuscated and iOS fixtures), so a range that
-        # does is a crafted one; it is cut at the end rather than sent to a tool as a
-        # length to read, where it would name bytes that are not in the image.
+        # Sizes come from the snapshot, and a crafted one can run past the end of the
+        # image. It is cut there, so that no tool is told to read or name bytes outside
+        # the image.
         size = min(cr.size, len(image.text) - pc)
-        # The entry offset comes from the snapshot as well and can be impossible. That is
-        # a different thing from an architecture Jadart has no offset for, and the two get
-        # different sentences: this one can name the numbers that make it impossible.
+        # The entry offset comes from the snapshot as well and can be impossible. The
+        # message then names the numbers that make it so, unlike the one for an
+        # architecture with no known offset.
         entry_error = ""
         if entry:
             if entry >= size:
@@ -220,7 +215,7 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
 
 
 def binary_info(image, hdr, label: str) -> dict:
-    """What a consumer needs to compute its own addresses, whatever it does with them."""
+    """What a consumer needs to compute its own addresses."""
     return {
         "file": label,
         "container": image.container,
@@ -261,17 +256,16 @@ _PRINTABLE_ONLY = re.compile(r"[^\x20-\x7e]")
 
 
 def _shown(text: str) -> str:
-    """A name from the binary as a comment, a Ghidra symbol or a message shows it: escaped
-    and cut at NAME_CUT, as every other surface prints a name (#94). Dart names are short;
-    the length is the author's choice, so without a cut one name can inflate a script
-    without bound (a 20,000 character name produced a 26 KB comment line)."""
+    """A name from the binary as a comment, a Ghidra symbol or a message shows it:
+    escaped, and cut at NAME_CUT. Whoever built the binary chose the length, so without
+    the cut one name could make a script any size (#94)."""
     return visible(text, limit=NAME_CUT)
 
 
 def _shown_name(sym: CodeSymbol) -> str:
-    """`sym`'s qualified name as _shown() prints it, with the MARK a `--sigs` name ends in
-    kept after the cut: it is the one sign on the line that the name was inferred, and
-    `functions` keeps it there too (#94)."""
+    """`sym`'s qualified name as _shown() prints it, with the MARK of a `--sigs` name
+    kept after the cut: it is the only sign on the line that the name was inferred
+    (#94)."""
     from .signatures import MARK
     q = sym.qualified or sym.name
     if sym.origin == "signature" and q.endswith(MARK):
@@ -282,16 +276,16 @@ def _shown_name(sym: CodeSymbol) -> str:
 def safe_name(sym: CodeSymbol, prefix: str) -> str:
     """`prefix` + the name reduced to [A-Za-z0-9_] + the virtual address.
 
-    The address makes it unique and ties it to the one range it names. The prefix keeps
-    it off IDA's dummy prefixes (sub_, loc_) and off a leading digit."""
+    The address makes it unique. The prefix keeps it off IDA's dummy prefixes (sub_,
+    loc_) and off a leading digit."""
     core = _UNSAFE.sub("_", sym.qualified or sym.name).strip("_")[:180] or "anon"
     return f"{prefix}{core}_{sym.va:x}"
 
 
 def entry_label(sym: CodeSymbol, prefix: str, sep: str = "_") -> str:
-    """The label for the entry inside a range with a monomorphic entry. An anonymous range
-    gets its address as well, since two with the same label would lose one to the tool's
-    duplicate name check."""
+    """The label for the entry inside a range with a monomorphic entry. An anonymous
+    range gets its address in the label too, since a tool would refuse the second of
+    two equal labels."""
     if sym.name:
         return f"{safe_name(sym, prefix)}{sep}entry"
     return f"{prefix}anon_{sym.va:x}{sep}entry"
@@ -311,20 +305,18 @@ def _comment(sym: CodeSymbol) -> str:
 
 
 def _blob(obj) -> str:
-    """JSON as base64. A name out of a hostile binary can hold a quote, a backslash or a
-    newline; inside base64 none of them can end the string literal it is carried in."""
+    """JSON as base64. A name from a hostile binary can hold a quote, a backslash or a
+    newline, and inside base64 none of them can end the string literal that carries it."""
     raw = json.dumps(obj, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     return base64.b64encode(raw).decode("ascii")
 
 
 def _checks(image, syms: list, n: int = 3) -> list:
-    """A few ranges whose first bytes a script compares before applying anything.
+    """Up to `n` ranges whose first bytes a script compares before applying anything.
 
-    A pick needs 8 readable bytes inside the image: the sizes come from the snapshot, so
-    the last range of a crafted one can claim to run past the end, and a short slice would
-    weaken the check without saying so. If nothing qualifies the caller is told, rather
-    than emitting a script whose header claims it checks the binary while it checks
-    nothing."""
+    A pick needs 8 readable bytes inside the image: sizes come from the snapshot, and a
+    short slice would weaken the check. Raises InputError when no range qualifies,
+    since the script would then check nothing."""
     ok = [s for s in syms
           if s.size >= 8 and s.pc_offset >= 0 and s.pc_offset + 8 <= len(image.text)]
     pool = [s for s in ok if s.name] or ok
@@ -339,9 +331,9 @@ def _checks(image, syms: list, n: int = 3) -> list:
 
 
 def _header(tool: str, info: dict, count: int, named: int, version: str) -> list:
-    """Comment lines for the top of a script. The label can hold an archive member name,
-    which the APK's author chose; a line break in it would end the comment and run the
-    rest as a command, so everything outside printable ASCII becomes `?`."""
+    """Comment lines for the top of a script. The label can hold an archive member
+    name, which the APK's author chose, and a line break in it would end the comment
+    and run the rest as a command. So everything outside printable ASCII becomes `?`."""
     lines = [
         f"Jadart {version} symbols for {tool}: {named} named of {count} code ranges.",
         f"Binary: {info['file']}, Dart {info['dart']} ({info['epoch']}), "
@@ -360,17 +352,18 @@ def _header(tool: str, info: dict, count: int, named: int, version: str) -> list
 def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
     """A radare2 script: `r2 -i jadart.r2 libapp.so`, or `. jadart.r2` inside a session.
 
-    The anchor is a flag: obj.* on ELF, where the symbol is an OBJECT, and sym.* on Mach-O.
-    `?=` and `?==` set $? and `??` runs a command when it is nonzero; `?e` resets $?, so
-    each test is computed again before the `q!!` that stops the script. Every name on a command line
-    is the reduced one; the Dart name as written goes in as a base64 comment."""
+    The anchor is a flag: obj.* on ELF, where the symbol is an OBJECT, and sym.* on
+    Mach-O. `?=` and `?==` set $? and `??` runs a command when it is nonzero. `?e`
+    resets $?, so each test is computed again before the `q!!` that stops the script.
+    Every name on a command line is the reduced one, and the readable Dart name goes in
+    as a base64 comment."""
     info = binary_info(image, hdr, label)
     flag = ("sym." if image.container == "macho" else "obj.") + image.anchor_symbol
     named = [s for s in syms if s.name]
     lines = [f"# {h}" for h in _header("radare2", info, len(syms), len(named), version)]
-    # The binary radare2 has to open is the shared object, never the apk, ipa or directory
-    # it came out of: `r2 -i script app.apk` would analyse the zip. Only a shared object is
-    # echoed back; every other input points at the member jadart read inside it.
+    # radare2 has to open the shared object itself, never the apk, ipa or directory it
+    # came from: `r2 -i script app.apk` would analyse the zip. A label that is not a
+    # shared object is printed as libapp.so.
     member = info["file"].split("!")[-1].split("/")[-1]
     if not member.lower().endswith((".so", ".dylib")):
         member = "libapp.so"
@@ -386,7 +379,7 @@ def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
                   f"?= `fl @ {flag}` - {size}",
                   "?? q!!"]
     # The bytes are compared as p8 text. A [4:addr] read in an expression can return the
-    # value of an earlier read (radare2 6.0.9), so it failed a correct binary.
+    # value of an earlier read (radare2 6.0.9), which would refuse a correct binary.
     for c in _checks(image, syms):
         where = f"{flag}+0x{c['off']:x}"
         test = f"?== `p8 {len(c['hex']) // 2} @ {where}` {c['hex']}"
@@ -394,12 +387,11 @@ def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
                   f"?? ?e jadart: code bytes at {where} differ, wrong binary, nothing applied",
                   test,
                   "?? q!!"]
-    # Unbounded, af follows calls and runs past a range that ends in a call to a stub that
-    # does not return: on the clean fixture `aaa` alone finds 6707 of the 8194 starts and
-    # runs 652 functions past their end.
-    # Each range is analysed inside its own bounds instead. Functions an earlier analysis
-    # (aaa) left in the instructions are removed first, since af does not start inside one
-    # and they cross the range bounds; this also makes running the script twice harmless.
+    # Each range is analysed inside its own bounds. Unbounded, af follows calls and runs
+    # past a range that ends in a call to a stub that does not return. Functions an
+    # earlier analysis (aaa) left in the instructions are removed first, since af does not
+    # start inside one and they cross the range bounds. This also makes it harmless to run
+    # the script twice.
     lo, hi = f"`?v {flag}-1`", f"`?v {flag}+{len(image.text)}`"
     lines += [f"af- @@c:afl,addr/gt/{lo},addr/lt/{hi},addr/cols,:quiet",
               "fs+jadart", "e anal.limits=true"]
@@ -513,13 +505,12 @@ else:
 
 
 def ghidra_name(sym: CodeSymbol) -> str:
-    """Ghidra holds the Dart name as written, so it keeps the punctuation the reduced
-    names lose; the address is still appended to make it unique.
+    """The name given to Ghidra. It keeps the punctuation the reduced names lose, and the
+    address is appended to make it unique.
 
-    Without it 904 of the clean fixture's 6925 named ranges share a name with another
-    (`MaterialDynamicColors.<anonymous closure>` names 67), so the Symbol Tree cannot
-    tell them apart and a crafted name can be made identical to a real one. The exact
-    name as written is in the plate comment either way."""
+    Without the address the Symbol Tree could not tell apart the many ranges that share
+    a name, and a crafted name could be made identical to a real one. The plate comment
+    has the name without it."""
     return f"{_shown_name(sym)}_{sym.va:x}" if sym.name else \
         f"anon_{sym.va:x}"
 

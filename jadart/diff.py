@@ -1,56 +1,54 @@
 """What changed between two builds of one app: `jadart diff OLD NEW`.
 
-Two versions of one app are the common case: what did the update change, where is the
-patched check, which functions did a repack add. Exporting both and diffing the text
-does not answer it, because every address, every pool offset and every `sub_0x...`
-name moves when one function grows by an instruction.
-
-So this compares the code with what moves taken out, on the raw instruction words,
-and lifts nothing unless a body is asked for. The rules, in short:
+Every address, every pool offset and every `sub_0x...` name moves when one function grows
+by an instruction, so a text diff of two exports is mostly noise. This compares the code
+with what moves taken out, on the raw instruction words, and lifts nothing unless a body
+is asked for. The terms of the result:
 
   a pair          two functions are paired by a qualified name each build has once,
                   by code that one function on each side has and no other function
                   of either build has, or by where they sit: the same call site of a
                   pair whose code is the same, the same owner, the same dispatch
-                  table entries. The first two pin a function. The third says where
-                  it sits and no more. Functions with the same code that nothing
-                  pairs are a look-alike group, counted and never paired.
+                  table entries. The first two pin a function: they say which one it
+                  is. The third says only where it sits. Functions with the same code
+                  that nothing pairs are a look-alike group, counted and never paired.
 
-  unchanged       a proof, not a guess. The words of the two are the same with every
-                  operand that moves taken out, each at the same place, and every
-                  operand taken out is shown equal: a call lands in the partner of
-                  what the other side's call lands in, a pool slot holds the same
-                  thing (a string by its text, a number by its bits, a class, field
-                  or function by its partner, a const object by its class and
-                  everything it holds, in depth, a slot the VM patches by the
-                  sites that load it), a static field is the partner of the other
-                  side's field and starts with the same value. A partner that is
-                  only where it sits counts where that pair is itself unchanged, so
-                  the set is the largest that holds together.
+  unchanged       proven. The words of the two are the same with every operand that
+                  moves taken out, each at the same place, and every operand taken
+                  out is shown equal: a call lands in the partner of what the other
+                  side's call lands in; a pool slot holds the same thing (a string by
+                  its text, a number by its bits, a class, field or function by its
+                  partner, a const object by its class and everything it holds, in
+                  depth, a slot the VM patches by the sites that load it); a static
+                  field is the partner of the other side's field and starts with the
+                  same value. A partner known only by where it sits counts where that
+                  pair is itself unchanged, so the set is the largest that is
+                  consistent.
 
-  unchanged by    the same, where that proof goes through a class or a field
+  unchanged by    the same, where the proof goes through a class or a field that
   position        nothing names and no pinned function identifies: one taken by its
                   class id, as the superclass of a pair, or by its offset or order
-                  in a class. A place two builds of one source share and two
-                  versions of an app need not, so it is said with the result and
-                  never counted as unchanged.
+                  in a class. Two builds of one source share such a place and two
+                  versions of an app may not, so it is reported apart and never
+                  counted as unchanged.
 
   changed         a difference that was read, in a pair that is pinned: other
                   words (`code`), or the same words and a call into a function
                   pinned to another (`call`), a slot holding another value (`pool`),
                   a static field of another name (`static`).
 
-  undecided       the same words and neither of the above: something in them is not
-                  shown the same and not shown another. Said as that, with the
-                  reason, and counted as neither.
+  undecided       the same words, and something in them is neither shown the same nor
+                  shown to differ. Reported with the reason, and counted as neither.
 
-What is compared by value and not proven: an immediate, which can be a class id or a
-dispatch table offset that a rebuild renumbers, and a thread offset. So a call through
-the dispatch table is the offset it carries: which function the table holds there for
-a class is not the caller's to change, and the two tables are compared entry by entry
-and reported beside the pairs (`Diff.table_diff`). The review of the
-first cut of this found a caller reported unchanged whose call had moved to a
-look-alike of its callee, proven by the pair the call site itself had made (#445).
+An immediate and a thread offset are compared by value and not interpreted. An immediate
+can be a class id or a dispatch table offset, which a rebuild renumbers. So a call through
+the dispatch table is the offset it carries: which function the table holds there for a
+class is not part of the caller, and the two tables are compared entry by entry and
+reported beside the pairs (`Diff.table_diff`).
+
+A pair made by position proves nothing by itself: a caller whose call moved to a
+look-alike of its callee would otherwise be proven unchanged by the pair its own call site
+made (#445).
 """
 from __future__ import annotations
 
@@ -73,33 +71,30 @@ from .stream import ReadStream
 #: proof of a pair reads as deep as the object goes, bounded by _PROOF_NODES.
 DEPTH = 4
 #: How many looks at an object one pool slot's proof may take, and how deep it may go.
-#: Past either the slot is not proven equal and the pair is reported with reason
-#: `pool`. A look at an object an earlier proof settled is a look like any other
-#: (#445), so the bound is four times what it was when those were free: at 4096 a
-#: const map of two thousand entries, each settled before, was no longer proven.
+#: Past either the slot is not proven equal and the pair is reported with reason `pool`. A
+#: look at an object an earlier proof settled counts too (#445), so the bound has to be
+#: above 4096: a const map of two thousand entries, each settled before, takes more than
+#: that.
 _PROOF_NODES, _PROOF_DEPTH = 16384, 64
 #: How many loads of a static Field object have to agree on where the static field
 #: table is before it is believed, and how many are looked at.
 _STATIC_PROOF, _STATIC_VOTES = 8, 64
-#: How many looks at an object all the proofs of one comparison may take between
-#: them. A fixture against itself takes 37 thousand and a 26 MB app 325 thousand;
-#: past the bound a slot is not proven and its function is undecided, with a note
-#: saying why.
+#: How many looks at an object all the proofs of one comparison may take together. Past
+#: the bound a slot is not proven and its function is undecided, with a note saying why. A
+#: large app takes a few hundred thousand.
 _PROOF_TOTAL = 4_000_000
 #: The most stubs with one code that are told apart by what they were made for
-#: (`Diff._by_owner`); a larger group is left as the look-alikes it is.
+#: (`Diff._by_owner`). A larger group is left as look-alikes.
 _OWNER_GROUP = 64
 #: How many levels of callees "identical code" covers (`Side.deepen`).
 ROUNDS = 6
 #: How many times the call site rule is run over what is left.
 MATCH_ROUNDS = 8
-#: The fewest instructions a function is paired by its code alone at. A shorter one
-#: (a forwarder, a getter, an allocation stub) is paired by name or from a call site:
-#: three instructions that happen to be alike are not a function. An allocation stub
-#: is `mov`, `movk`, `b` and differs from the next class's in a class id alone, which
-#: is renumbered between two releases: paired by code, 57 of them on the 3.12.0 and
-#: 3.12.2 corpus builds were paired with another class's, each contradicted by every
-#: caller.
+#: The fewest instructions a function is paired by its code alone at. A shorter one (a
+#: forwarder, a getter, an allocation stub) is paired by name or from a call site, because
+#: a few instructions can be alike by chance. An allocation stub is `mov`, `movk`, `b` and
+#: differs from the next class's in a class id alone, which is renumbered between two
+#: releases, so pairing by code would match it with another class's stub.
 MIN_WORDS = 8
 #: Lines of one body diff printed.
 BODY_LINES = 200
@@ -114,14 +109,15 @@ NAME, SHAPE, SITE, OWNER, SLOT, BYTES = 1, 2, 3, 4, 5, 6
 BY = {NAME: "name", SHAPE: "shape", SITE: "callsite", OWNER: "owner", SLOT: "dispatch",
       BYTES: "identical"}
 #: The ways a pair is made that say which function it is: a name, or code no other
-#: function has. The other three say where it sits, which a proof cannot lean on.
+#: function has. The other three say only where it sits, and a proof cannot rest on that
+#: alone.
 _PINNED = (NAME, SHAPE, BYTES)
 #: Why a pair is reported changed or undecided, in the order a row names them.
 REASONS = ("code", "call", "pool", "static")
-#: What a class or a field that nothing names and no pinned function identifies was
-#: taken by: where it sits in a numbering. Each goes through a proof beside the pairs
-#: the proof depends on, as a number below -1, so a result that rests on one says so
-#: and is `unchanged by position`, never plain `unchanged` (#445).
+#: What a class or a field that nothing names and no pinned function identifies was taken
+#: by: where it sits in a numbering. Each is carried through a proof as a number below -1,
+#: beside the pairs the proof depends on, so a result that rests on one is `unchanged by
+#: position` and never plain `unchanged` (#445).
 _BY_CID, _BY_SUPER, _BY_OFFSET, _BY_ORDER = -2, -3, -4, -5
 PLACES = {_BY_CID: "class id", _BY_SUPER: "superclass", _BY_OFFSET: "field offset",
           _BY_ORDER: "field order"}
@@ -129,20 +125,22 @@ _NONE = frozenset()
 
 
 def _resting(place: int, more: tuple = ()) -> tuple:
-    """`more` and `place`, each place once. A class taken as the superclass of one
-    taken as a superclass rests on one thing, not two: a place a level made a chain of
-    N classes hold N * N / 2 of them, 256 MB at 8000 deep (#445)."""
+    """`more` with `place` added, each place once.
+
+    Without that, a class taken as the superclass of one taken as a superclass would
+    add a place at every level, and a chain of N classes would hold N * N / 2 of them
+    (#445)."""
     return more if place in more else (place,) + more
-#: What a comparison of two operands answers: shown the same, shown to differ, or
-#: neither. Only the first is a proof of `unchanged` and only the second of `changed`.
+#: What a comparison of two operands answers: shown the same, shown to differ, or neither.
+#: Only the first can prove `unchanged` and only the second `changed`.
 _SAME, _DIFF, _UNKNOWN = 1, 0, 2
 
 #: What an operand taken out of the words is: a branch or `adr` out of the function,
 #: a pool slot, a static field's index in the table.
 _CALL, _SLOT, _STATIC = 1, 2, 3
-#: Words that use what moves in a way not read here, so nothing can be proven of them:
-#: an access off the pool register that names no slot, a branch that lands in no
-#: function, a read of the static table that is not the two instructions it is read as.
+#: Uses of what moves that are not read here, so nothing can be proven of the function: an
+#: access off the pool register that names no slot, a branch that lands in no function, a
+#: read of the static table that is not the expected two instructions.
 _ODD_POOL, _ODD_CALL, _ODD_STATIC = 1, 2, 4
 
 _TOP = bytes(1 if (b & 0x7C) == 0x14                 # b, bl
@@ -152,31 +150,31 @@ _TOP = bytes(1 if (b & 0x7C) == 0x14                 # b, bl
              else 0 for b in range(256))
 _FAR_MASK = 0x007FFC00       # the immediate and shift of `add xD, x27, #imm`
 
-#: The refs of an object kind that hold what the VM derives from the rest: a type
-#: test stub, a cached hash, an instantiations cache, a const map's hash mask. They are
-#: no part of what the object is, so pairing skips them, and only where both sides
-#: hold a Smi, null, a Code or a base object there, so an older layout with something
-#: else at that index is compared like any other ref. They are part of what a function
-#: that loads the object gets: a Type with another stub answers `is` another way. So
-#: a proof compares each (`Diff._derived_eq`), and nothing of an object is left out of
-#: one (#445).
+#: The refs of an object kind that hold what the VM derives from the rest: a type test
+#: stub, a cached hash, an instantiations cache, a const map's hash mask.
+#:
+#: They do not say what the object is, so pairing skips them, and only where both sides
+#: hold a Smi, null, a Code or a base object there: an older layout with something else at
+#: that index is compared like any other ref. They do affect what a function that loads
+#: the object gets, since a Type with another stub answers `is` another way, so a proof
+#: compares each one (`Diff._derived_eq`, #445).
 _DERIVED = {"TypeCid": (0, 1), "FunctionTypeCid": (0, 1), "TypeParameterCid": (0, 1),
             "RecordTypeCid": (0, 1), "TypeArgumentsCid": (0,), "ConstMapCid": (1,),
             "ConstSetCid": (1,)}
-#: A TypeArguments' cached hash, the second value it states: derived like the refs
-#: above, skipped by pairing and compared by a proof.
+#: A TypeArguments' cached hash, its second scalar: derived like the refs above, skipped
+#: by pairing and compared by a proof.
 _SKIP_SCALAR = {"TypeArgumentsCid": (1,)}
-#: Objects a pool slot can hold that the code writes to or the VM patches: two of them
-#: with the same content are still two objects, so one is the other only where the
-#: sites that load them are the same sites of paired functions (`Diff._same_sites`).
+#: Objects a pool slot can hold that the code writes to or the VM patches. Two of them
+#: with the same content are still two objects, so they are matched only where the sites
+#: that load them are the same sites of paired functions (`Diff._same_sites`).
 _MUTABLE = frozenset(("ArrayCid", "GrowableObjectArrayCid", "SubtypeTestCacheCid",
                       "UnlinkedCallCid", "ICDataCid", "MegamorphicCacheCid",
                       "MonomorphicSmiableCallCid", "SingleTargetCacheCid"))
 
 
-#: The bytes of a digest. Pairing reads digests and nothing else, so two that collide
-#: have to cost more than anyone can pay: 8 bytes were 2^32 tries. `unchanged` does not
-#: rest on one at all, the words being compared again (`Side.same_code`, #445).
+#: The bytes of a digest. Pairing reads digests and nothing else, so a collision must be
+#: infeasible to make; 8 bytes would take only 2^32 tries. `unchanged` does not rest on a
+#: digest: the words are compared again (`Side.same_code`, #445).
 _DIGEST = 16
 
 
@@ -189,7 +187,7 @@ def _digest(*parts) -> bytes:
 
 def _mem(w: int):
     """A load or store with an immediate offset, as (offset, the bits that hold it,
-    bytes to a second slot it reads or 0), or None for any other word."""
+    bytes to a second slot it reads or 0). None for any other word."""
     if (w & 0x3B000000) == 0x39000000:                # unsigned, scaled
         size = w >> 30
         wide = size == 0 and (w & 0x04800000) == 0x04800000
@@ -208,7 +206,8 @@ def _mem(w: int):
 def _candidates(text, n4: int) -> array:
     """The word indexes that can hold something position dependent: a pc-relative
     branch or `adr`, and any word whose Rn field is the pool register. Found with byte
-    tables, as disasm.A64Words finds calls, so Python looks at about one word in five."""
+    tables, as disasm.A64Words finds calls, so that Python looks at a fraction of the
+    words."""
     body = memoryview(text)[:n4 * 4]
     marks = int.from_bytes(bytes(body[3::4]).translate(_TOP), "little")
     lo, hi = _rn_tables(_PP)
@@ -227,8 +226,8 @@ def _table(test) -> bytes:
     return bytes(1 if test(b) else 0 for b in range(256))
 
 
-# By a word's top byte, the encoding groups in which bits 0 to 4, 16 to 20 and 10 to
-# 14 can name a general register: (b >> 1) & 15 is op0 of the A64 encoding table.
+# By a word's top byte, the encoding groups in which bits 0 to 4, 16 to 20 and 10 to 14
+# can name a general register. (b >> 1) & 15 is op0 of the A64 encoding table.
 _STRAY = (
     (0, _table(lambda b: (b & 0x1F) == _PP),
      _table(lambda b: (b >> 1) & 14 == 8 or (b >> 1) & 5 == 4 or (b >> 1) & 7 == 5
@@ -241,9 +240,8 @@ _STRAY = (
 
 def _alone(code: bytes) -> bool:
     """Whether `code` does the same wherever it sits and whatever pool the build that
-    runs it has: no word names x27, as far as a word is read here, and none branches
-    to or takes the address of anything outside `code`. A word that is not read
-    counts as naming the pool."""
+    runs it has: no word names x27, and none branches to or takes the address of
+    anything outside `code`. A word that is not read counts as naming the pool."""
     end = len(code)
     for at in range(0, end - 3, 4):
         w = int.from_bytes(code[at:at + 4], "little")
@@ -271,7 +269,7 @@ def _alone(code: bytes) -> bool:
 def _strays(text, n4: int) -> array:
     """The word indexes that can use x27 in a field other than Rn, which `_candidates`
     finds: as the register written, a second or third source, the register stored.
-    `_stray` says which of them do. Byte tables again, so Python sees the few."""
+    `_stray` says which of them do. Found with byte tables, as there."""
     body = memoryview(text)[:n4 * 4]
     top = bytes(body[3::4])
     marks = 0
@@ -284,10 +282,12 @@ def _strays(text, n4: int) -> array:
 
 def _stray(w: int) -> bool:
     """Whether `w` writes x27 or reads it anywhere but as a base register: the pool
-    pointer copied to another register or to memory, or replaced. A base other than
-    x27 is not followed, so after either nothing says which words read the pool, and
-    the function is not proven (#445: `mov x16, x27` and a load off x16 read a slot
-    nothing compared). Where a field may or may not be a register it is taken as one."""
+    pointer copied to another register or to memory, or replaced.
+
+    A base other than x27 is not followed, so after either nothing says which words
+    read the pool, and the function is not proven: after `mov x16, x27`, a load off x16
+    reads a slot nothing compares (#445). A field that may or may not be a register is
+    taken as one."""
     op0 = (w >> 25) & 15
     rd, ra, rm = w & 31, (w >> 10) & 31, (w >> 16) & 31
     if op0 & 14 == 8:                                 # data processing, immediate
@@ -320,22 +320,22 @@ def _stray(w: int) -> bool:
 
 def _not_a_base(w: int) -> bool:
     """Whether bits 5 to 9 of `w` are an immediate and not a register: a move wide,
-    `adrp`, a literal load. Every other word that reads 27 there uses x27."""
+    `adrp`, a literal load. Any other word with 27 there uses x27."""
     return ((w & 0x1F800000) == 0x12800000            # movn, movz, movk
             or (w & 0x9F000000) == 0x90000000         # adrp
             or (w & 0x3B000000) == 0x18000000)        # ldr (literal)
 
 
 def _library(url: str) -> str:
-    """A library url as two builds agree on it. A file generated during a build has a
-    `file:///` url with the whole checkout in it, and is named from `.dart_tool` on, as
-    `export.library_path` names it."""
+    """A library url in a form two builds agree on. A file generated during a build has
+    a `file:///` url with the whole checkout path in it, so it is named from
+    `.dart_tool` on, as in `export.library_path`."""
     at = url.find("/.dart_tool/") if url.startswith("file:///") else -1
     return url if at < 0 else "file:///" + url[at + 1:]
 
 
 class Side:
-    """One build, read once: its ranges, their names, and after `shapes` their code."""
+    """One build, read once: its ranges, their names and, after `shapes`, their code."""
 
     def __init__(self, src):
         from .disasm import load_instructions
@@ -343,7 +343,7 @@ class Side:
         self.src = open_source(src)
         self.image, self.fr, self.hdr = load_instructions(self.src)
         from .baseobjects import refusal
-        #: Why the vm snapshot was not read, or "". Asked now: the next file read
+        #: Why the vm snapshot was not read, or "". Asked here because the next file read
         #: replaces the answer.
         self.vm_refused = refusal(self.src.data)
         arch = getattr(self.image, "arch", None)
@@ -359,8 +359,9 @@ class Side:
         self.n = len(self.starts)
         self.index = {pc: i for i, pc in enumerate(self.starts)}
         urls = [u for u in fr.library_urls.values() if u]
-        #: Dart's obfuscator renames libraries too, to words that are not urls. Where it
-        #: ran, a name is a label of this one build and says nothing across two.
+        #: Whether Dart's obfuscator ran. It renames libraries too, to words that are not
+        #: urls. Where it ran, a name is a label of this one build and says nothing across
+        #: two.
         self.obfuscated = any(":" not in u for u in urls)
         epoch = getattr(self.hdr, "epoch", None)
         self.dart = getattr(epoch, "dart", None) or "?"
@@ -401,13 +402,15 @@ class Side:
 
     def _roots_tail(self, epoch):
         """(initial static values, dispatch table) from the end of the program's roots,
-        each None where it cannot be read. The roots end on the initial field table
-        (its length, then a ref per field), from 3.6 or so a second one for shared
-        fields, and then the dispatch table, whose length is followed by the Code
-        cluster's first ref (ProgramDeserializationRoots::ReadRoots,
-        Serializer::WriteDispatchTable). The table is read both ways, with and without
-        the shared fields, and believed where exactly one way lands on that ref. Each
-        ref takes a byte at least, so no length is believed past what is left."""
+        each None where it cannot be read.
+
+        The roots end on the initial field table (its length, then a ref per field),
+        from about 3.6 a second one for shared fields, and then the dispatch table,
+        whose length is followed by the Code cluster's first ref
+        (ProgramDeserializationRoots::ReadRoots, Serializer::WriteDispatchTable). The
+        dispatch table is read both with and without the shared fields, and accepted
+        where exactly one way lands on that ref. Each ref takes at least a byte, so a
+        length past what is left is refused."""
         layout = getattr(epoch, "roots", None)
         data = getattr(self.image, "data", None)
         end = getattr(self.fr, "end_pos", 0) or 0
@@ -444,7 +447,8 @@ class Side:
         from .dispatch import _decode_entries
         length = st.read_unsigned()
         first = getattr(self.fr, "code_first_ref", -1)
-        # One byte says up to 63 entries again, so a length past that is no table.
+        # One byte can repeat an entry up to 63 times, so a length past that is not a
+        # table.
         if (not 0 < length <= min(64 * (len(st.data) - st.pos), 1 << 22)
                 or first is None or first < 0):
             return None
@@ -453,9 +457,9 @@ class Side:
         return _decode_entries(st, length, len(self.image.pcs) + 1)
 
     def _vm_id(self):
-        """What the base objects are: the vm snapshot's bytes, or None where they are
-        not known. Two builds with one vm snapshot number their base objects alike, so
-        a base ref names one object in both."""
+        """A digest of the vm snapshot, or None where it is not known. Two builds with
+        one vm snapshot number their base objects alike, so a base ref names one object
+        in both."""
         from .disasm import open_container
         from .snapshot import VM_DATA
         from .vmstubs import VM_INSTRUCTIONS
@@ -472,8 +476,8 @@ class Side:
 
     def _keys(self) -> None:
         """`keys[i]`: (library, class, name) for the ranges a name identifies, as
-        written and without the per-build key of a private name, else None. A closure
-        has a name every closure has, so it has no key."""
+        written and without the per-build key of a private name, else None. Every
+        closure can have the same name, so one has no key."""
         fr, image = self.fr, self.image
         raw = function_name_by_pc(image, fr, raw=True)
         owner = {}
@@ -492,11 +496,12 @@ class Side:
         self.raw = raw
 
     def _field_keys(self) -> None:
-        """`field_key`: Field ref -> (library, class, name), `static_id`: Field ref ->
-        its index in the static field table, for the fields that have one, and
-        `static_field` the other way, where one field has the index. A Field writes a
-        Smi after its kind bits, the table index where the StaticBit is set (fields.py,
-        FieldSerializationCluster::WriteFill)."""
+        """Fill `field_key`, Field ref -> (library, class, name); `static_id`, Field ref
+        -> its index in the static field table, for the fields that have one; and
+        `static_field`, the other way, None where two fields have the index.
+
+        A Field writes a Smi after its kind bits, the table index where the StaticBit
+        is set (fields.py, FieldSerializationCluster::WriteFill)."""
         fr = self.fr
         self.field_key, self.static_id = {}, {}
         for ref, nr, ow in fr.fields:
@@ -526,8 +531,9 @@ class Side:
         return {i: tuple(ks) for i, ks in out.items()}
 
     def owners(self) -> dict:
-        """range -> the object its Code was made for, for the ranges no function is
-        and one Code is: a type testing stub's Type, an allocation stub's Class."""
+        """range -> the object its Code was made for: a type testing stub's Type, an
+        allocation stub's Class. Only for a range that belongs to no function and to
+        exactly one Code."""
         fr, image = self.fr, self.image
         out, seen = {}, set()
         for ref, owner, ci in fr.codes:
@@ -546,14 +552,15 @@ class Side:
         return out
 
     def _functions(self) -> None:
-        """`func_range`: Function ref -> the range of its code, for the functions whose
-        range no other function has; `fkey`: Function ref -> (library, class, name)."""
+        """Fill `func_range`, Function ref -> the range of its code, for the functions
+        whose range no other function has, and `fkey`, Function ref -> (library, class,
+        name)."""
         fr, image = self.fr, self.image
         by_range = {}
         self.fkey = {}
         for ref, nr, ow, _kt in fr.functions:
-            # By the function's code index, which holds where an obfuscated build
-            # dropped the Code objects; by its Code where it has no index.
+            # By the function's code index, which works where an obfuscated build dropped
+            # the Code objects, and by its Code where it has no index.
             i = self.code_of(ref)
             if i < 0:
                 cr = image.code_ranges.get(ref)
@@ -566,11 +573,11 @@ class Side:
                 self.fkey[ref] = at + (base_name(nm),)
         self.func_range = {fs[0]: i for i, fs in by_range.items() if len(fs) == 1}
         self.range_func = {i: fs[0] for i, fs in by_range.items() if len(fs) == 1}
-        #: The ranges some Dart function is. The rest are the VM's stubs, which reach a
-        #: static by an index they are handed, from the Field it is.
+        #: The ranges that are the code of some Dart function. The rest are the VM's
+        #: stubs, which get a static's index from the Field they are handed.
         self.dart_ranges = frozenset(by_range)
-        # A range is named by the one function it is; code several functions share
-        # is named by none of them.
+        # A range is named by the function it is. Code that several functions share gets
+        # the sorted tuple of their names where they differ.
         self.keys = keys = [None] * self.n
         for i, fs in by_range.items():
             named = sorted({self.fkey[f] for f in fs if f in self.fkey})
@@ -610,8 +617,8 @@ class Side:
         return self.class_of_cid(self.fr.types.get(ref))
 
     def native_name(self, i: int):
-        """The native name of range i's function, or None: a function that calls into
-        the VM states it, and its pool slot states nothing."""
+        """The native name of range i's function, or None. A function that calls into
+        the VM holds the name in its data; its pool slot does not say it."""
         got = self._natives.get(i, False)
         if got is False:
             got = None
@@ -625,15 +632,15 @@ class Side:
 
     def label(self, i: int) -> str:
         """Range `i` as a listing names it: `Class.name`, `name`, or `sub_0x...`. Both
-        parts are out of the binary, so each is escaped and cut as a name."""
+        parts come out of the binary, so each is escaped and cut as a name."""
         pc = self.starts[i]
         nm = self.raw.get(pc)
         if not nm:
             va = va_of(self.image, pc)
             return f"sub_0x{pc if va is None else va:x}"
         cls = self.owner.get(pc, ("", ""))[1]
-        # A constructor is named with its class already, and `::` is the class of
-        # what has none.
+        # A constructor's name already starts with its class, and `::` is the class of a
+        # function that has none.
         if not cls or cls == "::" or nm.startswith(cls + "."):
             return visible(nm, limit=NAME_CUT)
         return f"{visible(cls, limit=NAME_CUT)}.{visible(nm, limit=NAME_CUT)}"
@@ -654,9 +661,10 @@ class Side:
         return idx
 
     def token(self, idx: int):
-        """(token, range index or -1) for pool slot `idx`: what it holds in words both
-        builds share, which pairs functions and proves nothing. A slot naming a
-        function is that function's range, paired later, and its token only says so."""
+        """(token, range index or -1) for pool slot `idx`: what it holds, in terms both
+        builds share. It pairs functions and proves nothing. For a slot naming a
+        function the token says only that, and the range index is that function's, to
+        be paired later."""
         got = self._tokens[idx]
         if got is None:
             kind, val = self.fr.pool[idx]
@@ -676,15 +684,15 @@ class Side:
     def code_of(self, fref: int) -> int:
         """The range a Function ref's code is, or -1. Deserializer::GetCodeByIndex:
         instructions table slot = code_index - 1, whether or not the Code object was
-        kept (fields.recover_accessors)."""
+        kept (fields.closure_functions)."""
         ci = self.fr.func_code_index.get(fref, 0)
         pcs = self.image.pcs
         return self.index.get(pcs[ci - 1], -1) if 0 < ci <= len(pcs) else -1
 
     def vm_stub(self, ref: int):
-        """(its place in the release's stub list, its instructions, whether they
-        stand alone: `_alone`) for a stub of the vm snapshot, or None where `ref` is
-        not one that was read (vmstubs.read_stub_code)."""
+        """(its place in the release's stub list, its instructions, whether they stand
+        alone (`_alone`)) for a stub of the vm snapshot, or None where `ref` is not one
+        that was read (vmstubs.read_stub_code)."""
         got = getattr(self, "_vm_stubs", None)
         if got is None:
             refs = getattr(self.image, "vm_stub_refs", None) or ()
@@ -726,8 +734,8 @@ class Side:
         return got
 
     def _describe(self, ref: int, depth: int) -> bytes:
-        """One object as a token, for pairing. Read in the order held.Holdings reads
-        it, so the two agree on what a ref is."""
+        """One object as a token, for pairing. Its kinds are tried in the order
+        held.Holdings tries them, so the two agree on what a ref is."""
         fr = self.fr
         if ref == 1:
             return _digest(b"null")
@@ -785,18 +793,17 @@ class Side:
     # -- the static field table -------------------------------------------------------
 
     def find_static_table(self, words, cands) -> None:
-        """Set `static_offset`, where the thread keeps the static field table, or
-        leave it None where it is not found.
+        """Set `static_offset`, where the thread keeps the static field table, or leave it
+        None where it is not found.
 
         A static field lives in a table the thread points at, and code reaches it as
         `ldr xA, [x26, #T]` and then `ldr` or `str xB, [xA, #index * 8]`
         (LoadStaticField, StoreStaticField). T moves with the release (0x88 at 2.19.6,
-        0x68 at 3.5.4, 0x78 at 3.12.2), so it is read off this binary: where a function
+        0x68 at 3.5.4, 0x78 at 3.12.2), so it is read off this binary. Where a function
         loads a static Field object out of the pool, to hand to the stub that
         initialises it, the two instructions that read that field sit just above, and
-        the index they carry is the one the Field object states. T is the one offset
-        at which that holds, wanted `_STATIC_PROOF` times with no second offset; 409
-        loads of the clean fixture agree on 0x78 and none on anything else."""
+        the index they carry is the one the Field object states. T is the one offset at
+        which that holds, seen at least `_STATIC_PROOF` times with no second offset."""
         slots = {}
         start, size, tag = _pool_shape(self.image.arch)
         for idx, (kind, val) in enumerate(self.fr.pool):
@@ -831,9 +838,11 @@ class Side:
 
     def _static_sites(self, words, n4: int, offset):
         """((word index, table index) for every read or write of a static field, word
-        indexes that read the table and are not read here). With no table offset known,
-        every `ldr xA, [x26, #imm]` that a load or store off xA follows is one of the
-        second kind: it may be the table, and nothing says which field it reads."""
+        indexes that read the table in a way not read here).
+
+        With no table offset known, every `ldr xA, [x26, #imm]` that a load or store
+        off xA follows is of the second kind: it may be the table, and nothing says
+        which field it reads."""
         sites, odd = [], []
         text = memoryview(self.image.text)[:n4 * 4]
         for m in re.finditer(b"\xf9", bytes(text[3::4])):
@@ -869,18 +878,19 @@ class Side:
     def shapes(self, words, n4, cands, table) -> None:
         """Read every range off its raw words into `code`, `loose` and its operands.
 
-        `code[i]` is a digest of range i with what moves taken out: the words, with the
-        displacement of every branch that leaves the range, the offset of every pool
-        access and the index of every static field cleared, where each of those sits,
-        and for each branch out the offset into the function it lands in. Where it
-        sits is in the digest because a cleared word can read as a whole one: `b .`
-        is the word a branch out of the function clears to (#445). `ops(i)` is what
-        was taken out, in
-        order, as (kind, value, word): the range a branch lands in, the pool index, the
-        static table index. `loose[i]` is `code[i]` with a token of what each pool slot
-        and named static field holds, which pairs functions and proves nothing.
-        `odd[i]` says which operands range i uses in a way not read here. `refs(i)` is
-        the range each leaving branch lands in and each function a slot names."""
+        - `code[i]` is a digest of range i with what moves taken out: the words, with
+          the displacement of every branch that leaves the range, the offset of every
+          pool access and the index of every static field cleared, the place of each of
+          those, and for each branch out the offset into the function it lands in. The
+          places are in the digest because a cleared word can read as a whole one: a
+          branch out of the function clears to the word of `b .` (#445).
+        - `ops(i)` is what was taken out, as (kind, value, word): the range a branch
+          lands in, the pool index, the static table index.
+        - `loose[i]` is `code[i]` with a token of what each pool slot and named static
+          field holds. It pairs functions and proves nothing.
+        - `odd[i]` says which operands range i uses in a way not read here.
+        - `refs(i)` is the range each leaving branch lands in and each function a slot
+          names."""
         text = self.image.text
         static, odd_static = self._static_sites(words, n4, table)
         named = {}
@@ -909,8 +919,8 @@ class Side:
             for ri in range(self.n):
                 pc, end = starts[ri], ends[ri]
                 if pc & 3 or end - pc < 4:
-                    # Not a run of words: compared byte for byte, references and all,
-                    # and nothing of it can be proven.
+                    # Not a run of whole words: compared byte for byte, references and
+                    # all, and nothing in it can be proven.
                     raw = _digest(b"raw", text[pc:end])
                     code.append(raw)
                     loose.append(raw)
@@ -930,8 +940,8 @@ class Side:
                     sk += 1
                     w = words[i]
                     # The pool pointer loaded again and untagged, the two words the
-                    # assembler writes after a call out (LoadPoolPointer), is x27
-                    # still. Any other word that writes x27 or copies it is not.
+                    # assembler writes after a call out (LoadPoolPointer), leaves x27 what
+                    # it was. Any other word that writes or copies x27 does not.
                     if (w & 0xFFC003FF) == _RELOAD:
                         if i + 1 < hi and words[i + 1] == _UNTAG:
                             reloads.add((w >> 10) & 0xFFF)
@@ -986,8 +996,9 @@ class Side:
                         keep = 0x9F00001F
                     elif ((w >> 5) & 31) == _PP:
                         if (w & 0xFFC00000) == 0xF9400000:
-                            # ldr xN, [x27, #off], two in three of them: _pool_site's
-                            # answer for it, without the call.
+                            # ldr xN, [x27, #off] is the most common pool access, so
+                            # `_pool_site`'s answer for it is worked out here without the
+                            # call.
                             idx = slot(((w >> 10) & 0xFFF) << 3)
                             if idx is None:
                                 odd[ri] |= _ODD_POOL
@@ -1040,8 +1051,8 @@ class Side:
         finally:
             view.release()
         if len(reloads) > 1:
-            # One thread slot holds the pool. Two offsets it is loaded from, and at
-            # most one of them is that slot: which is not read here.
+            # One thread slot holds the pool. With two offsets x27 is loaded from, at most
+            # one is that slot, and nothing here says which.
             for ri in reloaders:
                 odd[ri] |= _ODD_POOL
         self.code, self.loose, self.odd = code, loose, odd
@@ -1052,13 +1063,15 @@ class Side:
 
     @staticmethod
     def _pool_site(words, i, hi, w, slot):
-        """The pool indexes the access at word `i` reads, its offsets cleared: `ldr`,
-        `str` or `ldp` off x27, or `add xD, x27, #imm`, one more `add xD, xD, #imm` or
-        none, and then a load, store or pair off xD, the three shapes the Dart
-        assembler writes for a slot (LoadWordFromPoolIndex,
-        LoadDoubleWordFromPoolIndex). () where the word does not use x27 as a base,
-        None where it does and names no slot: nothing is cleared then, and nothing of
-        it can be proven."""
+        """The pool indexes the access at word `i` reads, with its offsets cleared in
+        `words`.
+
+        An access is `ldr`, `str` or `ldp` off x27, or `add xD, x27, #imm`, one more
+        `add xD, xD, #imm` or none, and then a load, store or pair off xD: the shapes
+        the Dart assembler writes for a slot (LoadWordFromPoolIndex,
+        LoadDoubleWordFromPoolIndex). The answer is () where the word does not use x27
+        as a base. It is None where it does and names no slot: nothing is cleared then,
+        and nothing of it can be proven."""
         first = second = None
         m = _mem(w)
         if m is not None:
@@ -1066,10 +1079,9 @@ class Side:
         else:
             fb = _word_add_pp(w)
             if fb is None:
-                # Rn is x27 in a word with no base register: an immediate or a
-                # register field that happens to read 27. `sub x27, x27, #1` is the
-                # pool pointer untagged again after a call out (LoadPoolPointer),
-                # which `shapes` reads with the load above it.
+                # Rn reads 27 in a word with no base register, where the field is an
+                # immediate. `sub x27, x27, #1` untags the pool pointer after a call out
+                # (LoadPoolPointer), and `shapes` reads it with the load above it.
                 return () if _not_a_base(w) or w == _UNTAG else None
             if fb[0] == _PP:
                 return None
@@ -1100,8 +1112,8 @@ class Side:
 
     def same_code(self, i: int, other, j: int) -> bool:
         """Whether range i is range j of `other` word for word, with what moves taken
-        out and where each was taken out: what two equal `code` digests say, read off
-        the words themselves, so that `unchanged` rests on no digest (#445)."""
+        out and the same places taken out. Two equal `code` digests say the same; this
+        reads the words themselves, so that `unchanged` rests on no digest (#445)."""
         a, b, c, d = self.starts[i], self.ends[i], other.starts[j], other.ends[j]
         raw = bool(a & 3 or b - a < 4)
         if b - a != d - c or raw != bool(c & 3 or d - c < 4):
@@ -1117,8 +1129,8 @@ class Side:
                 == other._xb[other._xat[j]:other._xat[j + 1]])
 
     def table_ranges(self) -> list:
-        """The range each dispatch table entry holds: None for an empty entry, -1
-        for one that names no range."""
+        """The range each dispatch table entry holds: None for an empty entry, -1 for
+        one that names no range."""
         pcs, index = self.image.pcs, self.index
         return [None if not ci else index.get(pcs[ci - 1], -1) if 0 < ci <= len(pcs)
                 else -1 for ci in self.dispatch or ()]
@@ -1145,9 +1157,9 @@ class Side:
         return zip(self._ok[a:b], self._ov[a:b], self._ow[a:b])
 
     def deepen(self) -> None:
-        """`deep[i]`: `loose[i]` and, ROUNDS levels down, the same of everything it
-        refers to. Two ranges with one `deep` are the same code calling the same code:
-        nothing tells them apart but where they sit."""
+        """`deep[i]`: a digest of `loose[i]` and, ROUNDS levels down, the same of
+        everything it refers to. Two ranges with one `deep` are the same code calling
+        the same code, and only where they sit tells them apart."""
         deep = self.loose
         at, xr = self._at, self._xr
         for _ in range(ROUNDS):
@@ -1195,8 +1207,8 @@ class Diff:
         self.identical = identical
         self._proving = False             # pairing first: see _DERIVED
         if identical:
-            # The same bytes: every function is itself, which needs no matching and
-            # is the one comparison where nothing at all is left to show.
+            # The same bytes: every function is itself, so nothing is matched and nothing
+            # is left to prove.
             self.names = self.named
             self.pair_old = array("i", range(old.n))
             self.pair_new = array("i", range(new.n))
@@ -1252,8 +1264,7 @@ class Diff:
         t2 = clock()
         self._statics()
         self._verdicts()
-        #: Seconds spent reading the code, pairing it and proving the pairs, for
-        #: whoever measures.
+        #: Seconds spent reading the code, pairing it and proving the pairs.
         self.seconds = {"shape": t1 - t0, "match": t2 - t1, "prove": clock() - t2}
 
     def _pair(self, i: int, j: int, how: int) -> None:
@@ -1266,8 +1277,8 @@ class Diff:
 
     def _match(self) -> None:
         old, new = self.old, self.new
-        # Code that one function of each build has and no other: certain, whatever
-        # the names say, so it says whether the names can be trusted.
+        # Code that one function of each build has and no other. This holds whatever the
+        # names say, so it also tells whether the names can be trusted.
         uniq = self._unique(old.deep, new.deep)
         if self.named:
             self.names = True
@@ -1283,16 +1294,14 @@ class Diff:
             self.names = differ == 0 and agree > 0
         else:
             self.names = False
-        # 1. By name: a qualified name each build has once. Where one build kept its
-        # names and the other did not, a name the two share is believed where the code
-        # is the same as well.
+        # 1. By name: a qualified name each build has once. Where the names are not
+        # comparable, a name the two share is believed only where the code is the same.
         theirs = _once(new.keys)
         for key, i in _once(old.keys).items():
             j = theirs.get(key)
             if j is not None and (self.names or old.code[i] == new.code[j]):
                 self._pair(i, j, NAME)
-        # A name more than one function has, with code no other function of that
-        # name has: the name says which few, the code which one of them.
+        # A name several functions have, with code no other function of that name has.
         if self.names:
             mine = _once_map({i: (k, old.code[i]) for i, k in enumerate(old.keys)
                           if k is not None and self.pair_old[i] < 0})
@@ -1347,13 +1356,13 @@ class Diff:
         return side.code_of(got[2][3]) if got[2][3] in side._fn else -1
 
     def _by_site(self) -> int:
-        """Pair what two paired ranges with the same code refer to at the same site,
-        where the two have the same code too.
+        """Pair what two paired ranges with the same code refer to at the same site, where
+        the two have the same code too. Gives back how many pairs it made.
 
-        The site is evidence only where every site that mentions either range agrees,
-        so a range proposed with two partners gets none. A callee whose code differs
-        from its partner's is not paired from a site: the call may as well have been
-        moved to another function, and the caller is then what changed."""
+        A site is evidence only where every site that mentions either range agrees, so
+        a range proposed with two partners gets none. A callee whose code differs from
+        its partner's is not paired from a site: the call may have been moved to
+        another function, and then the caller is what changed."""
         old, new = self.old, self.new
         po, pn = self.pair_old, self.pair_new
         fwd, back = {}, {}
@@ -1387,10 +1396,10 @@ class Diff:
         self._site_ids, self._site_deps, self._firsts = ({}, {}, {}), {}, {}
 
     def _by_owner(self) -> None:
-        """Pair code no function is, a stub the VM made for one type or class, by
-        what it was made for: two ranges with the same code whose owners are proven
-        the same object, where no other range left of either build has an owner
-        proven the same. A function's own code is paired by the function."""
+        """Pair stubs the VM made for one type or class by what they were made for: two
+        ranges with the same code whose owners are proven the same object, where no
+        other range left of either build has an owner proven the same. A function's own
+        code is paired by the function."""
         old, new = self.old, self.new
         mine, yours = old.owners(), new.owners()
         left = {}
@@ -1417,12 +1426,11 @@ class Diff:
     def _by_dispatch(self) -> None:
         """Pair code only the dispatch table reaches by where the table holds it.
 
-        A table entry is a class and a selector, and the table is laid out by both
-        builds' own numbering, so a place in one is a place in the other only where
-        the two tables agree with every pair already made: every paired range the
-        table holds sits at exactly the same entries in both. Then two unpaired ranges
-        with the same code at the same entries are paired; a single pair that sits
-        elsewhere and the table says nothing."""
+        The table is laid out by each build's own numbering, so a place in one is a
+        place in the other only where every paired range the table holds sits at
+        exactly the same entries in both. Then two unpaired ranges with the same code
+        at the same entries are paired. A single pair that sits elsewhere, and nothing
+        is paired here."""
         old, new = self.old, self.new
         ta, tb = old.dispatch, new.dispatch
         if ta is None or tb is None or len(ta) != len(tb):
@@ -1448,9 +1456,9 @@ class Diff:
                 self._pair(i, j, SLOT)
 
     def _lookalikes(self) -> None:
-        """What is left unpaired, by its code: a code both builds have left is a
-        look-alike group, the same code on both sides with nothing to say which is
-        which; the rest is removed and added."""
+        """Sort what is left unpaired by its code. A code both builds have left is a
+        look-alike group: the same code on both sides with nothing to say which is
+        which. The rest is `removed` and `added`."""
         old, new = self.old, self.new
         left_a, left_b = {}, {}
         for i in range(old.n):
@@ -1469,18 +1477,21 @@ class Diff:
     # -- what a pair has to agree on --------------------------------------------------
 
     def _classes(self) -> None:
-        """`cmap`: OLD's class ref -> NEW's. By a name each build has once where names
-        are comparable; by class id where both are one Dart release and the id is the
-        VM's own; by the owners of paired functions, where every pair agrees; and from
-        each pair, its superclasses."""
+        """Fill `cmap`, OLD's class ref -> NEW's, and `cplace`, the places a class was
+        taken by where that is no proof.
+
+        A class is matched by a name each build has once, where names are comparable;
+        by class id, where both are one Dart release and the id is the VM's own; by the
+        owners of paired functions, where every pair agrees; as the superclass of a
+        matched class; and last by class id, where the ids of the two builds agree."""
         old, new = self.old, self.new
         cmap, back, cplace = {}, {}, {}
 
         def put(a, b, place=()):
             if a is None or b is None or a in cmap or b in back:
                 return False
-            # Where names are comparable no rule below pairs two classes whose names
-            # differ: a rule that reads where a class sits is not heard over its name.
+            # Where names are comparable, two classes whose names differ are never paired,
+            # whatever a rule that reads where a class sits says.
             if self.names and old._class.get(a) != new._class.get(b):
                 return False
             cmap[a], back[b] = b, a
@@ -1525,11 +1536,10 @@ class Diff:
             sb = new.class_of_type(new._super.get(b))
             if put(sa, sb, _resting(_BY_SUPER, cplace.get(a, ()))):
                 todo.append((sa, sb))
-        # Two builds of one program number their classes alike: a class that went
-        # leaves a hole and one that came takes a new id, and one added in front of
-        # others moves them all. Where every class pinned above has one id in both,
-        # the ids are believed for the rest; one class pinned to another id and they
-        # are not.
+        # Two builds of one program number their classes alike: a class that went leaves a
+        # hole and one that came takes a new id, and one added in front of others moves
+        # them all. So the ids are believed for the rest only where every class matched
+        # above has one id in both.
         ca = {cid: r for cid, r in old._cid.items()}
         cb = {cid: r for cid, r in new._cid.items()}
         cid_a = {r: c for c, r in ca.items()}
@@ -1549,10 +1559,14 @@ class Diff:
         self.cmap, self.cplace = cmap, cplace
 
     def _fields(self) -> None:
-        """`fmap`: OLD's Field ref -> NEW's. By a name each build has once where names
-        are comparable; by the paired functions that access it (an implicit getter,
-        setter or initializer names its field); by its place in a paired class's
-        fields where the two classes have as many and the two fields the same kind."""
+        """Fill `fmap`, OLD's Field ref -> NEW's, and `fplace`, the places a field was
+        taken by where that is no proof.
+
+        A field is matched by a name each build has once, where names are comparable;
+        by the paired functions that access it (an implicit getter, setter or
+        initializer names its field); and by its offset, its name or its order in a
+        paired class, where the two fields are of the same kind. The order is used only
+        where the two classes have as many fields."""
         old, new = self.old, self.new
         fmap, back, fplace = {}, {}, {}
         cplace = self.cplace
@@ -1588,9 +1602,9 @@ class Diff:
                 if rev[b] == {a}:
                     put(a, b)
         ma, mb = old.fr.field_meta, new.fr.field_meta
-        # A field is named once in its class: where the two classes are paired and
-        # the name is the same text, of one field of each, so is the field. An
-        # obfuscated build renames its fields, and then only the ones it kept.
+        # A field is named once in its class, so where the two classes are paired and one
+        # field of each has the same name, the two are one field. In an obfuscated build
+        # this finds only the fields whose names it kept.
         def in_class(side):
             out = {}
             for ref, nr, ow in side.fr.fields:
@@ -1598,9 +1612,9 @@ class Diff:
                 out[key] = ref if key not in out else None
             return out
         here, there = in_class(old), in_class(new)
-        # An instance field is a slot of its class's objects: the field a paired
-        # class keeps at the same offset, of the same kind, is the same field. A
-        # Field writes the offset where its StaticBit is clear.
+        # An instance field is a slot of its class's objects: the field a paired class
+        # keeps at the same offset, of the same kind, is the same field. A Field writes
+        # the offset where its StaticBit is clear.
         def by_slot(side):
             out = {}
             for ref, _nr, ow in side.fr.fields:
@@ -1637,14 +1651,16 @@ class Diff:
         self.fmap, self.fplace = fmap, fplace
 
     def _statics(self) -> None:
-        """`smap`: OLD's static field index -> NEW's, for the indexes shown to be one
-        field. Where both builds kept the Field, it is the Field's match. Where neither
-        did (an AOT build keeps a static's Field only where something else needs it), a
-        static is storage only the code that reads it can see: it is one field where
-        every read of it in either build sits at the same place of two paired
-        functions with the same code, reading the other, and the two start with the
-        same value. A read in code that is unpaired, or paired with other code, or a
-        read the scan could not place, and nothing is shown."""
+        """Fill `smap`, OLD's static field index -> NEW's, for the indexes shown to be one
+        field.
+
+        Where both builds kept the Field, it is the Field's match. An AOT build keeps a
+        static's Field only where something else needs it, and without one only the
+        code that reads the static can see it. It is then one field where every read of
+        it in either build sits at the same place of two paired functions with the same
+        code, reading the other, and the two start with the same value. A read in code
+        that is unpaired or paired with other code, or one the scan could not place,
+        and nothing is shown."""
         old, new = self.old, self.new
         smap, splace = {}, {}
         for a, fa in old.static_field.items():
@@ -1691,9 +1707,9 @@ class Diff:
                 continue
             place = ()
             if a in kept_a:
-                # Both kept the Field, and nothing above paired them: the same field
-                # where it belongs to paired classes, is of one kind, and neither
-                # Field is paired with another.
+                # Both kept the Field, and nothing above paired them: they are the same
+                # field where they belong to paired classes, are of one kind, and neither
+                # is paired with another.
                 fa, fb = old.static_field.get(a), new.static_field.get(b)
                 if (fa is None or fb is None or fa in self.fmap or fb in backf
                         or self.cmap.get(owner_a.get(fa)) != owner_b.get(fb)
@@ -1720,12 +1736,12 @@ class Diff:
     def _range_eq(self, x: int, y: int):
         """(whether OLD's range x is NEW's range y, the pair that has to hold or -1).
 
-        The same where the two are a pair. A pair a name or its own code pins is the
-        same function whatever else is so. One made from a call site, an owner or a
-        table entry says only where the two sit, so it stands for nothing until the
-        pair itself is shown unchanged: it is handed back as what the answer depends
-        on (`_verdicts`). Different where either is pinned to another function, and
-        not known where nothing pins either."""
+        The same where the two are a pair. A pair made by a name or by its own code is
+        the same function whatever else is so. One made from a call site, an owner or a
+        table entry says only where the two sit, so it is handed back as what the
+        answer depends on, and counts only once it is itself shown unchanged
+        (`_verdicts`). Different where either is pinned to another function, and not
+        known where nothing pins either."""
         po, pn, by = self.pair_old, self.pair_new, self.by
         if po[x] == y:
             return _SAME, (-1 if by[x] in _PINNED else x)
@@ -1746,7 +1762,7 @@ class Diff:
         if self.cmap.get(a) == b:
             self._deps.update(self.cplace.get(a, ()))
             return _SAME
-        # Two names are two classes where names are comparable. One name on several
+        # Where names are comparable, two names are two classes. One name on several
         # classes says nothing.
         return _DIFF if self.names and old._class[a] != new._class[b] else _UNKNOWN
 
@@ -1779,8 +1795,8 @@ class Diff:
         old, new = self.old, self.new
         (ka, va), (kb, vb) = old.fr.pool[a], new.fr.pool[b]
         if ka == "native" == kb:
-            # The native a function names is the function's own: another name is a
-            # difference of this loader, and not remembered for the next one.
+            # The native name belongs to the function that loads the slot, so another name
+            # is a difference of this loader and is not remembered for the next one.
             na, nb = old.native_name(i), new.native_name(j)
             if na is not None and nb is not None and na != nb:
                 return _DIFF, ()
@@ -1818,14 +1834,14 @@ class Diff:
         """(whether OLD's slot `a` and NEW's slot `b`, two the VM fills in and patches
         while the program runs, are one slot; the pairs that holds for).
 
-        Such a slot states nothing but its kind. What it comes to hold is decided by
-        the code that goes through it: the address a native resolves to, the target a
-        call site was patched to, a value looked up once and kept. So it is the sites
-        that load it and nothing else, and two functions that share one are not two
-        that each have their own: `_width` loading the slot `_height` keeps its
-        native's address in calls `_height`'s native (#445). A native slot is bound
-        to the native the first function through it names, so it is one thing only
-        where every function that loads it names what its partner names."""
+        Such a slot states only its kind. What it comes to hold is decided by the code
+        that goes through it: the address a native resolves to, the target a call site
+        was patched to, a value looked up once and kept. So it is identified by the
+        sites that load it. Two functions that share a slot are not two that each have
+        their own: `_width` loading the slot `_height` keeps its native's address in
+        calls `_height`'s native (#445). A native slot is bound to the native the first
+        function through it names, so every function that loads it has to name what its
+        partner names."""
         deps = self._same_sites(a, b)
         if deps is None:
             return _UNKNOWN, ()
@@ -1845,9 +1861,9 @@ class Diff:
         return name in _MUTABLE or (name.startswith("TypedData") and "View" not in name)
 
     def _only_one(self, a: int, b: int) -> bool:
-        """Whether OLD's mutable object `a` and NEW's `b` are each the one mutable
-        object of the pool with what they hold, as their side reads it: then neither
-        build has another it could be."""
+        """Whether OLD's mutable object `a` and NEW's `b` are each the only mutable
+        object of their pool with that content, so that neither build has another it
+        could be."""
         def count(side):
             got = getattr(side, "_mutables", None)
             if got is None:
@@ -1862,16 +1878,15 @@ class Diff:
                 and count(self.new).get(self.new._object(b, 0)) == 1)
 
     def _same_sites(self, a: int, b: int):
-        """What has to hold for OLD's slot `a` to be NEW's slot `b` by who loads them,
-        or None where it is not: every site that loads `a` is the same site, in the
-        partner function, as one that loads `b`, and no other site loads either.
+        """What has to hold for OLD's slot `a` to be NEW's slot `b` by who loads them, or
+        None where it is not: every site that loads `a` is the same site, in the partner
+        function, as one that loads `b`, and no other site loads either.
 
-        A partner that is only where it sits makes the sites the same only where
-        that pair is itself unchanged, so the answer leans on it. One slot can have
-        as many loaders as the image has loads and each of them is handed the
-        answer, so the pairs it leans on are held once, as one more thing to hold
-        (`_nodes`, numbered after the ranges), and not once a loader. Each slot's
-        sites are sorted once and compared as one number, for the same reason."""
+        A partner known only by where it sits makes the sites the same only where that
+        pair is itself unchanged, so the answer depends on it. A slot can have as many
+        loaders as the image has loads, and each is handed the answer, so those pairs
+        are held once, as one node (`_lean`). For the same reason each slot's sites are
+        sorted once and compared as one number."""
         memo_a, memo_b, ids = self._site_ids
         po = self.pair_old
         sa = memo_a.get(a)
@@ -1894,16 +1909,15 @@ class Diff:
         return got
 
     def _lean(self, deps, site: bool = False) -> tuple:
-        """What a proof leans on, as at most one number.
+        """What a proof depends on, as at most one number.
 
-        A proof of one object can lean on thousands of pairs, and every function
-        that loads the object leans on all of them. Copied to each, k loaders of an
-        object that holds m functions were k * m entries, 1 GB for 16000 and 2000 of
-        a crafted pair (#445). So more than one dependency is held once, as one more
-        thing to hold (`_nodes`, numbered after the ranges), and whoever leans on
-        the proof leans on that number: `_verdicts` holds it while everything it
-        names holds, and what it rests on passes through it. A set made before is
-        found again, and what one holds was made before it."""
+        A proof of one object can depend on thousands of pairs, and every function that
+        loads the object depends on all of them. Copied to each, that is loaders times
+        pairs, which a crafted file can make fill the memory (#445). So more than one
+        dependency is held once, as a node in `_nodes`, numbered after the ranges.
+        `_verdicts` holds a node while everything it names holds, and the places it
+        rests on pass through it. A set made before is found again, and a node names
+        only nodes made before it."""
         deps = frozenset(deps)
         if not deps or (len(deps) == 1 and not site):
             return tuple(deps)
@@ -1927,7 +1941,7 @@ class Diff:
         return (self.old.n + k,)
 
     def _places_of(self, deps) -> set:
-        """The places among what a proof leans on, through the sets held once."""
+        """The places among what a proof depends on, those inside nodes included."""
         n, out = self.old.n, set()
         for x in deps:
             if x < -1:
@@ -1943,13 +1957,12 @@ class Diff:
     def obj_eq(self, a: int, b: int):
         """(whether OLD's object `a` is NEW's object `b`, the pairs that holds for).
 
-        _SAME is a proof to the bottom, in at most _PROOF_NODES objects: a cycle is
-        assumed equal while it is being shown so, and a proof that holds holds for
-        every pair it went through. _DIFF is a difference that was read: another
-        string, another number, another shape, a class or function pinned to another.
-        _UNKNOWN is everything else, a proof past its bound and an object of a kind
-        not read among it. All the proofs of one comparison share _PROOF_TOTAL
-        objects, so a crafted pool cannot buy more work than that (#445)."""
+        _SAME is a proof in full depth, in at most _PROOF_NODES objects. A cycle is
+        assumed equal while it is being shown so. _DIFF is a difference that was read:
+        another string, another number, another shape, a class or function pinned to
+        another. _UNKNOWN is everything else, including a proof past its bound and an
+        object of a kind not read. All the proofs of one comparison share _PROOF_TOTAL
+        objects, which bounds the work a crafted pool can ask for (#445)."""
         key = (a, b)
         got = self._objs.get(key)
         if got is not None:
@@ -1967,10 +1980,10 @@ class Diff:
         if got == _SAME:
             deps = self._lean(self._deps)
             self._seen.append(key)
-            # What the whole proof leans on is not what each part of it leans on:
-            # the parts are remembered with it only where it leaned on nothing,
-            # or a function that loads one part would be said to rest on a class
-            # id another part held (#445).
+            # These are the dependencies of the whole proof, and one part of it may not
+            # have them all. So the parts are remembered only where there are none;
+            # otherwise a function that loads one part would be said to rest on a class id
+            # another part held (#445).
             for k in (self._seen if not deps else (key,)):
                 self._objs[k] = _SAME
                 if deps:
@@ -1985,8 +1998,8 @@ class Diff:
             raise _Unproven()
 
     def _eq(self, a: int, b: int, depth: int) -> int:
-        # Every look is paid for, a remembered answer too. Free, k arrays a side of
-        # the same M refs were k * k * M looks for k * k of the bound (#445).
+        # Every look is paid for, a remembered answer too. Were those free, k arrays a
+        # side of the same M refs would take k * k * M looks and pay for k * k (#445).
         self._pay()
         key = (a, b)
         got = self._objs.get(key)
@@ -2006,15 +2019,15 @@ class Diff:
         if got == _SAME:
             self._seen.append(key)
         else:
-            # Neither answer leans on the cycle assumed above, which only ever says
-            # the same.
+            # Neither answer depends on the cycle assumed above, which can only say the
+            # same.
             self._objs[key] = got
         return got
 
     def _all(self, got: int, pairs, depth: int) -> int:
-        """`got` and every pair of `pairs`: different where one is, else not known
-        where one is not, else the same. It reads on past what is not known, since a
-        difference further on is still a difference."""
+        """`got` combined with every pair of `pairs`: different where one is, else not
+        known where one is not, else the same. It reads on past a pair that is not
+        known, since a later one can still differ."""
         for x, y in pairs:
             r = self._eq(x, y, depth + 1)
             if r == _DIFF:
@@ -2028,7 +2041,7 @@ class Diff:
         fa, fb = old.fr, new.fr
         if a == 1 or b == 1:
             return _SAME if a == b else _DIFF
-        # One of a kind the other is not: a difference, unless the other is a base
+        # One side is of a kind the other is not: a difference, unless either is a base
         # object, whose kind is not always read.
         miss = _UNKNOWN if a < old.first_ref or b < new.first_ref else _DIFF
         for ta, tb in ((fa.strings, fb.strings), (fa.smi_values, fb.smi_values),
@@ -2044,11 +2057,11 @@ class Diff:
             # the empty array, a predefined class), which one release fixes.
             same_vm = old.vm_id is not None and old.vm_id == new.vm_id
             if not same_vm and old.version and old.version == new.version:
-                # Two vm snapshots number their objects each their own way, and a
-                # stub of theirs is still the same stub where it is the same entry
-                # of the one release's list with the same instructions, none of
-                # which reads the pool or leaves the stub but through the thread.
-                # That is what most Types hold to test a value.
+                # Two vm snapshots each number their objects their own way. A stub of
+                # theirs is still the same stub where it is the same entry of the one
+                # release's list with the same instructions, none of which reads the pool
+                # or leaves the stub except through the thread. Most Types hold such a
+                # stub to test a value.
                 sa, sb = old.vm_stub(a), new.vm_stub(b)
                 if sa is not None and sb is not None:
                     if sa[0] != sb[0]:
@@ -2111,7 +2124,8 @@ class Diff:
                         return _DIFF
                 else:
                     refs.append((x, y))
-            # A field that holds a number was read here and is handed to no _eq.
+            # The fields that hold a number were compared here and go to no `_eq`, so they
+            # are paid for here.
             self._pay(len(xs) - len(refs))
             return self._all(got, refs, depth)
         oa, ob = old.objects.get(a), new.objects.get(b)
@@ -2137,8 +2151,8 @@ class Diff:
         self._pay(len(xa))
         for k, (x, y) in enumerate(zip(xa, xb)):
             if k in skip:
-                # A hash the VM made: no part of what the object is, and to a proof
-                # another value is not known to be another thing (_derived_eq).
+                # A hash the VM made is no part of what the object is. In a proof, another
+                # value leaves the object not known (_derived_eq).
                 if self._proving and x != y:
                     got = _UNKNOWN
                 continue
@@ -2178,12 +2192,13 @@ class Diff:
         return self._libs[0].get(url) == 1 and self._libs[1].get(url) == 1
 
     def _fn_same(self, a: int, b: int, depth: int) -> int:
-        """Two functions at least one of which shares its code with another function,
-        or has none: the same where their code is one pair (or both have none), and
-        their name, owner, signature and data are the same to the bottom. A closure's
-        data names the function it is in, so two closures that share code are told
-        apart by where they were written. Nothing pins such a function, so what
-        differs between two of them is never said to be a difference of one."""
+        """Whether two functions are the same where at least one shares its code with
+        another function or has none: their code is one pair (or both have none), and
+        their name, owner, signature and data are the same in full depth.
+
+        A closure's data names the function it is in, so two closures that share code
+        are told apart by where they were written. Nothing pins such a function, so the
+        answer is _SAME or _UNKNOWN and never _DIFF."""
         old, new = self.old, self.new
         x, y = old.code_of(a), new.code_of(b)
         if (x < 0) != (y < 0):
@@ -2208,15 +2223,16 @@ class Diff:
         return _SAME if self._all(got, zip(oa[2], ob[2]), depth) == _SAME else _UNKNOWN
 
     def _derived_eq(self, x: int, y: int, depth: int) -> int:
-        """Whether what the VM derived for OLD's object and keeps at `x` is what
-        NEW's keeps at `y`: the stub that tests a Type, by the range it is or by
-        its place among the vm snapshot's; an instantiations cache, which is one
-        object the VM made; a cached hash or a const map's hash mask, by its value.
-        Another one is not a difference that was read. A hash is made from class ids
-        and names, and a stub made for one Type from the class ids under it: two
-        builds of one source need not share those, and a clean and an obfuscated
-        build of one program pair two such stubs crosswise by their code where two
-        classes swapped ids. Neither is made again here, so it is not known."""
+        """Whether what the VM derived for OLD's object and keeps at `x` is what NEW's
+        keeps at `y`: the stub that tests a Type, by the range it is or by its place among
+        the vm snapshot's; an instantiations cache, which is one object the VM made; a
+        cached hash or a const map's hash mask, by its value.
+
+        The answer is _SAME or _UNKNOWN. A hash is made from class ids and names, and a
+        Type's stub from the class ids under it, and two builds of one source need not
+        share those: a clean and an obfuscated build of one program pair two such stubs
+        crosswise by their code where two classes swapped ids. Neither is computed
+        again here, so another value is not known to be a difference."""
         va, vb = self.old.fr.smi_values.get(x), self.new.fr.smi_values.get(y)
         if va is not None and vb is not None:
             self._pay()
@@ -2229,27 +2245,30 @@ class Diff:
                 or side.span_name(ref) == "CodeCid")
 
     def _verdicts(self) -> None:
-        """Sort every pair into `unchanged`, `changed` and `undecided`.
+        """Sort every pair into `unchanged`, `changed`, `undecided` and `by_position`.
 
-        `changed` is (old index, new index, reasons, first word) for each pair a
-        name or its code pins that has a difference that was read: its words, or an
-        operand shown to be another thing. `undecided` is the same for each pair
-        whose words are the same and some operand is neither shown the same nor
-        shown another, and for a pair made by where it sits that differs. `unchanged` is
-        what is left, and it is the largest set that holds together: a pair that
-        calls a pair made by where it sits (a call site, an owner, a table entry) is
-        unchanged only where that pair is, so a call moved to a look-alike is never
-        proven by the pair the move itself made (#445).
+        - `changed`: (old index, new index, reasons, first word) for each pair a name or
+          its code pins that has a difference that was read: its words, or an operand
+          shown to be another thing.
+        - `undecided`: the same four for each pair whose words are the same and some
+          operand is neither shown the same nor shown another, and for a pair made by
+          where it sits that differs.
+        - `by_position`: the same four for each pair that is otherwise unchanged and
+          whose proof went through a class or a field taken by where it sits (PLACES),
+          itself or by a pair it depends on, with the places as its reasons. A class id
+          is a number two builds of one source share and two versions of an app need
+          not.
+        - `unchanged`: the old indexes of what is left.
 
-        `by_position` is the same four for each pair of that set whose proof went
-        through a class or a field taken by where it sits (PLACES), itself or by a
-        pair it depends on, with the places as its reasons. It is taken out of
-        `unchanged`: a class id is a number two builds of one source share and two
-        versions of an app need not."""
+        What holds is the largest set that is consistent: a pair that calls a pair made
+        by where it sits (a call site, an owner, a table entry) is unchanged only where
+        that pair is. So a call moved to a look-alike is never proven by the pair the
+        move itself made (#445)."""
         old = self.old
         po = self.pair_old
         n = old.n
-        # What pairing remembered left out what a proof does not: see _DERIVED.
+        # Pairing skipped what the VM derived, which a proof has to compare, so what it
+        # remembered cannot be used here: see _DERIVED.
         self._forget()
         self._proving = True
         changed, undecided, held = [], [], {}
@@ -2261,14 +2280,14 @@ class Diff:
             if got == _DIFF and self.by[i] in _PINNED:
                 changed.append((i, j, why, first))
             elif got != _SAME:
-                # A pair made by where it sits has the same words, and an operand
-                # that differs says one of two things: the function changed, or what
-                # sits there now is another function. Which is not known.
+                # A pair made by where it sits has the same words. An operand that differs
+                # means either that the function changed or that another function sits
+                # there now, and which is not known.
                 undecided.append((i, j, why, first))
             else:
                 held[i] = deps
-        # What more than one proof leans on, each held like a pair: numbers from n
-        # on (_lean).
+        # The dependencies more than one proof shares, each held like a pair and numbered
+        # from n on (_lean).
         for k, deps in enumerate(self._nodes):
             held[n + k] = deps
         users = {}
@@ -2283,18 +2302,19 @@ class Diff:
             for i in users.get(x, ()):
                 if held.pop(i, None) is not None:
                     if i < n:
-                        # Through a slot's loaders it is the slot that is not shown.
+                        # Where the dependency was a slot's loaders, what is not shown is
+                        # the slot.
                         fell.append((i, po[i], (
                             "pool" if x in self._site_nodes else "call",), -1))
                     todo.append(i)
         undecided.extend(fell)
         undecided.sort()
         self.changed, self.undecided = changed, undecided
-        # What each pair left rests on beside a proof. A stub paired by its owner
-        # rests on what the owner was taken by, read now that every pair is made.
-        # The owner is asked the way the pair was made, without what the VM derived
-        # for it: a Type holds the very stub it owns, and one whose hash is another
-        # is still what its stub was paired by.
+        # The places each pair left rests on. A stub paired by its owner also rests on
+        # what the owner was taken by, read now that every pair is made. The owner is
+        # compared the way it was for pairing, without what the VM derived for it: a Type
+        # holds the very stub it owns, and a Type with another hash is still what its stub
+        # was paired by.
         mine, yours = old.owners(), self.new.owners()
         rests = {}
         proofs = self._objs, self._odeps
@@ -2321,8 +2341,8 @@ class Diff:
 
     def prove(self, i: int, j: int):
         """(_SAME, _DIFF or _UNKNOWN, reasons, first word they apply to or -1, the
-        pairs _SAME holds for) for the pair (i, j). The reasons are the operands
-        shown to differ where there is one, else the ones not shown the same."""
+        pairs _SAME holds for) for the pair (i, j). The reasons are the operands shown
+        to differ where there are any, else the ones not shown the same."""
         old, new = self.old, self.new
         if old.code[i] != new.code[j] or not old.same_code(i, new, j):
             return _DIFF, ("code",), -1, ()
@@ -2345,8 +2365,8 @@ class Diff:
                 got, more = self.slot_eq(i, j, va, vb)
                 deps.update(more)
                 if got == _DIFF and odd & _ODD_POOL:
-                    # Where x27 is not shown to be the pool all the way, a slot
-                    # that differs is not shown to be what was read either.
+                    # Where x27 is not shown to be the pool throughout, a slot that
+                    # differs is not shown to be what was read.
                     got = _UNKNOWN
                 what = "pool"
             else:
@@ -2362,12 +2382,14 @@ class Diff:
         return _SAME, (), -1, deps
 
     def _static_eq(self, a: int, b: int):
-        """(whether OLD's static field index `a` is NEW's `b` to the code that reads
-        it, what that leans on): the same where they were shown one field and the
-        two start with the same value, another where they start with another, or
-        where both are fields with a name and the names are comparable and differ.
-        A field the two builds name alike was taken as the same whatever it started
-        with, and its readers with it (#445)."""
+        """(whether OLD's static field index `a` is NEW's `b` to the code that reads it,
+        what that depends on).
+
+        Where the two were shown to be one field, the answer is that of their initial
+        values: a field with the same name that starts with another value is a
+        difference to its readers (#445). Otherwise it is different where both are
+        fields with a name and the names are comparable and differ, and not known in
+        every other case."""
         old, new = self.old, self.new
         if self.smap.get(a, -1) == b:
             key = (a, b)
@@ -2390,16 +2412,16 @@ class Diff:
         return _UNKNOWN, ()
 
     def table_diff(self) -> dict:
-        """The two dispatch tables, entry by entry: how many entries each has, and
-        of the entries compared how many hold the same function (or nothing, in
-        both), how many another, and how many are not shown either way, with the
-        first that holds another as (entry, OLD's range or None, NEW's or None).
+        """The two dispatch tables, entry by entry: how many entries each has, and of the
+        entries compared how many hold the same function (or nothing, in both), how many
+        another, and how many are not shown either way, with the first that holds another
+        as (entry, OLD's range or None, NEW's or None).
 
-        A call through the table carries an offset into it and is compared as that
-        number: which function the table holds there for a class is the table's,
-        not the caller's, and is said here and nowhere else. An entry is compared
-        as a call is: the partner, and a partner that only sits there where that
-        pair is itself unchanged. Tables of two lengths are not compared (#445)."""
+        A call through the table is compared as the offset it carries, so which
+        function the table holds for a class is reported only here. An entry is
+        compared as a call is: by the partner, and where the partner is known only by
+        where it sits, that pair has to be unchanged itself. Tables of two lengths are
+        not compared (#445)."""
         ta, tb = self.old.dispatch, self.new.dispatch
         out = {"old_entries": None if ta is None else len(ta),
                "new_entries": None if tb is None else len(tb),
@@ -2436,9 +2458,9 @@ class Diff:
     def counts(self) -> dict:
         """The summary. Every function of OLD is matched, removed or in a look-alike
         group, and every matched one is unchanged, unchanged by position, changed or
-        undecided, so the numbers add up; `changed_by` and `undecided_by` count each
-        pair once, by the first reason it has, and `unchanged_by_position_on` counts
-        a pair under every place it rests on."""
+        undecided, so the numbers add up. `changed_by` and `undecided_by` count each
+        pair once, by its first reason. `unchanged_by_position_on` counts a pair under
+        every place it rests on."""
         by = {name: 0 for name in BY.values()}
         for how in self.by:
             if how:
@@ -2466,8 +2488,8 @@ class Diff:
 
     def sets(self) -> dict:
         """Libraries, classes and strings one build has and the other does not, each as
-        (removed, added), sorted. Libraries and classes only where both builds kept
-        their names: an obfuscated one has other words for the same things."""
+        (removed, added), sorted. Libraries and classes are given only where both
+        builds kept their names, since an obfuscated build renames them."""
         old, new = self.old, self.new
         out = {}
         if self.named:
@@ -2495,9 +2517,9 @@ def _once_map(keys: dict) -> dict:
 
 
 def _same_bytes(a: Side, b: Side) -> bool:
-    """Whether the two builds are one snapshot, byte for byte: one file twice, or
-    the same code and the same data over the same vm snapshot. A build whose vm
-    snapshot could not be read is only ever the same as its own file."""
+    """Whether the two builds are one snapshot, byte for byte: one file twice, or the
+    same code and the same data over the same vm snapshot. A build whose vm snapshot
+    could not be read is the same only as its own file."""
     if a.src.data == b.src.data:
         return True
     return (a.vm_id is not None and a.vm_id == b.vm_id
@@ -2507,9 +2529,10 @@ def _same_bytes(a: Side, b: Side) -> bool:
 
 def compare(old, new, shortcut: bool = True) -> Diff:
     """Read two builds and match them. `old` and `new` are whatever source.open_source
-    takes. Nothing is lifted and nothing is written. Two builds that are the same
-    bytes are not matched at all, every function being itself; `shortcut=False` runs
-    the matching on them anyway, which is how it is measured."""
+    takes. Nothing is lifted and nothing is written.
+
+    Two builds that are the same bytes are not matched, since every function is itself.
+    `shortcut=False` runs the matching on them anyway, to measure it."""
     t0 = time.perf_counter()
     a, b = Side(old), Side(new)
     t1 = time.perf_counter()
@@ -2524,8 +2547,8 @@ def compare(old, new, shortcut: bool = True) -> Diff:
 
 
 class Bodies:
-    """Tier 3 of one side's ranges, as `lift` prints it. Set up on the first body asked
-    for, since nothing else in a comparison needs the lifter."""
+    """Tier 3 of one side's ranges, as `lift` prints it. Set up when the first body is
+    asked for, since nothing else in a comparison needs the lifter."""
 
     def __init__(self, side: Side):
         self.side = side
@@ -2577,9 +2600,9 @@ class BodyDiff:
     """The unified diff of the two tier 3 bodies of a matched pair.
 
     A body names a function with no name by its address and a pool slot by its offset,
-    and both move. So OLD's body is rewritten before it is compared: `sub_0x<address>`
-    becomes the name NEW has for the function it was matched with, and `old_sub_0x...`
-    where it was matched with none; `pool_0x<offset>` becomes NEW's offset where one
+    and both move, so OLD's body is rewritten before it is compared. `sub_0x<address>`
+    becomes the name NEW has for the function it was matched with, or `old_sub_0x...`
+    where it was matched with none. `pool_0x<offset>` becomes NEW's offset where one
     slot in each build holds that value, and is left alone where several do."""
 
     def __init__(self, d: Diff):
@@ -2631,8 +2654,8 @@ class BodyDiff:
         return [_POOL.sub(pool, _SUB.sub(sub, ln)) for ln in lines]
 
     def lines(self, i: int, j: int, limit: int = BODY_LINES):
-        """(diff lines, how many were cut). No lines where the two bodies read the
-        same, which is what a change tier 3 does not show looks like."""
+        """(diff lines, how many were cut). There are no lines where the two bodies
+        read the same, which happens when tier 3 does not show what changed."""
         import difflib
         a = self._rewrite(self.old.lines(i)[:_BODY_MAX])
         b = self.new.lines(j)[:_BODY_MAX]

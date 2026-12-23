@@ -1,22 +1,21 @@
 """The call graph and one function's blocks, written out as graphs (#446).
 
-`functions` counts callers and callees and `xrefs function` lists the callers one name at
-a time; a reader looking for the path from an entry point to a sink wants the graph
-itself, in a graph tool. This writes it as an edge list (for `-j`) and as DOT, from the
-same two builders the rest of Jadart reads: callgraph.build_index for calls and
-expr.tier3_graph, the CFG the lifter structures, for blocks.
+The output is an edge list (for `-j`) or DOT, for finding a path from an entry point to a
+sink in a graph tool. It comes from the same two builders the rest of Jadart reads:
+callgraph.build_index for calls and expr.tier3_graph, the CFG the lifter structures, for
+blocks.
 
-Three things it holds to:
+Three rules hold across the module:
 
-  * A virtual edge is a MAY call. Its targets are the functions a dispatch-table offset
-    can reach, picked by a vote on their names (callgraph.selector_targets), not a target
-    the binary proves. It keeps kind `virtual` in `-j` and is dashed in DOT, so it never
-    draws like a `bl`.
+  * A virtual edge is a possible call. Its targets are the functions a dispatch-table
+    offset can reach, picked by a vote on their names (callgraph.selector_targets), not
+    a target the binary proves. It keeps kind `virtual` in `-j` and is dashed in DOT, so
+    it never draws like a `bl`.
   * Names come from the binary. A DOT node id is the function's address, never its name,
     and a name is only ever a quoted, escaped label (dot_quote), so no name can close the
     string, add an attribute or start a statement.
   * Output is bounded. A graph around one function stops at `limit` nodes and five times
-    as many edges and says what it left out; the whole graph is asked for by name.
+    as many edges and says what it left out; the whole graph has to be asked for.
 """
 from __future__ import annotations
 
@@ -36,12 +35,11 @@ _KIND_ORDER = {"direct": 0, "pool": 1, "virtual": 2}
 def dot_quote(text: str) -> str:
     """`text` as one DOT quoted string that reads back as exactly that text.
 
-    Inside a DOT string only `\\"` is an escape to the parser, and Graphviz then reads
-    `\\n`, `\\l`, `\\N` and the like out of a label. So a backslash is doubled, which
-    every reader shows as one backslash, a quote is escaped, and every control character
-    is written out as visible text: a raw newline is legal inside a DOT string, but a
-    backslash before one joins two lines, and nothing a binary names should rely on
-    either. `]`, `;` and `->` are plain text inside the quotes."""
+    Inside a DOT string only a quote after a backslash is an escape to the parser, and
+    Graphviz then reads backslash escapes of its own out of a label. So a backslash is
+    doubled, a quote is escaped, and every control character is written out as visible
+    text: a raw newline is legal inside a DOT string, but a backslash before one joins
+    two lines. `]`, `;` and `->` are plain text inside the quotes."""
     out = []
     for ch in text:
         if ch == "\\":
@@ -83,10 +81,10 @@ def _namer(image, fr, matched):
 def _virtual_callees(image, fr, idx, srcs, extra_names) -> dict:
     """caller pc -> {pc it may call through a dispatch site}, for the callers in `srcs`.
 
-    A graph built with `only` keeps a virtual edge only where its TARGET is in `only`,
-    and resolves only the selector offsets whose sets can reach `only`, so the sites of
-    a range in it are not resolved for what they call. The offsets it left out are voted
-    here, over the same table, and an offset it kept already holds its whole set."""
+    A graph built with `only` keeps a virtual edge only where its target is in `only`,
+    and resolves only the selector offsets whose sets can reach `only`. The offsets it
+    left out are voted here, over the same table. An offset it kept already holds its
+    whole set."""
     sites = {s: idx.sites.get(s, ()) for s in srcs}
     offsets = {off for ss in sites.values() for _a, off in ss}
     sets = dict(idx.sel_targets)
@@ -213,8 +211,8 @@ _CALL_STYLE = {"direct": "", "pool": ", style=bold",
 
 def call_graph_dot(graph, image, title: str) -> list:
     """The lines of `graph` (call_graph's) as one DOT digraph. Node ids are addresses
-    and every name is a quoted label; an edge's kind is its `class` attribute and its
-    style: a virtual edge is dashed, because it is a possible target, not a proven one."""
+    and every name is a quoted label. An edge's kind is its `class` attribute and its
+    style, dashed for a virtual edge."""
     from .disasm import va_of
     out = [f"digraph {dot_quote(title)} {{", "  node [shape=box];"]
     for n in graph["nodes"]:
@@ -227,21 +225,21 @@ def call_graph_dot(graph, image, title: str) -> list:
 
 
 def block_graph(image, cr, dis, ann, mono=None):
-    """One function's blocks and the edges between them, from the graph the lifter
-    builds (expr.tier3_graph), or None where it makes none.
+    """One function's blocks and the edges between them, from the graph the lifter builds
+    (expr.tier3_graph), or None where it makes none. Raises expr.TooDeep as tier3_graph
+    does.
 
-    Blocks are {"start", "end", "instructions"} as pc_offsets, `end` the address after
-    the last instruction. Edges are {"from", "to", "kind"}, one per successor the CFG
-    records: `taken` and `fall` for the two arms of a conditional branch, `jump` for an
+    Blocks are {"start", "end", "instructions"} as pc_offsets, `end` the address after the
+    last instruction. Edges are {"from", "to", "kind"}, one per successor the CFG records:
+    `taken` and `fall` for the two arms of a conditional branch, `jump` for an
     unconditional one, `fall` where a block runs into the next. A call does not end a
     block in this CFG, so there is no call-return edge; a branch out of the function, a
-    return and a trap end a block with no edge. Raises expr.TooDeep as tier3_graph
-    does.
+    return and a trap end a block with no edge.
 
     The lifter reads x86_64 as rows of its own, several for some instructions
     (x64lift.py), so what is drawn there is tier 2's graph (cfg.build_cfg) over every
-    row, and a block ends where the row after its last one starts, rows being of any
-    length there (#448)."""
+    row. A block ends where the row after its last one starts, rows being of any length
+    there (#448)."""
     from .cfg import _is_cond, _target, _jumps, build_cfg
     from .disasm import cut_end
     from .expr import tier3_graph

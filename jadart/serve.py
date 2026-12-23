@@ -1,49 +1,41 @@
 """`jadart serve`: one process that holds a binary and answers commands about it.
 
-An agent reads a binary one function at a time, each call a new process, and each of
-those repeats the whole setup (#352). `jadart serve <libapp> --socket PATH` reads the
-binary once and listens on a unix socket. A command given `--server PATH` (or run with
-JADART_SERVER set) sends its own command line there and prints what comes back, so the
-setup is paid by the first command that needs it and by none after (keep.py).
+`jadart serve <libapp> --socket PATH` reads the binary once and listens on a unix socket.
+A command given `--server PATH` (or run with JADART_SERVER set) sends its own command line
+there and prints what comes back, so the setup is paid once and not by every command
+(#352, keep.py).
 
-What is kept lives in the server's memory and nowhere else. The one thing on disk is
-the socket, at the path the user gave, mode 0600, removed when the server stops.
+What is kept lives in the server's memory only, so it cannot be left behind by an older
+jadart, copied from another machine or half written. The one thing on disk is the socket,
+at the path the user gave, mode 0600, removed when the server stops.
 
-Why not an index on disk. It would have to be a hand-written format for eight object
-graphs (pickle is out: reading it back runs what the file says), reloaded on every call,
-and a well formed file that lies cannot be told from one that does not without redoing
-the work it stands for. A process cannot be left behind by an older jadart, copied from
-another machine, or half written.
+An answer from the server must be the one a fresh process would give. These rules hold it
+to that:
 
-The rules that make an answer from the server the answer a fresh process would give:
-
-  The same bytes. The client reads the file it was pointed at, as it always has, and
-  sends the SHA-256 of what it read. The server compares that with the bytes it holds.
-  The path is not compared: the same file under another name is the same question, and
-  another file under the same name is not.
+  The same bytes. The client reads the file it was pointed at and sends the SHA-256 of
+  it, which the server compares with the bytes it holds. The path is not compared: the
+  same file under another name is the same question.
 
   The same program. Both sides send a digest of the version, of every source file
   beside this one, of the interpreter and of the capstone it would import. The server
-  takes its own when it starts, with every module loaded, so it is the code it runs
-  and not the code that is on disk by the time it is asked.
+  takes its own when it starts, with every module loaded, so it describes the code it
+  runs even if the files change later.
 
   The same user. The socket is one the client's own user owns, in a directory no one
   else can write, and neither side follows a symbolic link to it.
 
-  The same command. The server runs the command line through the parser and the
-  dispatcher `jadart` itself uses, with stdout and stderr recorded in the order they
-  were written, and the client replays them. Colour is decided by the client, whose
-  terminal it is, and so is how deep the command may recurse: tier 3 gives up its
-  structure at the recursion limit, so the limit is moved by however much deeper the
-  server's own frames put the command.
+  The same command. The server runs the command line through the parser and dispatcher
+  `jadart` itself uses, records stdout and stderr in the order they were written, and
+  the client replays them. The client decides the colour, and how deep the command may
+  recurse: tier 3 gives up its structure at the recursion limit, so the limit is raised
+  by however much deeper the server's own frames put the command.
 
-When any of that fails, or nothing is listening, or the reply is cut short, too long
-or late, the client says so in one line on stderr and runs the command itself. A server
-is never believed on the strength of being there.
+When any of that fails, or nothing is listening, or the reply is cut short, too long or
+late, the client says so in one line on stderr and runs the command itself.
 
 `export` writes files and takes its paths relative to the caller, and `--sigs` names a
-second file the server has not read, so neither is sent. One request runs at a time;
-a second client waits its turn, for as long as it was told to (`--server-wait`).
+second file the server has not read, so neither is sent. One request runs at a time, and a
+second client waits its turn for as long as `--server-wait` says.
 """
 from __future__ import annotations
 
@@ -60,22 +52,22 @@ from . import __version__
 from .errors import InputError
 from .source import Source
 
-#: A request is a command line and three short strings. Past this it is not one.
+#: The longest request the server reads: a command line and a few short fields.
 MAX_REQUEST = 1 << 20
-#: The longest reply a client reads, and so the longest a server sends. `symbols` as
-#: JSON for an app of 90,000 functions is under a tenth of it.
+#: The longest reply a client reads, and so the longest a server sends.
 MAX_REPLY = 1 << 28
 #: How long a client has to send its whole request, however it spaces the bytes.
 REQUEST_SECONDS = 5.0
 #: How long a client has to take the reply once it is ready.
 REPLY_SECONDS = 30.0
-#: The longest the server waits in accept at a time. Python runs a signal handler
-#: between bytecodes, so a signal that lands just before accept starts to wait is only
-#: seen when that wait ends: this bounds how long a stop can go unseen.
+#: The longest the server waits in accept at a time. Python runs a signal handler between
+#: bytecodes, so a signal that lands just before accept starts to wait is seen only when
+#: that wait ends. This bounds the delay.
 WAKE_SECONDS = 1.0
 #: How long a client waits for an answer unless told otherwise (`--server-wait`).
 ANSWER_SECONDS = 10.0
-#: The most nested calls a client may say it had left. Python's default is 1,000.
+#: The largest `room` (nested calls left) a client may state. Python's default limit is
+#: 1,000.
 MAX_ROOM = 1 << 20
 
 _BUILD = None
@@ -97,8 +89,8 @@ def _source_digest() -> str:
 
 def _disassembler() -> tuple:
     """What tells one installed capstone from another: where this interpreter finds it,
-    its package file, and the name and file list of its install record, which carry
-    the version and a hash of every file. `(None,)` when there is none."""
+    and a digest of its package file and of its install record, which carries the
+    version and a hash of every file. `(None,)` when there is none."""
     import importlib.util
     try:
         spec = importlib.util.find_spec("capstone")
@@ -123,14 +115,14 @@ def _disassembler() -> tuple:
 
 
 def build_id() -> str:
-    """This copy of jadart: its version, the bytes of its source files, the interpreter
-    running them and the capstone it has, as a digest. Taken once per process.
+    """This copy of jadart as a digest: its version, the bytes of its source files, the
+    interpreter and the capstone it has. Taken once per process.
 
     The version alone would let a server started from one checkout answer for another
-    with the same number and different code. The interpreter is in it because the same
-    source answers differently without a disassembler: `verify` runs two gates fewer.
-    A directory that cannot be listed (a zipped install) leaves the rest, and the
-    version is what tells two releases apart."""
+    with the same number and different code. The interpreter and capstone count because
+    the same source answers differently without a disassembler: `verify` runs fewer
+    gates. Where the directory cannot be listed (a zipped install) the source files are
+    left out."""
     global _BUILD
     if _BUILD is None:
         _BUILD = _source_digest()
@@ -139,8 +131,10 @@ def build_id() -> str:
 
 def _load_everything() -> None:
     """Import every module of jadart, and capstone, and take the build digest of exactly
-    that: a server imports most of its code when a command first needs it, which may be
-    hours after it started, and by then the file may be another one."""
+    that. Raises InputError when the files changed meanwhile.
+
+    A module imported only when a command first needs it could be a newer file than the
+    one the digest was taken of."""
     global _BUILD
     import importlib
     before = _source_digest()
@@ -170,9 +164,9 @@ def digest(data: bytes) -> str:
 def headroom() -> int:
     """How many calls deep the caller could still go before the recursion limit.
 
-    Measured by going there, because that is the number tier 3 depends on: it lifts a
-    body by recursion and prints it flat when that runs out. A client sends its own and
-    the server runs the command with as much (cli._answer)."""
+    Measured by going there, because tier 3 lifts a body by recursion and prints it
+    flat when that runs out. A client sends its own number and the server runs the
+    command with as much (cli._answer)."""
     def down(n):
         try:
             return down(n + 1)
@@ -190,9 +184,9 @@ def _unix():
 
 
 def _shared(path: str):
-    """Why the directory of `path` is no place for the socket, or None when it is one
-    only this user can put things in. Anywhere else, another user could have a socket
-    of their own, or a link, waiting at the path."""
+    """Why the directory of `path` is no place for the socket, or None when only this
+    user can put things in it. In any other, another user could have a socket or a link
+    of their own waiting at the path."""
     try:
         st = os.stat(os.path.dirname(os.path.abspath(path)))
     except OSError as e:
@@ -207,8 +201,8 @@ def _shared(path: str):
 # ------------------------------------------------------------------ the client
 
 def _exchange(path: str, request: bytes, wait: float):
-    """Send `request` to the socket at `path` and read the reply to its end: the bytes,
-    or (None, why). The whole of it takes at most `wait` seconds."""
+    """Send `request` to the socket at `path` and read the reply to its end. Returns
+    (bytes, None), or (None, why). The whole exchange takes at most `wait` seconds."""
     st = os.lstat(path)               # the path itself: a link to a socket is not one
     if not stat.S_ISSOCK(st.st_mode):
         return None, "it is not a socket"
@@ -244,11 +238,11 @@ def ask(path: str, argv: list, src: Source, color: tuple, room: int,
         wait: float = ANSWER_SECONDS, tty: tuple = (False, False)):
     """Send one command line to the server at `path`.
 
-    Returns (exit code, [(fd, text), ...]) for the caller to replay, or (None, why) when
-    the server cannot be used, with nothing printed either way. `room` is the caller's
-    `headroom()` where it would have run the command, `wait` how many seconds it gives
-    the server before it does, and `tty` whether its stdout and stderr are terminals,
-    which is what decides how `-j` is laid out."""
+    Returns (exit code, [(fd, text), ...]) for the caller to replay, or (None, why)
+    when the server cannot be used. Nothing is printed either way. `room` is the
+    caller's `headroom()` where it would have run the command, `wait` is how many
+    seconds it gives the server, and `tty` is whether its stdout and stderr are
+    terminals, which decides how `-j` is laid out."""
     try:
         _unix()
         request = json.dumps({"build": build_id(), "sha256": digest(src.data),
@@ -270,9 +264,8 @@ def ask(path: str, argv: list, src: Source, color: tuple, room: int,
     except OSError as e:
         return None, f"no reply ({e.strerror or e})"
     except (ValueError, RecursionError, MemoryError):
-        # A reply cut short, or not a reply at all: brackets nested past what the
-        # parser will follow are one of those. Either way the answer did not arrive,
-        # and a part of one is not printed.
+        # Cut short, or not a reply at all, such as brackets nested past what the parser
+        # follows. No part of it is printed.
         return None, "the reply was cut short"
     if not isinstance(reply, dict) or reply.get("ok") is not True:
         why = reply.get("why") if isinstance(reply, dict) else None
@@ -291,8 +284,8 @@ def ask(path: str, argv: list, src: Source, color: tuple, room: int,
 # ------------------------------------------------------------------ the server
 
 class _Tap:
-    """Stands in for sys.stdout or sys.stderr while a command runs in the server: what
-    is written is recorded, with which of the two it went to, in the order it came."""
+    """Stands in for sys.stdout or sys.stderr while a command runs in the server.
+    Records what is written, and to which of the two, in order."""
     encoding = "utf-8"
     errors = "backslashreplace"
 
@@ -312,18 +305,19 @@ class _Tap:
         pass
 
     def isatty(self) -> bool:
-        """What the client's own stream is: a command asks, and `-j` is indented for a
-        terminal and compact for anything else."""
+        """Whether the client's own stream is a terminal: `-j` is indented for one and
+        compact for anything else."""
         return self._tty
 
 
 def _bind(path: str):
-    """A listening socket at `path`, mode 0600, and what lstat says of it.
+    """A listening socket at `path`, mode 0600, and what lstat says of it. Raises
+    InputError when the path cannot be used.
 
-    The path is in a directory only this user can write and is not a symbolic link:
-    binding follows one, and would make the socket wherever it pointed. A socket
-    already there is taken over only when nothing answers on it, which is what a
-    server killed before it could tidy up leaves behind. Anything else is left alone."""
+    The directory must be one only this user can write, and the path must not be a
+    symbolic link, because binding could make the socket wherever the link pointed. A
+    socket already there is replaced only when nothing answers on it, which is what a
+    killed server leaves behind. Anything else is left alone."""
     family = _unix()
     hint = ("--socket names a path for jadart to create, in a directory only you can "
             "write (mkdir -m 700)")
@@ -370,8 +364,9 @@ def _bind(path: str):
 
 
 def _read_request(conn) -> bytes:
-    """The request, read to its end. A client has REQUEST_SECONDS for all of it: one
-    that sends a byte now and then is not sending a request."""
+    """The request, read to its end. The client has REQUEST_SECONDS for all of it,
+    however it spaces the bytes. Raises socket.timeout past that, and ValueError past
+    MAX_REQUEST."""
     deadline = time.monotonic() + REQUEST_SECONDS
     raw = bytearray()
     while True:
@@ -415,8 +410,8 @@ def _reply(src: Source, sha: str, raw: bytes, answer) -> dict:
             and all(type(t) is bool for t in tty)
             and type(room) is int and 0 < room <= MAX_ROOM):
         return dict(_UNREAD)
-    # The client's name for the file, on the server's copy of its bytes: the digest says
-    # they are the same bytes, and the name is what the output prints.
+    # The client's name for the file, on the server's copy of the same bytes: the name is
+    # what the output prints.
     named = Source(data=src.data, origin=origin, path=path, member=member)
     chunks: list = []
     saved = sys.stdout, sys.stderr
@@ -424,8 +419,8 @@ def _reply(src: Source, sha: str, raw: bytes, answer) -> dict:
     try:
         code = answer(argv, named, tuple(color), room)
     except Exception:
-        # A command that raises past the dispatcher is run again by the client, where
-        # the failure is reported the way it would have been without a server.
+        # The client runs the command again itself, and the failure is reported there as
+        # it would be without a server.
         return {"ok": False, "why": "the command failed inside the server"}
     finally:
         sys.stdout, sys.stderr = saved
@@ -437,7 +432,7 @@ def _reply(src: Source, sha: str, raw: bytes, answer) -> dict:
 
 def _serve_one(conn, src: Source, sha: str, answer) -> None:
     """One connection: read a request, answer it, send the reply. A request that is
-    late, too long or not one costs its sender the answer and the server nothing."""
+    late, too long or malformed is dropped or refused, and the server goes on."""
     try:
         try:
             raw = _read_request(conn)
@@ -455,11 +450,11 @@ def _serve_one(conn, src: Source, sha: str, answer) -> None:
 
 def serve(src: Source, path: str, idle_minutes: float, answer) -> int:
     """Answer commands about `src` on a unix socket at `path` until stopped, or until no
-    request has come for `idle_minutes` (0: never).
+    request has come for `idle_minutes` (0: never). Returns the exit code.
 
     `answer(argv, source, color, room)` runs one command line and returns its exit
-    code, or None for one this server does not take. It is cli's, so that a served
-    command goes through the parser and dispatcher a fresh process uses."""
+    code, or None for one this server does not take. It is cli's, so a served command
+    goes through the parser and dispatcher a fresh process uses."""
     import signal
     from . import keep
     from .console import error

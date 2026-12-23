@@ -1,17 +1,14 @@
-"""Full fill-pass walker (jadart M3).
+"""The fill pass of a snapshot, walked in full.
 
-After the alloc pass, the snapshot's fill pass runs over every cluster in the same
-order, each object emitting its field data: a run of ref-ids (ReadRefId, big-endian,
-for Dart >= 2.18) plus trailing scalars, sometimes with a per-object length. Walking
-the whole fill pass lets us reach the Class and Function clusters, read each object's
-NAME ref, and resolve it against the string pool. That gives the object-graph
-structure behind a Tier-0 skeleton.
+After the alloc pass, the fill pass runs over every cluster in the same order. Each
+object writes its field data: a run of ref ids (ReadRefId, big-endian, from Dart 2.18)
+and then scalars, sometimes with a length per object. Walking all of it reaches the Class
+and Function clusters, whose NAME refs resolve against the string pool.
 
 Grammar partly ported from BSD licensed Go code, see THIRD_PARTY_NOTICES.md, resolved to
 the Dart 3.9-3.12 AOT PRODUCT / compressed-pointers profile and cross-checked with
-runtime/vm/{app_snapshot.cc,raw_object.h}. Validated byte-for-byte against per-cluster
-fill offsets from an outside dump: the walk must land exactly at the roots (end of the
-fill section).
+runtime/vm/{app_snapshot.cc,raw_object.h}. The walk must land exactly at the roots, which
+are the end of the fill section.
 
 Profile constants (Dart 3.12.2): fill refs = ReadRefId; compressed pointers (instance
 header = 2 words); Code numRefs=6, no text-offset-delta, no interleaved state_bits;
@@ -59,8 +56,7 @@ _REFS = {
     "ClosureDataCid":        (2,  [U],           -1, -1),
     # ReadFromTo covers signature_type..callback_exceptional_return (4 refs), then
     # callback_id as Read<int32_t> and ffi_function_kind as Read<uint8_t>. Identical in
-    # 3.11.5 and 3.12.2. Absent until now because the 3.12.2 corpus app contains no
-    # FfiTrampolineData cluster; every other corpus binary does.
+    # 3.11.5 and 3.12.2.
     "FfiTrampolineDataCid":  (4,  [T, B],        -1, -1),
     "FieldCid":              (4,  [T, R],         0,  1),   # kind_bits(T) + host_offset(RefId)
     "ScriptCid":             (1,  [T],            0, -1),   # url + kernel_script_index
@@ -68,12 +64,8 @@ _REFS = {
     "UnlinkedCallCid":       (2,  [B],            0, -1),
     # LibraryPrefix is `import ... deferred as x`. WriteFromTo runs from `name` to
     # to_snapshot(kind), and for kFullAOT that is `imports_` (raw_object.h:2891), so the
-    # importer is NOT serialized, two refs, not three. Then num_imports_ as
+    # importer is not serialized: two refs, not three. Then num_imports_ as
     # Write<uint16_t> and is_deferred_load_ as Write<bool> (app_snapshot.cc:4711).
-    #
-    # Absent until a real app needed it: no binary in the corpus uses a deferred import,
-    # because the corpus is one app we wrote. FluffyChat 1.29 (dart 3.12.2) failed on it
-    # at cluster #1080 of 1090, which is how it was found.
     "LibraryPrefixCid":      (2,  [T, B],        0, -1),
     "SubtypeTestCacheCid":   (1,  [T, T],        -1, -1),
     "LoadingUnitCid":        (1,  [T],           -1, -1),
@@ -97,9 +89,9 @@ _TD_ELEMENT_SIZES = [1, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 16, 16, 16]  # by typed-da
 
 
 def own_strings(fr) -> list:
-    """`FillResult.own_strings` of anything that holds `strings`. The export is handed
-    a bare namespace by its arm32 callers, which states no base objects and so owns
-    every string it holds."""
+    """`FillResult.own_strings` for anything that holds `strings`. The arm32 callers of
+    the export pass a bare namespace, which states no base objects and so owns every
+    string it holds."""
     if not getattr(fr, "base_first_ref", 0):
         return list(fr.strings.values())
     first = fr.first_ref
@@ -123,29 +115,27 @@ class FillResult:
     #: object, one the VM snapshot holds and this one only names (Serializer::
     #: AddBaseObject), so nothing here says what it is. 0 where that is not known.
     first_ref: int = 0
-    #: The first ref the vm snapshot's own clusters allocate, where the vm snapshot was
-    #: read (baseobjects.py) and `strings`, `smi_values` and `arrays` hold what it
-    #: states for the refs from here to `first_ref`. A ref below this one is an object
-    #: the VM makes before it loads any snapshot, which no file states. 0 where nothing
-    #: was read.
+    #: The first ref the vm snapshot's own clusters allocate, or 0 where no vm snapshot
+    #: was read (baseobjects.py). `strings`, `smi_values` and `arrays` then hold what it
+    #: states for the refs from here to `first_ref`. A ref below this one is an object the
+    #: VM makes before it loads any snapshot, which no file states.
     base_first_ref: int = 0
-    # Redundantly-encoded values kept for the acceptance gates (verify.py). Each is read by
-    # the fill pass anyway and is cross-checkable against a value the ALLOC pass read, which
-    # ties the two passes together without needing an external oracle.
+    # Values the snapshot encodes twice, kept for the acceptance gates (verify.py). The
+    # fill pass reads each one anyway, and each can be checked against a value the alloc
+    # pass read.
     func_code_index: dict = field(default_factory=dict)   # function ref -> code_index
     class_sizes: dict = field(default_factory=dict)       # class_id -> (inst_size, next_fo)
-    #: cluster index -> the (length, is_two_byte) pairs the FILL pass read, in order. The
-    #: ALLOC pass read the same pairs into Cluster.lengths, so the two are independently
-    #: recorded encodings of one value and G4 compares them elementwise. Without this the
-    #: gate could only count what alloc had, which is why it could not fail.
+    #: cluster index -> the (length, is_two_byte) pairs the fill pass read, in order. The
+    #: alloc pass read the same pairs into Cluster.lengths, and G4 compares the two
+    #: elementwise.
     string_lengths: dict = field(default_factory=dict)
-    # Which library each class came from. This is the only general way to tell application
-    # code from framework code: it is recorded in the snapshot, so it needs no reference
-    # binary and no hardcoded list of "framework" packages.
+    # Which library each class came from. The snapshot records it, so telling application
+    # code from framework code needs no reference binary and no list of framework
+    # packages.
     class_library: dict = field(default_factory=dict)     # class ref -> library ref
     library_urls: dict = field(default_factory=dict)      # library ref -> url string
-    # A Field object still says WHERE it lives, and for an instance field that is the byte
-    # offset a lifted `field_0x8` is spelled with. See fields.py for the join.
+    # Where each Field lives: for an instance field, the byte offset that a lifted
+    # `field_0x8` is spelled with. See fields.py for the join.
     field_meta: dict = field(default_factory=dict)        # Field ref -> (kind_bits, value ref)
     patch_class: dict = field(default_factory=dict)       # PatchClass ref -> wrapped Class ref
     #: A PatchClass's Script ref, a class's (UntaggedClass [6]) and a Script's url. A
@@ -156,9 +146,9 @@ class FillResult:
     class_script: dict = field(default_factory=dict)
     #: Code instructions-table index -> payload_info, which the serializer writes as
     #: `unchecked_offset << 1 | has_monomorphic_entry` (app_snapshot.cc WriteInstructions,
-    #: the same in 2.19.6 and 3.12.2). A function with a monomorphic entry does not start
-    #: where its range starts: the range opens on the miss handler, and a hook or a
-    #: disassembler label placed there is on code normal calls never execute.
+    #: the same in 2.19.6 and 3.12.2). The range of a function with a monomorphic entry
+    #: opens on the miss handler, so a hook or a label placed at the start of the range is
+    #: on code that normal calls never execute.
     code_payload_info: dict = field(default_factory=dict)
     func_data: dict = field(default_factory=dict)         # Function ref -> its `data` ref
     #: ClosureData ref -> the Function the closure was made in, its first ref
@@ -166,99 +156,95 @@ class FillResult:
     #: build.
     closure_parent: dict = field(default_factory=dict)
     #: Function ref -> its `signature` ref, and FunctionType ref -> its `parameter_types`
-    #: Array ref. An instance function's first parameter type is its receiver's, written
-    #: by another cluster than the function's owner, which is what lets fields.py check a
-    #: PatchClass owner against something that is not the PatchClass (#240).
+    #: Array ref. An instance function's first parameter type is its receiver's. Another
+    #: cluster than the function's owner writes it, so fields.py can check a PatchClass
+    #: owner against it (#240).
     func_signature: dict = field(default_factory=dict)
     ftype_params: dict = field(default_factory=dict)
     #: FunctionType ref -> (packed_parameter_counts, packed_type_parameter_counts), the
-    #: two counts its fill writes after its refs and that were read only to stay in step
-    #: (#420). Decoded by program.stack_params.
+    #: two counts its fill writes after its refs (#420). Decoded by program.stack_params.
     ftype_counts: dict = field(default_factory=dict)
     smi_values: dict = field(default_factory=dict)        # Mint/Smi ref -> the int it holds
-    #: For each Double ref, the 64 bits it holds as an unsigned int. The fill read them
-    #: to stay in step and kept none, so a pool slot naming a Double had no value (#443).
-    #: Kept as one array of words per cluster, eight bytes a Double.
+    #: For each Double ref, the 64 bits it holds as an unsigned int, which is the value of
+    #: a pool slot naming a Double (#443). Kept as one array of words per cluster, eight
+    #: bytes a Double.
     doubles: Mapping = field(default_factory=dict)
     #: For each Instance ref, (class id, unboxed-fields bitmap as written, fields).
     #: `fields` holds one entry per slot from the header to next_field_offset: a ref, or
-    #: for a slot the bitmap marks unboxed, the word the stream wrote for it. What a
-    #: const instance in the pool holds is these (#363). Decoded from the stream when
-    #: asked (Instances), so the fill keeps a few bytes a cluster and no entry an object.
+    #: for a slot the bitmap marks unboxed, the word the stream wrote for it (#363).
+    #: Decoded from the stream when asked (Instances), so the fill keeps no entry per
+    #: object.
     instances: Mapping = field(default_factory=dict)
     #: (first ref, ref past the last, class id, cluster name) for every cluster in ref
     #: order, which says what kind of object any ref this snapshot allocates is (#443).
     spans: list = field(default_factory=list)
-    # A const list's ELEMENTS, which the fill pass was already reading and throwing away.
-    # Dart puts every const data table in one of these, a keystream, an S-box, a lookup
-    # of magic constants, and without them a decompiled loop shows the arithmetic over
-    # `pool_0xb970[i]` and no way to say what is in it. Element refs rather than values,
-    # because resolving them is the caller's business: an element may be a Smi, a string,
-    # or another object entirely.
+    # A const list's elements. Dart puts every const data table in one of these: a
+    # keystream, an S-box, a lookup of magic constants. Kept as refs, because an element
+    # may be a Smi, a string or any other object, and the caller resolves it.
     arrays: dict = field(default_factory=dict)            # Array ref -> tuple of elem refs
-    # Which of a class's slots hold a RAW value rather than a tagged pointer. Bit i is the
+    # Which of a class's slots hold a raw value rather than a tagged pointer. Bit i is the
     # slot at byte offset i * kCompressedWordSize (object.cc:3915,
-    # `host_bitmap.Set(host_offset / kCompressedWordSize)`), the same unit a Field's
-    # target_offset_ is in, so the two index each other directly.
+    # `host_bitmap.Set(host_offset / kCompressedWordSize)`), the same unit as a Field's
+    # target_offset_.
     class_unboxed: dict = field(default_factory=dict)     # class_id -> unboxed-fields bitmap
     class_state: dict = field(default_factory=dict)       # class_id -> Class::state_bits
     #: Each class ref's `interfaces` Array ref: every type it implements and every mixin
     #: it applies. A class with none points at the VM's empty array, a base object, so
     #: the ref resolves to no Array here (fields.recover_casts).
     class_interfaces: dict = field(default_factory=dict)
-    #: From 3.13, per Code cluster: the LazyCompile and UnknownDartCode stubs by ref, as
-    #: the fill reads them ahead of the cluster's objects. The roots hold the same two
-    #: refs at the positions the release's stub list gives those names, which is what
-    #: ties the generated stub table to this binary (objstore.stub_anchors).
+    #: From 3.13, per Code cluster: the refs of the LazyCompile and UnknownDartCode stubs,
+    #: which the fill reads ahead of the cluster's objects. The roots hold the same two
+    #: refs at the positions the release's stub list gives those names, which ties the
+    #: generated stub table to this binary (objstore.stub_anchors).
     code_stub_refs: list = field(default_factory=list)
-    #: The objects of the clusters the fill reads and keeps nothing of (Type arguments,
-    #: Closures, const maps, FunctionTypes and the like), each read back from the
-    #: snapshot when asked (Objects). `jadart diff` compares a pool slot by what it holds
-    #: and needs them; nothing else does, and the fill keeps one position a cluster.
+    #: The objects of the clusters the fill reads and keeps nothing of (type arguments,
+    #: Closures, const maps, FunctionTypes and the like), each read back from the snapshot
+    #: when asked (Objects). Only `jadart diff` needs them, to compare a pool slot by what
+    #: it holds.
     objects: Mapping = field(default_factory=dict)
     #: Each class ref's `fields` Array ref, its fields in declaration order.
     class_fields: dict = field(default_factory=dict)
     #: Pool index -> the entry's behavior, for the entries read as "empty": what the VM
     #: puts there at load time (ObjectPool::SnapshotBehavior), which is all they state.
     pool_behavior: dict = field(default_factory=dict)
-    #: From 3.13, cluster index -> the lengths the FILL pass read for a sized cluster
+    #: From 3.13, cluster index -> the lengths the fill pass read for a sized cluster
     #: (Closure, ContextScope, LocalVarDescriptors), in order. The alloc pass read the
-    #: same lengths into Cluster.lengths, and nothing else ties the two: the fill reads
-    #: its own and stays in step whatever the alloc said, so G17 compares them.
+    #: same lengths into Cluster.lengths. The fill stays in step whatever the alloc said,
+    #: so G17 compares them.
     sized_lengths: dict = field(default_factory=dict)
     _names: object = field(default=None, repr=False, compare=False)
 
     @property
     def names(self) -> "_Names":
-        """`strings` read as names: each through fill.visible() when it is looked up, and
-        cut at fill.NAME_CUT.
+        """`strings` read as names: each passes through fill.visible() when it is looked
+        up, and is cut at fill.NAME_CUT.
 
-        A function, class, field or library name comes out of the same string clusters as
-        a literal, so a crafted snapshot can put a control character, a line break or a
-        bidi override in one, and every surface that prints names printed it raw (#74).
-        It can be any length as well, and one string names every function that shares
-        it, so a long one printed whole made the output that count times its length
-        (#94). `strings` stays as it was read, for the commands that print literals and
-        escape them with printable(). Rebuilt if `strings` is replaced, so a copy of this
-        result never reads another one's names."""
+        Names come out of the same string clusters as literals, so a crafted snapshot can
+        put a control character, a line break or a bidi override in one (#74). A name can
+        also be any length, and one string can name many functions, so printing a long one
+        whole multiplies the output (#94).
+
+        `strings` stays as it was read, for the commands that print literals and escape
+        them with printable(). The view is rebuilt if `strings` is replaced, so a copy
+        of this result never reads another one's names."""
         if self._names is None or self._names.strings is not self.strings:
             self._names = _Names(self.strings)
         return self._names
 
     def own_strings(self) -> list:
-        """The strings this snapshot's own clusters hold, each ref's once: `strings`
-        less the base objects'. What `strings` and the export list, so the list of a
-        program's strings is the same list whether the vm snapshot was read or not."""
+        """The strings this snapshot's own clusters hold, once per ref: `strings` less
+        the base objects'. The `strings` command and the export list these, so the list
+        is the same whether the vm snapshot was read or not."""
         return own_strings(self)
 
 
 class _Names(Mapping):
     """A read-only view of a strings dict, with each value escaped once, on first use.
 
-    Kept by the string rather than the ref: refs on one RO data string share one object
-    (#91), and escaping it once per ref gave each of them a copy (#94). By its id(), not
-    its value, since a lookup by value compares a second equal copy whole every time;
-    the entry holds the string, so no other object can take that id while it is kept."""
+    The cache is keyed by the string's id(), not by the ref: refs on one RO data string
+    share one object (#91), and a key per ref would give each its own escaped copy
+    (#94). A key by value would compare a second equal copy whole on every lookup. The
+    entry holds the string, so no other object can take that id while it is kept."""
 
     def __init__(self, strings: dict):
         self.strings = strings
@@ -288,15 +274,17 @@ def _td_element_size(cid: int, epoch) -> int:
 
 def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
               oracle: dict | None = None, arch=None, base=None) -> FillResult:
-    """Consume the whole fill pass. `st` positioned at the fill-section start (right
-    after the alloc walk). Returns recovered strings + Function/Class name links.
-    If `oracle` {cluster_index: end_offset} is given, asserts each cluster's end
-    position matches (byte-exact validation).
+    """Consume the whole fill pass and return what it holds. `st` must be at the start of
+    the fill section, right after the alloc walk. Raises FillError for a cluster it has no
+    grammar for.
+
+    `oracle` is {cluster_index: end_offset}: where given, a cluster that ends at another
+    position raises FillError.
 
     `base` is what the vm snapshot states for this snapshot's base objects
-    (baseobjects.BaseObjects), or None. Its strings, Smis and Arrays are in the result
-    under their refs before a cluster of this snapshot is read, so a name, a library
-    url or a descriptor's number that is a base object resolves like any other."""
+    (baseobjects.BaseObjects), or None. Its strings, Smis and Arrays go into the result
+    under their refs before any cluster is read, so a name, a library url or a
+    descriptor's number that is a base object resolves like any other."""
     strings: dict = dict(base.strings) if base is not None else {}
     string_lengths: dict = {}
     arrays: dict = dict(base.arrays) if base is not None else {}
@@ -338,10 +326,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
         grammar = None
         # --- dispatch, mirroring ReadFill order (fill.go) ---
         if cl.pattern == RODATA:
-            # RODataDeserializationCluster::ReadFill is empty (app_snapshot.cc:3765): these
-            # objects were materialised from the RO data image during the alloc pass, so
-            # nothing is consumed here. The identifier pool still has to be recovered, but
-            # it is read out of the image rather than the stream.
+            # RODataDeserializationCluster::ReadFill is empty (app_snapshot.cc:3765): the
+            # alloc pass made these objects from the RO data image, so nothing is consumed
+            # here. The strings are read out of the image, not the stream.
             if cl.name in ("StringCid", "OneByteStringCid", "TwoByteStringCid"):
                 _rodata_strings(st.data, cl, strings, epoch.cid_table, arch, rodata_text)
         elif cl.name == "StringCid":
@@ -370,10 +357,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 st, cl, pool, epoch.objpool_has_behavior, epoch.objpool_tagged_first,
                 pool_behavior)
             if epoch.merged and pools_with_entries > 1:
-                # `pool` is read as THE pool, the one PP points at, and every
-                # `pool_0x...` is an index into it. 3.13 also writes the empty pool
-                # the vm snapshot used to hold, ahead of it and with no entries (0 and
-                # 81,174 on a real app). Entries in a second one would shift every
+                # `pool` is the pool PP points at, and every `pool_0x...` is an index into
+                # it. 3.13 also writes the empty pool the vm snapshot used to hold, ahead
+                # of it and with no entries. Entries in a second pool would shift every
                 # index after them, and nothing here says which pool is the global one.
                 raise FillError(
                     f"cluster #{cl.index} brings the ObjectPools with entries to "
@@ -428,8 +414,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 for _ in range(count):
                     st.read_ref_id()
         elif name in epoch.fill_sized:
-            # Ahead of _INLINE_BYTES and _refs on purpose: LocalVarDescriptors and
-            # Closure are in those tables with the shape an older release gives them.
+            # Must come before _INLINE_BYTES and _refs: LocalVarDescriptors and Closure
+            # are in those tables too, with the shape an older release gives them.
             grammar = ("sized",) + tuple(epoch.fill_sized[name])
             sized_lengths[cl.index] = _fill_sized(st, cl, epoch.fill_sized[name])
         elif name in _INLINE_BYTES:
@@ -506,39 +492,32 @@ class FillError(JadartError):
 
 
 class _ROText(dict):
-    """RO data offset -> its String, each decoded once per fill (#91), and how many
-    characters those decodes came to. Strings that do not overlap cannot hold more
+    """RO data offset -> its String, each decoded once per fill (#91), and the number
+    of characters decoded so far. Strings that do not overlap cannot hold more
     characters than the file has bytes, so a count past that is a crafted image."""
     chars = 0
 
 
 def _rodata_strings(blob: bytes, cl, strings: dict, table, arch=None,
                     decoded: _ROText = None) -> None:
-    """Recover a ROData String cluster's text straight out of the RO data image.
+    """Read a RO data String cluster's text out of the RO data image into `strings`.
 
-    On uncompressed-pointer targets the identifier pool is not serialized into the stream at
-    all: the alloc pass hands out offsets into the read-only data image and the fill pass
-    reads nothing. Each object there is a plain heap String at
-    `roundUp(Snapshot::length(), 64) + offset`, with the cid in tag bits 12..31 selecting
-    one- or two-byte characters.
+    On uncompressed-pointer targets the strings are not in the stream: the alloc pass
+    reads offsets into the read-only data image and the fill pass reads nothing. Each
+    object is a plain heap String at `roundUp(Snapshot::length(), 64) + offset`, with the
+    cid in tag bits 12..31 selecting one- or two-byte characters. Without this no name is
+    recovered on iOS, and the walk still completes without an error.
 
-    Its header is target-dependent, and the difference is not just widths. HASH_IN_OBJECT_HEADER
-    is defined only for 64-bit (globals.h), so there the hash lives in the spare upper half of
-    the 8-byte tags word and UntaggedString declares length alone, `[tags+hash 8][length 8]`.
-    A 32-bit build has no room for it, so String carries an explicit hash field ahead of
-    length: `[tags 4][hash 4][length 4]`. Reading the 64-bit shape on 32-bit lands four bytes
-    past every string.
+    The header depends on the target. HASH_IN_OBJECT_HEADER is defined only for 64-bit
+    (globals.h): there the hash is in the upper half of the 8-byte tags word and
+    UntaggedString declares length alone, `[tags+hash 8][length 8]`. On 32-bit, String has
+    a hash field ahead of length: `[tags 4][hash 4][length 4]`.
 
-    Without this, name recovery yields nothing on iOS and the walk still completes, so the
-    empty result looks like an answer instead of a failure.
-
-    A string is decoded once per offset, and every ref at that offset gets the same one.
-    A delta of 0 is a valid encoding, so a crafted cluster can put any number of refs on
-    one long string, and decoding it again for each made the fill, and everything that
-    prints the strings, cost refs times its length (#91). Strings can also overlap, each
-    one running to the end of the image from 16 bytes past the last: a 33 KB file filled
-    34M characters that way. That is refused, once the strings come to more characters
-    than the file has bytes. `decoded` carries both across the clusters of one fill."""
+    A string is decoded once per offset and shared by every ref there. A delta of 0 is
+    a valid encoding, so a crafted cluster can put any number of refs on one long
+    string (#91). Strings can also overlap, each running to the end of the image.
+    FillError is raised once the strings come to more characters than the file has
+    bytes. `decoded` carries the strings and the count across the clusters of one fill."""
     import struct as _struct
     offsets = cl.rodata_offsets or []
     if not offsets:
@@ -580,8 +559,8 @@ def _rodata_string(blob: bytes, base: int, head: int, len_off: int, len_fmt: str
     cid = (tags >> 12) & 0xFFFFF
     two = (cid == table.cid("TwoByteStringCid"))
     nbytes = length * 2 if two else length
-    # len_fmt is unsigned, so length cannot be negative; the bound is the only
-    # thing standing between a garbage tags word and a multi-gigabyte slice.
+    # len_fmt is unsigned, so length cannot be negative. This bound is all that stops a
+    # garbage tags word from asking for a multi-gigabyte slice.
     if base + head + nbytes > len(blob):
         return None
     raw = blob[base + head:base + head + nbytes]
@@ -594,8 +573,9 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
     is_func = (cl.name == "FunctionCid")
     is_field = (cl.name == "FieldCid")
     is_patch = (cl.name == "PatchClassCid")
-    # FunctionType's `parameter_types`, whose slot moved at 3.1 (Epoch.ftype_params_index)
-    # Asked of the epoch only where there is a FunctionType to read.
+    # FunctionType's `parameter_types`, whose slot moved at 3.1
+    # (Epoch.ftype_params_index). Asked of the epoch only where there is a FunctionType to
+    # read.
     params_at = (meta["epoch"].ftype_params_index
                  if meta is not None and cl.name == "FunctionTypeCid" else -1)
     for i in range(cl.count):
@@ -644,8 +624,8 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
             # releases (the spec above).
             meta["fcount"][cl.start_ref + i] = (got[1], got[2])
         if libraries is not None and cl.name == "LibraryCid":
-            # name and url both. Internal libraries (the patch libraries that hold private
-            # VM classes like _RegExp) carry a name but no url, and dropping those loses
+            # Both name and url: internal libraries (the patch libraries that hold private
+            # VM classes like _RegExp) have a name but no url, and dropping them loses
             # every class they own.
             libraries.append((cl.start_ref + i, name_ref, owner_ref))
         if is_func:
@@ -663,10 +643,9 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
         elif cl.name == "ClosureDataCid" and meta is not None:
             meta["cparent"][cl.start_ref + i] = first_ref
         elif is_patch and meta is not None:
-            # Field.owner is a Class OR a PatchClass (object.h Field::owner), and a
+            # Field.owner is a Class or a PatchClass (object.h Field::owner), and a
             # PatchClass's first ref is the class it wraps (raw_object.h:1348). Without
-            # this hop 2,643 of the 34,848 named instance fields across the 44 cached apps
-            # have an owner that resolves to nothing.
+            # this hop the owner of such a field resolves to nothing.
             meta["patch"][cl.start_ref + i] = first_ref
             # Its last is the Script it came from (raw_object.h UntaggedPatchClass:
             # VISIT_TO(script) when precompiled): the second from 3.2, the third where
@@ -716,18 +695,16 @@ def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unb
 
 
 def _fill_type(st, cl, types, shift: int = 3):
-    # v3.x Type fill: ReadFromTo = 3 refs (type_test_stub, arguments, hash);
-    # then ReadUnsigned(flags). type_class_id is packed in the low bits of flags
-    # (UntaggedType::type_class_id_ was folded into the flags word in 3.x).
+    # v3.x Type fill: ReadFromTo = 3 refs (type_test_stub, arguments, hash), then
+    # ReadUnsigned(flags). 3.x folded UntaggedType::type_class_id_ into the flags word.
     for i in range(cl.count):
         st.read_ref_id(); st.read_ref_id(); st.read_ref_id()
         flags = st.read_unsigned()
         # UntaggedAbstractType.flags_ (raw_object.h): nullability, then TypeStateBits (2),
         # then TypeClassIdBits (20). `kTypeClassIdShift = TypeStateBits::kNextBit`, so the
-        # shift follows the WIDTH OF NULLABILITY, and that changed: `NullabilityBits` is
-        # 2 bits through 3.4.4 and `NullabilityBit` is 1 bit from 3.5.4. Shift 4 then 3.
-        # Hardcoding 3 read every Type one bit off on the six epochs at or below 3.4, which
-        # cost superclass resolution rather than raising an error.
+        # shift follows the width of nullability: `NullabilityBits` is 2 bits through
+        # 3.4.4 (shift 4) and `NullabilityBit` is 1 bit from 3.5.4 (shift 3). The wrong
+        # shift raises no error; it breaks superclass resolution.
         types[cl.start_ref + i] = (flags >> shift) & 0xFFFFF
 
 
@@ -741,9 +718,10 @@ def _fill_instance(st, cl, arch=None, instances=None):
     num_fields = max(0, nfo - header_words)
     marks = array("Q")
     if num_fields:
-        # Where every _MARK-th object starts, so Instances can read any one of them back
-        # by skipping at most _MARK - 1 others: 8 bytes per _MARK objects, and an object
-        # with a field costs the stream a byte or more, so this stays under the file size.
+        # Where every _MARK-th object starts, so Instances can read any one of them by
+        # skipping at most _MARK - 1 others. This is 8 bytes per _MARK objects, and an
+        # object with a field takes at least a byte of the stream, so the marks stay
+        # smaller than the file.
         for i in range(0, cl.count, _MARK):
             marks.append(st.pos)
             for _ in range(min(_MARK, cl.count - i)):
@@ -766,7 +744,7 @@ def _read_fields(st, bitmap, header_words, num_fields, per_word, got):
     """One object's fields off `st`, appended to `got` where it is a list."""
     for j in range(num_fields):
         if (bitmap >> (header_words + j)) & 1:
-            # The low half first (datastream.h); the slot keeps the word that makes.
+            # The low half comes first (datastream.h).
             w = 0
             for k in range(per_word):
                 w |= (st.read_int() & 0xFFFFFFFF) << (32 * k)
@@ -779,7 +757,7 @@ def _read_fields(st, bitmap, header_words, num_fields, per_word, got):
 
 
 class _ByRef(Mapping):
-    """A read-only map over runs of refs, one run a cluster, found by bisection."""
+    """A read-only map over runs of refs, one run per cluster, found by bisection."""
 
     def __init__(self):
         self._starts: list = []
@@ -821,7 +799,7 @@ class _ByRef(Mapping):
 
 
 class Doubles(_ByRef):
-    """Each Double ref to its 64 bits, from one array of words a cluster."""
+    """Each Double ref to its 64 bits, from one array of words per cluster."""
 
     def add(self, start: int, words) -> None:
         self._put(start, len(words), words)
@@ -832,9 +810,11 @@ class Doubles(_ByRef):
 
 class Instances(_ByRef):
     """Each Instance ref to (class id, bitmap, fields), read back from the snapshot's
-    bytes when asked. The fill keeps a cluster's shape and where one object in _MARK
-    starts, and no entry per object: a cluster can declare millions of objects that
-    cost the stream a byte each, or none at all where they have no fields."""
+    bytes when asked.
+
+    The fill keeps a cluster's shape and where one object in _MARK starts, and no entry
+    per object: a cluster can declare millions of objects that take a byte of the
+    stream each, or none at all where they have no fields."""
 
     def __init__(self, data=b""):
         super().__init__()
@@ -865,14 +845,15 @@ class Instances(_ByRef):
         return got
 
 class Objects(_ByRef):
-    """Each ref of a cluster the fill reads past to (cluster name, scalars, refs), read
-    back from the snapshot's bytes when one of its objects is asked for. The fill keeps
-    where the cluster starts and ends and the grammar it was read with; the first ask
-    reads the whole cluster again with that grammar, and where it does not end where
-    the fill did, every object of it is None rather than a guess.
+    """Each ref of a cluster the fill keeps nothing of, to (cluster name, scalars, refs),
+    read back from the snapshot's bytes when asked.
 
     `scalars` are the values the grammar reads that are not refs, in order, and a typed
-    data object's bytes; `refs` the refs in the order the stream has them."""
+    data object's bytes. `refs` are in stream order.
+
+    The fill keeps where the cluster starts and ends and the grammar it was read with.
+    The first lookup reads the whole cluster again with that grammar. Where it does not
+    end where the fill did, every object of it is None."""
 
     def __init__(self, data=b""):
         super().__init__()
@@ -927,13 +908,14 @@ def _reread(data, run) -> list:
 
 
 def _fill_sized(st, cl, spec):
-    """A cluster whose objects each state a length that sizes a run of their refs.
+    """Read a cluster whose objects each state a length that sizes a run of their refs.
+    Returns the lengths read, for G17.
 
     `spec` is (scalars after the length, fixed refs, refs per element), from
-    versions._FILL_SIZED; None for the last means only an empty object has a checked
-    grammar. The length comes from the file and drives the loop, which cannot outrun
-    it: every ref read takes at least one byte off the stream, and that raises
-    TruncatedSnapshot at its end. Returns the lengths read, for G17."""
+    versions._FILL_SIZED. None for the last means only an empty object has a checked
+    grammar, and any other raises FillError. The length comes from the file and drives
+    the loop, but every ref takes at least one byte of the stream, which raises
+    TruncatedSnapshot at its end."""
     head, fixed, per = spec
     lengths = []
     for _ in range(cl.count):
@@ -991,9 +973,8 @@ def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: boo
             bits = st.byte()
             if not has_behavior:
                 # Dart 3.2 and earlier: TypeBits is the low 7 bits and PatchableBit is bit
-                # 7, so the patchable flag must be masked off rather than read as a
-                # behavior. Reading it the 3.3 way makes every patchable entry look like a
-                # non-zero behavior, which then skips the entry's value and desyncs.
+                # 7, so the patchable flag is masked off. Read as a 3.3 behavior, it would
+                # skip the value of every patchable entry and desync.
                 typ = bits & 0x7F
                 if tagged_first:
                     # 3.1 numbers kTaggedObject first; 3.2 swapped it with kImmediate.
@@ -1005,8 +986,8 @@ def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: boo
                 elif typ in (2, 3, 4):
                     # kNativeFunction, kSwitchableCallMissEntryPoint and
                     # kMegamorphicCallEntryPoint all resolve to a runtime address the VM
-                    # fills in, so none of them carries a value in the stream. The last two
-                    # were removed in 3.3.
+                    # fills in, so none has a value in the stream. The last two were
+                    # removed in 3.3.
                     if typ != 2 and behaviors is not None:
                         behaviors[len(pool)] = 0x100 | typ
                     pool.append(("native" if typ == 2 else "empty", 0))

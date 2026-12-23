@@ -1,46 +1,40 @@
-"""The stubs a program calls that its own roots do not name, found through the vm
-snapshot beside it.
+"""Names for the stubs a program calls that its own roots do not name, found through the
+vm snapshot beside it.
 
-Through Dart 3.12 an AOT library has every runtime stub twice. The vm snapshot holds
-the VM isolate's, one Code for each entry of VM_STUB_CODE_LIST, and its roots end with
-one ref for each of them in that list's order (VMSerializationRoots::WriteRoots,
-`StubCode::EntryAt(i)`). The isolate snapshot holds the copies generated code calls,
-the ObjectStore's, and its roots name them only as far as `slow_tts_stub`, where the
-AOT root run ends (objstore.py). The stubs an async or a sync* function calls come
-after that in object_store.h: InitAsync, Await, ReturnAsync, the suspend stubs. So a
-`bl` to one printed as `sub_0x15765c();`, and `benchFetchToken` read as three calls to
-nothing (#462).
+Through Dart 3.12 an AOT library has every runtime stub twice. The vm snapshot holds the
+VM isolate's, one Code for each entry of VM_STUB_CODE_LIST, and its roots end with one ref
+for each of them in that list's order (VMSerializationRoots::WriteRoots,
+`StubCode::EntryAt(i)`). The isolate snapshot holds the copies generated code calls, the
+ObjectStore's, and its roots name them only as far as `slow_tts_stub`, where the AOT root
+run ends (objstore.py). The stubs an async or a sync* function calls come after that in
+object_store.h: InitAsync, Await, ReturnAsync and the suspend stubs (#462).
 
-Both copies are made by one generator from one description, so they are the same
-bytes, give or take the pool slot a `ldr xN, [x27, #off]` names where the two pools
-number an object differently. A stub of the isolate snapshot that its roots do not
-name is given the name of the vm snapshot's stub it is a copy of.
+One generator makes both copies from one description, so they are the same bytes, except
+for the pool slot a `ldr xN, [x27, #off]` names where the two pools number an object
+differently. A stub of the isolate snapshot that its roots do not name is given the name
+of the vm snapshot's stub it is a copy of.
 
-What has to hold on the binary in hand before anything is named, each of them a
-refusal that leaves every such stub as `sub_0x...`:
+All of these must hold before a stub is named, and one that fails leaves it as
+`sub_0x...`:
 
-  the release has a list here (VM_STUBS), and the vm snapshot has exactly as many
-    Code objects as the list has names, each with instructions of its own.
-  every stub the isolate roots DO name, and the list names too, is the same code as
-    the vm snapshot's stub at that name's position in the list, and there are at
-    least MIN_ANCHORS of them (69 to 76 on a real build). The roots and the list are
-    written by different code from different files, so a list that is one entry out
-    anywhere before the last of them fails here.
-  the range is a Code object nothing owns, which is what a stub is (85 of the clean
-    fixture's 8,194 Codes, 76 of them named by the roots), it is at least MIN_SIZE
-    bytes, and its bytes are those of one stub of the list and of no other, and no
-    other range's are.
+- The release has a list here (VM_STUBS), and the vm snapshot has exactly as many
+  Code objects as the list has names, each with instructions of its own.
+- Every stub that both the isolate roots and the list name is the same code as the
+  vm snapshot's stub at that name's position in the list, and there are at least
+  MIN_ANCHORS of them. The roots and the list are written by different code from
+  different files, so a list that is one entry out anywhere before the last of them
+  fails here.
+- The range is a Code object nothing owns, which is what a stub is. It is at least
+  MIN_SIZE bytes (MIN_SIZE_X64 on x86_64), its bytes are those of one stub of the
+  list and of no other, and no other range has them.
 
-Measured on 26 corpus builds that keep a symbol table (13 releases from 2.19.6 to
-3.12.0, arm64 and arm32), against the symbols: the vm snapshot's stubs carry the
-list's names at 159 to 172 positions a build and differ at none, and the names given
-here to isolate stubs are right where there is a symbol to compare, none wrong. The
-3.12.2 builds keep no symbol; they are held to the same list as 3.12.0, which
-stub_code_list.h says it is, and pass the checks above.
+The names were checked against the symbols of builds that keep a symbol table, from 2.19.6
+to 3.12.0, on arm64 and arm32. The 3.12.2 builds read keep no symbol; they use the same
+list as 3.12.0, which stub_code_list.h says it is.
 
 arm32 compares whole bytes only, so a stub whose pool slot differs there (InitAsync,
-AwaitWithTypeCheck and InitSyncStar before 3.9) stays unnamed. Dart 3.13 has one
-snapshot and names every stub from its roots.
+AwaitWithTypeCheck and InitSyncStar before 3.9) stays unnamed. Dart 3.13 has one snapshot
+and names every stub from its roots.
 """
 from __future__ import annotations
 
@@ -53,22 +47,22 @@ from .errors import JadartError
 #: null, the owner of a stub's Code: the first base object of every snapshot before
 #: 3.13 (Serializer::AddBaseObject(Object::null()), and baseobjects._check_roots).
 NULL_REF = 1
-#: The shortest stub that is named by its bytes. Some of the list are one instruction
-#: and two of those are the same bytes (FrameAwaitingMaterialization and
-#: AsynchronousGapMarker); eight instructions is past every one of that kind and
-#: under the stubs this is for, which are 40 to 404 bytes on every build read.
+#: The shortest stub that is named by its bytes. Some of the list are one instruction, and
+#: two of those are the same bytes (FrameAwaitingMaterialization and
+#: AsynchronousGapMarker). Eight instructions is longer than every one of that kind and
+#: shorter than the stubs this is for, which start at 40 bytes.
 MIN_SIZE = 32
-#: The same floor on x86_64, whose instructions are shorter. Its stubs that share bytes
-#: are four `int3`; every other one of the 173 is 8 bytes or more and unique (3.12.0),
-#: and the six async entry and return stubs, which the floor above leaves out, are 28.
-#: Their pool reads are the same slots in both snapshots, so they match exactly (#448).
+#: The same floor on x86_64, whose instructions are shorter. The async entry and return
+#: stubs are 28 bytes there, which MIN_SIZE would leave out, and the stubs that share
+#: bytes are four `int3`. Pool reads are the same slots in both snapshots, so the stubs
+#: match exactly (#448).
 MIN_SIZE_X64 = 24
 #: How many of the stubs the isolate roots name have to be found in the vm snapshot at
-#: their list positions. A real build has 69 to 76; fewer than this is not a build.
+#: their list positions. A real build has about 70.
 MIN_ANCHORS = 32
-#: The longest stub that is named by its bytes, ten times the longest named on any
-#: build read. It bounds the words `_pool_blind` walks one by one, which a crafted
-#: table could otherwise make as many as the file has.
+#: The longest stub that is named by its bytes, ten times the longest a real build has. It
+#: bounds the words `_pool_blind` walks one by one, which a crafted table could otherwise
+#: make as many as the file has.
 MAX_SIZE = 4096
 
 _ROOTED = re.compile(r"_iso_stub_(\w+)Stub")
@@ -76,13 +70,13 @@ VM_INSTRUCTIONS = "_kDartVmSnapshotInstructions"
 
 
 def read_stub_code(container, blob: bytes, end: int, vm, codes, stub_refs) -> tuple:
-    """The instructions of each stub of the vm snapshot, in the order its roots list
-    them, or () where they are not what the release's list says.
+    """The instructions of each stub of the vm snapshot, in the order its roots list them,
+    or () where they are not what the release's list says.
 
-    `blob` is the vm snapshot's data and `end` where its stream ends, `codes` its
-    Code objects as the fill read them, (ref, owner, code index), and `stub_refs` the
-    refs its roots end with. Nothing here is fatal: with no stub code the isolate's
-    stubs keep the names the roots give them and no more."""
+    `blob` is the vm snapshot's data and `end` where its stream ends, `codes` its Code
+    objects as the fill read them, (ref, owner, code index), and `stub_refs` the refs
+    its roots end with. Nothing here is fatal: with no stub code, the isolate's stubs
+    keep only the names the roots give them."""
     from .disasm import parse_instructions_table
     from .snapshot import VM_DATA
 
@@ -102,8 +96,8 @@ def read_stub_code(container, blob: bytes, end: int, vm, codes, stub_refs) -> tu
         if not 0 <= slot < len(pcs):
             return ()
         starts.append(pcs[slot])
-    # Each stub its own instructions. It is what every build has, and it is what
-    # bounds the copies below to the image's own size: the ranges are disjoint.
+    # Each stub must have its own instructions, as in every real build. The ranges are
+    # then disjoint, which bounds the copies below to the image's own size.
     if len(set(starts)) != len(starts):
         return ()
     bounds = sorted(set(pcs))
@@ -131,8 +125,8 @@ def _pool_blind(code: bytes) -> bytes:
 
 def vm_stub_names(image, rooted: dict) -> dict:
     """pc_offset -> `_iso_stub_<Name>Stub` for the isolate's stubs that `rooted`, the
-    names its own roots give (objstore.stub_names), leaves out. Empty wherever the
-    module docstring's conditions do not all hold."""
+    names its own roots give (objstore.stub_names), leaves out. Empty when the release,
+    the list or the anchors fail the conditions in the module docstring."""
     code = getattr(image, "vm_stubs", None) or ()
     epoch = getattr(image, "epoch", None)
     names = VM_STUBS.get(getattr(epoch, "dart", None)) if code and rooted else None
@@ -160,8 +154,8 @@ def vm_stub_names(image, rooted: dict) -> dict:
         i = at.get(m.group(1)) if m else None
         if i is None:
             continue                    # a stub the VM isolate has no copy of
-        # The length first: what is copied is then no longer than the vm snapshot's
-        # own stub, whatever size the table gives the range.
+        # The length is compared first, so what is copied is never longer than the vm
+        # snapshot's own stub, whatever size the table gives the range.
         n = size.get(pc, 0)
         if n != len(code[i]) or not same(bytes(text[pc:pc + n]), code[i]):
             return {}
@@ -860,8 +854,8 @@ VM_STUBS: dict[str, tuple] = {
 
 
 #: The stubs a body jumps to through the thread, in the order THREAD_JUMPS gives their
-#: slots. Each is named by its slot, as runtime_offsets_extracted.h names the slot
-#: (`AOT_Thread_<slot>_offset`), and is the stub of that name in VM_STUBS above.
+#: slots. Each pair is the slot's name in runtime_offsets_extracted.h
+#: (`AOT_Thread_<slot>_offset`) and the stub's name in VM_STUBS.
 THREAD_JUMP_STUBS = (
     ("slow_type_test_entry_point", "SlowTypeTest"),
     ("switchable_call_miss_entry", "SwitchableCallMiss"),
@@ -870,21 +864,20 @@ THREAD_JUMP_STUBS = (
 )
 
 #: SDK release -> the byte offset in the Thread of each slot of THREAD_JUMP_STUBS, for
-#: compressed pointers and then for not: the `AOT_Thread_<slot>_offset` constants of the
-#: PRODUCT TARGET_ARCH_ARM64 sections of runtime/vm/compiler/runtime_offsets_extracted.h
-#: at each release's tag, for every release versions.py registers. The Thread's layout
-#: moves from release to release, so 0x280 is SlowTypeTest's slot in 3.12.2 and holds
-#: another stub's entry in 3.6.2, and 3.8.1 sits below 3.7.2.
+#: compressed pointers and then for not. These are the `AOT_Thread_<slot>_offset`
+#: constants of the PRODUCT TARGET_ARCH_ARM64 sections of
+#: runtime/vm/compiler/runtime_offsets_extracted.h at each release's tag, for every
+#: release versions.py registers. The Thread's layout moves from release to release, and
+#: not always upward: 0x280 is SlowTypeTest's slot in 3.12.2 and holds another stub's
+#: entry in 3.6.2.
 #:
-#: Only the slots a body jumps through, `ldr x16, [x26, #off]; br x16`. On the nine
-#: arm64 binaries read (2.19.6, 3.3.4, 3.5.4, 3.6.2, 3.11.5 twice, 3.12.2 twice and
-#: 3.13.0, all compressed), every such pair, 12,187 of them, jumps through one of these
-#: four at its release's offset and through no other slot; each is in tail position,
-#: with no frame of its own open in the range, and no load of the four goes anywhere but
-#: to the jump. SlowTypeTest ends a type-testing stub, SwitchableCallMiss is the miss
-#: handler at a monomorphic entry (disasm.AOT_ENTRY_OFFSET), and the two allocation
-#: stubs end a class's allocation stub. No binary read has uncompressed pointers, so
-#: that column is the SDK's and no binary's.
+#: Only the slots a body jumps through are here, `ldr x16, [x26, #off]; br x16`, always in
+#: tail position with no frame of its own open. SlowTypeTest ends a type-testing stub,
+#: SwitchableCallMiss is the miss handler at a monomorphic entry
+#: (disasm.AOT_ENTRY_OFFSET), and the two allocation stubs end a class's allocation stub.
+#:
+#: The compressed column was checked against arm64 binaries from 2.19.6 to 3.13.0. The
+#: uncompressed one comes from the SDK alone.
 THREAD_JUMPS: dict[str, tuple] = {
     '2.19.0-444.2.beta': ((0x2c8, 0x2a0, 0x270, 0x280), (0x2c8, 0x2a0, 0x270, 0x280)),
     '2.19.6': ((0x2c8, 0x2a0, 0x270, 0x280), (0x2c8, 0x2a0, 0x270, 0x280)),
@@ -911,9 +904,10 @@ THREAD_JUMPS: dict[str, tuple] = {
 
 def thread_jumps(image) -> dict | None:
     """Thread slot offset -> the stub whose entry it holds, for `image`'s release and
-    pointer model, or None where the release has no row here or the target is neither
-    arm64 nor x86_64, whose slots are at the same offsets (expr.Lifter._thread_jump,
-    #365, #589)."""
+    pointer model (expr.Lifter._thread_jump, #365).
+
+    None where the release has no row here or the target is neither arm64 nor x86_64,
+    whose slots are at the same offsets (#589)."""
     arch = getattr(image, "arch", None)
     row = THREAD_JUMPS.get(getattr(getattr(image, "epoch", None), "dart", None))
     compressed = getattr(arch, "compressed", None)
@@ -924,37 +918,38 @@ def thread_jumps(image) -> dict | None:
     return {off: stub for off, (_slot, stub) in zip(offs, THREAD_JUMP_STUBS)}
 
 
-#: For each SDK release, the byte offsets in the Thread of the slots a cut of
-#: expr.strip_boilerplate reads, for compressed pointers and then for not: the entries
-#: of the stack overflow stubs without and with FPU registers saved, the stack limit,
-#: and the top and end of new space, and for a 32-bit compare (expr.Lifter._heap_ref)
-#: the static field table and the block of object slots, from object_null_ up to the
-#: first address after it, write_barrier_entry_point_. They are the
-#: `AOT_Thread_<slot>_offset` constants of the PRODUCT TARGET_ARCH_ARM64 sections of
-#: runtime/vm/compiler/runtime_offsets_extracted.h at each release's tag, for every
-#: release versions.py registers, read by tools/gen_thread_slots.py. The VM refuses a
-#: snapshot whose version hash is not its own, so the release fixes the layout, where
-#: the rows of a binary could say anything (#509).
+#: SDK release -> the byte offsets of the Thread slots that expr.strip_boilerplate and the
+#: lifter read, for compressed pointers and then for not.
 #:
-#: On the nine arm64 binaries read (all compressed), each of the 7,042 slow paths of a
-#: stack check that calls through the thread does so through one of the two stack
-#: overflow entries at its release's offset, and each of the 112 Mints allocated in
-#: line bumps the top at its release's offset.
+#: They are the `AOT_Thread_<slot>_offset` constants of the PRODUCT TARGET_ARCH_ARM64
+#: sections of runtime/vm/compiler/runtime_offsets_extracted.h at each release's tag, for
+#: every release versions.py registers, read by tools/gen_thread_slots.py. The VM refuses
+#: a snapshot whose version hash is not its own, so the release fixes the layout, and
+#: nothing is inferred from the binary's own rows (#509).
 #:
-#: The block holds Thread's CACHED_VM_OBJECTS_LIST, object pointers only: thread.h
+#: - so_nofpu, so_fpu: the entries of the stack overflow stubs without and with FPU
+#:   registers saved.
+#: - stack_limit: the stack limit.
+#: - top, end: the top and end of new space.
+#: - field_table: the static field table, for a 32-bit compare
+#:   (expr.Lifter._heap_ref).
+#: - objects, objects_end: the block of object slots, from object_null_ up to the
+#:   first address after it, write_barrier_entry_point_, for the same compare.
+#: - call_to_runtime: call_to_runtime_entry_point_, the entry of the CallToRuntime
+#:   stub.
+#:
+#: The block holds Thread's CACHED_VM_OBJECTS_LIST, object pointers only. thread.h
 #: declares CACHED_CONSTANTS_LIST, those objects and then CACHED_ADDRESSES_LIST, whose
-#: first member is write_barrier_entry_point_, at every release here, and every
-#: constant the header places inside the block is object_null, bool_true, bool_false
-#: or a stub's Code. The sentinel a late static is tested against is one of them (#415).
-#: The slot past write_barrier_entry_point_ is array_write_barrier_entry_point_ in the
-#: header of every release here, for both pointer models (#575).
+#: first member is write_barrier_entry_point_, at every release here. Every constant the
+#: header places inside the block is object_null, bool_true, bool_false or a stub's Code.
+#: The sentinel a late static is tested against is one of them (#415). The slot past
+#: write_barrier_entry_point_ is array_write_barrier_entry_point_ at every release here,
+#: for both pointer models (#575).
 #:
-#: The last column is call_to_runtime_entry_point_, the entry of the CallToRuntime stub.
-#: A call into the runtime loads the entry it calls into R5 off the thread, its argument
-#: count into R4, and calls through that slot (Assembler::CallRuntime,
-#: runtime/vm/compiler/assembler/assembler_arm64.cc:1805-1808 at 3.12.2), so the lifter
-#: names the call by the slot R5 was read from (expr.Lifter._runtime_call, #578). On the
-#: clean fixture all 98 calls through it set R4 to a constant.
+#: A call into the runtime loads the entry it calls into R5 off the thread and its
+#: argument count into R4, and calls through call_to_runtime (Assembler::CallRuntime,
+#: runtime/vm/compiler/assembler/assembler_arm64.cc:1805-1808 at 3.12.2). So the lifter
+#: names the call by the slot R5 was read from (expr.Lifter._runtime_call, #578).
 THREAD_SLOTS: dict[str, tuple] = {
     # (so_nofpu, so_fpu, stack_limit, top, end, field_table,
     #  objects, objects_end, call_to_runtime)
@@ -1025,12 +1020,13 @@ THREAD_SLOT_NAMES = ("so_nofpu", "so_fpu", "stack_limit", "top", "end", "field_t
 
 
 class ThreadSlots:
-    """What `thread_slots` returns: the Thread offsets of THREAD_SLOTS for one release
-    and pointer model, by their column names, `barriers`, the entries of the write
-    barrier stub and of the array's, and `mint`, how a Mint's header word says its
-    class: the shift and width of the class id and Mint's id, or None where the
-    release's profile does not give them. `x64` is the release's X64_THREAD, on x86_64,
-    and None on arm64."""
+    """The Thread offsets `thread_slots` returns for one release and pointer model, by the
+    column names of THREAD_SLOTS.
+
+    `barriers` holds the entries of the write barrier stub and of the array's. `mint`
+    is how a Mint's header word gives its class, (shift, width of the class id, Mint's
+    id), or None where the release's profile does not say. `x64` is the release's
+    X64_THREAD on x86_64, and None on arm64."""
 
     def __init__(self, row, mint=None, x64=None):
         for name, off in zip(THREAD_SLOT_NAMES, row):
@@ -1039,8 +1035,8 @@ class ThreadSlots:
         self.mint, self.x64 = mint, x64
 
     def mint_header(self, word: int) -> bool:
-        """Whether `word`, the header a Mint allocated in line stores, says Mint, where
-        the class id can be read out of it, and True where it cannot."""
+        """Whether `word`, the header that an inline Mint allocation stores, has Mint's
+        class id. True where the class id cannot be read out of it."""
         if self.mint is None:
             return True
         shift, bits, cid = self.mint
@@ -1048,11 +1044,12 @@ class ThreadSlots:
 
 
 def thread_slots(image) -> ThreadSlots | None:
-    """THREAD_SLOTS for `image`'s release and pointer model, or None where the release
-    has no row here or the target is neither arm64 nor x86_64, as `thread_jumps`
-    (#509). The class id of a header is read where the release's header is the one its
-    cluster tags use, from 3.4 on (versions.TagLayout); before that the tag is packed
-    another way and the profile does not say how the header holds it."""
+    """THREAD_SLOTS for `image`'s release and pointer model, or None where the release has
+    no row here or the target is neither arm64 nor x86_64, as `thread_jumps` (#509).
+
+    A header's class id is read only from 3.4 on, where the release's header is the one
+    its cluster tags use (versions.TagLayout). Before that the tag is packed another
+    way and the profile does not say how the header holds it."""
     arch, epoch = getattr(image, "arch", None), getattr(image, "epoch", None)
     row = THREAD_SLOTS.get(getattr(epoch, "dart", None))
     compressed = getattr(arch, "compressed", None)
@@ -1067,16 +1064,14 @@ def thread_slots(image) -> ThreadSlots | None:
                        x64_thread(image) if arch.name == "x64" else None)
 
 
-#: For each SDK release, the byte offsets in the Thread of what x86_64 reads there and
-#: arm64 keeps in a register or builds off one: null, true and false, the heap base, the
+#: SDK release -> the byte offsets in the Thread of what x86_64 reads there and arm64
+#: keeps in a register or builds off one: null, true and false, the heap base, the
 #: dispatch table, the write barrier's mask, and the addresses of the masks a double is
-#: negated and made positive with. Compressed pointers first, as THREAD_SLOTS, whose
-#: slots and THREAD_JUMPS' are at the same offsets on both machines at every release
-#: here, which the generator checks. Read by `tools/gen_thread_slots.py --x64` from the
-#: PRODUCT TARGET_ARCH_X64 sections of runtime_offsets_extracted.h (#589).
+#: negated and made positive with. Compressed pointers first, as in THREAD_SLOTS.
 #:
-#: The clean-x64 fixture (3.12.0) holds the table to its source: benchWithdraw returns
-#: what it loads from 0xa0 where the balance is short and from 0x98 where it is not.
+#: The slots of THREAD_SLOTS and THREAD_JUMPS are at the same offsets on both machines at
+#: every release here, which the generator checks. Read by `tools/gen_thread_slots.py
+#: --x64` from the PRODUCT TARGET_ARCH_X64 sections of runtime_offsets_extracted.h (#589).
 X64_THREAD: dict[str, tuple] = {
     # (null, true, false, heap_base, dispatch_table, barrier_mask,
     #  double_negate, double_abs)

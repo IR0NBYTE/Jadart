@@ -657,9 +657,8 @@ def test_a_register_the_loop_never_wrote_still_holds_its_value_after_it():
     names a register the loop writes, and one that reads memory a trip stores to. Without
     them `--cfgmem` disagrees at seed 9.
 
-    The body is also what the field means by a loop: LLVM's is the maximal strongly
-    connected set whose every entering edge reaches the header, and Ghidra's `LoopBody`
-    marks the same one off the back edges, by Tarjan's method.
+    The body is the natural loop: the strongly connected set whose every entering edge
+    reaches the header.
     """
     from jadart.expr import lift_function
 

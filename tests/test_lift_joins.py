@@ -1312,8 +1312,7 @@ def test_the_section_after_a_trap_does_not_feed_the_join_below_it():
     # The goto-join's own meet (`_join_kill`) is what exists to stop that, and it cannot
     # see this one: the narrowing it makes from the join's immediate dominator can never
     # hold a block no path from the entry reaches. The guard is `_reenter` asked on
-    # arrival. The section is still placed either way, which is the point: Ghidra and
-    # Hex-Rays answer this by deleting the block, and a catch entry is one of these.
+    # arrival. The section is still placed either way: a catch entry is one of these.
     #
     # `subs` and not `sub`, which no fold may step inside a condition, so the loop's two
     # tests stay apart and the way out to 0xc stays a goto (#592).

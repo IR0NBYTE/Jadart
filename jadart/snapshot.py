@@ -1,16 +1,15 @@
-"""Dart clustered snapshot parser (stable core).
+"""Snapshot headers, and where a library keeps its snapshot images.
 
-Parses the parts of the snapshot format that are stable across versions:
-  header (magic/length/kind) -> version hash -> features -> counts -> the
-  cluster-alloc tag sequence (cid + flags per cluster).
+`parse_blob` reads magic, length, kind, version hash, features and the five counts,
+resolves the version epoch and target, and decodes the first cluster's cid. `parse_libapp`
+does that for every snapshot of a library, found by symbol or, in a stripped one, by the
+magic. An unknown version hash raises UnknownEpoch unless the caller asks for a lenient
+parse.
 
-Byte layout verified against runtime/vm/{snapshot.h, app_snapshot.cc,
-datastream.h} (dart-lang/sdk). docs/snapshot-format.md has the annotated layout.
-
-Per-cluster ReadAlloc/ReadFill bodies (the ~50 predefined clusters) are the
-version-parameterized part and are NOT yet implemented here; walking past the
-first cluster requires them. This module gives a correct, validated foundation:
-header, version epoch (fail-loud), counts, and the first cluster's cid.
+The layout is from dart-lang/sdk runtime/vm/{snapshot.h, app_snapshot.cc, datastream.h};
+docs/snapshot-format.md has it annotated. The cluster bodies depend on the version and are
+read elsewhere: ReadAlloc in clusters.py, ReadFill in fillwalk.py. `walk_isolate` runs the
+alloc walk and recovers the strings.
 """
 from __future__ import annotations
 
@@ -23,35 +22,33 @@ from . import versions
 from .keep import kept
 from .macho import open_container, raise_arm64e
 
-#: The symbols a library names its snapshot images with: two layouts, and the release
-#: decides which. Through Dart 3.12 a library holds two snapshots, the vm one and the
-#: isolate one, each a data image and an instructions image, four symbols in all. Dart
-#: 3.13 writes one snapshot and so one pair (`kSnapshotDataAsmSymbol` and
-#: `kSnapshotTextAsmSymbol`, runtime/include/dart_api.h at 3.13.0; the vm and isolate
-#: definitions are gone from that header). The Asm spellings are what ImageWriter's
-#: SectionSymbol returns for every container it writes (image_snapshot.cc), so a
-#: Mach-O carries the same two names as an ELF.
+#: The symbols a library names its snapshot images with. Through Dart 3.12 a library holds
+#: two snapshots, the vm one and the isolate one, each a data image and an instructions
+#: image: four symbols. Dart 3.13 writes one snapshot and so one pair
+#: (`kSnapshotDataAsmSymbol` and `kSnapshotTextAsmSymbol`, runtime/include/dart_api.h at
+#: 3.13.0). The Asm spellings are what ImageWriter's SectionSymbol returns for every
+#: container (image_snapshot.cc), so a Mach-O carries the same names as an ELF.
 VM_DATA = "_kDartVmSnapshotData"
 ISOLATE_DATA = "_kDartIsolateSnapshotData"
-#: Where the isolate instructions image starts, through 3.12. Every address jadart
-#: prints is the instructions symbol plus a pc_offset; which symbol that is comes from
-#: `images` below, never from this constant alone.
+#: Where the isolate instructions image starts, through 3.12. Every address jadart prints
+#: is the instructions symbol plus a pc_offset. Take that symbol from `images` below, not
+#: from this constant.
 ISOLATE_INSTRUCTIONS = "_kDartIsolateSnapshotInstructions"
 MERGED_DATA = "_kDartSnapshotData"
 MERGED_INSTRUCTIONS = "_kDartSnapshotText"
 from .stream import ReadStream
 
 DART_MAGIC = 0xDCDCF5F5
-#: Snapshot::Kind, snapshot.h, through Dart 3.12. 0..3 are identical in every one of
-#: those releases. Index 4 is not (kModule was inserted there in 3.11), so anything past
-#: kFullAOT reports its number rather than a name no release binary would reach anyway.
+#: Snapshot::Kind, snapshot.h, through Dart 3.12. 0..3 are identical in every one of those
+#: releases. Index 4 is not (kModule was inserted there in 3.11), so anything past
+#: kFullAOT reports its number.
 KIND = {0: "kFull", 1: "kFullCore", 2: "kFullJIT", 3: "kFullAOT"}
-#: The same enum from 3.13, which dropped kFullCore with the vm snapshot it described:
-#: every later kind is one lower, so a release AOT snapshot is kind 2, the number that
-#: meant kFullJIT before.
+#: The same enum from 3.13, which dropped kFullCore with the vm snapshot it described.
+#: Every later kind is one lower, so an AOT snapshot is kind 2, which meant kFullJIT
+#: before.
 KIND_MERGED = {0: "kFull", 1: "kFullJIT", 2: "kFullAOT", 3: "kModule"}
 #: kFullAOT by its number in each enum, the one kind jadart reads. Any other kind is
-#: another stream: app_snapshot.cc names kFullAOT on 51 lines at 3.12.2, and a kind
+#: another stream (app_snapshot.cc names kFullAOT on many lines at 3.12.2), and a kind
 #: without code has no RO data image (Snapshot::DataImage, snapshot.h:82 at 3.12.2).
 #: kFullAOT is the fourth entry, snapshot.h:28, at every registered release from
 #: 2.19.0-444.2.beta to 3.12.2, and the third, snapshot.h:27, at 3.13.0.
@@ -85,8 +82,7 @@ class SnapshotHeader:
         """The kind by name, or `?N` where the number does not settle one.
 
         Which enum numbers the kind depends on the release, so a header whose epoch is
-        unknown (`info --lenient`) names it only where both enums agree. Naming it from
-        the older one called the 3.13 AOT snapshot of a real app kFullJIT."""
+        unknown (`info --lenient`) names it only where both enums agree."""
         if self.epoch is None:
             name = KIND.get(self.kind)
             agreed = name is not None and name == KIND_MERGED.get(self.kind)
@@ -99,17 +95,15 @@ class SnapshotHeader:
 #: header, and struct.unpack_from would raise struct.error from inside the parse.
 _MIN_HEADER = 52
 
-#: The longest features string read, in bytes. It names the build's VM flags and target:
-#: 310 AOT headers from 2.19.6 to 3.12.2 hold 118 to 159, and a JIT one up to 211. A
-#: string as long as the file was read whole and given to `info -j` whole, six times over
-#: as JSON escapes (#101).
+#: The longest features string read, in bytes. It names the build's VM flags and target,
+#: and real ones are 118 to 211 bytes. Without a limit, a crafted string as long as the
+#: file is read and printed whole (#101).
 _MAX_FEATURES = 4096
 
 #: How many snapshots a library holds at most: the vm one and the isolate one, each
-#: starting with the magic (a deferred loading unit has only an isolate one). Each of 46
-#: real libapp.so (the corpus, the CTF apps, the fixtures) has the magic exactly twice,
-#: and the scan for a stripped binary refuses a third rather than parsing every hit,
-#: which cost a copy of the rest of the file for each one (#99).
+#: starting with the magic (a deferred loading unit has only an isolate one). The scan for
+#: a stripped binary refuses a third hit, because parsing each one copies the rest of the
+#: file (#99).
 _SNAPSHOTS = 2
 
 
@@ -117,9 +111,8 @@ _SNAPSHOTS = 2
 class Images:
     """The two symbols that locate a program's snapshot in one container.
 
-    They say WHERE the images are and nothing about how to read them: the grammar comes
-    from the version hash in the header, as it does for every other release, so a
-    renamed symbol can never select a parse."""
+    They say only where the images are. The grammar comes from the version hash in the
+    header, so a renamed symbol can never select a parse."""
     data: str            # the clustered stream, then the RO data image
     instructions: str    # the machine code; every pc_offset is relative to it
     merged: bool         # one snapshot (3.13 and later), not a vm and an isolate one
@@ -130,11 +123,11 @@ _MERGED = Images(MERGED_DATA, MERGED_INSTRUCTIONS, merged=True)
 
 
 def _layout(container, label: str):
-    """Which of the two symbol layouts `container` carries, or None for neither.
+    """Which of the two symbol layouts `container` carries, or None for neither. Raises
+    ContainerError for both.
 
-    Carrying both is refused. No toolchain writes that: the engine that loads the file
-    looks up one family or the other, so which snapshot is the program depends on a
-    reader jadart cannot see, and picking one would be a guess."""
+    No toolchain writes both. The engine that loads the file looks up one family or the
+    other, so which snapshot is the program would be a guess."""
     syms = container.symbols
     separate = [n for n in (VM_DATA, ISOLATE_DATA, ISOLATE_INSTRUCTIONS) if n in syms]
     merged = [n for n in (MERGED_DATA, MERGED_INSTRUCTIONS) if n in syms]
@@ -147,11 +140,11 @@ def _layout(container, label: str):
 
 
 def images(container, label: str = "this file") -> Images:
-    """The symbols holding the program's snapshot, or the reason there are none.
+    """The symbols holding the program's snapshot. Raises MissingSymbol, with the reason,
+    where there are none.
 
-    Every command that reads past the header starts here. Asking for the isolate
-    symbol by name refused a Dart 3.13 library, which exports the merged pair, with
-    "the snapshot is in libapp.so, not here" about the libapp.so itself (#253)."""
+    Every command that reads past the header starts here and not from the isolate
+    symbol by name: a Dart 3.13 library exports the merged pair instead (#253)."""
     found = _layout(container, label)
     if found is not None:
         return found
@@ -242,9 +235,8 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
     epoch = profile.epoch if profile else None
     arch = profile.arch if profile else None
     if epoch is None and strict:
-        # Say what was found, what is covered, and what to do next. Listing fifteen raw
-        # hashes answers none of those: a reader wants to know whether their app is inside
-        # the supported range and, if not, how to place it.
+        # Say whether the build is inside the supported range and, if not, how to place
+        # it.
         known = versions.known_epochs()
         lo, hi = ((known[0].dart, (known[-1].releases or known[-1].dart).split()[-1])
                   if known else ("?", "?"))
@@ -279,15 +271,14 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
 
 
 def _check_header(which: str, kind: int, base_objects: int, epoch):
-    """Refuse a header the VM would not load as an app's AOT snapshot.
+    """Refuse a header the VM would not load as an app's AOT snapshot. Raises InputError.
 
-    The checks are on the header alone, so `info` refuses as well, lenient or not: the
-    release is known, and so is what it requires. The range check above is all a header
-    from an unknown release gets, since which enum numbers its kind is not known. It
-    passes every kind up to kFullAOT, so through 3.12 a kFull, kFullCore or kFullJIT
-    header was read with the AOT grammar and passed verify (#260), and at 3.13 so did
-    kModule, which is 3 there. Both headers are checked, the vm one and the isolate one:
-    an app's AOT build writes kFullAOT into each."""
+    The checks are on the header alone, so `info` refuses as well, lenient or not. The
+    range check in parse_blob is all that a header from an unknown release gets, since
+    which enum numbers its kind is not known. It is not enough for a known one: it
+    passes kFull, kFullCore and kFullJIT through 3.12, and kModule, which is 3, at 3.13
+    (#260). Both the vm and the isolate header are checked, because an app's AOT build
+    writes kFullAOT into each."""
     names, aot = (KIND_MERGED, _AOT_MERGED) if epoch.merged else (KIND, _AOT)
     if kind != aot:
         raise InputError(
@@ -298,8 +289,7 @@ def _check_header(which: str, kind: int, base_objects: int, epoch):
     if not epoch.merged:
         return
     # Deserializer::Deserialize FATALs when the count differs from what AddBaseObjects
-    # provided (app_snapshot.cc:9983 at 3.13.0). Read on, every ref would be off by the
-    # difference and every name would belong to a neighbour.
+    # provided (app_snapshot.cc:9983 at 3.13.0). Every ref would be off by the difference.
     if base_objects != epoch.base_objects:
         raise InputError(
             f"{which}: header declares {base_objects} base objects, and a Dart "
@@ -310,16 +300,14 @@ def _check_header(which: str, kind: int, base_objects: int, epoch):
 
 @kept
 def walk_isolate(path, *, full: bool = False) -> dict:
-    """Full M2 pass on the isolate snapshot: parse header, walk the entire alloc
-    pass (fail-loud on desync), then recover the canonical String cluster's text.
-    Returns {header, clusters, cid_histogram, strings}. The `strings` are the
-    interned identifier pool (class/method/field/type names), the raw material for
-    name recovery. Raises on an unknown epoch or an alloc desync.
+    """Parse the isolate snapshot's header, walk its alloc pass and recover its strings.
+    Returns {header, clusters, cid_histogram, strings}. Raises on an unknown epoch or an
+    alloc desync.
 
-    `full=True` runs the complete fill walk instead, which reads every String cluster
-    rather than only the canonical one. That is what the library API and `export` report,
-    and the `strings` command used to take the cheaper path and answer 23 short, one
-    tool, two numbers, with nothing to say which was meant."""
+    `strings` is the text of the canonical String cluster, the interned identifier pool
+    (class, method, field and type names). `full=True` runs the complete fill walk and
+    returns the strings of every String cluster, which is what the library API and
+    `export` report."""
     from collections import Counter
     from .clusters import walk_alloc
     from .fill import recover_canonical_strings
@@ -343,15 +331,13 @@ def walk_isolate(path, *, full: bool = False) -> dict:
         strings = sorted(set(walk_fill(st, clusters, hdr.epoch, arch=hdr.arch)
                              .strings.values()))
     elif not hdr.epoch.merged or (clusters and clusters[0].name == "StringCid"):
-        # Through 3.12 the canonical String cluster is always first, and a snapshot
-        # where it is not gets the empty answer it always got.
+        # Through 3.12 the canonical String cluster is always first. A snapshot where it
+        # is not gets an empty list.
         strings = recover_canonical_strings(st, clusters, hdr.epoch, hdr.arch)
     else:
-        # From 3.13 the canonical String cluster is not first, so its text is not at
-        # the start of the fill and reaching it means reading what is in front: the
-        # serializer puts the roots' own small clusters ahead of everything
-        # (CreateEarlyClusters), nine of them on a real app. Returning nothing here,
-        # as the branch above does, would answer a supported build with an empty pool.
+        # From 3.13 the canonical String cluster is not first: the serializer puts the
+        # roots' own small clusters ahead of everything (CreateEarlyClusters). Reaching
+        # its text means reading what is in front of it in the fill.
         from .fillwalk import walk_fill
         canon = next((cl for cl in clusters
                       if cl.name == "StringCid" and cl.canonical), None)
@@ -383,9 +369,8 @@ def parse_libapp_with_anchor(path, *, strict: bool = True):
     """`(headers, anchor)` from a single read of the container.
 
     `anchor` describes where the isolate instructions image sits, or is None when the
-    binary has no such export. It comes from here rather than from a second open because
-    holding the file twice cost `jadart info` a third of its memory, and reporting the
-    anchor is the whole reason it needs the container at all."""
+    binary has no such export. It is returned from here because a second open would
+    hold the file in memory twice."""
     from .source import read_binary
     src = read_binary(path)
     data = src.data
@@ -400,14 +385,14 @@ def parse_libapp_with_anchor(path, *, strict: bool = True):
         try:
             blob = elf.symbol_bytes(sym)
         except MissingSymbol:
-            # Absent is an answer here: a stripped build has neither symbol and falls
-            # through to the magic scan below. Anything else (a symbol pointing outside
-            # the file) is corruption and propagates.
+            # A stripped build has neither symbol and falls through to the magic scan
+            # below. Any other error (a symbol pointing outside the file) is corruption
+            # and propagates.
             continue
         out[which] = parse_blob(blob, which, strict=strict)
     if not out:
-        # stripped: fall back to magic scan. One hit past what a library holds is enough
-        # to refuse, so the scan stops there instead of finding them all.
+        # Stripped: fall back to the magic scan. One hit past what a library holds is
+        # enough to refuse, so the scan stops there.
         found = elf.find_snapshot_magic(limit=_SNAPSHOTS + 1)
         if len(found) > _SNAPSHOTS:
             raise InputError(
@@ -426,18 +411,19 @@ def parse_libapp_with_anchor(path, *, strict: bool = True):
 
 
 def _anchor_from(elf, layout):
-    """Where the program's instructions image sits, read off the container it came from.
+    """Where the program's instructions image sits, read off the container it came from,
+    or None where the container does not say.
 
-    The symbol names live here rather than being imported from disasm.py: that module
-    imports capstone, which costs 8 MB of RSS, and `info` does not disassemble anything.
-    disasm.py re-exports the pre-3.13 name so there is still one definition of it."""
+    The symbol names live in this module because disasm.py imports capstone, which
+    costs memory, and `info` does not disassemble anything. disasm.py re-exports the
+    pre-3.13 name, so there is one definition of it."""
     name = layout.instructions if layout is not None else None
     sym = elf.symbols.get(name) if name else None
     if sym is None:
         return None
     try:
-        # ELF records the size; Mach-O leaves it 0 and derives it by copying the image, so
-        # only pay that where there is no recorded size.
+        # ELF records the size. Mach-O leaves it 0, and there it is derived by copying the
+        # image.
         size = sym.size or len(elf.symbol_bytes(name))
         return {"symbol": name, "va": sym.value,
                 "file_offset": elf.va_to_offset(sym.value), "size": size,

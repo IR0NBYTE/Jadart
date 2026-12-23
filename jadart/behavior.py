@@ -1,30 +1,26 @@
 """What an app does, for a security review: library code by category, and its callers.
 
-A review of an unknown app opens on the same questions every time. Does it open sockets,
-which crypto does it carry, does it touch files, the clipboard, a webview, a platform
-channel, native code. Each was a search by hand over `classes`, `xrefs` and `ffi`. This
-answers them together (#447), from two things jadart already reads: the library every
-function's class was declared in (callgraph.function_table) and who calls it
-(callgraph.call_sites, the graph `xrefs` reads).
+The report says whether an app opens sockets, which crypto it carries, and whether it
+touches files, the clipboard, a webview, a platform channel or native code (#447). It
+comes from two things: the library every function's class was declared in
+(callgraph.function_table) and who calls it (callgraph.call_sites, the graph `xrefs`
+reads).
 
-The categories are data, in behavior.json beside this module: each names libraries by URI
+The categories are data, in behavior.json beside this module. Each names libraries by URI
 and, where a library does more than one thing (dart:io), the classes or functions that
-belong to the category, with the API reference that documents them. A substring over names
-and strings (`encrypt`, `httpclient`, `getlocation`) would be simpler, and a name like
-`decryptLabel` satisfies it. Here a function belongs to a category only when the snapshot
-says it was declared in a library the list names, and a caller is listed only where the
-graph has an instruction that reaches it.
+belong to the category, with the API reference that documents them. A function belongs to
+a category only when the snapshot says it was declared in a library the list names, never
+because its name looks right, and a caller is listed only where the graph has an
+instruction that reaches it.
 
-What the snapshot does not say is said, not filled in. On an --obfuscate build package
-URIs are renamed, and most code has no Function object left at all (6421 of the obf
-fixture's 8188 ranges), so it has no class and no library either. dart:io still names
-File and Directory there, but nothing links their code to them, so dart: entries fail to
-match as package ones do. The report counts what it could not attribute instead of
-guessing from shapes.
+What the snapshot does not say is counted in the report and not guessed. On an --obfuscate
+build package URIs are renamed, and most code has no Function object left, so it has no
+class and no library. dart:io still names File and Directory there, but nothing links
+their code to them, so dart: entries fail to match as package ones do.
 
-Which callers are the app's own is read from the snapshot too: the package of the one
-library that declares a top-level `main`, the entry point every app has. Where there is
-no such single library, callers are grouped by library and none is called the app's.
+The app's own code is the package of the one library that declares a top-level `main`.
+Where there is no such single library, callers are grouped by library and none is called
+the app's.
 """
 from __future__ import annotations
 
@@ -35,20 +31,20 @@ import re
 #: The private-name key Dart appends to a library-private identifier, `_File@16069316`.
 #: The lists name classes and functions as the source spells them.
 _KEY = re.compile(r"@\d+")
-#: A library URI the snapshot keeps as written. On an --obfuscate build package URIs come
-#: back renamed (`Dnd`), and none of them can be matched against a list.
+#: A library URI the snapshot keeps as written. An --obfuscate build renames package URIs
+#: (`Dnd`), and a renamed one cannot be matched against a list.
 _URI = re.compile(r"(?:dart|package|file):|dart\.")
-#: Libraries the kernel makes up rather than reads from a file: a mixin application
+#: Libraries the kernel makes up rather than reads from a file. A mixin application
 #: deduplicated into one has code from the mixin's own library, so a caller still placed
-#: there (one whose script proves no library) is unplaced, not Dart's (#447).
+#: there, whose script proves no library, counts as unplaced and not as Dart's (#447).
 SYNTHETIC = frozenset({"dart:mixin_deduplication"})
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "behavior.json")
 
 
 def load(path: str = DATA) -> dict:
-    """The category data, each entry's source expanded to its full URL. The file keeps
-    the base URLs once, in `sources`, so that no line of it runs past 90 columns."""
+    """The category data, with each entry's source expanded to its full URL. The file
+    keeps the base URLs once, in `sources`."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     bases = data.get("sources", {})
@@ -85,19 +81,20 @@ def qualified(cls: str, name: str) -> str:
     class, which the snapshot already writes into its name (`Directory.fromRawPath`)."""
     if not name:
         return ""
-    # `::` is the class a library's top-level functions hang off; it names nothing.
+    # `::` is the class of a library's top-level functions and names nothing.
     if not cls or cls == "::" or name.startswith(cls + ".") or name == cls:
         return name
     return f"{cls}.{name}"
 
 
 def app_package(rows, classes: dict):
-    """The package of the library that declares the top-level `main`, as "package:x/",
-    or the library itself when it is not in a package; None when no function row the
-    snapshot places in one library carries a top-level main (the name can still be in
-    the snapshot with no function row, as on obfuscated builds, #447). A Dart program
-    starts at its root library's `main`, so the code under it is the app's own and
-    every other package is a dependency."""
+    """The package of the library that declares the top-level `main`, as "package:x/", or
+    the library itself when it is not in a package. A Dart program starts at its root
+    library's `main`, so the code under it is the app's own and every other package is a
+    dependency.
+
+    None when the function rows do not place a top-level main in exactly one library.
+    On obfuscated builds the name can be in the snapshot with no function row (#447)."""
     libs = {f.library for f in rows
             if f.name == "main" and classes.get(f.pc_offset) == "::" and f.library}
     if len(libs) != 1:
@@ -111,9 +108,9 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=()) -> dict
     """The behaviour report as one JSON-ready document.
 
     `rows` are function_table's Funcs, `classes` maps a pc to its owning class name
-    (range_classes), `sites_of` takes a set of pcs to call_sites' answer, `va_of` maps a
-    pc to its virtual address or None, and `sonames` lists the shared-object names in
-    the pool with the functions that load them, which `native code` reports beside
+    (range_classes), `sites_of` takes a set of pcs to call_sites' answer, and `va_of`
+    maps a pc to its virtual address or None. `sonames` lists the shared-object names
+    in the pool with the functions that load them, which `native code` reports beside
     dart:ffi."""
     framework = tuple(data.get("framework", ()))
     root = app_package(rows, classes)
@@ -144,9 +141,9 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=()) -> dict
         entries = cat["entries"]
 
         def outside(library):
-            # Ours to report: a caller the snapshot places in a library that is neither
-            # Dart's or Flutter's nor one this category lists, so dio calling dart:_http
-            # is dio's business and not a line of the report.
+            # A caller is reported only when the snapshot places it in a library that is
+            # neither Dart's or Flutter's nor one this category lists. A listed package
+            # calling a listed library is that package's own business.
             return (library and not library.startswith(framework)
                     and not any(in_entry(e, library) for e in entries))
 
@@ -163,8 +160,8 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=()) -> dict
             for kind in ("direct", "virtual", "reference"):
                 for c, at in s.get(kind, ()):
                     w = who(c)
-                    # A synthetic dart: library is not where code was written, so it
-                    # is no library here, never Dart's own (#447).
+                    # A synthetic dart: library is not where the code was written, so it
+                    # counts as no library and never as Dart's own (#447).
                     lib = "" if w["library"] in SYNTHETIC else w["library"]
                     if not outside(lib):
                         if not lib:
@@ -182,9 +179,9 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=()) -> dict
                 calls.append({"callee": row, "callers": callers})
         item = {"id": cat["id"], "title": cat["title"], "about": cat["about"],
                 "present": present, "calls": calls, "unnamed": unnamed,
-                # Callers whose code the snapshot links to no library, so they cannot
-                # be placed as the app's or anyone else's. How many carry a name is all
-                # that is said of them.
+                # Callers whose code the snapshot links to no library, so they cannot be
+                # placed as the app's or anyone else's. Only how many there are, and how
+                # many carry a name, is reported.
                 "callers_without_library": unplaced,
                 "callers_without_library_named": unplaced_named,
                 "sources": [{"library": e["library"], "source": e["source"]}

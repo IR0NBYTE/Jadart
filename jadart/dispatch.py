@@ -1,42 +1,36 @@
-"""Tier 3.4: the global dispatch table (GDT) -> virtual-call selector NAMES.
+"""Names for virtual-call selectors, recovered from the global dispatch table.
 
-Dart AOT resolves a virtual/interface call through a class-id-indexed table held in
-X21 (`ldr target, [x21, (cid + offset), lsl #3]; blr target`). Tier 3.3 recovers the
-receiver and that `offset`, which is a stable per-selector id but not a name. This
-module recovers the name.
+Dart AOT resolves a virtual or interface call through a table indexed by class id and held
+in X21 (`ldr target, [x21, (cid + offset), lsl #3]; blr target`). The lifter recovers the
+receiver and that `offset`, which identifies the selector and does not name it.
+`recover_selectors` maps the offset to a name.
 
-How it works
-------------
 The table is serialized at the very end of the isolate snapshot stream, after the fill
-pass and the roots (Deserializer::ReadDispatchTable, app_snapshot.cc:9631). Its
-entries encode a `code_index`, and the SAME index space is used by every Function's
-serialized `code_index`, so a table slot identifies a concrete function rather than
-just an address. Concretely (GetCodeAndEntryPointByIndex):
+pass and the roots (Deserializer::ReadDispatchTable, app_snapshot.cc:9631). Its entries
+encode a `code_index`, in the index space every Function's serialized `code_index` uses,
+so an entry identifies a function and not only an address (GetCodeAndEntryPointByIndex):
 
     instructions-table slot = code_index - 1
 
-which is the slot jadart already maps to an owning function (disasm.py).
+disasm.py already maps that slot to the function that owns it.
 
-Locating the table needs no guessing. The serializer writes the Code cluster's first
-ref id immediately after the length (`WriteUnsigned(code_cluster_->first_ref())`), and
-jadart derives that same number independently from the alloc walk. So the right start
-offset is the one whose second varint equals it. That's an exact anchor, not a heuristic.
+The table is located by an exact anchor. The serializer writes the Code cluster's first
+ref id right after the length (`WriteUnsigned(code_cluster_->first_ref())`), and the alloc
+walk gives the same number independently, so the table starts at the offset whose second
+varint equals it.
 
-Naming a selector
------------------
-The dispatch table register points at `&array[kOriginElement]`, so a call site's
-immediate `off` and the array index `k` of the row for class `cid` relate as
+The dispatch table register points at `&array[kOriginElement]`, so a call site's immediate
+`off` and the array index `k` of the row for class `cid` relate as
 
     k = cid + selector_offset,   off = selector_offset - kOriginElement
 
-A method F defined in a concrete class C (class id c) occupies C's own row, so
-`selector_offset = k - c` for that row. Every class that defines the same selector must
-agree on that number, which both identifies the offset and self-checks it: a name is
-accepted only when at least two independent defining classes agree, and an offset
-claimed by more than one name goes to the one more classes agree on. An abstract class
-has no row; its functions fill their concrete subclasses' (_placements). And an offset
-other selectors may share is not named at all (#128). Unrecovered selectors keep the
-`sel_0x<off>` rendering rather than a guess.
+A method defined in a concrete class with id c occupies that class's own row, where
+`selector_offset = k - c`. Every class that defines the selector must give the same
+number, so a name is accepted only when at least two defining classes agree, and an offset
+claimed by more than one name goes to the one more classes agree on. An abstract class has
+no row; its functions fill the rows of its concrete subclasses (_placements). An offset
+that other selectors may share is not named at all (#128). A selector with no name keeps
+the `sel_0x<off>` rendering.
 """
 from __future__ import annotations
 
@@ -55,8 +49,8 @@ _INDEX_BASE = 64
 # DispatchTable::kOriginElement, the array element the dispatch register points at
 # (runtime/vm/dispatch_table.h). ARM64 = "max consecutive sub immediate value".
 ORIGIN_ELEMENT_ARM64 = 4096
-#: The same on x86_64, `call [rax + rcx*8 + disp]`: "Max negative byte offset / 8", 16 in
-#: dispatch_table.h at 2.19.6, 3.12.2 and 3.13.0 (#589).
+#: The same on x86_64, `call [rax + rcx*8 + disp]`: "Max negative byte offset / 8", which
+#: is 16 in dispatch_table.h at 2.19.6, 3.12.2 and 3.13.0 (#589).
 ORIGIN_ELEMENT = {"arm64": ORIGIN_ELEMENT_ARM64, "x64": 16}
 
 # Accepting a name needs this many independent defining classes to agree on the offset.
@@ -64,9 +58,11 @@ MIN_AGREEING_CLASSES = 2
 
 
 def _decode_entries(st: ReadStream, length: int, max_code_index: int) -> list:
-    """Decode `length` dispatch entries -> list of code_index (None = no target).
-    Mirrors Deserializer::ReadDispatchTable. Raises ValueError on an implausible
-    stream so a wrong start offset fails fast instead of producing junk."""
+    """Decode `length` dispatch entries into a list of code_index, None where there is no
+    target. Mirrors Deserializer::ReadDispatchTable.
+
+    Raises ValueError on an implausible stream, so that a wrong start offset fails at
+    once."""
     entries = [None] * length
     recent = [None] * _RECENT_COUNT
     recent_index = 0
@@ -100,11 +96,11 @@ def _decode_entries(st: ReadStream, length: int, max_code_index: int) -> list:
 
 def find_dispatch_table(data: bytes, start: int, end: int, code_first_ref: int,
                         max_code_index: int, max_length: int = 1 << 22):
-    """Locate + decode the dispatch table in the post-fill region [start, end).
+    """Locate and decode the dispatch table in the post-fill region [start, end). Returns
+    (offset, entries, end_pos), or None when the snapshot carries no table.
 
-    Anchored on the serializer's own invariant: the varint right after the table
-    length is the Code cluster's first ref id, which we already know. Returns
-    (offset, entries, end_pos) or None when the snapshot carries no table."""
+    The anchor is the varint right after the table length, which the serializer sets to
+    the Code cluster's first ref id (`code_first_ref`)."""
     if code_first_ref < 0:
         return None
     for p in range(start, max(start, end)):
@@ -125,10 +121,10 @@ def find_dispatch_table(data: bytes, start: int, end: int, code_first_ref: int,
 def _slot_names(fr, image) -> dict:
     """instructions-table slot -> the selector name of the function that owns it.
 
-    The ELF .symtab name wins where present: on a default `flutter build --release`
-    (dwarf_stack_traces_mode) the snapshot keeps only short hash tokens, while the
-    symbol table still carries the real `Class.method`, whose trailing component is the
-    selector. Falls back to the snapshot name, which is what clean builds carry."""
+    The ELF .symtab name wins where present: a default `flutter build --release`
+    (dwarf_stack_traces_mode) keeps only short hash tokens in the snapshot, while the
+    symbol table still has the real `Class.method`, whose last component is the
+    selector. Otherwise the snapshot's name is used."""
     out = {}
     from .fill import NAME_CUT, visible
     syms = image.symbol_names or {}
@@ -148,17 +144,15 @@ def _slot_names(fr, image) -> dict:
     return out
 
 
-#: How many names the last build_selector_map call dropped because their top two
-#: candidate offsets tied, for a caller that wants to say why a name is missing. Module
-#: state because the return type is the public contract and stays a dict.
+#: How many names the last build_selector_map call dropped because their top two candidate
+#: offsets tied, for a caller that wants to say why a name is missing. Module state,
+#: because the return type is the public contract and stays a dict.
 LAST_AMBIGUOUS = 0
 
 
-#: Class::kAbstractBit in UntaggedClass::state_bits_, after kConstBit, kImplementedBit
-#: and the two-bit finalized and loading fields. Checked on 2.19.6, 3.4.4, 3.10.9 and
-#: 3.12.2: set on every class upstream declares abstract that was looked at (`Widget`,
-#: `State`, `RenderObject`, `Element`, `ShapeBorder`, `MapView`, ...) and clear on every
-#: concrete one (`Text`, `Size`, `Color`, `Focus`, `SystemTextScaler`, ...).
+#: Class::kAbstractBit in UntaggedClass::state_bits_, after kConstBit, kImplementedBit and
+#: the two-bit finalized and loading fields. Checked on 2.19.6, 3.4.4, 3.10.9 and 3.12.2
+#: against classes that upstream declares abstract and concrete.
 _ABSTRACT = 1 << 6
 
 
@@ -169,15 +163,18 @@ def _selector(name: str) -> str:
 
 
 class Selectors(dict):
-    """selector offset (or, from recover_selectors, call-site immediate) -> name, and
-    what a call site needs to check the name against: `impls`, the functions the table
-    places under each, and `doubles`, the ones whose implementations hand back a double
-    in d0 (recover_selectors). `families` has (offset, name) for each of those
-    functions that _one_selector shows to share one selector with the others of that
-    name there, and `entries` the entry pcs of each family, smallest first, for
-    peers(). `reach` has, for each offset, named or not, the functions a call through it
-    may run, by the selector they implement (_reachable), and is empty where the
-    snapshot does not say. A plain dict to every reader that does not ask."""
+    """selector offset (or, from recover_selectors, call-site immediate) -> name, with
+    what a call site needs to check the name against. A plain dict to every reader that
+    does not ask for more.
+
+    - `impls`: the functions the table places under each offset.
+    - `doubles`: the offsets whose implementations return a double in d0.
+    - `families`: (offset, name) for each of those functions that _one_selector
+      shows to share one selector with the others of that name there.
+    - `entries`: the entry pcs of each family, smallest function first, for peers().
+    - `reach`: for each offset, named or not, the functions a call through it may
+      run, by the selector they implement (_reachable). Empty where the snapshot
+      does not say."""
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
@@ -190,8 +187,8 @@ class Selectors(dict):
 
     def peers(self, pc, limit=None) -> list:
         """The entry pcs of the other implementations of the selector the table places
-        the function at `pc` under (`families`), smallest first, at most `limit` of
-        them."""
+        the function at `pc` under (`families`), smallest function first, at most
+        `limit` of them."""
         if self._under is None or self._under[0] is not self.entries:
             under: dict = {}
             for key, pcs in self.entries.items():
@@ -204,16 +201,16 @@ class Selectors(dict):
 
 def _placements(fr, rows, func_slot, slot_name, class_cid) -> tuple:
     """({offset: (name, class id, slot, function) of each function the table places
-    there}, the same for each function that fits there and at another offset too,
-    {class id: its superclass's}, {class id: the names its functions have}).
+    there}, the same for each function that fits there and at another offset too, {class
+    id: its superclass's}, {class id: the names its functions have}).
 
     A function F defined in class C fills, at its selector's offset, the row of every
-    concrete class at or below C that inherits it, and no other row: an abstract class
-    has none (dispatch_table_generator.cc only fills a concrete class's cells), and a
-    class that defines F's name again, or sits below one that does, has its own. So F's
-    offset is the one at which all of those classes have F in their row. Placing F at
-    the least `row - cid(C)` instead put every function of an abstract class above its
-    offset, beside selectors it does not share a row with.
+    concrete class at or below C that inherits it, and no other row. An abstract class has
+    none (dispatch_table_generator.cc only fills a concrete class's cells), and a class
+    that defines F's name again, or sits below one that does, has its own. So F's offset
+    is the one at which all of those classes have F in their row. The least `row - cid(C)`
+    would be wrong for a function of an abstract class: it lies above the function's real
+    offset.
     """
     parent = {}
     for _ref, _n, cid, sref in fr.classes:
@@ -244,9 +241,9 @@ def _placements(fr, rows, func_slot, slot_name, class_cid) -> tuple:
         heirs = _heirs(cid, nm, defines, kids, concrete)
         if not heirs:
             continue
-        # Identical code is shared between functions, so a slot's rows can be several
-        # functions' rows: the offset is one at which every heir has its row, and where
-        # more than one fits the function is not placed at all.
+        # Functions with identical code share a slot, so a slot's rows can belong to
+        # several functions. The offset is one at which every heir has its row, and a
+        # function that fits more than one is not placed at all.
         ks, low = set(rows[slot]), min(heirs)
         fits = [k - low for k in sorted(ks) if all(h + k - low in ks for h in heirs)]
         if len(fits) == 1:
@@ -275,37 +272,36 @@ def _heirs(cid, nm, defines, kids, concrete) -> list:
 
 
 def _reachable(entries, fr, rows, class_cid, concrete) -> dict:
-    """{selector offset: the functions the table may place there, as a tuple of
-    selectors, each a tuple of (function ref, instructions slot)} (#571).
+    """{selector offset: the functions the table may place there, as a tuple of selectors,
+    each a tuple of (function ref, instructions slot)} (#571).
 
-    What a call through an offset hands over is what the function it reaches takes, and
-    the call does not say which that is: selectors whose classes never meet share an
-    offset, and the busiest one of the clean build has `moveNext`, `contains` and some
-    thirty more. So every function that may be there counts.
+    What a call through an offset passes is what the function it reaches takes, and the
+    call does not say which that is, because selectors whose classes never meet share an
+    offset. So every function that may be there counts.
 
-    Which ones may be at an offset is what _placements says, over the slot each
-    Function's own code_index names and not only the one its Code names back: two
-    functions with the same code share a slot, and the Code keeps one of them. One that
-    fits no offset has a class below it whose own definition the snapshot dropped, for
-    `toString` and `==` hundreds of them. Such a class still has a function in its cell,
-    so that one may be at any offset where no cell of its row is empty and one is its
-    own. A function every class that inherits it was dropped with is at none: no object
-    of a class the snapshot does not have can be the receiver.
+    _placements says which may be at an offset, over the slot each Function's own
+    code_index names and not only the one its Code names back: two functions with the same
+    code share a slot, and the Code keeps one of them. A function that fits no offset has
+    a class below it whose own definition the snapshot dropped, which is common for
+    `toString` and `==`. Such a class still has a function in its cell, so the one above
+    may be at any offset where no cell of its row is empty and one is its own. A function
+    whose inheriting classes were all dropped is at no offset, since no object of a class
+    the snapshot does not have can be the receiver.
 
     Two functions of one name at one offset, one's class a supertype of the other's, are
-    one selector: table_selector_assigner.dart gives a class one selector for a name,
-    and the one each of its supertypes has for that name is the same. All the functions
-    of a selector are handed the same registers, since unboxing_info.dart decides that
-    for the selector, so what one of them says of the call the others say too.
+    one selector: table_selector_assigner.dart gives a class one selector for a name, the
+    same one each of its supertypes has for it. All the functions of a selector are passed
+    the same registers, since unboxing_info.dart decides that for the selector, so what
+    one of them says of the call holds for the others.
 
-    A selector is missing where the snapshot dropped every function of it, as it does
-    with one whose code is another's: getters of one field offset, or methods that
-    return a constant. Nothing in the table tells their cells from the rest
-    (expr.Lifter._sent allows for it).
+    A selector is missing where the snapshot dropped every function of it, as it does with
+    one whose code is another's: getters of one field offset, or methods that return a
+    constant. Nothing in the table tells their cells from the rest (expr.Lifter._sent
+    allows for it).
 
-    A build that drops its Functions, an obfuscated one, leaves slots in the table with
-    no Function at all, 2,511 of 2,563 on the fixture. Nothing says what those take or
-    where they are, so nothing is given there."""
+    Empty when any slot in the table has no Function, or one with no name or class, as
+    in an obfuscated build that drops its Functions: nothing says what those take or
+    where they are."""
     from .program import _CLOSURE_KINDS, static_function_refs
     code = getattr(fr, "func_code_index", None) or {}
     patched = getattr(fr, "patch_class", None) or {}
@@ -404,11 +400,11 @@ def build_selector_map(entries: list, fr, image,
     """selector_offset -> selector name.
 
     For every function placed in the table, each row holding its code yields the
-    candidate `row - owner_class_id`; the defining class's own row gives the true
-    offset, so the value that the most defining classes agree on wins. Names backed by
-    fewer than `min_agree` classes, and offsets claimed by more than one name, are
-    dropped rather than guessed. So is a name whose own top two candidates tie, because
-    a tie is not agreement: Counter.most_common would break it by insertion order."""
+    candidate `row - owner_class_id`. The defining class's own row gives the true
+    offset, so the value the most defining classes agree on wins. Dropped are names
+    backed by fewer than `min_agree` classes, names whose own top two candidates tie,
+    offsets that two names claim with equal votes, and offsets another selector may
+    share."""
     global LAST_AMBIGUOUS
     LAST_AMBIGUOUS = 0
     slot_name = _slot_names(fr, image)
@@ -441,11 +437,8 @@ def build_selector_map(entries: list, fr, image,
     for nm, cnt in votes.items():
         top = cnt.most_common(2)
         off, n = top[0]
-        # A tie is not agreement. Counter.most_common breaks one by insertion order, which
-        # is a coin flip dressed as a result: on the clean corpus 46 of 246 accepted names
-        # had a tied top vote, and each printed at its call sites as a real method name.
-        # `contains` had offsets 0 and 2 with three votes each. Dropping the name leaves
-        # `sel_0x<off>`, which is the honest rendering and what the reader can act on.
+        # A tie is not agreement, and Counter.most_common would settle it by insertion
+        # order. Dropping the name leaves `sel_0x<off>`.
         if len(top) > 1 and top[1][1] == n:
             ambiguous += 1
             continue
@@ -459,24 +452,20 @@ def build_selector_map(entries: list, fr, image,
             claimed[off] = (nm, n)
         elif n == prev[1]:
             claimed[off] = (None, n)            # tie -> ambiguous, drop below
-    # Nor is an offset that other selectors share. The table is packed by row
-    # displacement, so selectors whose classes never meet can take the same offset, and
-    # the immediate at a call site does not say which of them it calls: the clean
-    # build's 0x9c0e8 tests a bool and printed `.textScaleFactor`, whose offset
-    # `Focus._usingExternalFocus` has too (#128). So an offset is named only where every
-    # function the table places there has that one name.
-    # A name is compared as the selector it spells: the symbol table writes `hashCode`
+    # An offset is named only where every function the table places there has that one
+    # name. The table is packed by row displacement, so selectors whose classes never meet
+    # can take the same offset, and the immediate at a call site does not say which of
+    # them it calls (#128).
+    #
+    # Names are compared as the selector they spell: the symbol table writes `hashCode`
     # and `_foo` where the snapshot writes `get:hashCode` and `get:_foo@0150898`. A
-    # function with no name is another selector as far as anything here can tell: nine
-    # sit where `perform` was voted, iterables' `length` getters among them, and 122
-    # calls of `.length` printed `.perform()`. So is a function that fits more than one
-    # offset, at each of them.
+    # function with no name counts as another selector, since nothing here can tell, and
+    # so does a function that fits more than one offset, at each of them.
     placed, maybe, parent, defines = _placements(fr, rows, func_slot, slot_name,
                                                  class_cid)
     # A function that fits more than one offset is at the one its own selector's vote
-    # gives, where that is among them: `MapMixin.toString` fits six, and `toString`'s 67
-    # defining classes say which. At that offset itself it still counts, as another
-    # name may have won it.
+    # gives, where that is among them, and is passed over at the others. At that offset
+    # itself it still counts, as another name may have won it.
     voted = {_selector(nm): off for nm, (off, _n) in best.items()}
     fits = defaultdict(set)
     for off, fs in maybe.items():
@@ -529,28 +518,30 @@ def build_selector_map(entries: list, fr, image,
     return out
 
 
-#: How many classes _one_selector walks, over every offset of one table, before it says
-#: no to the rest. The real builds walk a few thousand.
+#: How many classes _one_selector walks, over every offset of one table, before it answers
+#: no for the rest. A real build needs a few thousand.
 _MAX_FAMILY = 1 << 20
 
 
 def _one_selector(fs, off, entries, parent, kids, concrete, budget) -> bool:
     """Whether the functions `fs`, placed at offset `off` under one name, implement one
     selector, so that what one returns in says what all do (expr.make_return_resolver's
-    by_table).
+    by_table). `budget`, a one-item list, is what is left of _MAX_FAMILY; False once it
+    runs out.
 
-    Selectors whose classes never meet can share an offset, and a name:
-    `Animatable.transform` and `ParametricCurve.transform` could sit together, and
-    `_selector` drops a private name's library, so `fs` share one spelling. `budget`, a
-    one-item list, is what is left of _MAX_FAMILY. One selector is introduced by one
-    class, and its functions all sit under it, but the snapshot need not hold that
-    class's own function: `ParametricCurve.transformInternal` is not in the clean
-    build, every class below overrides it. So the functions have to share a class below
-    the top of the hierarchy, and every concrete class at or below the lowest one they
-    share has to hold one of them in its row at `off`. Implementations that meet only
-    through an interface or a mixin share no class below the top, and are left out. Two
-    selectors introduced apart, in classes that meet only higher up, leave the rows of
-    the classes beside theirs to something else; where theirs are the only concrete
+    The name alone does not settle it. Selectors whose classes never meet can share an
+    offset and a name, as `Animatable.transform` and `ParametricCurve.transform` could,
+    and `_selector` drops a private name's library, so `fs` share one spelling.
+
+    One selector is introduced by one class, and its functions all sit under it, but the
+    snapshot need not hold that class's own function when every class below overrides it.
+    So the functions have to share a class below the top of the hierarchy, and every
+    concrete class at or below the lowest one they share has to hold one of them in its
+    row at `off`. Implementations that meet only through an interface or a mixin share no
+    class below the top, and are left out.
+
+    Two selectors introduced apart, in classes that meet only higher up, leave the rows
+    of the classes beside theirs to something else. Where theirs are the only concrete
     classes there, nothing here tells them apart."""
     # The lowest class they share: the first one's line up, then each other one's up to
     # where it meets that line. Every step is charged to the budget.
@@ -604,11 +595,11 @@ def origin_element(image) -> int:
 
 @kept
 def recover_selectors(image, fr, hdr) -> dict:
-    """Public entry: call-site immediate -> selector name.
+    """Call-site immediate -> selector name, for the whole image.
 
     The lifter sees the immediate added to the class id, so the map is keyed that way
-    (`selector_offset - kOriginElement`). Returns {} when the snapshot has no dispatch
-    table or nothing clears the agreement bar. Callers then keep `sel_0x<off>`."""
+    (`selector_offset - kOriginElement`). Empty when the snapshot has no dispatch table
+    or no name has enough agreement; callers then keep `sel_0x<off>`."""
     if not image.data or not image.data_length:
         return {}
     origin = origin_element(image)
@@ -636,9 +627,10 @@ def recover_selectors(image, fr, hdr) -> dict:
 
 
 def _doubles(image, impls: dict) -> set:
-    """The offsets whose selector returns a double in d0, read off the smallest function
-    placed under each. Every override of a selector shares its return convention, so one
-    says it for all; one that cannot be decided says nothing."""
+    """The offsets whose selector returns a double in d0, read off the smallest
+    function placed under each. Every override of a selector shares its return
+    convention, so one answers for all. An offset whose function cannot be decided is
+    left out."""
     from .disasm import MissingDisassembler, UnsupportedArch, disassemble_range
     from .expr import _callee_rows, returns_in_d0
     out = set()

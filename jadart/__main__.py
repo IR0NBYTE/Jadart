@@ -1,6 +1,4 @@
-"""Entry point for `python3 -m jadart`.
-
-`python3 -m jadart.cli` keeps working as well. Both land in the same main().
+"""Entry point for `python3 -m jadart`. `python3 -m jadart.cli` runs the same main().
 """
 from __future__ import annotations
 

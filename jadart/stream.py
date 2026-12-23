@@ -1,16 +1,16 @@
 """Dart snapshot data-stream decoders.
 
-Byte-exact port of runtime/vm/datastream.h (dart-lang/sdk). Constants verified
-against source:
+Byte-exact port of runtime/vm/datastream.h (dart-lang/sdk). Constants from that file:
+
   kDataBitsPerByte = 7
   kMaxUnsignedDataPerByte = 127
   kMaxDataPerByte = 63
   kEndByteMarker         = 255 - 63  = 192   (signed reads, Read<T>)
   kEndUnsignedByteMarker = 255 - 127 = 128   (unsigned reads, ReadUnsigned)
 
-Encoding: little-endian 7-bit groups; a byte with the high bit SET terminates
-the value and carries (byte - marker) as its final group. For unsigned, that is
-byte-128 (0..127). For signed, byte-192 (-64..63), which sign-extends.
+Encoding: little-endian 7-bit groups. A byte with the high bit set terminates the value
+and carries (byte - marker) as its final group. For unsigned that is byte-128 (0..127).
+For signed it is byte-192 (-64..63), which sign-extends.
 """
 from __future__ import annotations
 
@@ -21,16 +21,15 @@ END_UNSIGNED_BYTE_MARKER = 128
 _MAX_UNSIGNED_PER_BYTE = 127
 REF_ID_MAX_BYTES = 4      # datastream.h ReadRefId: four STAGE expansions, 28 bits
 #: Reader::Read<T> is bounded by sizeof(T), and the widest value the format encodes is a
-#: uint64: ten 7-bit groups. Without the bound a run of continuation bytes accumulates an
-#: unbounded Python int, which is quadratic rather than merely wrong: 320 KB of 0x7f took
-#: 3.7s and 1.28 MB took 56.6s, so a crafted file hangs a batch scan instead of failing.
+#: uint64: ten 7-bit groups. Without the bound a run of continuation bytes builds an
+#: unbounded Python int in quadratic time, so a crafted file hangs the parse.
 VARINT_MAX_BYTES = 10
 _MAX_VALUE_BITS = 7 * (VARINT_MAX_BYTES - 1)
 
 
 class TruncatedSnapshot(JadartError):
-    """Raised when a read runs past the end of the snapshot blob. The input is truncated
-    or malformed, and that surfaces loudly instead of as a bare IndexError/ValueError."""
+    """Raised when a read runs past the end of the snapshot blob: the input is
+    truncated or malformed."""
 
 
 class ReadStream:
@@ -54,12 +53,9 @@ class ReadStream:
         self.pos += n
         return b
 
-    # The three decoders below read the stream a byte at a time, and between them that is
-    # where a snapshot parse spends most of its time: 564,097 byte reads to answer
-    # `jadart classes` on the corpus binary. So they index `self.data` directly instead of
-    # going through byte(), and let a read past the end raise IndexError, which becomes
-    # the same TruncatedSnapshot with the same offset in the same place. The bound is
-    # still checked on every byte; CPython just checks it for us.
+    # A snapshot parse spends most of its time in the decoders below. They index
+    # `self.data` directly instead of calling byte(), and turn the IndexError of a read
+    # past the end into the same TruncatedSnapshot with the same offset.
 
     def _varint(self, marker: int) -> int:
         # mirrors Reader::Read<T>(end_byte_marker) in datastream.h
@@ -93,8 +89,7 @@ class ReadStream:
         return r | ((b - marker) << s)
 
     def read_unsigned(self) -> int:
-        # One byte covers most values, and skipping the call for that case is worth the
-        # four lines: read_unsigned and read_int are called 127,328 times on one `classes`.
+        # One byte covers most values, so that case skips the call to _varint.
         data = self.data
         pos = self.pos
         if pos < len(data):
@@ -127,9 +122,9 @@ class ReadStream:
     def read_ref_id(self) -> int:
         # ReadRefId: big-endian 7-bit groups, high bit (byte<0 as int8) terminates.
         # Bounded at 4 bytes / 28 bits: datastream.h expands its STAGE macro exactly four
-        # times (0-7, 8-14, 15-21, 22-28) and then asserts the value terminated ("256MB is
-        # enough for anyone"). An unbounded loop turns a desynced stream into a silent scan
-        # for the next high-bit byte instead of a fail-loud error.
+        # times (0-7, 8-14, 15-21, 22-28) and then asserts the value terminated. Without
+        # the bound a desynced stream would scan on to the next high-bit byte and raise
+        # nothing.
         data = self.data
         pos = self.pos
         result = 0

@@ -1,9 +1,9 @@
-"""jadart command line: one subcommand per view of a Dart AOT snapshot.
+"""The jadart command line: one subcommand per view of a Dart AOT snapshot.
 
-The shape follows radare2, jadx and objdump. A command word says what you want to see,
-the shared options stay global, and each command carries its own `--help`. The older
-flag form (`jadart <libapp> --tier0`) still runs: `_translate_legacy` rewrites it into
-the new argv and hands it to the same parser, so no command has two implementations.
+A command line is a command word, then the file, then what to look at in it. `-j` prints
+JSON, the shared options are global, and each command has its own `--help`. The older flag
+form (`jadart <libapp> --tier0`) still runs: `_translate_legacy` rewrites it into the new
+argv and hands it to the same parser, so no command has two implementations.
 
 Exit codes are part of the interface:
   0  the command produced its output
@@ -67,13 +67,9 @@ when interrupted.
 def emit(obj, code: int = EXIT_OK) -> int:
     """Write one JSON document to stdout and return `code`.
 
-    One object per run, never a stream of them: a caller can `json.load` the whole thing
-    without framing it first, which is what makes `jadart -j ... | jq` work the way people
-    expect from r2's `cmdj`.
-
-    The exit code has to be passed in rather than assumed successful. `-j` used to report 0
-    on every path that printed `"ok": false` (including a failed acceptance gate) so a
-    script branching on `$?` saw success where the same command without `-j` said 1.
+    A run prints one object, never a stream of them, so a caller can `json.load` the whole
+    of stdout. The caller passes the exit code because a document that says `"ok": false`
+    must exit with the code the same command gives without `-j`.
 
     A document that is an object carries the notice of a refused vm snapshot in its
     `notes`, beside whatever the command put there (`_vm_note`)."""
@@ -93,12 +89,10 @@ def _terminal(stream) -> bool:
 
 
 def _write_json(obj) -> None:
-    """One JSON document and a newline on stdout, indented only for a person.
+    """Write one JSON document and a newline to stdout.
 
-    A terminal gets two-space indentation. A pipe or a file, which is where a script or an
-    agent reads it, gets the compact form: the same value, with no whitespace between
-    tokens. Indentation was a quarter of the bytes of `lift -j` (93,263 B against
-    70,984 B over ten functions), and an agent pays for every byte it reads."""
+    A terminal gets two-space indentation. A pipe or a file gets the same value with no
+    whitespace between tokens, which is a good deal smaller for a script to read."""
     import json
     if _terminal(sys.stdout):
         json.dump(obj, sys.stdout, indent=2, sort_keys=False, default=str)
@@ -108,24 +102,22 @@ def _write_json(obj) -> None:
 
 
 def _json_error(exc, code: int) -> int:
-    """The same failure a human would see, shaped so a script can branch on it."""
+    """Print a failure as a JSON document and return `code`."""
     _write_json({"ok": False, "error": str(exc), "type": type(exc).__name__,
                  "exit": code})
     return code
 
 
-_JSON = [False]          # set once from argv, so _fail can honour it without threading
+_JSON = [False]          # set once from argv, so _fail need not be passed it
 _SOURCE = [None]         # the Source the running command reads, set by _run
 
 
 def _vm_note() -> str:
     """What a command says about a vm snapshot it could not read, or "".
 
-    The file is still read, as every file was before the vm snapshot was: a name only
-    the vm snapshot states (`==`, `add`, `<anonymous closure>`, a fifth of the classes
-    of the clean fixture) is left out, and nothing in a listing shows that. So it is
-    said once a command, on stderr as the other notices are, and in the `notes` of a
-    `-j` document."""
+    The file is still read without it. A name only the vm snapshot states (`==`, `add`,
+    `<anonymous closure>`) is then left out, and nothing in a listing shows that, so
+    each command says it once: on stderr, and in the `notes` of a `-j` document."""
     from .baseobjects import refusal
     why = refusal(getattr(_SOURCE[0], "data", None))
     return why and ("the vm snapshot is not read, so what only it names is left "
@@ -133,8 +125,8 @@ def _vm_note() -> str:
 
 
 def _fail(exc) -> int:
-    """A snapshot that would not load: unknown epoch, unsupported target, or a
-    container that isn't ELF or Mach-O."""
+    """Report a snapshot that would not load and return `EXIT_USAGE`: an unknown epoch,
+    an unsupported target, or a container that is neither ELF nor Mach-O."""
     if _JSON[0]:
         return _json_error(exc, EXIT_USAGE)
     error(exc)
@@ -146,9 +138,8 @@ def _fail(exc) -> int:
 def cmd_info(args) -> int:
     """Header summary for both snapshots in the library."""
     # One read of the container gives both the headers and where the isolate instructions
-    # image sits, so a caller can turn any pc_offset jadart prints into an address itself.
-    # Reading it separately would hold the file twice, which `info` cannot afford: being
-    # fast and small is the whole point of this command.
+    # image sits, so a caller can turn any pc_offset jadart prints into an address. A
+    # separate read would hold the file twice, and `info` has to stay fast and small.
     from .fill import visible
     from .snapshot import parse_libapp_with_anchor
     try:
@@ -206,7 +197,7 @@ def cmd_info(args) -> int:
 
 
 def cmd_classes(args) -> int:
-    """Tier 0: the recovered class and member skeleton (M3)."""
+    """Tier 0: the recovered class and member skeleton."""
     from .program import recover_program, emit_tier0
     try:
         prog = recover_program(args.libapp)
@@ -237,21 +228,21 @@ def cmd_classes(args) -> int:
     return EXIT_OK
 
 
-#: What `--dart` says of itself, for `export` and for `lift`.
+#: The help text of `--dart`, for `export` and for `lift`.
 _DART_HELP = ("spell tier 3 so that it parses as Dart: f(unknownArgs) for f(...), "
               "_x$123 for _x@123, ult(a, b) for a u< b, goto(#L) for goto L. The text "
               "means the same and is not a program")
 
 
 def cmd_export(args) -> int:
-    """Decompile the whole binary to a browsable source tree, the way jadx does."""
+    """Decompile the whole binary to a source tree, one file per library."""
     from .export import export
     if getattr(args, "dart", False) and args.tier != 3:
         return _fail(JadartError("--dart spells tier 3; leave out -t, or give -t 3"))
     # main() has already turned an apk/ipa/directory into a snapshot path.
     seen = [0]
-    # Progress goes to stdout, so in JSON mode it would land inside the document. Same
-    # reason the bare newline below is conditional: it used to precede a JSON error.
+    # Progress goes to stdout, so in JSON mode it would land inside the document. The bare
+    # newlines below are conditional for the same reason.
     as_json = getattr(args, "json", False)
     quiet = args.quiet or as_json
 
@@ -314,9 +305,10 @@ def cmd_export(args) -> int:
 def cmd_libraries(args) -> int:
     """Which libraries the snapshot was built from, and how many classes each declares.
 
-    This is how you find the application's own code. Every class records the library it was
-    declared in, so an app's classes sit under its own package (`package:myapp/main.dart`)
-    among the framework's. It reads out of the snapshot, so it needs no reference binary."""
+    This is how to find the application's own code. Every class records the library it
+    was declared in, so an app's classes sit under its own package
+    (`package:myapp/main.dart`) among the framework's. It is read from the snapshot and
+    needs no reference binary."""
     from .program import recover_program
     try:
         prog = recover_program(args.libapp)
@@ -400,11 +392,11 @@ def cmd_lift(args) -> int:
                              show=rebaser(image), cut_end=cut_end(cr, dis),
                              returns=returns, mono=monomorphic_entry(image, cr),
                              stack=entry.stack(cr), thread=thread)
-        # The names the body reads its arguments by, so no `a1` in it goes undeclared.
+        # The names the body reads its arguments by, so that every `a1` in it is declared.
         params = entry.params(cr, body)
         text = None
         if getattr(args, "dart", False):
-            # As `export --dart` prints it: a function under its header, respelled.
+            # As `export --dart` prints it: the function under its header, respelled.
             from .dartspell import PREAMBLE, parameters, spell
             text = spell([f"{nm}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
                           f"{cr.size} bytes", *body, "}"])
@@ -479,12 +471,11 @@ def cmd_disasm(args) -> int:
         if as_json:
             out.append({"name": nm, "pc_offset": cr.pc_offset,
                         "va": va_of(image, cr.pc_offset), "size": cr.size,
-                        # `addr` stays the pc_offset every other field is keyed on and
-                        # `va` is the same instruction's virtual address. `operands` is
-                        # what capstone rendered, unchanged, so a consumer that parsed it
-                        # before still reads the same string; where that operand is a code
-                        # address `target_va` carries it as a virtual address, which is
-                        # what the text listing shows.
+                        # `addr` is the pc_offset every other field is keyed on, and `va`
+                        # is the same instruction's virtual address. `operands` is what
+                        # capstone rendered, unchanged, for consumers that parse it. Where
+                        # that operand is a code address, `target_va` carries it as a
+                        # virtual address, which is what the text listing shows.
                         "instructions": [{"addr": a, "va": va_of(image, a), "mnemonic": mn,
                                           "operands": op,
                                           "target_va": target_va(image, a, op),
@@ -651,7 +642,8 @@ def _xrefs_graph(args) -> int:
     title = "callgraph" if whole else args.pattern
     if as_dot:
         lines = call_graph_dot(g, image, title)
-        # Notes are Jadart's own words and addresses, never a name from the binary.
+        # Notes are jadart's own words and addresses, never a name from the binary, so
+        # they are safe in a DOT comment.
         print("\n".join([lines[0], *(f"  // {n}" for n in g["notes"]), *lines[1:]]))
         return EXIT_OK
     label = {n["pc_offset"]: n["label"] for n in g["nodes"]}
@@ -671,7 +663,7 @@ def _xrefs_graph(args) -> int:
 
 
 def cmd_decompile(args) -> int:
-    """The unified view: Tier 0 class header with each method body at the chosen tier."""
+    """One class: its Tier 0 header with each method body at the chosen tier."""
     from .program import decompile_class
     try:
         out = decompile_class(args.libapp, args.klass,
@@ -681,8 +673,7 @@ def cmd_decompile(args) -> int:
         return _fail(e)
 
     if getattr(args, "json", False):
-        # The body is a source listing, so it goes over as lines rather than as one blob
-        # with embedded newlines, that is what makes `jq '.lines[]'` useful.
+        # The body is a source listing, so it is sent as lines and `jq '.lines[]'` works.
         return emit({"ok": out is not None, "class": args.klass, "tier": args.tier,
                      "lines": out.splitlines() if out else [],
                      **({} if out is not None
@@ -696,12 +687,12 @@ def cmd_decompile(args) -> int:
 
 
 def cmd_functions(args) -> int:
-    """Every code range in the image, the way `afl` and IDA's Functions window list them."""
+    """List every code range in the image, with its size, its name and its call counts."""
     from .disasm import load_instructions, addr_label, va_of
     from .callgraph import function_table, ORIGINS
 
     # The filters that need no call graph pick the rows first, and the graph is built for
-    # those rows alone: one name is a read of the image, not the whole graph (#353).
+    # those rows alone, so asking for one name does not build the whole graph (#353).
     def wanted(f):
         return ((not args.filter or args.filter.lower() in f.label.lower())
                 and (not args.library
@@ -746,16 +737,16 @@ def cmd_functions(args) -> int:
     by_origin = Counter(f.origin for f in table)
     print(comment(f"// {len(table)} code ranges  "
                   + "  ".join(f"{k} {by_origin[k]}" for k in ORIGINS if by_origin[k])))
-    # Say what the address column is. It used to read `.text+0x..`, which was wrong: the
-    # number is an offset into the isolate instructions image, and `.text` starts before it.
+    # Say what the address column is: an offset into the isolate instructions image. It is
+    # not an offset into `.text`, which starts before the image.
     if image.anchor_va is not None:
         print(comment(f"// address = 0x{image.anchor_va:x} "
                       f"({image.anchor_symbol}) + pc_offset"))
     if len(rows) != len(table):
         print(comment(f"// {len(rows)} match the filter"))
     if graph_error:
-        # The list is real; the edge columns are not. Printing 0 for every function would
-        # read as "nothing calls this" when the truth is that nothing could look.
+        # The list is real and the edge columns are not. A 0 for every function would read
+        # as "nothing calls this" when no call graph could be built.
         print(comment(f"// no call graph: {graph_error}"))
         print(comment("// the calls/in/vin columns are omitted rather than shown as 0"))
     for note in notes:
@@ -770,7 +761,7 @@ def cmd_functions(args) -> int:
             print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7}  {f.label}{lib}")
             continue
         # `vin` counts sites that could reach this through the dispatch table. It is a
-        # maybe, not a fact, which is why it never merges into the direct `in` column.
+        # possibility, so it is never added to the direct `in` column.
         vin = str(f.virtual_callers) if f.virtual_callers else dim("-")
         print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7} {f.callees:>6} "
               f"{f.callers:>5} {vin:>5}  {f.label}{lib}")
@@ -788,7 +779,7 @@ def cmd_diff(args) -> int:
     try:
         d = D.compare(args.old, args.new)
     except UnsupportedArch:
-        raise                   # said the way every command that reads code says it
+        raise                   # caught where every command's is
     except JadartError as e:
         return _fail(e)
     old, new = d.old, d.new
@@ -801,8 +792,8 @@ def cmd_diff(args) -> int:
             w for w, s in (("old", old), ("new", new)) if s.obfuscated)
             + ": matched by code, never by a name alone")
     if d.identical:
-        # Said of the snapshot, which is all that was read: two APKs with one
-        # libapp.so and another library beside it are not the same bytes (#445).
+        # Said of the snapshot, which is all that was read: two APKs can share a libapp.so
+        # and differ in another library (#445).
         said = "the two snapshots are the same bytes: every function is itself"
         if any(side.src.member for side in (old, new)):
             said += (". Only the snapshot was read out of what was given: what else "
@@ -858,8 +849,8 @@ def cmd_diff(args) -> int:
             placed = [(i, j, why) for i, j, why, _w in d.by_position if keep(i, j)]
     cut = (lambda rows: rows) if args.limit <= 0 else (lambda rows: rows[:args.limit])
     counts, sets = d.counts(), d.sets()
-    # A call through the dispatch table is compared by the offset it carries. What
-    # the table holds is said here, beside the counts it is not part of (#445).
+    # A call through the dispatch table is compared by the offset it carries. What the
+    # table holds is reported here, apart from the counts, which do not include it (#445).
     table = d.table_diff()
     if not table["compared"]:
         tabled = "dispatch table: not compared (" + ", ".join(
@@ -879,8 +870,8 @@ def cmd_diff(args) -> int:
         tabled += (". A call through the table is compared by the offset it carries, "
                    "not by what the table holds there: an unchanged function can "
                    "reach other code through an entry that is not the same")
-    # Unchanged by position is said for what it is wherever a count of it is: the
-    # number alone reads as a proof (#445).
+    # Wherever a count of functions unchanged by position is shown, what that means is
+    # said too: the number alone reads as a proof (#445).
     rests = counts["unchanged_by_position"]
     if rests:
         taken = {"class id": "a class taken by its class id",
@@ -915,7 +906,7 @@ def cmd_diff(args) -> int:
                "summary": counts,
                "dispatch_table": {
                    **{k: v for k, v in table.items() if k != "first"},
-                   # What the counts are not, said where they are read (#445).
+                   # What the counts leave out is said in the document itself (#445).
                    "compares": "the two tables entry by entry. A call through the "
                                "table is compared by the offset it carries, not by "
                                "what the table holds there: an unchanged function "
@@ -1075,7 +1066,7 @@ def cmd_symbols(args) -> int:
     label = getattr(args, "container", None) or str(args.libapp)
     fmt = args.format or ("json" if getattr(args, "json", False) else None)
     # `--format json` asks for JSON on stdout as much as `-j` does, so a failure has to be
-    # a document too. Without this the command exited 2 with nothing at all on stdout.
+    # a document too.
     if fmt == "json":
         _JSON[0] = True
     try:
@@ -1090,12 +1081,12 @@ def cmd_symbols(args) -> int:
         # bounds, and a range left out would be analysed into its neighbour.
         script = interop.RENDERERS[fmt](image, hdr, syms, label, __version__)
         if getattr(args, "json", False):
-            # -j means the whole of stdout is one JSON document, on success as well as on
-            # failure. The script travels inside it rather than replacing it, the way
-            # `hook -j` carries its own.
-            # A script always covers every range, so there is no filtered page here and
-            # no `count`. `total` and `named` are both over the whole binary, which is
-            # what they mean in the symbols document too.
+            # With -j the whole of stdout is one JSON document, so the script travels
+            # inside it.
+            #
+            # A script covers every range, so there is no filtered page here and no
+            # `count`. `total` and `named` are over the whole binary, as `total` is in the
+            # symbols document.
             return emit({"ok": True, "format": f"jadart-script-{fmt}",
                          "format_version": interop.FORMAT_VERSION,
                          "binary": interop.binary_info(image, hdr, label),
@@ -1106,8 +1097,8 @@ def cmd_symbols(args) -> int:
 
     rows = syms
     if args.filter:
-        # as written, or as printed: a name is escaped where it is shown (#74), and cut
-        # when it is long (#94)
+        # Matched as written or as printed: a name is escaped where it is shown (#74), and
+        # cut when it is long (#94).
         want = args.filter.lower()
         rows = [s for s in rows if want in s.qualified.lower()
                 or want in interop.visible(s.qualified).lower()
@@ -1155,9 +1146,9 @@ def cmd_hook(args) -> int:
                 return emit({"ok": False, "error": "\n".join(problems),
                              "type": "NotFound", "exit": EXIT_MISS}, EXIT_MISS)
             for p in problems:
-                # hooks.select escaped everything that came out of the binary, so the only
-                # newlines left are the ones it put in to separate candidates. Escaping
-                # again here would double every backslash.
+                # hooks.select has already escaped what came out of the binary. The
+                # newlines left are the ones it put between candidates, and escaping again
+                # would double every backslash.
                 error(p)
             return EXIT_MISS
         planned = hooks.plan(image, hdr, fr, chosen)
@@ -1194,15 +1185,15 @@ def cmd_signatures(args) -> int:
     print(comment(f"// wrote {len(lib)} shapes to {args.out}"))
     for r in refs:
         print(f"  {r['named']:6d} named functions   dart {r['dart']:<9} {r['path']}")
-    # Not a warning. A shape two references disagree about is exactly what a single
-    # reference cannot show you, and dropping it is the point of passing several.
+    # Not a warning: a shape that references disagree about names nothing, and dropping it
+    # is why several references are passed.
     print(comment(f"// {lib.dropped} shapes dropped: more than one function has them, so "
                   f"they name nothing"))
     return EXIT_OK
 
 
 def cmd_selectors(args) -> int:
-    """Tier 3.4: selector names read back out of the serialized dispatch table."""
+    """Tier 3: selector names recovered from the serialized dispatch table."""
     from .disasm import load_instructions
     from .dispatch import recover_selectors, origin_element
     try:
@@ -1231,11 +1222,10 @@ def cmd_selectors(args) -> int:
 
 
 def cmd_constants(args) -> int:
-    """The const lists in the object pool, elements and all.
+    """The const lists in the object pool, with all their elements.
 
     `decompile` prints `const[47] @0xb9b0{0xed, 0xba, 0x2a, ...}` for a table too long to
-    spell at every use site. This is where the rest of it lives, keyed on the same offset,
-    so the label in a body is followed rather than merely noticed.
+    spell at every use site. This prints the whole of it under the same offset.
     """
     from .disasm import load_instructions, const_lists, const_listing, const_entries
     try:
@@ -1246,9 +1236,10 @@ def cmd_constants(args) -> int:
     as_json = getattr(args, "json", False)
     wanted = getattr(args, "offset", None)
     if wanted is not None:
-        # The one list a body names, by the `@0xb9b0` it printed. Listed on its own, so
-        # it is whole: a slot that shares another's list, or a long string listed before
-        # it, is spelled here rather than sent to an offset this run does not print.
+        # The one list a body names, by the `@0xb9b0` it printed. It is listed on its own
+        # so that it is whole: in the full listing, a slot that shares another's list, or
+        # a long string listed before, is given as an offset, which this run would not
+        # print.
         try:
             off = int(wanted[1:] if wanted.startswith("@") else wanted, 0)
         except ValueError:
@@ -1272,7 +1263,8 @@ def cmd_constants(args) -> int:
 
 
 def cmd_strings(args) -> int:
-    """Full M2 pass: walk the alloc, recover the identifier pool, print an inventory."""
+    """Walk the isolate snapshot and print an inventory of the strings recovered from
+    it."""
     from .fill import printable, quoted
     try:
         r = walk_isolate(args.libapp, full=True)
@@ -1291,8 +1283,7 @@ def cmd_strings(args) -> int:
         return emit({"ok": True, "epoch": h.epoch.name if h.epoch else None,
                      "count": len(vals), "strings": vals})
     if args.plain:
-        # One string per line and nothing else, so the output composes with grep, sort and
-        # wc. The inventory below is for reading; this is for piping.
+        # One string per line and nothing else, for grep, sort and wc.
         for s in sorted(set(strings)):
             if wanted(s):
                 print(printable(s))
@@ -1302,7 +1293,7 @@ def cmd_strings(args) -> int:
     print("\n" + heading("top clusters by object count:"))
     for name, cnt in list(r["cid_histogram"].items())[:12]:
         print(f"  {cnt:>7}  {name}")
-    # identifier-looking names (a practical Tier-0 precursor: the class/method/field pool)
+    # Strings that look like identifiers: the names of classes, methods and fields.
     idents = sorted({s for s in strings
                      if s and (s[0].isalpha() or s[0] == "_")
                      and 2 <= len(s) <= 60 and all(c.isalnum() or c in "_$." for c in s)})
@@ -1335,13 +1326,11 @@ def _ref_line(image, ref) -> str:
 
 
 def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
-    """`xrefs` when the pattern names a function rather than a pool entry: report the
-    call sites. Returns an exit code, or None if the pattern names no function.
+    """`xrefs` when the pattern names a function and not a pool entry: report the call
+    sites. Returns an exit code, or None if the pattern names no function.
 
-    The two questions really are one question (what references this) so they share a
-    command rather than making a caller guess which of two to reach for. A pool entry is
-    tried first because a string is the more specific ask; a bare name that matches both
-    reports both.
+    It answers `xrefs` asked for a function by kind. Asked with no kind, a pool entry is
+    tried first, and this runs only when none matches.
     """
     from .disasm import addr_label, va_of
     pattern = args.pattern if pattern is None else pattern
@@ -1351,8 +1340,8 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
     try:
         ranges = named_ranges(image, fr, pattern)
     except JadartError:
-        # The pattern names nothing this binary can offer. A bug in named_ranges is a
-        # different thing and belongs in main's internal-error path, not silently in None.
+        # The pattern names nothing in this binary. Any other exception is a bug in
+        # named_ranges and goes to main's internal-error path.
         return None
     if not ranges:
         return None
@@ -1395,9 +1384,9 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
                 print(_ref_line(image, c))
         if f["may_be_called_by"]:
             n, m = f["overloads"], len(f["may_be_called_by"])
-            # An honest header. One implementation means the site can only land here; many
-            # means this is one candidate among them, and the receiver's runtime class
-            # decides. Printing both as "callers" would sell the second as the first.
+            # With one implementation the site can only land here. With many, this is one
+            # candidate among them and the receiver's runtime class decides, so the header
+            # says which it is.
             certainty = ("the only implementation, so these sites resolve here" if n <= 1
                          else f"one of {n} implementations of this selector")
             print(heading(f"  {m} virtual call site{'' if m == 1 else 's'}")
@@ -1405,19 +1394,18 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
             for c in f["may_be_called_by"]:
                 print(_ref_line(image, c))
         if not f["called_by"] and not f["may_be_called_by"]:
-            # Still not the same as "unused": a closure is reached through a captured
-            # context and leaves no edge any static pass can see.
+            # This does not mean unused: a closure is reached through a captured context
+            # and leaves no edge a static pass can see.
             print(dim("    no call sites found (may be reached through a closure, "
                       "or only from the runtime)"))
     return EXIT_OK
 
 
 #: What a native library is called on the platforms Flutter builds for: an ELF `.so`, a
-#: Mach-O `.dylib`, a Windows `.dll`, or a path into a `.framework`. Matched on the STRING
-#: and nothing else, which is why the report says "named in the object pool" rather than
-#: "loaded": jadart can see that the literal is there and which code reads it, and it
-#: cannot see that `DynamicLibrary.open` was the reader. Both facts are printed, neither is
-#: merged into a claim the binary does not support.
+#: Mach-O `.dylib`, a Windows `.dll`, or a path into a `.framework`. Only the string is
+#: matched. Jadart can see that the literal is there and which code reads it, and cannot
+#: see that `DynamicLibrary.open` was the reader, so the report says "named in the object
+#: pool" and never "loaded".
 _SONAME_RE = None
 
 
@@ -1430,9 +1418,9 @@ def _soname_re():
     return _SONAME_RE
 
 
-#: A quoted literal inside a lifted line. The looked-up symbol name is an argument to the
-#: resolver call, and the lifter already reconstructs it where it can; where it cannot the
-#: line reads `(...)` and there is nothing here to print.
+#: A quoted literal inside a lifted line. The symbol name looked up is an argument to the
+#: resolver call. Where the lifter cannot reconstruct it the line reads `(...)`, and there
+#: is nothing to print.
 _LITERAL_RE = None
 
 
@@ -1445,13 +1433,11 @@ def _literal_re():
 
 
 def cmd_ffi(args) -> int:
-    """The native boundary: which shared objects the Dart names, and what it reads out.
+    """The native boundary: which shared objects the Dart code names, and what it looks
+    up.
 
-    On a Flutter app that pushes its interesting code into C, the Dart half stops being the
-    answer and becomes the map to it. What an analyst needs at that point is the name of
-    the library, the symbols looked up in it, and the address of the code that does the
-    looking, and jadart already recovers all three, scattered across `strings`, `xrefs`
-    and `lift`. This puts them on one page.
+    For an app that keeps its logic in C, this gives the name of each library, the symbols
+    looked up in it, and the address of the code that does the looking.
     """
     from .disasm import addr_label, va_of
     from .disasm import (load_instructions, build_pool_map, pool_xrefs, disassemble_range,
@@ -1467,9 +1453,9 @@ def cmd_ffi(args) -> int:
     from .program import entry_names
     try:
         image, fr, hdr = load_instructions(args.libapp)
-        # What a library is asked for is read off the lifted code. With no lifter for
-        # the target, every library would print as asking for nothing, a claim no
-        # code was read for, so ffi refuses by name as decompile does (#448).
+        # What a library is asked for is read off the lifted code. With no lifter for the
+        # target, every library would print as asking for nothing, so ffi refuses the
+        # target by name, as decompile does (#448).
         require_tier(image, 3)
         require_liftable(getattr(image, "arch", None))
     except JadartError as e:
@@ -1479,8 +1465,8 @@ def cmd_ffi(args) -> int:
     libs = {off: lab for off, lab in pool.items() if rx.search(lab)}
     refs = pool_xrefs(image, libs) if libs else {}
 
-    # One function can name several libraries, and lifting is the expensive half, so each
-    # is lifted once and reported under every library it mentions.
+    # One function can name several libraries and lifting is the expensive step, so each
+    # is lifted once and reported under every library it names.
     by_fn: dict = {}
     for off, crs in refs.items():
         for cr in crs:
@@ -1511,9 +1497,9 @@ def cmd_ffi(args) -> int:
                                      mono=monomorphic_entry(image, cr),
                                      stack=entry.stack(cr), thread=thread)
             except JadartError:
-                # The target was checked above. A function the lifter declines is
-                # reported without its symbols rather than the whole command failing.
-                # Any OTHER exception is a defect and goes to main's internal-error path.
+                # The target was checked above. A function the lifter declines is reported
+                # without its symbols, and the command goes on. Any other exception is a
+                # defect and goes to main's internal-error path.
                 body = []
             keep = [ln.strip() for ln in body if lit.search(ln)]
             bodies[pc] = {"name": pc_to_name.get(pc), "size": cr.size,
@@ -1524,7 +1510,8 @@ def cmd_ffi(args) -> int:
     for off in sorted(libs):
         entries.append({
             "pool_offset": off,
-            # the label's text between its quotes; strip('"') also took an escaped one
+            # The label's text between its quotes. strip('"') would also take an escaped
+            # quote.
             "library": libs[off][1:-1] if libs[off][:1] == '"' else libs[off],
             "referenced_by": [
                 {"pc_offset": cr.pc_offset, "va": va_of(image, cr.pc_offset),
@@ -1575,8 +1562,8 @@ def cmd_behavior(args) -> int:
         image, fr, hdr = load_instructions(args.libapp)
     except JadartError as e:
         return _fail(e)
-    # The table only for its names and libraries: the graph is built below, for the
-    # functions the categories name and nothing else.
+    # The table is built only for its names and libraries. The graph is built below, for
+    # the functions the categories name and nothing else.
     rows, graph_error, notes = function_table(image, fr, hdr, only=lambda f: False)
     classes = range_classes(image, fr)
     names, libs = range_names(image, fr), {f.pc_offset: f.library for f in rows}
@@ -1633,8 +1620,8 @@ def cmd_behavior(args) -> int:
         print(bold(c["title"]) + dim(f"   {c['about']}"))
         sos_here = c.get("shared_objects") or []
         if not c["present"] and not sos_here:
-            # Not "absent": on an --obfuscate build its libraries may be here under no
-            # name, which the notes at the end count.
+            # This does not say "absent": on an --obfuscate build its libraries may be
+            # here under no name, which the notes at the end count.
             print(dim("  no function the snapshot places in its libraries"))
             continue
         by_entry: dict = {}
@@ -1726,8 +1713,8 @@ def _xrefs_pool_matches(pool, kind, needle, exact=False):
             addr = int(needle, 0)
         except (TypeError, ValueError):
             raise ValueError(f"invalid pool offset: {needle!r}")
-        # Any slot answers, with what it holds: only a labelled one did, and a slot the
-        # lifter prints as `pool_0x2d0` was said to be in no entry (#443).
+        # Any slot answers with what it holds, labelled or not: the lifter prints an
+        # unlabelled one as `pool_0x2d0`, and that offset has to be found here (#443).
         held = getattr(pool, "held", None)
         text = held.text(addr, pool.get(addr)) if held is not None else pool.get(addr)
         return ({addr: text} if text is not None else {}), addr
@@ -1899,7 +1886,7 @@ def cmd_xrefs(args) -> int:
     )
 
     if not matches:
-        # Only the 1.1.0 form went on to look for a function; an explicit kind did not.
+        # Only the form with no KIND goes on to look for a function.
         tail = ", and no function goes by that name or address" if legacy else ""
         return _xrefs_miss(
             args,
@@ -1912,10 +1899,10 @@ def cmd_xrefs(args) -> int:
     refs = pool_xrefs(image, matches)
     # A matching entry no code loads directly is still in the pool: a closure, or a value
     # built at runtime, can reach it without a load this scan sees. The listing keeps to
-    # the entries with loads, and these are said, not dropped: on the clean fixture `e`
-    # matches 1,444 entries and 331 of them have no direct load (#62).
-    # `xrefs pool` says what the slot holds in `-j` as well (#443); the other kinds
-    # answer as they did.
+    # the entries with loads and reports the others apart (#62).
+    #
+    # `xrefs pool` says what the slot holds in `-j` as well (#443); the other kinds do
+    # not.
     held = getattr(pool, "held", None) if resolved_kind == "pool" and not legacy else None
     unloaded = [{"pool_offset": off, "entry": matches[off],
                  **({"holds": held.slot(off)} if held is not None else {})}
@@ -2027,8 +2014,8 @@ def _xrefs_unloaded_note(n, alone):
             f"runtime can still reach {it}); -j lists {it} under \"unloaded\"")
 
 
-#: The commands a server does not answer. `export` writes a tree, to a path the caller
-#: means relative to itself; `serve` is the server.
+#: The commands a server does not answer. `export` writes a tree to a path that is
+#: relative to the caller's directory; `serve` is the server.
 _UNSERVED = ("export", "serve")
 
 
@@ -2040,14 +2027,14 @@ def _servable(args) -> bool:
 
 
 def _answer(parser, argv, src, color, room):
-    """One command line a client sent, run inside the server on the server's copy of
-    the binary: its exit code, or None for a line this server does not take. The parser
-    and `_run` are the ones a process answering for itself goes through.
+    """Run one command line a client sent, inside the server, on the server's copy of the
+    binary. Returns its exit code, or None for a line this server does not take. The
+    parser and `_run` are the ones a process answering for itself uses.
 
     `room` is how many calls deep the client could have gone from where it would have
-    run the command. The server stands a few frames deeper, and tier 3 prints a body
-    flat when its recursion runs out, so the limit moves by the difference and the
-    command has here the depth it would have had there."""
+    run the command. Tier 3 prints a body flat when its recursion runs out, and the
+    server stands a few frames deeper, so the recursion limit moves by the difference
+    and the output is the same."""
     from .serve import headroom
     try:
         asked = parser.parse_args(argv)
@@ -2080,7 +2067,8 @@ def cmd_serve(args) -> int:
 
 
 def cmd_verify(args) -> int:
-    """The acceptance gates. Is this snapshot being parsed with the right grammar?"""
+    """Run the acceptance gates, which say whether this snapshot is parsed with the
+    right grammar."""
     from .verify import verify_file
     try:
         rep = verify_file(args.libapp)
@@ -2105,11 +2093,11 @@ def cmd_verify(args) -> int:
 # ----------------------------------------------------------------- version
 
 def _version_text() -> str:
-    """`--version` reports the epochs too, because that's what decides whether a given
-    libapp.so can be opened at all. A bare version number wouldn't answer that.
+    """The text of `--version`: the tool version and the epochs, which decide whether a
+    given libapp.so can be opened at all.
 
-    versions.py exports only known_hashes(), so the epoch table is read directly.
-    getattr keeps this from being the thing that breaks if that private name moves.
+    versions.py exports only known_hashes(), so the epoch table is read directly. With
+    getattr, `--version` still works if that private name moves.
     """
     from . import __version__, versions
 
@@ -2119,8 +2107,7 @@ def _version_text() -> str:
         return lines[0]
 
     def release_order(ep):
-        # Sort by release, not by spelling: sorted() alone puts 3.10 before 3.4, which
-        # reads as a mistake in a list whose whole job is showing the supported range.
+        # Sort by release number: as strings, 3.10 comes before 3.4.
         return [int(part) for part in ep.dart.split(".") if part.isdigit()]
 
     supported, identified = [], []
@@ -2194,9 +2181,9 @@ def _minutes(text) -> float:
 def _common() -> argparse.ArgumentParser:
     """Options accepted both before and after the command word.
 
-    default=SUPPRESS is load-bearing. A subparser writes its own defaults over whatever
-    the top-level parser already stored, so without it `jadart --color never info x`
-    would silently lose the flag. SUPPRESS leaves the attribute unset unless typed.
+    default=SUPPRESS is required. A subparser writes its own defaults over what the
+    top-level parser already stored, so without it `jadart --color never info x` would
+    lose the flag. SUPPRESS leaves the attribute unset unless it is typed.
     """
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--color", choices=("auto", "always", "never"),
@@ -2517,10 +2504,10 @@ def build_parser() -> argparse.ArgumentParser:
 # ----------------------------------------------------------------- legacy form
 
 def _legacy_parser() -> argparse.ArgumentParser:
-    """The pre-subcommand flag set. Hidden from --help, still fully supported.
+    """The flag set from before subcommands. Hidden from --help, still fully supported.
 
-    add_help=False because `-h` is intercepted before this parser ever sees it, and a
-    legacy usage line is not what someone asking for help wants to read.
+    add_help=False because `-h` is intercepted before this parser runs, and someone asking
+    for help should not get the legacy usage line.
     """
     ap = argparse.ArgumentParser(prog="jadart", add_help=False)
     ap.add_argument("libapp")
@@ -2559,9 +2546,8 @@ def _pos(name: str) -> list[str]:
 def _translate_legacy(argv: list[str]) -> list[str]:
     """Rewrite an old-style command line into the subcommand form.
 
-    The if-order reproduces the old precedence exactly. The old CLI tested --verify
-    first and fell through to the header summary, so `--verify --tier0` ran verify and
-    still does.
+    The order of the ifs is the old CLI's precedence: it tested --verify first and fell
+    through to the header summary, so `--verify --tier0` runs verify.
     """
     args = _legacy_parser().parse_args(argv)
     lib = args.libapp
@@ -2585,10 +2571,9 @@ def _translate_legacy(argv: list[str]) -> list[str]:
 # ----------------------------------------------------------------- entry point
 
 def main(argv=None) -> int:
-    # Recovered text is arbitrary bytes out of someone else's binary, and a console that
-    # cannot represent them is the user's environment, not an error in the file. Without
-    # this, `jadart strings` on a cp1252 console died with a UnicodeEncodeError traceback
-    # partway through the output.
+    # Recovered text is arbitrary bytes from the binary. A console that cannot represent
+    # them, cp1252 for one, would otherwise raise UnicodeEncodeError partway through the
+    # output.
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
@@ -2614,11 +2599,9 @@ def main(argv=None) -> int:
     if _JSON[0]:
         console.configure("never")      # escape codes would corrupt the document
 
-    # Accept a container for EVERY command, not just export. An APK or IPA is what a user
-    # actually has, and making `info` reject one that `export` accepts is a papercut with
-    # no reason behind it. The container is read in place: nothing is written to disk, so
-    # there is no temp directory to remove and nothing is left behind if this process is
-    # killed rather than allowed to exit.
+    # Every command accepts a container, since an APK or IPA is what a user has. It is
+    # read in place: nothing is written to disk, so nothing is left behind if this process
+    # is killed.
     src = None
     if getattr(args, "libapp", None):
         from .source import open_source
@@ -2634,9 +2617,9 @@ def main(argv=None) -> int:
                 return code
         return _run(args, src)
     except BrokenPipeError:
-        # `jadart classes lib | head` closes the pipe on us. That's the reader's
-        # choice, not a failure. Point stdout at devnull so the interpreter's exit
-        # flush has somewhere to go, otherwise Python prints "Exception ignored".
+        # `jadart classes lib | head` closes the pipe, which is not a failure. stdout is
+        # pointed at devnull so that the interpreter's flush at exit has somewhere to go;
+        # otherwise Python prints "Exception ignored".
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return EXIT_OK
     except KeyboardInterrupt:
@@ -2678,7 +2661,7 @@ def _run(args, src=None) -> int:
         if src.member:
             print(comment(f"// {os.path.basename(src.member)} from "
                           f"{os.path.basename(src.origin)}"), file=sys.stderr)
-            # Keep the container itself. `export` unpacks the assets and the Android side
+            # Keep the container itself: `export` unpacks the assets and the Android side
             # out of it, and the Source carries only the member it read.
             args.container = src.origin
         args.libapp = src
@@ -2694,12 +2677,11 @@ def _run(args, src=None) -> int:
         if isinstance(e, MissingDisassembler):
             return _fail(e)
         if isinstance(e, UnsupportedArch):
-            # The snapshot parsed; only the machine-code layer is out of reach. Say which
-            # commands still work rather than leaving the user to find out one at a time.
-            # It is input the command does not take, so the code is the one `decompile`,
-            # `export`, `ffi` and `verify` give when they catch it themselves, and `hook`
-            # for a build it does not cover. EXIT_MISS is left to a name that is not
-            # there, which a caller answers by asking for another.
+            # The snapshot parsed and only the machine-code layer is out of reach, so say
+            # which commands still work. This is input the command does not take, so the
+            # code is the one `decompile`, `export`, `ffi` and `verify` give when they
+            # catch it themselves. EXIT_MISS is for a name that is not there, which a
+            # caller answers by asking for another.
             if _JSON[0]:
                 return _json_error(e, EXIT_USAGE)
             error(e)
@@ -2708,11 +2690,9 @@ def _run(args, src=None) -> int:
             return EXIT_USAGE
         if isinstance(e, JadartError):
             return _fail(e)
-        # Anything left is a bug in jadart, and it gets its own exit code and its own
-        # wording. Reporting it through _fail said "your file is bad" about a defect in
-        # this program: pointing any command at libflutter.so printed
-        # `jadart: '_kDartIsolateSnapshotData'` and exited 2, while the issue template
-        # asked the reporter for a traceback the tool had just swallowed.
+        # Anything left is a bug in jadart. It has its own exit code and wording, because
+        # `_fail` would blame the file, and it says how to get the traceback a report
+        # needs.
         if _JSON[0]:
             _write_json({"ok": False, "error": str(e), "type": type(e).__name__,
                          "internal": True, "exit": EXIT_INTERNAL})

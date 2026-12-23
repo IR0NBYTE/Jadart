@@ -1,14 +1,14 @@
 """ELF/DWARF symbol backfill for dwarf_stack_traces_mode builds.
 
 A default `flutter build --release` compiles the isolate snapshot with
-dwarf_stack_traces_mode on. The Dart class/method/field NAMES are stripped from the
-snapshot, so snapshot-only recovery yields short hash tokens like `AB`, `Aba`. Those
-names are still emitted into the ELF .symtab / DWARF as qualified `Class.method` symbols
-at their .text addresses, for offline stack-trace symbolication. When the .so still
-carries a symbol table (an unstripped build intermediate, a debug .so, or a matching
---split-debug-info file), the real names are recoverable by mapping each recovered code
-range's pc_offset back to the symbol that covers it. On a default release build the snapshot no longer
-carries those names, so the symbol table is where they have to come from.
+dwarf_stack_traces_mode on. The Dart class, method and field names are stripped from the
+snapshot, so recovery from it alone yields short hash tokens like `AB`, `Aba`. The names
+are still emitted into the ELF .symtab / DWARF, as qualified `Class.method` symbols at
+their .text addresses, for offline stack-trace symbolication.
+
+When the .so still carries a symbol table (an unstripped build intermediate, a debug .so,
+or a matching --split-debug-info file), the real names are recovered by mapping each code
+range's pc_offset to the symbol that covers it.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def pc_name_map(elf: Elf64, image_len: int, anchor: str = ISO_INSTR) -> dict:
         return {}
     out = {}
     for s in elf.function_symbols(base, base + image_len):
-        out.setdefault(s.value - base, s.name)   # first (lowest-addr) name wins on ties
+        out.setdefault(s.value - base, s.name)   # first in the symbol table wins a tie
     return out
 
 

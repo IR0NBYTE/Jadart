@@ -1,21 +1,19 @@
 """Frida hooks that log a Dart function's arguments and return value, at its real entry.
 
-Where the arguments are decides what a hook may read. On Dart 3.4 and later most functions
-get their fixed parameters in x1, x2, x3, x5, x6 and x7 (x4 holds the arguments
-descriptor), so the Dart stack at [x15 + 8*i] holds none of them; and where arguments are
-on the stack, [x15+0] is the LAST one.
+From Dart 3.4 most functions get their fixed parameters in x1, x2, x3, x5, x6 and x7 (x4
+holds the arguments descriptor), so the Dart stack at [x15 + 8*i] holds none of them.
+Where arguments are on the stack, [x15+0] is the last one.
 
-What the snapshot proves, and what the hook therefore claims:
-- The entry. A Code object with a monomorphic entry opens on the miss handler; calls land
-  AOT_ENTRY_OFFSET bytes in, and that is where the hook goes (see disasm.load_instructions).
-- The convention, in part. Before 3.4 everything is on the stack, and so it is for the
-  kinds the VM always calls that way: closures, tear-offs, dyn: forwarders, dispatchers,
-  method extractors, FFI trampolines, field initializers and irregexp. For every other
-  function 3.4 passes fixed parameters in registers unless the function is generic or the
-  global type flow analysis kept it on the stack, and neither fact is in the snapshot, so
-  the hook shows both places and says why.
+What the hook claims is what the snapshot proves:
+- The entry. A Code object with a monomorphic entry opens on the miss handler. Calls
+  land AOT_ENTRY_OFFSET bytes in, and the hook goes there (disasm.load_instructions).
+- The convention, in part. Before 3.4 everything is on the stack, and so it is in every
+  version for the kinds in STACK_KINDS. For every other function 3.4 passes fixed
+  parameters in registers unless the function is generic or the global type flow
+  analysis kept it on the stack. Neither fact is in the snapshot, so the hook shows
+  both places and says why.
 - Not the type of a value. An even word may be a Smi or an unboxed int, and the hook
-  prints both readings. An odd word is named as an object only when it lies inside the
+  prints it both ways. An odd word is named as an object only when it lies inside the
   compressed heap (its upper half equals the heap base in x28) and its header gives a
   class id the snapshot has a class for.
 
@@ -46,14 +44,15 @@ HEADER_CID_SHIFT, HEADER_CID_BITS = 12, 20
 
 
 def _register_cc(dart: str) -> bool:
-    """Dart 3.4.0 introduced the register convention; a snapshot hash pins one minor."""
+    """Whether this Dart version has the register convention, which 3.4.0 introduced."""
     m = re.match(r"(\d+)\.(\d+)", dart or "")
     return bool(m) and (int(m.group(1)), int(m.group(2))) >= (3, 4)
 
 
 def convention(sym, dart: str) -> str:
-    """`stack`, `registers` (fixed parameters in registers unless generic or kept on the
-    stack by TFA) or `unknown` (the range has no Function, so its kind is not known)."""
+    """`stack`, `registers` (fixed parameters in registers unless the function is
+    generic or type flow analysis kept it on the stack) or `unknown` (the range has no
+    Function, so its kind is not known)."""
     if not _register_cc(dart):
         return "stack"
     if not sym.kind:
@@ -62,8 +61,9 @@ def convention(sym, dart: str) -> str:
 
 
 def check_target(image, hdr) -> None:
-    """The generator covers Android arm64: the calling convention and the heap checks are
-    written for arm64, and the module and export names for Android's loader."""
+    """Raise InputError for anything but Android arm64. The calling convention and the
+    heap checks are written for arm64, and the module and export names for Android's
+    loader."""
     arch = hdr.arch.name if hdr.arch is not None else ""
     if arch != "arm64":
         raise InputError(f"hook supports Android arm64 builds only; this one is "
@@ -81,21 +81,19 @@ _PRIVATE_KEY = re.compile(r"@\d+")
 
 
 def select(syms: list, targets: list, all_matches: bool = False):
-    """Resolve names, `Owner.name` or 0x addresses to ranges.
+    """Resolve names, `Owner.name` or 0x addresses to ranges. Returns (chosen, problems).
 
-    Returns (chosen, problems). An address has to be a range start or its entry, since a
-    hook anywhere else is on an instruction in the middle of a function. A name that
-    matches several ranges is a problem unless all_matches is set, and the problem lists
-    them, because 59% of named ranges share their name with another.
+    An address has to be a range start or its entry, since anything else is in the middle
+    of a function. A name that matches several ranges is a problem that lists them, unless
+    all_matches is set.
 
-    Every piece of a problem that came out of the binary is escaped here, where it is put
-    into the text. A name or library url holding a newline would otherwise add lines to
-    the list, and a line reading `  0xdeadbeef  Vault.unlock  package:app/secure.dart` is
-    indistinguishable from a real candidate to the person or the agent reading it."""
+    Every piece of a problem that came out of the binary is escaped where it is put
+    into the text. A newline in a name or a library url would otherwise add a line that
+    reads like a real candidate."""
     chosen, problems, seen = [], [], set()
     for t in targets:
         # A range with no name is labelled by its address (disasm.sub_label), and the
-        # label reads back as that address.
+        # label is accepted as that address.
         a = t[len("sub_"):] if t[:6].lower() == "sub_0x" else t
         if re.fullmatch(r"0x[0-9a-fA-F]+", a):
             addr = int(a, 16)
@@ -107,11 +105,10 @@ def select(syms: list, targets: list, all_matches: bool = False):
                          f"at 0x{inside.va:x} (+0x{addr - inside.va:x})" if inside else "")
                 problems.append(f"{t} is not the start or the entry of a code range{where}")
         else:
-            # A private name carries its library key (_State@1234.build); the key is
-            # optional in the target, since nobody types it.
-            # And a name is matched as written or as every surface prints it, escaped
-            # (fill.visible, #74) and cut when it is long (#94), so a name copied out of
-            # the output finds its function.
+            # A private name carries its library key (_State@1234.build), which is
+            # optional in the target. A name is matched as written and as it is printed,
+            # escaped (fill.visible, #74) and cut when it is long (#94), so a name copied
+            # out of the output finds its function.
             bare = _PRIVATE_KEY.sub("", t)
 
             def spelled(s):
@@ -143,27 +140,27 @@ GUARD_BYTES = 8
 
 
 def plan(image, hdr, fr, chosen: list) -> list:
-    """What to hook, with the bytes the script checks first.
+    """What to hook, with the bytes the script checks first. Raises InputError when an
+    entry is not known, or when the entry and its guard window do not lie inside the
+    instructions image.
 
-    The entry and its guard window have to lie inside the instructions image. The offsets
-    come from the snapshot, so a crafted one can put them anywhere: a Code flagged as
-    having a monomorphic entry but only 8 bytes long sends the entry past the end, where
-    the slice below is empty and the script's comparison of no bytes against no bytes
-    passes. That would attach to a live process at an address nothing verified."""
+    The offsets come from the snapshot, so a crafted one can put them anywhere. Past
+    the end of the image the slice below would be empty, the script would compare no
+    bytes with no bytes, and it would attach to a live process at an address nothing
+    verified."""
     dart = hdr.epoch.dart if hdr.epoch is not None else ""
     out = []
     for s in chosen:
-        # The name came out of the binary, so it is escaped before it goes into a message:
-        # a newline in it would otherwise add lines that read like jadart's own output.
+        # Escaped before it goes into a message: a newline in the name would add lines
+        # that read like jadart's own output.
         who = _shown_name(s) or hex(s.va)
         if s.entry_offset is None:
             if s.entry_error:
                 raise InputError(f"{who} cannot be hooked: {s.entry_error}")
             raise InputError(f"the entry of {who} is not known for this target")
         at = s.pc_offset + s.entry_offset
-        # code_symbols already refuses these, and says which numbers make them impossible.
-        # They stay as a second guard for a CodeSymbol built by hand, since what follows
-        # is an address a script attaches to in a live process.
+        # code_symbols already refuses these. They are checked again for a CodeSymbol
+        # built by hand, since a script attaches to this address in a live process.
         if s.entry_offset >= s.size:
             raise InputError(
                 f"{who} declares an entry 0x{s.entry_offset:x} into a range of "
@@ -182,9 +179,9 @@ def plan(image, hdr, fr, chosen: list) -> list:
 
 
 def _classes(fr, hdr) -> dict:
-    """Class id -> name, from the snapshot's Class objects and, for the VM's predefined
-    classes the snapshot leaves unnamed (strings, doubles, lists), from the epoch's cid
-    table, which is class_id.h for that release."""
+    """Class id -> name, from the snapshot's Class objects. The VM's predefined classes
+    the snapshot leaves unnamed (strings, doubles, lists) are named from the epoch's
+    cid table, which is class_id.h for that release."""
     names = {}
     table = hdr.epoch.cid_table if hdr.epoch is not None else None
     if table is not None:
@@ -199,12 +196,12 @@ def _classes(fr, hdr) -> dict:
 
 
 def render_frida(image, hdr, fr, syms: list, hooks: list, label: str, version: str) -> str:
-    """The script. `syms` is every range, for the whole-binary byte check; `hooks` is
-    plan()'s output for the functions to hook."""
+    """The script. `syms` is every range, for the check of the whole binary, and
+    `hooks` is what plan() returned."""
     info = binary_info(image, hdr, label)
     data = {
-        # The symbol this binary exports, which the script resolves at run time: a
-        # Dart 3.13 library has no _kDartIsolateSnapshotInstructions to find.
+        # The symbol this binary exports, which the script resolves at run time: a Dart
+        # 3.13 library has no _kDartIsolateSnapshotInstructions.
         "anchor": image.anchor_symbol,
         "checks": _checks(image, syms),
         "cid": {"shift": HEADER_CID_SHIFT, "mask": (1 << HEADER_CID_BITS) - 1},

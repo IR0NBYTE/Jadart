@@ -396,8 +396,7 @@ def test_a_call_that_cannot_return_ends_its_block():
     Nothing in a `bl` says the callee does not come back, so the lift hands the addresses
     over (`_path_ends`) and `build_cfg` ends those blocks the way it ends one at a trap
     (#57). What was reached only through the old edge is still placed, as its own labelled
-    section: Ghidra and Hex-Rays drop such code, and a callee misidentified as
-    non-returning there hides real source, where a labelled section cannot."""
+    section, so a callee wrongly taken for one that never returns hides no code."""
     from jadart.cfg import TRAPS, build_cfg
     from jadart.expr import _path_ends, lift_function
     throw = "  ; -> _iso_stub_NullCastErrorSharedWithoutFPURegsStub"

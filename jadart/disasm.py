@@ -1,16 +1,16 @@
-"""Tier 1 foundation: Instructions image + per-function ARM64 disassembly (jadart).
+"""The instructions image, and the disassembly of one function.
 
-Maps a recovered Function to its Code object's byte range in the instructions image
-(via the InstructionsTable rodata) and disassembles it with capstone, annotating
-ObjectPool loads (PP/X27-relative) and direct BL call targets with recovered names.
-This is the first Tier 1 step. The result is annotated disassembly.
+`load_instructions` maps each recovered Function to the byte range of its Code object in
+the instructions image, through the InstructionsTable. The ranges are disassembled with
+capstone, and the listing carries the recovered names of the ObjectPool entries it loads
+(PP, x27) and of the direct `bl` targets.
 
 InstructionsTable layout (runtime/vm/{app_snapshot.cc,image_snapshot.cc,raw_object.h}):
-the table is a OneByteString object in the isolate DATA image at
-roundUp(header.length, 64) + instr_table_rodata_offset; skip its 16-byte header to
-reach {canon u32, length u32, first_entry_with_code u32, pad u32} then `length`
-DataEntry {pc_offset u32, stackmap_offset u32}. Code cluster-index i maps to entry
-first_entry_with_code + i; pc_offset is the byte offset into the instructions image.
+the table is a OneByteString object in the isolate data image, at roundUp(header.length,
+64) + instr_table_rodata_offset. After that object's header (16 bytes on 64-bit) come
+{canon u32, length u32, first_entry_with_code u32, pad u32}, then `length` DataEntry
+{pc_offset u32, stackmap_offset u32}. Code cluster index i maps to entry
+first_entry_with_code + i. pc_offset is the byte offset into the instructions image.
 """
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ try:
     _HAVE_CAPSTONE = True
     _CAPSTONE_IMPORT_ERROR = None
 except Exception as exc:                       # noqa: BLE001 - reported, not swallowed
-    # Kept, and reported by MissingDisassembler. Discarding it told a user who HAD
-    # installed capstone to install capstone, when the real cause was an ABI mismatch in
-    # the bundled libcapstone, ten minutes to find something the exception already said.
+    # Kept, and reported by MissingDisassembler: the import can also fail with capstone
+    # installed, on an ABI mismatch in the bundled libcapstone, and "install capstone" is
+    # then the wrong advice.
     _HAVE_CAPSTONE = False
-    # Its text and not the exception: that holds the frame that raised it and every
-    # frame under it, so whoever imported this module first, a lift where held.py reads
-    # a pool slot, stayed in memory with all it held for as long as the process ran.
+    # The text and not the exception, which holds every frame under the one that raised
+    # it. The caller that first imported this module would stay in memory, with all it
+    # held, for the life of the process.
     _CAPSTONE_IMPORT_ERROR = repr(exc)
 
 from .macho import open_container
@@ -52,22 +52,19 @@ from . import versions
 
 SNAPSHOT_MAGIC_SIZE = 4      # Snapshot::kMagicSize; excluded from the stored length
 
-#: One decoder for the process. Opening a capstone handle is a cs_open/cs_close pair and
-#: `export` disassembles 8,194 ranges, so it was paying for 8,194 of them. The handle is
-#: stateless for our purposes: every decode call allocates its own instruction array, and
-#: nothing here is threaded.
+#: One decoder per instruction set for the process: opening a capstone handle is a
+#: cs_open/cs_close pair, and `export` disassembles thousands of ranges. Sharing it is
+#: safe because every decode call allocates its own instruction array and nothing here is
+#: threaded.
 _MD: dict = {}
-#: Whether this capstone build exposes disasm_lite. A diet build does not (it has no
-#: mnemonic or operand strings to hand back), and there the object-building path is the
-#: only one, so the fast path is probed once rather than assumed.
+#: Whether this capstone build exposes disasm_lite. A diet build does not, having no
+#: mnemonic or operand strings to give, so `_decoder` probes for it.
 _HAVE_LITE = False
 
-#: Instruction sets this file can decode, by the architecture name in the features string.
-#: `arm` is ARM mode, not Thumb: Dart's arm32 AOT backend emits A32 throughout
-#: (assembler_arm.cc), and asking capstone for Thumb turns that into plausible nonsense
-#: rather than failing, 13 decoded instructions where 18 exist, none of them the code
-#: that is there. Probe rather than assume was cheap: the same 72 bytes decode as coherent
-#: Dart in ARM mode and as unrelated branches in Thumb.
+#: Instruction sets this file can decode, by the architecture name in the features string,
+#: each with a word to probe the decoder with. `arm` is ARM mode, not Thumb: Dart's arm32
+#: AOT backend emits A32 throughout (assembler_arm.cc), and decoding that as Thumb gives
+#: plausible but wrong instructions with no error.
 _DECODERS = {
     "arm64": (lambda: CS_ARCH_ARM64, lambda: CS_MODE_LITTLE_ENDIAN,
               b"\x00\x00\x80\xd2"),                            # mov x0, #0
@@ -85,10 +82,7 @@ _VARIABLE = frozenset({"x64"})
 
 
 def _decoder(arch_name: str = "arm64"):
-    """The decoder for one instruction set, opened on first use.
-
-    One handle per architecture rather than per call: opening a capstone handle is a
-    cs_open/cs_close pair and `export` disassembles thousands of ranges.
+    """The decoder for one instruction set, opened on first use and kept in `_MD`.
     """
     global _HAVE_LITE
     md = _MD.get(arch_name)
@@ -118,11 +112,10 @@ def _string_header_size(word: int, slot: int) -> int:
     """Bytes from a heap String's start to its character data, for one target.
 
     tags_ is one machine word. The hash is a field of its own only when
-    HASH_IN_OBJECT_HEADER is undefined, which globals.h ties to 32-bit; on 64-bit it lives
-    in the spare upper half of the tags word. Then a Smi length, one pointer slot wide.
-    The whole thing is rounded up to a word because that is where the object's data starts,
-    and it is that rounding (not the field widths) that makes a 64-bit compressed
-    header 16 bytes rather than the 12 its fields occupy."""
+    HASH_IN_OBJECT_HEADER is undefined, which globals.h ties to 32-bit; on 64-bit it is
+    in the upper half of the tags word. Then comes a Smi length, one pointer slot wide.
+    The total is rounded up to a word, where the object's data starts, so a 64-bit
+    compressed header is 16 bytes though its fields occupy 12."""
     fields = word + (0 if word == 8 else slot) + slot
     return (fields + word - 1) & ~(word - 1)
 
@@ -130,22 +123,20 @@ def _string_header_size(word: int, slot: int) -> int:
 def parse_instructions_table(data: bytes, header_length: int, itro: int,
                             arch=None, symbol: str = "the data symbol"
                             ) -> tuple[list[int], int]:
-    """Return (pc_offsets, first_entry_with_code). pc_offsets[i] is the instruction
-    offset for instructions-table entry i (image-base relative).
+    """Return (pc_offsets, first_entry_with_code). pc_offsets[i] is the offset into the
+    instructions image for table entry i. Raises TruncatedSnapshot when the table does not
+    fit in the symbol.
 
-    The table rides inside a OneByteString in the data image, so the offset to its payload
-    is that object's header, which is target-shaped: `[tags+hash 8][length 8]` on 64-bit,
-    where HASH_IN_OBJECT_HEADER puts the hash in the spare half of the tags word, against
-    `[tags 4][hash 4][length 4]` on 32-bit. Everything after the header is identical,
-    the same four-word preamble and the same eight-byte entries, so only this offset
-    varies, and getting it wrong reads a length of zero rather than failing.
+    The table is the payload of a OneByteString in the data image, so it starts after that
+    object's header, whose size depends on the target: `[tags+hash 8][length 8]` on
+    64-bit, where HASH_IN_OBJECT_HEADER puts the hash in the upper half of the tags word,
+    and `[tags 4][hash 4][length 4]` on 32-bit. The four-word preamble and the eight-byte
+    entries after it are the same on both. A wrong header size reads a length of zero and
+    raises nothing.
 
-    `data` is `symbol`'s bytes, sized by the container, and the offsets come from the
-    snapshot header, so nothing makes the one hold the other. Both the preamble and the
-    `length` entries are bounded against it before they are read (#256): the clean
-    fixture with the symbol cut to 938,140 bytes, its header's own length, exited 3 with
-    a struct.error. On the two fixtures and the seven app-sweep libraries the table ends
-    138,752 to 949,280 bytes before the symbol does."""
+    `data` is the bytes of `symbol`, sized by the container, and the offsets come from
+    the snapshot header, so nothing guarantees that one holds the other. Both the
+    preamble and the entries are checked against it before they are read (#256)."""
     word = arch.word_size if arch else 8
     slot = arch.compressed_word_size if arch else 8
     str_header = _string_header_size(word, slot)
@@ -168,14 +159,14 @@ def parse_instructions_table(data: bytes, header_length: int, itro: int,
 
 
 class MissingDisassembler(JadartError):
-    """capstone is not installed. It is an optional extra because the snapshot layer does
-    not need it, so this is a normal thing for a user to hit rather than a broken install."""
+    """capstone is not installed, or its import failed. It is an optional extra,
+    because the snapshot layer does not need it."""
 
 
 class UnsupportedArch(JadartError):
-    """The snapshot parsed, but its instructions are for an architecture the decoder does
-    not model. Separate from a parse failure: everything that does not come from machine
-    code is still available."""
+    """The snapshot parsed, but its instructions are for an architecture the decoder
+    does not model. Separate from a parse failure: everything that does not come from
+    machine code is still available."""
 
 
 #: Re-exported so `from .disasm import ISOLATE_INSTRUCTIONS` keeps working. It is defined
@@ -183,26 +174,24 @@ class UnsupportedArch(JadartError):
 from .snapshot import ISOLATE_INSTRUCTIONS  # noqa: E402,F401
 
 #: Instructions::kPolymorphicEntryOffsetAOT (object.h), identical in 2.19.6, 3.12.2 and
-#: 3.13.0: how
-#: far into the payload a Code object with a monomorphic entry has its normal entry point.
-#: Such a payload opens on the switchable-call miss handler, then the monomorphic entry,
-#: then the entry every static and dispatch-table call targets. ia32 has none in AOT, and
-#: is absent here, so a lookup on it returns None and the entry reads as unknown.
+#: 3.13.0: how far into the payload a Code object with a monomorphic entry has its normal
+#: entry point. Such a payload opens on the switchable-call miss handler, then the
+#: monomorphic entry, then the entry every static and dispatch-table call targets. ia32
+#: has none in AOT and is absent here, so a lookup on it returns None and the entry reads
+#: as unknown.
 #:
-#: arm64 and arm are measured: every range the snapshot flags carries the miss handler's
-#: `ldr x16, [x26, #off]; br x16` at +0 on arm64 across 2.19.6, 3.0.6, 3.2.6 and 3.12.2,
-#: and the prologue sits at +0x10 on arm32-3.4.4. x64 and riscv are read from the SDK and
-#: not measured: no corpus binary targets them, so `entry_va` on those is the SDK's number
-#: rather than something this code has seen.
+#: arm64 and arm were checked against binaries: the miss handler, `ldr x16, [x26, #off];
+#: br x16`, is at +0 on arm64, and the prologue is at +0x10 on arm32. The x64 and riscv
+#: numbers are read from the SDK.
 AOT_ENTRY_OFFSET = {"arm64": 24, "arm": 16, "x64": 22, "riscv32": 18, "riscv64": 18}
 
 #: Instructions::kMonomorphicEntryOffsetAOT (object.h:5922 at 3.12.2, and 8 on arm64 in
-#: 2.19.6 and 3.13.0 too): how far into the payload the entry a monomorphic call takes
-#: sits, after the miss handler's two instructions (MonomorphicCheckedEntryAOT,
+#: 2.19.6 and 3.13.0 too): how far into the payload the entry of a monomorphic call is,
+#: after the miss handler's two instructions (MonomorphicCheckedEntryAOT,
 #: assembler_arm64.cc:1941-1962). The deserializer sets it from the same payload_info bit
-#: as the entry above (app_snapshot.cc:9625-9644). The two targets tier 3 lifts, which is
-#: what reads it: x86_64 has it at 8 as well, after the handler's jump and a nop
-#: (assembler_x64.cc:2395 at 3.12.2, #589).
+#: as the entry above (app_snapshot.cc:9625-9644). x86_64 has it at 8 as well, after the
+#: handler's jump and a nop (assembler_x64.cc:2395 at 3.12.2, #589). Only the two targets
+#: tier 3 lifts are listed, since tier 3 is what reads it.
 AOT_MONOMORPHIC_OFFSET = {"arm64": 8, "x64": 8}
 
 
@@ -235,14 +224,12 @@ class InstrImage:
                                # `arch`: function_name_by_pc needs it to read the
                                # snapshot's object-store roots, which is where a runtime
                                # stub's name comes from (objstore.py)
-    # Where the image sits in the binary. pc_offset is relative to the exported symbol
-    # below, not to .text: .text also holds the VM instructions image in front of it, so a
-    # `.text+pc_offset` label names code that far into the WRONG image. `anchor_va +
-    # pc_offset` is the virtual address a disassembler shows. Checked on 58 ELF builds and
-    # an iOS dylib, 546,037 ranges, against the container's own section headers.
-    # The symbol is the one this container exports (snapshot.images): a Dart 3.13
-    # library has a single instructions image under _kDartSnapshotText, and a script
-    # that resolves the pre-3.13 name at run time finds nothing there.
+    # Where the image is in the binary. pc_offset is relative to the exported symbol
+    # below, not to .text, which also holds the VM instructions image in front of it.
+    # `anchor_va + pc_offset` is the virtual address a disassembler shows. The symbol is
+    # the one this container exports (snapshot.images): a Dart 3.13 library has a single
+    # instructions image under _kDartSnapshotText, and a script that resolves the pre-3.13
+    # name at run time finds nothing there.
     anchor_symbol: str = ISOLATE_INSTRUCTIONS
     anchor_va: int = None
     anchor_file_offset: int = None
@@ -250,9 +237,9 @@ class InstrImage:
     # pc_offset -> bytes from the range start to the entry calls actually land on, for the
     # Code objects with a monomorphic entry only. See AOT_ENTRY_OFFSET.
     entry_offsets: dict = None
-    #: The instructions of each stub of the vm snapshot beside this one, in the order
-    #: of the release's VM_STUB_CODE_LIST, or () (baseobjects.BaseObjects.stub_code).
-    #: What names the stubs the isolate roots stop short of (vmstubs.py).
+    #: The instructions of each stub of the vm snapshot beside this one, in the order of
+    #: the release's VM_STUB_CODE_LIST, or () (baseobjects.BaseObjects.stub_code).
+    #: vmstubs.py names from these the stubs the isolate roots do not reach.
     vm_stubs: tuple = ()
     #: The ref each of those is in the vm snapshot, in the same order: what a Type
     #: of this snapshot holds as the stub that tests it (#445).
@@ -260,18 +247,15 @@ class InstrImage:
 
 
 def check_image_size(text: bytes, pcs: list, arch, symbol: str) -> None:
-    """Refuse an instructions symbol that ends before the image it holds (#267).
+    """Raise TruncatedSnapshot when an instructions symbol ends before the image it holds,
+    or when the table places code past the image's end (#267).
 
     The image states its own length in its first word, header and payload together
     (Image::HeaderField::ImageSize, image_snapshot.h:113 at 3.12.2), and the container
-    sizes the symbol, so nothing makes the one hold the other. A short symbol was read
-    as far as it went: the slice clamps where a struct read would have failed, so every
-    range past its end got a size and no bytes, `lift` printed nothing and `verify`
-    still said the grammar was consistent. The word equals the symbol's size on both
-    fixtures and the seven app-sweep libraries, 2.19.6 to 3.13.0. A Mach-O symbol runs
-    to its section's end and may hold more than the image, so only a shorter one is
-    refused. The table's offsets must then fall inside the image: a range starting at
-    or past its end has no instructions to start with."""
+    sizes the symbol, so nothing guarantees that one holds the other. Slicing a short
+    symbol does not fail: a range past its end would get a size and no bytes, and read
+    as an empty function. A Mach-O symbol runs to its section's end and may hold more
+    than the image, so only a shorter one is refused."""
     word = arch.word_size if arch is not None else 8
     if len(text) < word:
         raise TruncatedSnapshot(
@@ -291,12 +275,11 @@ def check_image_size(text: bytes, pcs: list, arch, symbol: str) -> None:
 
 @kept
 def load_instructions(path):
-    """Parse the isolate instructions image + table and build owner_ref -> CodeRange.
-    Returns (image, fr, hdr): the InstrImage, the FillResult from walk_fill, and the
-    parsed snapshot header.
+    """Parse the isolate instructions image and its table. Returns (image, fr, hdr): the
+    InstrImage, the FillResult from walk_fill, and the parsed snapshot header.
 
-    `path` is anything source.open_source accepts: a binary, a directory, an APK or IPA,
-    or a Source already read out of one."""
+    `path` is anything source.open_source accepts: a binary, a directory, an APK or
+    IPA, or a Source already read out of one."""
     from .snapshot import images, parse_blob
     from .clusters import walk_alloc
     from .fillwalk import walk_fill
@@ -312,10 +295,10 @@ def load_instructions(path):
     # file cannot be read, and it is the one `info` gives, whatever else is missing.
     hdr = parse_blob(data, "isolate", strict=True)
     text = elf.symbol_bytes(names.instructions)
-    # Snapshot::length() is the STORED int64 plus kMagicSize: the magic is excluded from the
-    # written size (snapshot.h "Excluding the magic value from the size written in the buffer").
-    # Rounding the raw stored value instead lands the data image 64 bytes early whenever
-    # stored % 64 is 0 or 61..63, which is ~6.25% of builds, including the x86_64 corpus.
+    # Snapshot::length() is the stored int64 plus kMagicSize: the magic is excluded from
+    # the written size (snapshot.h "Excluding the magic value from the size written in the
+    # buffer"). Rounding the stored value itself puts the data image 64 bytes early
+    # whenever stored % 64 is 0 or 61..63.
     header_length = struct.unpack_from("<q", data, 4)[0] + SNAPSHOT_MAGIC_SIZE
 
     st = ReadStream(data, 52)
@@ -332,9 +315,9 @@ def load_instructions(path):
                                                symbol=names.data)
     check_image_size(text, pcs, hdr.arch, names.instructions)
 
-    # Function sizes are the gap to the NEXT table entry, across ALL entries, not just
-    # the ones whose Code object we recovered. Using only retained entries made each
-    # size overrun through the intervening (e.g. --obfuscate-discarded) functions.
+    # A range's size is the gap to the next table entry, across all entries. Measured to
+    # the next recovered Code object, it would run through the discarded functions between
+    # them (--obfuscate).
     img_end = len(text)
     boundaries = sorted(set(pcs))
 
@@ -353,11 +336,10 @@ def load_instructions(path):
             ranges[owner_ref] = CodeRange(pc_offset=pc, size=next_boundary(pc) - pc,
                                           owner_ref=owner_ref)
 
-    # full-image coverage: one range per table entry across the WHOLE table, not just
-    # the [first_code, length) slots that still own a Code object. On obfuscated builds
-    # the leading entries [0, first_code) are the discarded functions. Their names are
-    # gone but their instructions remain, and they hold the bulk of the image. Skipping
-    # them (as disassembling only recovered owners does) collapsed coverage to ~4%.
+    # One range per table entry across the whole table, not only the [first_code, length)
+    # slots that still own a Code object. On obfuscated builds the leading entries [0,
+    # first_code) are the discarded functions: their names are gone, their instructions
+    # remain, and they hold most of the image.
     all_ranges = []
     for slot in range(len(pcs)):
         pc = pcs[slot]
@@ -367,7 +349,7 @@ def load_instructions(path):
                                         owner_ref=owner_by_slot.get(slot, -1)))
     all_ranges.sort(key=lambda cr: cr.pc_offset)
 
-    # backfill real names from the ELF symbol table, if present (dwarf_stack_traces_mode)
+    # Names from the ELF symbol table, where there is one (dwarf_stack_traces_mode).
     from .symbols import pc_name_map
     symbol_names = pc_name_map(elf, len(text), names.instructions)
 
@@ -376,13 +358,12 @@ def load_instructions(path):
     anchor_off = elf.va_to_offset(anchor_va) if anchor_va is not None else None
 
     # A Code object's payload_info says whether it has a monomorphic entry; if so, calls
-    # land AOT_ENTRY_OFFSET bytes in. An arch missing from the table records None, which
-    # the consumers must treat as "entry unknown" rather than as the range start.
-    # A range with no Code object (discarded under --dwarf-stack-traces, before
-    # first_entry_with_code) has no payload_info, and its entry is the range start: every
-    # function that needs a monomorphic entry is put in functions_called_dynamically_,
-    # whose Code DiscardCodeObjects keeps (precompiler.cc, 2.19.6 and 3.12.2). The obf
-    # fixture agrees: none of its 6421 such ranges has the miss handler's br x16 at +4.
+    # land AOT_ENTRY_OFFSET bytes in. An arch missing from that table records None, which
+    # the consumers must treat as "entry unknown" and not as the range start. A range with
+    # no Code object (discarded under --dwarf-stack-traces, before first_entry_with_code)
+    # has no payload_info, and its entry is the range start: every function that needs a
+    # monomorphic entry is put in functions_called_dynamically_, whose Code
+    # DiscardCodeObjects keeps (precompiler.cc, 2.19.6 and 3.12.2).
     entry_offsets = {}
     step = AOT_ENTRY_OFFSET.get(hdr.arch.name) if hdr.arch is not None else None
     for ci, info in fr.code_payload_info.items():
@@ -402,18 +383,16 @@ def load_instructions(path):
                                           ((),) * 6)[5])), fr, hdr
 
 
-# One cap for every path into the disassembler. `decompile` and `export` used to pass a
-# separate, much smaller one, so the same function came back whole from `lift` and cut off
-# at 200 instructions from the other two, with nothing in the output saying so.
+# One cap for every path into the disassembler, so that `lift`, `decompile` and `export`
+# give the same function at the same length.
 MAX_INSNS = 4000
 
 
 def truncated_by(cr: CodeRange, dis, max_insns: int = MAX_INSNS) -> int:
     """How many instructions of `cr` the cap left out, or 0 when nothing was cut.
 
-    Only reports a cut when the cap was actually reached: a range can also come back short
-    because capstone stopped on bytes it could not decode, which is a different thing and
-    not something to announce as truncation.
+    Reports a cut only when the cap was reached. A range can also come back short because
+    capstone stopped on bytes it could not decode, and that is not truncation.
     """
     if len(dis) < max_insns:
         return 0
@@ -424,21 +403,22 @@ def truncated_by(cr: CodeRange, dis, max_insns: int = MAX_INSNS) -> int:
 
 
 def cut_end(cr: CodeRange, dis, max_insns: int = MAX_INSNS):
-    """Where `cr` ends when the cap stopped `dis` short of it, else None: what build_cfg
-    and lift_function take, to tell a branch into the part left out from one to another
-    function (#70)."""
+    """Where `cr` ends when the cap stopped `dis` short of it, else None. build_cfg and
+    lift_function take it to tell a branch into the part left out from a branch to
+    another function (#70)."""
     return cr.pc_offset + cr.size if truncated_by(cr, dis, max_insns) else None
 
 
 def require_decoder(image: InstrImage) -> str:
-    """The architecture name, or the error that says why this image cannot be decoded.
+    """The architecture name of the image. Raises MissingDisassembler or UnsupportedArch
+    when it cannot be decoded.
 
-    Split out of disassemble_range so a caller that decodes only some ranges still fails
-    the way it did when it decoded all of them: up front, with the same message, rather
-    than succeeding on an image where it happened not to need the decoder this time."""
+    Separate from disassemble_range so that a caller that decodes only some ranges can
+    fail up front, with the same message, even on an image where it would not have
+    needed the decoder."""
     if not _HAVE_CAPSTONE:
-        # The import error, when there was one. "install capstone" is the wrong advice for
-        # a user who installed it and hit an ABI mismatch, and the exception already knew.
+        # The import error, when there was one: capstone may be installed and still fail
+        # to load.
         why = (f"\n  the import failed with: {_CAPSTONE_IMPORT_ERROR}"
                if _CAPSTONE_IMPORT_ERROR is not None else "")
         raise MissingDisassembler(
@@ -450,9 +430,9 @@ def require_decoder(image: InstrImage) -> str:
     arch = getattr(image, "arch", None)
     arch_name = arch.name if arch is not None else "arm64"
     if arch_name not in _DECODERS:
-        # Decoding one instruction set as another does not fail, it produces confident
-        # nonsense, and expressions lifted from it. The snapshot layer is
-        # target-independent and works here; the machine-code layer is not.
+        # Decoding one instruction set as another does not fail: it gives wrong
+        # instructions that look right, and expressions lifted from them. The snapshot
+        # layer is target-independent and still works here.
         raise UnsupportedArch(
             f"instruction decoding is implemented for "
             f"{', '.join(sorted(_DECODERS))}, and this snapshot is "
@@ -461,16 +441,16 @@ def require_decoder(image: InstrImage) -> str:
     return arch_name
 
 
-#: The highest tier an instruction set is read at, where that is below 3. None is there
-#: now: x86_64 was at 2 until its lifter was built (x64lift.py, #589), and arm32 is
-#: refused by the lifter itself (expr.require_liftable).
+#: The highest tier an instruction set is read at, where that is below 3. Empty now:
+#: x86_64 has its lifter (x64lift.py, #589), and arm32 is refused by the lifter itself
+#: (expr.require_liftable).
 TOP_TIER: dict = {}
 
 
 def require_tier(image, tier: int) -> None:
-    """Refuse a tier this image's instruction set is not read at (TOP_TIER), by name.
-    Called before the tier's tables are built, so a refusal costs nothing and nothing
-    arm64-shaped is read off another machine's code first."""
+    """Raise UnsupportedArch for a tier this image's instruction set is not read at
+    (TOP_TIER). Called before the tier's tables are built, so that nothing arm64-shaped
+    is read off another machine's code first."""
     arch = getattr(image, "arch", None)
     name = arch.name if arch is not None else "arm64"
     top = TOP_TIER.get(name)
@@ -486,18 +466,17 @@ def require_tier(image, tier: int) -> None:
 #: decoding picked up at the next one. x86_64 is not; see _decode_variable.
 _WORD = 4
 
-#: What an undecodable word is rendered as, the spelling objdump uses. It is a mnemonic no
-#: instruction set has, so nothing downstream mistakes it for one it should model.
+#: What an undecodable word is rendered as. No instruction set has this mnemonic, so
+#: nothing downstream takes it for an instruction to model.
 UNDECODABLE = ".word"
 
 
 #: What capstone prints for each arm64 word seen, (mnemonic, operands), where the word
-#: names no address of its own. Tier 3 decodes a range when it lifts it, again for what a
-#: call to it reads, and again after each call in it for where its result is read: 1.46
-#: million rows on the clean fixture for 457,622 instructions, which are 22,369 distinct
-#: words but for the branches (#596). The text of a word is its own but for the classes
-#: `branches.CLASS` names, checked there over all 2^32 words of one capstone build, and
-#: here for each word kept, which is decoded at a second address and has to print alike.
+#: names no address of its own. Tier 3 decodes the same range several times: when it lifts
+#: it, for what a call to it reads, and after each call in it for where the result is read
+#: (#596). The text of a word depends on the word alone, except in the classes
+#: `branches.CLASS` names. That is checked again for each word kept, which is decoded at a
+#: second address and must print alike.
 _A64_TEXT: dict = {}
 #: The same for a branch, by its word less the offset: (mnemonic, operands up to the
 #: target). `branches.word_target` says where the target is.
@@ -525,8 +504,8 @@ def _printed_target(t: int) -> str:
 
 
 def _known_rows(code: bytes, addr: int, limit: int):
-    """The rows of the arm64 words in `code`, `limit` at most, put together from what
-    capstone printed for each before, or None where it has not seen one of them."""
+    """The rows of the arm64 words in `code`, at most `limit`, built from what capstone
+    printed for each word before, or None where one of them has not been seen."""
     n = min(len(code) // _WORD, limit)
     words = struct.unpack_from(f"<{n}I", code)
     rows = [*map(_A64_TEXT.get, words)]
@@ -546,8 +525,9 @@ def _known_rows(code: bytes, addr: int, limit: int):
 
 
 def _keep_words(md, code: bytes, rows: list) -> None:
-    """Keep what capstone printed for each arm64 word of `code`, `rows` its answer, for
-    `_known_rows`. A row that would not come back as it was printed is not kept."""
+    """Keep what capstone printed for each arm64 word of `code`, for `_known_rows`.
+    `rows` is capstone's answer for `code`. A word whose row would not come back as it
+    was printed is not kept."""
     new = {}
     for (a, mn, op), w in zip(rows, struct.unpack_from(f"<{len(rows)}I", code)):
         cls = _A64_CLASS[w >> 24]
@@ -568,16 +548,13 @@ def _keep_words(md, code: bytes, rows: list) -> None:
 
 
 def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INSNS):
-    """Disassemble one CodeRange (used for full-image coverage, incl. anonymous
-    obfuscation-discarded functions where owner_ref is -1).
+    """Disassemble one CodeRange, at most `max_insns` instructions, as (address, mnemonic,
+    operands) rows. The range may be anonymous: a function discarded under --obfuscate has
+    owner_ref -1.
 
-    A word capstone cannot decode is emitted as `.word 0x...` and decoding continues after
-    it. capstone stops at such a word, so this used to return the instructions before it
-    and nothing else: every command dropped the rest of the function silently, and a range
-    whose second word was junk read as a complete one-instruction function. No compiler
-    output does that (capstone decodes every word of every range on all sixteen arm64
-    corpus binaries), which is exactly why a crafted one must not be able to hide code
-    behind it."""
+    A word capstone cannot decode is emitted as `.word 0x...` and decoding continues
+    after it. capstone itself stops at such a word, so without this a crafted one would
+    hide the rest of the function."""
     arch_name = require_decoder(image)
     size = cr.size or 512
     code = image.text[cr.pc_offset:cr.pc_offset + size]
@@ -588,13 +565,11 @@ def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INS
     def decode(buf, addr, limit):
         """(instructions, bytes consumed) from one capstone pass."""
         if _HAVE_LITE:
-            # disasm_lite yields (address, size, mnemonic, op_str) straight out of the C
-            # array. `disasm` builds a full CsInsn per instruction instead, and this walks
-            # the whole image: 457,622 instructions on the clean corpus binary, of which
-            # the lifter reads exactly the three fields below and never the operand
-            # detail. Same tuples, measured identical over all 457,622; 1.93x faster.
-            # Only for the whole range: past a word capstone rejects, `buf` is all that
-            # is left of it, and reading that at each of many such words is quadratic.
+            # disasm_lite yields (address, size, mnemonic, op_str) and is about twice as
+            # fast as `disasm`, which builds a full CsInsn with operand detail the lifter
+            # never reads. The kept words are used only for the whole range: past a word
+            # capstone rejects, `buf` is all that is left of the range, and reading that
+            # at each of many such words is quadratic.
             whole = arch_name == "arm64" and addr == cr.pc_offset and limit > 0
             got = _known_rows(buf, addr, limit) if whole else None
             if got is None:
@@ -607,7 +582,7 @@ def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INS
         return got, len(got) * _WORD
 
     out, used = decode(code, cr.pc_offset, max_insns)
-    # The common case decodes the whole range in that one pass and never enters the loop.
+    # A range with no undecodable word is done in that one pass and never enters the loop.
     while used < len(code) and len(out) < max_insns:
         left = len(code) - used
         if left < _WORD:
@@ -631,11 +606,11 @@ UNDECODABLE_BYTE = _UNDECODABLE_BYTE
 class Rows(list):
     """The rows of one variable-width range, and `end`, the pc_offset just past the last
     byte they cover. A fixed-width row ends 4 bytes on; one of these ends where the next
-    begins, and the last one where `end` says (#448).
+    begins, and the last one at `end` (#448).
 
-    `ecx` holds the addresses of the `loop` and `jrcxz` rows that count in ecx and not in
-    rcx. A `67` prefix says so, and capstone prints `loop` either way, and `jrcxz` with a
-    `66` beside the `67`, so the text does not tell them apart (#589)."""
+    `ecx` holds the addresses of the `loop` and `jrcxz` rows that count in ecx and not
+    in rcx. A `67` prefix selects ecx, but capstone prints `loop` either way, and
+    `jrcxz` with a `66` beside the `67`, so the text does not tell them apart (#589)."""
 
     def __init__(self, rows, end: int, rest=None, ecx=frozenset()):
         super().__init__(rows)
@@ -656,10 +631,10 @@ def _decode_variable(md, code: bytes, base: int, max_insns: int) -> Rows:
     """Decode an x86_64 range from its first byte (#448).
 
     A linear sweep is sound here because the snapshot gives each range's start and the
-    SDK writes no data among its instructions (docs/x86_64-design.md, "The decoder").
-    But x86 decodes a wrong start into code that looks right, so a byte capstone rejects
-    is not stepped over as an arm word is: the sweep has lost its place, and every byte
-    from there to the end is printed as `.byte`, which no reader takes for code."""
+    SDK writes no data among its instructions (docs/snapshot-format.md, "Machine code
+    conventions"). A byte capstone rejects is not stepped over as an arm word is: x86
+    decodes from a wrong start into code that looks right, so once the sweep has lost
+    its place every byte to the end is printed as `.byte`."""
     out, used, ecx = [], 0, set()
     for a, sz, mn, op in md.disasm_lite(code, base):
         if len(out) >= max_insns:
@@ -681,12 +656,12 @@ def _decode_variable(md, code: bytes, base: int, max_insns: int) -> Rows:
 
 
 def disassemble_function(image: InstrImage, func_ref: int, max_insns: int = MAX_INSNS):
-    """Disassemble the code owned by func_ref. Returns a list of (addr, mnemonic, op_str).
+    """Disassemble the code owned by func_ref. Returns a list of (addr, mnemonic, op_str),
+    or None when it owns no range.
 
-    The cap matters more than it looks: the CFG is built from whatever comes back, so a
-    truncated list does not merely lose the tail, branches into the missing part fall out
-    of range and the recovered structure is different too. Callers that render should ask
-    `truncated_by` and say so.
+    The CFG is built from this list, so the cap changes more than the tail: branches into
+    the missing part fall out of range and the recovered structure differs. A caller that
+    renders the result should ask `truncated_by` and say so.
     """
     cr = image.code_ranges.get(func_ref)
     if cr is None:
@@ -695,24 +670,21 @@ def disassemble_function(image: InstrImage, func_ref: int, max_insns: int = MAX_
 
 
 def named_ranges(image: InstrImage, fr, name: str) -> list:
-    """Resolve a function name, or an address, to its (name, CodeRange) pairs.
+    """Resolve a function name, or an address, to its (name, CodeRange) pairs. Returns []
+    if unresolved.
 
-    Three things a user actually types, in order of how exactly they mean it:
+    Three forms are tried, in this order:
 
     An address (`0x1eebac`, the virtual address Jadart prints, or the older
-    `.text+0xb812c` spelling) names a range that has no symbol at all, and one that has,
-    by the name `functions` lists for it.
-    AOT emits closures anonymously, so the lambda passed to `map` cannot be reached by name
-    from anywhere, and it is regularly the function that holds the answer.
+    `.text+0xb812c` spelling). It names a range that has no symbol, and one that has, by
+    the name `functions` lists for it. AOT emits closures anonymously, so the lambda
+    passed to `map` can only be reached this way.
 
     An exact name.
 
-    Otherwise, a bare name against private ones. Dart mangles library-private identifiers
-    with a per-library suffix, so the button handler is `_onButtonPressed@19445826` and
-    nobody can guess that number. Matching `_onButtonPressed` on the stem is what a person
-    means, and the printed name still shows the full mangling.
-
-    Returns [] if unresolved."""
+    Otherwise, a bare name against library-private ones. Dart appends a per-library
+    suffix to those, so a handler is `_onButtonPressed@19445826`, and
+    `_onButtonPressed` finds it. The name returned shows the full mangling."""
     out = []
     seen_pc = set()
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
@@ -725,21 +697,19 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
                        if c.pc_offset <= addr < c.pc_offset + (c.size or 1)), None)
         if cr is None:
             return []
-        # The name `functions` and `xrefs` print for the range (callgraph.range_names),
-        # so asked for by its address a function is called what it is asked for by name
-        # (#406), and `sub_0x...`, the spelling every surface uses, where it has none.
+        # The name `functions` and `xrefs` print for the range (callgraph.range_names), so
+        # a function has the same name whether asked for by address or by name (#406), and
+        # `sub_0x...` where it has none.
         from .callgraph import range_names
         nm = range_names(image, fr).get(cr.pc_offset, ("",))[0]
         return [(nm or sub_label(image, cr.pc_offset), cr)]
 
     # Matched as printed: a name holding a control character is escaped everywhere it
-    # appears (#74), and a long one is cut (#94), so that spelling is the one that reads
-    # back.
+    # appears (#74) and a long one is cut (#94), so the printed spelling must read back.
     from .fill import NAME_CUT, visible
     # The names `functions` prints for ranges neither source above names: the VM stubs
-    # (`_iso_stub_InitAsyncStub`), named from the object store and the stub table. Read
-    # from callgraph.range_names, the same table the address path uses, so every name
-    # `functions` lists reads back here as its address already does (#585).
+    # (`_iso_stub_InitAsyncStub`), named from the object store and the stub table. The
+    # address path uses the same table, callgraph.range_names (#585).
     from .callgraph import range_names
     listed = range_names(image, fr)
 
@@ -776,12 +746,14 @@ def va_of(image: InstrImage, pc_offset: int):
 
 def body_reads(body, image: InstrImage, starts) -> dict:
     """`calls` and `strings` for one function's record in `lift -j` (#444), from what
-    `expr.lift_function` kept beside the lines it printed (`expr.Body`). A callee gets
-    its `va`, the address every command takes back, where the call goes to the start of
-    a range of this binary (`starts`), and its `pc_offset` only where the binary gives
-    no virtual address; `count` only where the body calls it more than once. An agent
-    pays for each byte, and these are in every record. A String gets its pool offset as
-    `xrefs pool` takes it back. A body without them, a caller's own list, has none."""
+    `expr.lift_function` kept beside the lines it printed (`expr.Body`). A body without
+    them, a caller's own list, gives empty lists.
+
+    A callee gets its `va`, the address every command takes back, where the call goes
+    to the start of a range of this binary (`starts`), and its `pc_offset` only where
+    the binary gives no virtual address. `count` is there only where the body calls it
+    more than once. These are in every record, so they are kept small. A String gets
+    its pool offset as `xrefs pool` takes it back."""
     calls = []
     for name, kind, tgt, n in getattr(body, "calls", ()):
         c = {"name": name, "kind": kind}
@@ -800,14 +772,11 @@ def body_reads(body, image: InstrImage, starts) -> dict:
 
 
 def addr_label(image: InstrImage, pc_offset: int) -> str:
-    """The address to print for a code range.
+    """The address to print for a code range: the virtual address, or `isolate+0x...` when
+    there is no anchor symbol to compute one from.
 
-    The virtual address, which is what a disassembler or a debugger shows and what can be
-    pasted into one. Jadart used to print `.text+<pc_offset>`, never an offset into
-    `.text`: that section also holds the VM instructions image in front of the isolate one,
-    so the label named code that far into the wrong image, out by 0x16a80 on the clean
-    fixture and by a different amount per build. Without the anchor symbol there is no
-    virtual address to give, and the offset is named for what it actually is."""
+    The offset is not labelled `.text+`, because .text also holds the VM instructions
+    image in front of the isolate one."""
     va = va_of(image, pc_offset)
     return f"0x{va:x}" if va is not None else f"isolate+0x{pc_offset:x}"
 
@@ -816,11 +785,10 @@ def target_va(image: InstrImage, pc_offset: int, op: str):
     """The virtual address the operand of the instruction at `pc_offset` names as code, or
     None when it names none.
 
-    Decided from the instruction word, not the mnemonic (see branches.py): a text rule
-    named arm64's `b.eq` and missed arm32's `beq` and `blls`. The text listing shows this
-    in place of the operand; `-j` keeps `operands` exactly as capstone rendered it and
-    carries this beside it, so a consumer that already parsed that string is not silently
-    handed a different one."""
+    Decided from the instruction word and not the mnemonic (see branches.py), since the
+    branch mnemonics differ by target: arm64 has `b.eq`, arm32 `beq` and `blls`. The
+    text listing shows this in place of the operand. `-j` keeps `operands` as capstone
+    rendered it and carries this beside it."""
     if image.anchor_va is None:
         return None
     t = code_target(image, pc_offset, op)
@@ -831,11 +799,10 @@ def rebase_operand(image: InstrImage, pc_offset: int, op: str) -> str:
     """The operand of the instruction at `pc_offset`, with a code address it names written
     as a virtual address.
 
-    capstone is handed the range at its pc_offset, so it renders `bl #0xb8334`, a number
-    that is an offset into the instructions image. Printed next to virtual addresses that
-    would read as one, and pasting it into another tool lands in the wrong place. Only the
-    print layer rewrites it: every address inside the pipeline stays a pc_offset, which is
-    what the pool, the call graph and the lifter are keyed on."""
+    capstone is given the range at its pc_offset, so it renders `bl #0xb8334`, an
+    offset into the instructions image that would read as a virtual address in the
+    output. Only the print layer rewrites it: every address inside the pipeline stays a
+    pc_offset, which the pool, the call graph and the lifter are keyed on."""
     if image.anchor_va is None:
         return op
     t = code_target(image, pc_offset, op)
@@ -850,18 +817,17 @@ def rebase_operand(image: InstrImage, pc_offset: int, op: str) -> str:
 def sub_label(image: InstrImage, pc_offset: int) -> str:
     """The name of a range that has none: `sub_` and the address the rest of the output
     prints for it, the virtual address when there is an anchor and the pc_offset when
-    there is not. It used to carry the pc_offset either way, and 799 of the clean
-    fixture's 2,254 such labels named a number inside the image window, which, pasted
-    back, reached a different function (#40). _parse_addr reads the label back."""
+    there is not. It must be that address, because _parse_addr reads the label back and
+    a pc_offset can also be a valid virtual address of another function (#40)."""
     va = va_of(image, pc_offset)
     return f"sub_0x{pc_offset if va is None else va:x}"
 
 
 class Printer:
-    """How the decompiler writes a code address. Called as (pc_offset, operand), it gives
-    the operand as `disasm` prints it, a code address it names written as a virtual
-    address (#43); `.label(pc_offset)` names a range with no name (sub_label). Every tier
-    prints through one, so no surface keeps capstone's pc_offset."""
+    """How the decompiler writes a code address. Called as (pc_offset, operand), it
+    gives the operand as `disasm` prints it, with a code address written as a virtual
+    address (#43). `.label(pc_offset)` names a range with no name (sub_label). Every
+    tier prints through one, so capstone's pc_offsets never reach the output."""
 
     def __init__(self, image: InstrImage):
         self.image = image
@@ -885,29 +851,22 @@ def rebaser(image: InstrImage) -> Printer:
 
 
 def _parse_addr(text: str, image: "InstrImage | None" = None):
-    """An address a person typed -> a pc_offset into the instructions image, else None.
+    """Read an address a person typed as a pc_offset into the instructions image, or None
+    when it is not an address. Raises InputError for a `va+` address that cannot be
+    resolved.
 
-    Accepted forms, and why:
-    - `.text+0x1234`, the label Jadart used to print. It was never a `.text` offset; the
-      number after it is a pc_offset, so it is still read as one and old scripts keep
-      working.
-    - `isolate+0x1234`, the same number said correctly, and `va+0x1234` for the other
-      reading, so both are always expressible.
-    - `0x1234` or `1234`. Read as a virtual address when it lands inside the image, which
-      is the form every command prints now, so anything Jadart printed can be pasted back
-      and reach what it named. Outside that window it can only be a pc_offset, and is read
-      as one.
-    - `sub_0x1234`, the name of a range with no name (sub_label), read as its number. It
-      carries the virtual address, or the pc_offset when there is no anchor, so it reaches
-      the range it names.
+    Accepted forms:
+    - `.text+0x1234`, the label older versions printed. The number is a pc_offset,
+      whatever the label says, and is read as one so that old scripts keep working.
+    - `isolate+0x1234` or `+0x1234`, a pc_offset, and `va+0x1234` or `va:0x1234`, a
+      virtual address, so both readings can always be written.
+    - `0x1234` or `1234`. A virtual address when it is inside the image, which is the form
+      every command prints. Outside it, a pc_offset.
+    - `sub_0x1234`, the name of a range with no name (sub_label), read as its number.
 
-    The two readings overlap, because the image is longer than the address it starts at.
-    Preferring the pc_offset there meant an address Jadart had just printed came back as a
-    different function: `disasm` prints `0x13ef44` inside `FormatException.`, and pasting
-    it returned `sub_0x13ee74`. 2506 of the clean fixture's addresses sit in that window.
-    Refusing them was not an option either, since they are the output's own spelling. So
-    the address reading wins, and `isolate+`/`.text+`/`+` keep meaning the pc_offset for
-    anything written against the older output.
+    The two readings of a bare number overlap, because the image is longer than the
+    address it starts at. The virtual address wins there: it is what Jadart prints, and an
+    address pasted back must reach the function it was printed for.
     """
     t = text.strip()
     if t[:6].lower() == "sub_0x":
@@ -950,17 +909,21 @@ def _parse_addr(text: str, image: "InstrImage | None" = None):
 
 @kept
 class Names(dict):
-    """What `function_name_by_pc` returns: the name at each pc, and `wrappers` beside
-    them, where the write barrier wrappers stub starts and ends, (0, 0) where nothing
-    names it.
-    The stub has an entry for each register and a name at the first alone, so a
-    barrier's `bl` lands inside it at an address with no name (#509).
-    `codes` is each Code object's ref -> its pc: a call through the Code a pool slot
-    holds names no address in its rows, and this is where its callee is read (#509).
-    `thread_slots` is the snapshot's vmstubs.ThreadSlots, the Thread offsets its
-    release puts the stack overflow entries and the top of new space at, None where
-    the release or the target has none: a call through the thread or a Mint bumped
-    off it is cut only at those (#509)."""
+    """What `function_name_by_pc` returns: the name at each pc, and four facts beside
+    them.
+
+    `wrappers` is where the write barrier wrappers stub starts and ends, (0, 0) where
+    nothing names it. The stub has an entry for each register and a name at the first
+    alone, so a barrier's `bl` lands inside it at an address with no name (#509).
+    `wrapper_entry` is the size of one of those entries.
+
+    `codes` is each Code object's ref -> its pc. A call through the Code a pool slot holds
+    names no address in its rows, and its callee is read here (#509).
+
+    `thread_slots` is the snapshot's vmstubs.ThreadSlots, the Thread offsets where its
+    release puts the stack overflow entries and the top of new space, None where the
+    release or the target has none. A call through the thread, or a Mint bumped off it,
+    is cut only at those (#509)."""
 
     wrappers = (0, 0)
     wrapper_entry = 0x20
@@ -970,32 +933,30 @@ class Names(dict):
 
 #: The stub of `Names.wrappers`, as the VM's own symbols spell it.
 _WRAPPERS = "_iso_stub_WriteBarrierWrappersStub"
-#: The bytes of each of its entries: push LR and the object register, move the
-#: register in, load and call the barrier's entry, pop both, return. 20 entries of 8
-#: rows in each of the nine binaries, and every one of their 51,176 calls into the stub
-#: lands on an entry's start. A call to any other address in it is no barrier (#509).
+#: The bytes of each of its entries, 8 instructions: push LR and the object register, move
+#: the register in, load and call the barrier's entry, pop both, return. A barrier's call
+#: lands on an entry's start; a call to any other address in the stub is no barrier
+#: (#509).
 _WRAPPER_ENTRY = 0x20
-#: The same entry on x86_64: push the object register, move the register in, call the
-#: barrier through the thread, pop, return, 13 bytes. The stub is 11 of them and an
-#: `int3`, and the flubench x64 build's 1843 calls past the first entry all land on
-#: one's start (#448).
+#: The same entry on x86_64, 13 bytes: push the object register, move the register in,
+#: call the barrier through the thread, pop, return. The stub is 11 of them and an `int3`
+#: (#448).
 _WRAPPER_ENTRY_BY_ARCH = {"x64": 13}
 
 
 def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
-    """Map each code's start pc_offset -> owning function name, for call-target naming.
-    Snapshot names win; ELF .symtab names (image.symbol_names) backfill the gaps. That
-    backfill is what recovers real names on dwarf_stack_traces_mode builds, where the
-    snapshot itself no longer carries them.
+    """Map the start pc_offset of each code range to its function's name, for naming call
+    targets. Returns a Names.
 
-    A runtime stub has neither: no Function object owns it, and a release build keeps no
-    symbol for one. Its name comes from the snapshot's object-store roots instead
-    (objstore.py, #234), which is what makes the lifter's stub taxonomy work on the build
-    a user actually has.
+    Snapshot names win. ELF .symtab names (image.symbol_names) fill the gaps, which is
+    where the names come from on dwarf_stack_traces_mode builds. A runtime stub usually
+    has neither, since no Function object owns it and a release build keeps no symbol for
+    it: its name comes from the snapshot's object store roots (objstore.py, #234), and the
+    lifter's stub rules depend on it.
 
-    Both come from the binary, so they are escaped and cut as names (fill.visible, #74,
-    #94) unless `raw` asks for them as written, which only interop does: its JSON keeps
-    them as written, and it escapes and cuts each one where it prints it."""
+    Names from the binary are escaped and cut (fill.visible, #74, #94) unless `raw` is
+    set. Only interop sets it: its JSON keeps names as written, and it escapes and cuts
+    each one where it prints it."""
     from .fill import NAME_CUT, visible
     S = fr.strings if raw else fr.names
     fname = {}
@@ -1003,10 +964,10 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
         fname[ref] = S.get(name_ref, "")
     pc_to_name = {pc: (nm if raw else visible(nm, limit=NAME_CUT))
                   for pc, nm in (image.symbol_names or {}).items()}
-    # Fixed ASCII out of a generated table, not a string out of the binary, so `raw` makes
-    # no difference to these and they need no escaping. A symbol table that does name a
-    # stub wins, because it is the same name written by the same compiler.
-    # Through 3.12, that is. On 3.13 the two are compared instead (merged_stub_names).
+    # Fixed ASCII out of a generated table, so `raw` makes no difference to these and they
+    # need no escaping. Through 3.12 a symbol table that names a stub wins, because it is
+    # the same name written by the same compiler. On 3.13 the two are compared
+    # (merged_stub_names).
     epoch = getattr(image, "epoch", None)
     roots = stub_names(image, fr, epoch)
     if getattr(epoch, "merged", False):
@@ -1014,8 +975,8 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
     else:
         for pc, nm in roots.items():
             pc_to_name.setdefault(pc, nm)
-        # The stubs the roots stop short of, the async and sync* ones among them,
-        # named after the vm snapshot's copy of the same code (vmstubs.py, #462).
+        # The stubs the roots do not reach, the async and sync* ones among them, named
+        # after the vm snapshot's copy of the same code (vmstubs.py, #462).
         for pc, nm in vm_stub_names(image, roots).items():
             pc_to_name.setdefault(pc, nm)
     for owner_ref, cr in image.code_ranges.items():
@@ -1035,30 +996,31 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
     return names
 
 
-#: How a Dart 3.13 symbol table names a stub: `stub <Name>`, with ` (#N)` appended
-#: when the namer has seen the name before (ImageWriter::SnapshotTextObjectNamer,
+#: How a Dart 3.13 symbol table names a stub: `stub <Name>`, with ` (#N)` appended when
+#: the namer has seen the name before (ImageWriter::SnapshotTextObjectNamer,
 #: image_snapshot.cc:1269 and EnsureUniqueName at 3.13.0). Through 3.12 the same namer
-#: wrote `stub _iso_stub_<Name>Stub` for the stubs a program's code calls, because
-#: StubCode::ForEachStub supplied that spelling for the object-store ones
-#: (stub_code.cc:355 at 3.12.2). 3.13 moved every stub into Roots and that branch went
-#: with it, so the namer gets the bare list name.
+#: wrote `stub _iso_stub_<Name>Stub` for the object store stubs, a spelling
+#: StubCode::ForEachStub supplied (stub_code.cc:355 at 3.12.2). 3.13 moved every stub into
+#: Roots and dropped that branch.
 _SYMBOL_STUB = re.compile(r"stub ([A-Za-z0-9_]+)(?: \(#\d+\))?")
 
 
 def merged_stub_names(symbols: dict, roots: dict) -> dict:
-    """pc_offset -> `_iso_stub_<Name>Stub` on a Dart 3.13 build, from the symbol table
-    and the roots together.
+    """pc_offset -> `_iso_stub_<Name>Stub` on a Dart 3.13 build, from the symbol table and
+    the roots together.
 
-    A symbol `stub X` is the compiler's own statement that the code there is stub X, so
-    it is spelled the way the lifter's stub rules read it, which they could not do with
-    the bare name: a stub that throws would print as an ordinary call again (#234).
-    The roots name the same stubs from the stub list a layout was generated from, and
-    the two have to agree: every pc the roots name and the symbol table names at all
-    must be that stub there, and every stub the symbol table names must be one the
-    roots name. One disagreement means the layout does not describe this binary, and
-    then the symbol table's names stand alone, since the compiler wrote them for it.
-    A build with no symbol table (every release build seen so far) gets the roots'.
-    Read from the source: no 3.13 binary with a symbol table has been through this."""
+    A symbol `stub X` is respelled the way the lifter's stub rules read it. With the bare
+    name a stub that throws would print as an ordinary call (#234).
+
+    The roots name the same stubs from the stub list a layout was generated from, and the
+    two have to agree: every pc that both name must be the same stub in both, and every
+    stub the symbol table names must be one the roots name. One disagreement means the
+    layout does not describe this binary, and then only the symbol table's names are
+    returned, since the compiler wrote them for it. A build with no symbol table gets the
+    roots' names.
+
+    Written from the SDK source: no 3.13 binary with a symbol table has been through
+    this."""
     said = {}
     for pc, nm in symbols.items():
         m = _SYMBOL_STUB.fullmatch(nm)
@@ -1080,19 +1042,18 @@ def merged_stub_names(symbols: dict, roots: dict) -> dict:
 POOL_ELEMENTS_START = 0x10
 POOL_ELEMENT_SIZE = 8
 
-#: The same three facts for arm32 (PRODUCT+ARM, uncompressed). Derived from the binary
-#: rather than read off a header, and uniquely: of the twelve plausible combinations of
-#: (start, element size, tag bias), exactly one makes the offset that benchCheckSecret
-#: loads name the literal its source compares against. PP is TAGGED here, unlike arm64,
-#: so a `[PP, #off]` load reads entry (off + 1 - 8) / 4.
+#: The same facts for arm32 (PRODUCT+ARM, uncompressed), derived from a binary: of the
+#: plausible combinations of start, element size and tag bias, only this one makes the
+#: offset that benchCheckSecret loads name the literal its source compares against. PP is
+#: tagged here, unlike arm64, so a `[PP, #off]` load reads entry (off + 1 - 8) / 4.
 POOL32_ELEMENTS_START = 8
 POOL32_ELEMENT_SIZE = 4
 POOL32_TAG = 1
 
 
-#: x86_64 keeps arm64's layout and arm32's tag: PP (r15) is tagged, and a pool load is
-#: `mov r, [r15 + 0x10 + idx*8 - 1]` (assembler_x64.cc LoadWordFromPoolIndex, with
-#: FieldAddress). benchCheckSecret pins it as it pinned arm32's (#448).
+#: x86_64 has arm64's layout and arm32's tag: PP (r15) is tagged, and a pool load is `mov
+#: r, [r15 + 0x10 + idx*8 - 1]` (assembler_x64.cc LoadWordFromPoolIndex, with
+#: FieldAddress). benchCheckSecret confirms it as it did for arm32 (#448).
 POOL64_TAG = 1
 
 
@@ -1112,16 +1073,14 @@ def pool_byte_offset(idx: int, arch=None) -> int:
 
 @kept
 def build_pool_map(fr, arch=None) -> dict:
-    """ObjectPool byte-offset -> annotation string. The pool is loaded into PP (X27,
-    untagged); a `ldr xN, [x27, #off]` reads pool entry (off - 0x10)//8. Entries keyed
-    here by their true byte offset 0x10 + idx*8. Refs to a String or Function get a
-    readable label; other object kinds are left unlabelled.
+    """ObjectPool byte offset -> annotation string, as a PoolMap. Refs to a String, a
+    Function or a const list get a readable label; other kinds of object are left
+    unlabelled. On arm64 the pool is loaded into PP (x27, untagged), and `ldr xN, [x27,
+    #off]` reads pool entry (off - 0x10) // 8.
 
-    Each object is labelled once, however many slots name it. A compiled pool names some
-    objects from several slots (on clean, 180 of them, `oldWidget` from 89), and nothing
-    bounds how many: a crafted pool naming one long list or one long string from every
-    slot cost slots times its length, in time and in the labels, in every command that
-    names pool entries (#91)."""
+    Each object is labelled once, however many slots name it. Nothing bounds how many
+    do: a crafted pool naming one long list or string from every slot would otherwise
+    cost slots times its length, in every command that names pool entries (#91)."""
     fname = {ref: fr.names.get(nr, "") for ref, nr, ow, kt in fr.functions}
     m, done, quotes = PoolMap(), {}, {}
     m.x64 = getattr(arch, "name", None) == "x64"
@@ -1130,7 +1089,7 @@ def build_pool_map(fr, arch=None) -> dict:
     from .held import Holdings
     m.held = Holdings(fr, arch)
     smis, seen, at = None, {}, []
-    # Where the vm snapshot was read, its own objects are stated and are not the VM's
+    # Where the vm snapshot was read, its own objects are known and are not the VM's
     # cached descriptors: only the refs below them are objects no file holds.
     first = getattr(fr, "base_first_ref", 0) or getattr(fr, "first_ref", 0)
     for idx, (kind, val) in enumerate(fr.pool):
@@ -1169,12 +1128,14 @@ def build_pool_map(fr, arch=None) -> dict:
 
 
 class PoolMap(dict):
-    """What `build_pool_map` returns: the labels, and beside them `descs`, pool byte
-    offset -> the arguments descriptor in that slot as `_args_desc` reads it, or
-    CACHED_DESC for a slot naming a base object no file states. A slot has a label or
-    a descriptor, never both, and most have neither. `strs` holds the offsets whose
-    label is a String's, the slots `lift -j` lists under `strings`. `held` says what
-    any slot holds (held.py), asked only where a slot has no label."""
+    """What `build_pool_map` returns: the labels, and four facts beside them.
+
+    `descs` is pool byte offset -> the arguments descriptor in that slot as
+    `_args_desc` reads it, or CACHED_DESC for a slot naming a base object no file
+    states. A slot has a label or a descriptor, never both, and most have neither.
+    `strs` holds the offsets whose label is a String's, the slots `lift -j` lists under
+    `strings`. `held` says what any slot holds (held.py), and is asked only where a
+    slot has no label."""
 
     descs: dict = {}
     strs: set = frozenset()
@@ -1184,51 +1145,49 @@ class PoolMap(dict):
     x64 = False
 
 
-#: What `PoolMap.descs` holds for a slot naming a base object that is in no snapshot:
-#: any base object where the vm snapshot was not read, and where it was, one the VM
-#: made before it (baseobjects). One loaded as a call's arguments descriptor is one of
-#: the VM's cached ones (expr.Lifter._plan_desc), and what else it can be is not asked.
+#: What `PoolMap.descs` holds for a slot naming a base object that is in no snapshot: any
+#: base object where the vm snapshot was not read, and where it was, one the VM made
+#: before it (baseobjects). One loaded as a call's arguments descriptor is one of the VM's
+#: cached descriptors (expr.Lifter._plan_desc).
 CACHED_DESC = (None, None, None, ())
 
 
-#: A named argument's name as a call prints it. A Dart identifier, and no longer than
-#: any written by hand: the name comes out of the binary and is printed at every call
-#: that passes it, so what a crafted one may cost is bounded here (#83, #91).
+#: A named argument's name as a call prints it: a Dart identifier of at most 64
+#: characters. The name comes out of the binary and is printed at every call that passes
+#: it, so the length bounds what a crafted one can cost (#83, #91).
 _ARG_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}\Z")
 
-#: The most arguments a descriptor may count and still be read. One of its numbers can
-#: be a base object, and which is found by trying each value up to the count.
+#: The most arguments a descriptor may count and still be read. One of its numbers can be
+#: a base object, whose value is found by trying each value up to the count.
 _ARGS_MAX = 255
 
 
 def _args_desc(fr, ref: int, smis, known=None):
     """((type_args_len, count, size, names), (base ref, its value)) for the
-    ArgumentsDescriptor Array `ref`, or None where the Array is not one this can read
-    in full. The second pair is the base object it names, or (None, None).
+    ArgumentsDescriptor Array `ref`, or None where the Array is not one this can read in
+    full. The second pair is the base object it names, or (None, None). `smis` is every
+    Smi and Mint value the snapshot holds.
 
     The layout is `dart_entry.h`'s, the same in every release from 2.19.6 to 3.13.0:
     [type_args_len, count, size, positional_count, (name, position)..., null], the pairs
     sorted by name, and count and size leaving the type-argument vector out. `count` is
-    the arguments passed and `size` the words of them on the stack, so count - size are
-    in registers; `names[i]` is argument i's name, None for a positional one.
+    the arguments passed and `size` the words of them on the stack, so count - size are in
+    registers. `names[i]` is argument i's name, None for a positional one.
 
-    A number here is a Smi, and a Smi the VM snapshot already holds is not written
-    again: the slot names it by a base ref (below `fr.first_ref`), whose value nothing
-    in this snapshot states. The serializer keeps one ref per Smi value, so a base Smi
-    is one no Smi of this snapshot equals, and where the rest of the descriptor leaves
-    one value for it that is the value: positional_count is count less the names, the
-    positions are positional_count to count - 1, each once, and a size is the one
-    number from 0 to count this snapshot has no Smi for. On every corpus binary that
-    is 0. More than one base ref, or a count that is one, is not read. A
-    type_args_len that is the only base ref stays None, not known, unless `known`
+    Each number is a Smi. A Smi the vm snapshot already holds is not written again: the
+    slot names it by a base ref (below `fr.first_ref`), whose value nothing in this
+    snapshot states. The serializer keeps one ref per Smi value, so no Smi of this
+    snapshot equals a base one, and its value is taken where the rest of the descriptor
+    leaves only one: positional_count is count less the names, the positions are
+    positional_count to count - 1, each once, and a size is the one number from 0 to count
+    this snapshot has no Smi for. More than one base ref, or a count that is one, is not
+    read. A type_args_len that is the only base ref stays None, not known, unless `known`
     gives the value another descriptor left for the same ref.
 
-    That is for a snapshot read without its vm snapshot. Where the vm snapshot was read
-    (`fr.base_first_ref`) its Smis are in `fr.smi_values` with every other, a descriptor
-    it holds is in `fr.arrays`, and nothing is worked out: a number that is still not a
-    Smi is no Smi at all, and the Array is not read.
-
-    `smis` is every Smi and Mint value the snapshot holds."""
+    That applies to a snapshot read without its vm snapshot. Where the vm snapshot was
+    read (`fr.base_first_ref`), its Smis are in `fr.smi_values` and its descriptors in
+    `fr.arrays`, so nothing is worked out: a number still missing is no Smi, and the
+    Array is not read."""
     elems = (getattr(fr, "arrays", None) or {}).get(ref)
     if not elems or not 5 <= len(elems) <= 5 + 2 * _ARGS_MAX or not len(elems) % 2:
         return None
@@ -1288,11 +1247,9 @@ def _pool_label(fr, val: int, fname: dict, quotes: dict):
     `_at` puts the slot's offset into, or None."""
     s = fr.strings.get(val)
     if s is not None:
-        # Escaped, for the same reason strings.txt is: a literal holding a newline
-        # would otherwise split one lifted line into several, and one holding a quote
-        # would end early (#83). And kept long, because a decompiler exists to show
-        # you the literal, truncating at forty characters hid the second half of an
-        # asset path that was the answer to a challenge.
+        # Escaped, because a literal holding a newline would split one lifted line into
+        # several and one holding a quote would end early (#83). Cut only at _LITERAL_CUT,
+        # since the literal is often what the reader is looking for.
         return _fmt_elem(s, quotes)
     if val in fname and fname[val]:
         return f"&{fname[val]}"
@@ -1306,24 +1263,24 @@ def _at(label, off: int) -> str:
     return f"const[{n}] @0x{off:x}{{{head}, ...}}"
 
 
-#: How many elements to spell inline before the label becomes a reference. A short list is
-#: the whole answer and belongs in the line; a long one is a data table, and inlining it at
-#: every use site buried the loop that read it under three copies of a 47-byte keystream.
-#: Past this, the label carries the length and the pool offset, and `jadart.constants()`
-#: hands back the elements.
+#: How many elements to spell inline before the label becomes a reference. A longer list
+#: is a data table, and spelling it at every use would bury the code that reads it: its
+#: label carries the length, the first elements and the pool offset, and
+#: `jadart.constants()` gives the rest.
 _LIST_INLINE = 6
 
 
 def const_lists(fr, arch=None) -> dict:
-    """pool byte offset -> the const list's elements, fully.
+    """pool byte offset -> all the elements of the const list in that slot.
 
-    The decompiled body names a long table rather than spelling it, so this is where the
-    bytes come back. Keyed the same way the body labels them, so `const[47] @0xb9b0` in a
-    lifted line and `0xb9b0` here are the same slot.
+    The decompiled body names a long table without spelling it, and this is where its
+    elements are read. The keys are the offsets the body prints, so `const[47] @0xb9b0` in
+    a lifted line and `0xb9b0` here are the same slot.
 
     Each Array is resolved once, and every slot reaching it gets that same list, so a
     crafted pool naming one Array from every slot costs slots plus elements, not their
-    product (#91). `const_listing` relies on it to list such a slot as `same as`.
+    product (#91). `const_listing` relies on the shared list to print such a slot as `same
+    as`.
     """
     out, done = {}, {}
     for idx, (kind, val) in enumerate(fr.pool):
@@ -1337,17 +1294,8 @@ def const_lists(fr, arch=None) -> dict:
 
 
 def _const_elems(fr, ref: int):
-    """A const list's elements as ints and strings, or None.
-
-    The fill pass reads every element of every Array to stay in step with the stream, and
-    used to drop them on the floor. That left a decompiled table lookup showing the
-    arithmetic over `pool_0xb970[i]` with nothing anywhere saying what was in it, which for
-    const DATA (a keystream, an S-box, a table of magic constants) is the half that
-    matters. Dart puts all of it in Arrays, so this covers the general case.
-
-    Ints and strings only, and all-or-nothing per list. An element that resolves to neither
-    is an object this cannot name, and a list printed with holes invites the reader to
-    assume the holes are zeroes.
+    """A const list's elements as ints and strings, or None when any element is neither. A
+    list printed with holes would invite the reader to take the holes for zeroes.
     """
     elems = fr.arrays.get(ref)
     if not elems:
@@ -1365,14 +1313,14 @@ def _const_elems(fr, ref: int):
     return out
 
 
-#: Past this many characters, quoted, a literal is cut to `..."` in a label, and in
-#: `constants` it is printed whole once and named by where, wherever it comes back.
+#: A literal longer than this, quoted, is cut to `..."` in a label. In `constants` it is
+#: printed whole once, and as a reference to that place wherever it comes back.
 _LITERAL_CUT = 200
 
 
 def _fmt_elem(v, quotes: dict):
-    """An element as a label spells it. A string is cut at _LITERAL_CUT like any literal
-    in a label (#92), once per string: `quotes` holds what each one came to."""
+    """An element as a label spells it. A string is cut at _LITERAL_CUT like any
+    literal in a label (#92), once per string: `quotes` keeps the result for each one."""
     if isinstance(v, int):
         return hex(v) if abs(v) > 9 else str(v)
     if id(v) not in quotes:
@@ -1396,12 +1344,12 @@ def _const_list(fr, ref: int, off: int):
 
 
 def _listed(lists: dict):
-    """Each const list in offset order, with what the listing printed before it:
+    """Each const list in offset order, with what the listing already printed before it:
     (offset, elements, same_as, repeats).
 
-    `same_as` is the offset that listed the same list, or None; `const_lists` hands
-    every slot reaching one Array the same list. `repeats` maps the index of a string
-    longer than _LITERAL_CUT, quoted, to the (offset, index) where it was listed whole.
+    `same_as` is the offset that listed the same list, or None; `const_lists` hands every
+    slot reaching one Array the same list. `repeats` maps the index of a string longer
+    than _LITERAL_CUT, quoted, to the (offset, index) where it was listed whole.
     """
     first, whole, long_ = {}, {}, {}
     for off, vals in sorted(lists.items()):
@@ -1429,17 +1377,16 @@ def const_listing(lists: dict):
     """(offset, length, text) for each const list, as `constants` and constants.txt print
     them, in offset order.
 
-    Strings are quoted, as the `const[N]{...}` label quotes them. Printed bare, an element
-    holding `, ` read as two elements, one spelling `0x10` read as that int, and an empty
-    one left a gap that looked like a missing element.
+    Strings are quoted, as the `const[N]{...}` label quotes them. Bare, an element holding
+    `, ` would read as two elements, `0x10` as that int, and an empty one as a missing
+    element.
 
-    And each thing is printed once. A slot reaching a list already listed says `same as`
-    and the offset that listed it, and a string longer than _LITERAL_CUT is whole where
-    the listing first meets it and `same as 0xOFF[i]`, the list and the element that
-    hold it whole, where it comes back. A crafted pool naming one list from every slot,
-    or one long string from every element, printed slots times elements times its
-    length (#91). A cut, as a label has, would not do here: two strings that differ
-    past the cut would read the same.
+    Each thing is printed once, so that a crafted pool naming one list from every slot, or
+    one long string from every element, does not multiply the output (#91). A slot
+    reaching a list already listed says `same as` and the offset that listed it. A string
+    longer than _LITERAL_CUT is whole the first time and `same as 0xOFF[i]`, the list and
+    the element that hold it, after that. It is not cut as a label would be, because two
+    strings that differ past the cut would read the same.
     """
     quotes = {}
 
@@ -1483,7 +1430,7 @@ def const_entries(lists: dict) -> list:
 _LABELLED = ("jump", "cjump")
 
 #: Branch kinds whose target is named after the function it lands on. A conditional jump
-#: is left out: it stays inside its function, where it gets a block label instead.
+#: stays inside its function, where it gets a block label.
 _NAMED = ("jump", "call", "ccall")
 
 
@@ -1496,10 +1443,9 @@ def _block_target(kind_row, lo: int, hi: int):
 def label_blocks(dis, kinds) -> dict:
     """Assign L0, L1, ... labels to intra-function branch targets, in address order.
 
-    `kinds` is branches.row_kinds for the same rows, which reads each branch off its word.
-    It is required: the mnemonic test it replaces knew arm64's `b.eq` but not arm32's
-    `beq`, and over every range of arm32-2.19.6 labelled 7,583 targets where the word
-    gives 35,458."""
+    `kinds` is branches.row_kinds for the same rows, which reads each branch off its
+    word. It is required because the mnemonics differ by target: arm64 has `b.eq`,
+    arm32 `beq`."""
     if not dis:
         return {}
     lo = dis[0][0]
@@ -1539,7 +1485,8 @@ def x64_pool_offset(mn: str, op: str):
 
 def _add_imm_from_pp(op: str):
     """For `add xD, x27, #imm (, lsl #sh)` return (dst_reg, byte_offset), else None.
-    This is the base-computing half of a far pool load (offset >= ~0x8000)."""
+    This is the first half of a far pool load (offset >= ~0x8000), the one that
+    computes the base."""
     parts = [p.strip() for p in op.split(",")]
     if len(parts) < 3 or parts[1] != "x27" or not parts[2].startswith("#"):
         return None
@@ -1573,12 +1520,11 @@ def _mem_base_disp(op: str):
 
 
 def pool_load_offset(op: str, far_base: dict):
-    """The pool offset a `ldr`/`ldur` operand reads, or None: `[x27, #off]`, or
-    `[xD, #lo]` where `add xD, x27, #hi` set xD (`far_base`, reg -> hi). The base
-    register is matched whole. A test for the text `x27` anywhere in the operand took
-    `ldr x4, [x26, #0x270]` for a pool load, the `x27` being in `#0x270`, and
-    `ldr x27, [x26, #0x60]` too, x27 being what it writes, and named the pool entry
-    at that offset, a string on xeonjia, on a load of a Thread slot."""
+    """The pool offset a `ldr`/`ldur` operand reads, or None: `[x27, #off]`, or `[xD,
+    #lo]` where `add xD, x27, #hi` set xD (`far_base`, reg -> hi).
+
+    The base register is matched whole. The text `x27` alone also occurs in `ldr x4,
+    [x26, #0x270]` and in `ldr x27, [x26, #0x60]`, which load Thread slots."""
     md = _mem_base_disp(op)
     if md is None:
         return None
@@ -1589,18 +1535,22 @@ def pool_load_offset(op: str, far_base: dict):
 
 
 class Annotated(list):
-    """What `annotate` returns: the rows, and `pool_at` beside them, and `barrier`,
-    the rows whose call lands on the start of an entry of the write barrier wrappers
-    stub past its first (`Names.wrappers`, `_WRAPPER_ENTRY`). The note of such a row
-    is empty as it was: the callee has no name of its own, and
-    expr.strip_boilerplate asks here what it is (#509).
-    `code_at` is row address -> the name of the Code the pool slot it loads holds
-    (`Names.codes`), which no note says either: a pool slot holding a Code gets no
-    label, and a call through it was taken for a stub's whatever the slot held (#509).
-    `thread_slots` is the names' (`Names.thread_slots`), for the strip to read.
-    `end` is the rows' own (Rows.end) on x86_64, where a row's length is not 4, so that
-    tier 2 knows where the last one ends (#448); None elsewhere. `ecx` is the rows' own
-    too (Rows.ecx, #589)."""
+    """What `annotate` returns: the rows, and beside them what no note says.
+
+    `pool_at` is row address -> the pool offset of the String its note names. `code_at` is
+    row address -> the name of the Code held by the pool slot it loads (`Names.codes`):
+    such a slot gets no label, and without this a call through it could not be told from a
+    call to a stub (#509).
+
+    `barrier` holds the rows whose call lands on the start of an entry of the write
+    barrier wrappers stub past its first (`Names.wrappers`, `_WRAPPER_ENTRY`). The callee
+    has no name of its own, so the note is empty, and expr.strip_boilerplate reads here
+    what it is (#509). `thread_slots` is `Names.thread_slots`, for expr.strip_boilerplate
+    too.
+
+    `end` and `ecx` are the rows' own (Rows.end, Rows.ecx) on x86_64, where a row's
+    length is not 4 and tier 2 has to be told where the last one ends (#448, #589).
+    Elsewhere they are None and empty."""
 
     end = None
     ecx = frozenset()
@@ -1614,21 +1564,19 @@ class Annotated(list):
 
 
 def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> list:
-    """Annotate direct BL/B call targets with the callee name, and PP-relative pool
-    loads with the referenced string/function. Handles both direct loads
-    (`ldr xN, [x27, #off]`) and far loads (`add xD, x27, #hi; ldr xN, [xD, #lo]`,
-    used when the pool offset exceeds the 12-bit scaled ldr range ~0x7ff8).
+    """Annotate direct call and jump targets with the callee name, and PP-relative pool
+    loads with the string or function they load. Returns an Annotated of (addr, mnemonic,
+    operands, note). Handles both direct loads (`ldr xN, [x27, #off]`) and far loads (`add
+    xD, x27, #hi; ldr xN, [xD, #lo]`, used when the pool offset exceeds the 12-bit scaled
+    ldr range ~0x7ff8).
 
-    `kinds` is branches.row_kinds for the same rows, and is required. A callee is found
-    from the word, so arm32's conditional calls are named too: `blls` to the
-    stack-overflow stub and `bleq` to the null-error stubs, 9,554 of them over every range
-    of arm32-2.19.6 that the mnemonic test it replaced (`bl` and `b` only) passed over.
-    That test stayed as a fallback for a caller that left `kinds` out, and tier 2 did, so
-    `export -t 2` named none of them (#42).
+    `kinds` is branches.row_kinds for the same rows, and is required. It finds a callee
+    from the word, so arm32's conditional calls are named too, `blls` to the
+    stack-overflow stub and `bleq` to the null-error stubs, which a test for `bl` and `b`
+    misses (#42).
 
-    The list carries `pool_at`, row address -> the pool offset of the String its note
-    names, which is where `lift -j` takes a string's offset from: the note says the text
-    and not the slot, and several slots can name one object."""
+    `lift -j` takes a string's offset from `pool_at`: the note says the text and not
+    the slot, and several slots can name one object."""
     ann = Annotated()
     strs = getattr(pool_map, "strs", None) or ()
     lo, hi = getattr(pc_to_name, "wrappers", (0, 0))
@@ -1661,9 +1609,9 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
             if nm:
                 ann.code_at[addr] = nm
 
-        # maintain far-load base registers: `add xD, x27, #hi` establishes xD; any
-        # later instruction that overwrites a tracked reg invalidates it (the far load
-        # above is resolved before this, so a `ldr xD, [xD, #lo]` still works).
+        # Maintain the far-load bases: `add xD, x27, #hi` establishes xD, and any later
+        # instruction that overwrites a tracked register drops it. The load above is
+        # resolved first, so that `ldr xD, [xD, #lo]` still works.
         fb = _add_imm_from_pp(op) if mn == "add" and not x64 else None
         if fb is not None:
             far_base[fb[0]] = fb[1]
@@ -1677,12 +1625,13 @@ def annotate(dis, pc_to_name: dict, pool_map: dict | None = None, *, kinds) -> l
 
 def render_body(dis, pc_to_name: dict, pool_map: dict | None = None, indent: str = "    ",
                 *, kinds, show) -> list:
-    """Render a function body as annotated, block-labelled lines. Branch operands to
-    intra-function targets are rewritten to the block label; calls and pool loads are
-    named. `kinds` is branches.row_kinds for the same rows, and is required; see
-    label_blocks. `show` prints any other operand, rebaser(image) so that a code address
-    reads as a virtual address, as in `disasm`; it is required too, and None prints the
-    operand as capstone did."""
+    """Render a function body as annotated, block-labelled lines. The operand of a branch
+    inside the function becomes the block label; calls and pool loads are named.
+
+    `kinds` is branches.row_kinds for the same rows, and is required; see label_blocks.
+    `show` prints any other operand: rebaser(image) writes a code address as a virtual
+    address, as `disasm` does, and None prints the operand as capstone did. It has no
+    default, so that a caller has to choose."""
     if not dis:
         return []
     labels = label_blocks(dis, kinds)
@@ -1692,7 +1641,6 @@ def render_body(dis, pc_to_name: dict, pool_map: dict | None = None, indent: str
     for i, (addr, mn, op, note) in enumerate(ann):
         if addr in labels:
             lines.append(f"  {labels[addr]}:")
-        # rewrite an intra-function branch operand to its label
         t = _block_target(kinds[i], lo, hi)
         if t is not None and t in labels:
             # x86_64 prints the target bare, with no `#` before it (#448)
@@ -1758,8 +1706,8 @@ def _word_dest(w: int):
 # Reading arm64 without a decoder
 # ---------------------------------------------------------------------------
 
-#: Byte tables for the candidate filter in A64Words. An arm64 word is little endian, so its
-#: top byte (the opcode class) is every fourth byte from offset 3, and Rn (bits 5-9) is
+#: Byte tables for the candidate filter in A64Words. An arm64 word is little endian, so
+#: its top byte (the opcode class) is every fourth byte from offset 3. Rn (bits 5-9) is
 #: split across bytes 0 and 1: its low three bits are byte 0's top three, its high two are
 #: byte 1's bottom two.
 _TOP_CALL = bytes(1 if (0x94 <= b <= 0x97 or b == 0xD6) else 0 for b in range(256))
@@ -1790,21 +1738,17 @@ def _word_loads_x(w: int) -> bool:
 
 
 class A64Words:
-    """The instruction image as 32-bit words, with the few that name a call or the object
-    pool found without decoding any of them.
+    """The instructions image as 32-bit words, and `candidates`, the indexes of the few
+    that may name a call or the object pool, found without decoding any of them.
 
-    Capstone turns every word into text so that a caller can parse the text back into
-    numbers. For a question like "which `bl`s are in this range" that is the whole cost and
-    none of the value: a `bl` is one fixed opcode with its target in the low 26 bits. So
-    the candidates are found with byte slicing and a regex, which run in C, and only those
-    words are looked at in Python, about one word in six on a real image.
+    A question like "which `bl`s are in this range" does not need capstone: a `bl` is one
+    fixed opcode with its target in the low 26 bits. The candidates are found with byte
+    slicing and a regex, which run in C, and only those words are looked at in Python.
 
     A candidate is a `bl`, a `blr`, or any word whose Rn field is x27, the object pool
-    register, or x21, the dispatch table. That is deliberately broad: it catches every
-    load and add off either, plus words where those five bits mean something else. Callers
-    classify pool words with _word_load and _word_add_pp, the decoders pool_xrefs uses.
-    Those two agree with capstone's own text, in both directions, on every one of the
-    7,755,621 instructions in the sixteen arm64 binaries of the corpus.
+    register, or x21, the dispatch table. That catches every load and add off either, and
+    also words where those five bits mean something else. Callers classify pool words with
+    _word_load and _word_add_pp, the decoders pool_xrefs uses.
     """
 
     def __init__(self, text: bytes):
@@ -1822,8 +1766,8 @@ class A64Words:
             marks |= (int.from_bytes(b0.translate(lo), "little")
                       & int.from_bytes(b1.translate(hi), "little"))
         marks = marks.to_bytes(n, "little") if n else b""
-        # An array rather than a list: 70,000 indexes as Python ints are 2.5 MB of peak
-        # memory that `jadart functions` never used to pay; as 32-bit slots, 0.3 MB.
+        # An array and not a list: 32-bit slots take far less memory than as many Python
+        # ints.
         self.candidates = array("I", (m.start() for m in re.finditer(b"\x01", marks)))
 
     def window(self, pc_offset: int, nwords: int):
@@ -1837,20 +1781,16 @@ class A64Words:
 
 def pool_xrefs(image: InstrImage, offsets) -> dict:
     """Which functions load these ObjectPool entries: `{pool offset: [CodeRange, ...]}`.
+    An offset nothing loads has an empty list. Raises UnsupportedArch on anything but
+    arm64 and x64.
 
-    The question "what uses this string?" is the first one anyone asks of a binary, and on
-    an obfuscated build it is often the only one that still has an answer, names are gone,
-    but a literal is a literal and whatever loads it is the code that cares about it.
-    r2 spells this `axt`.
+    Two arm64 addressing forms reach the pool. A near entry is `ldr xN, [x27, #off]`. A
+    far one, past ~0x7ff8, is `add xM, x27, #hi, lsl #12` followed by `ldr xN, [xM, #lo]`,
+    and in a real app most references are far.
 
-    Two addressing forms reach the pool. A near entry is `ldr xN, [x27, #off]`; a far one is
-    `add xM, x27, #hi, lsl #12` followed by `ldr xN, [xM, #lo]`, and missing the second form
-    would silently lose every reference past ~0x7ff8, which is most of them in a real app.
-
-    A far base is only a pool base until something overwrites that register. Tracking the
-    `add` without tracking the clobber attributes the string to whatever function happens to
-    reload that register later, a spill restore ~250 bytes on, and the answer to "what uses
-    this string" comes back three-quarters wrong.
+    A far base is a pool base only until something overwrites that register. The scan
+    stops there, or a later load off the reused register would be taken for a reference to
+    the string.
     """
     want = set(offsets)
     out = {off: [] for off in want}
@@ -1864,8 +1804,8 @@ def pool_xrefs(image: InstrImage, offsets) -> dict:
     ranges = image.all_ranges
     if not want or not ranges:
         return out
-    # One command scans for the offsets it was asked about. A session is asked again, so
-    # it scans once for every offset and each later question is a lookup (#352).
+    # Outside a session the scan is for the offsets asked about. A session is asked again,
+    # so it scans once for every offset and each later question is a lookup (#352).
     if arch_name == "x64":
         hits = _pool_loads_x64(image, want)
     else:
@@ -1892,8 +1832,8 @@ def _all_pool_loads(image: InstrImage) -> dict:
 
 
 def _pool_loads_x64(image: InstrImage, want) -> dict:
-    """`_pool_loads` on x86_64, off the decoded rows: a pool operand is one instruction
-    at any length, so there is no word to find it by (#448)."""
+    """`_pool_loads` on x86_64, from the decoded rows: a pool operand can be in an
+    instruction of any length, so there is no word to find it by (#448)."""
     hits = {}
     for i, cr in enumerate(image.all_ranges):
         for _a, mn, op in disassemble_range(image, cr):

@@ -1,23 +1,20 @@
 """Lower arm64 into the value DAG.
 
-This is the half of the lifter that `expr.py` does with strings. `_step` decides what a
-mnemonic MEANS and then writes that meaning into a register map as text; here the same
-decision produces a Node, so the result can be counted, shared, evaluated and checked
-against a CPU.
+`expr.py` decides what a mnemonic means and writes that into a register map as text. Here
+the same decision produces a Node, so the result can be counted, shared, evaluated and
+checked against a CPU.
 
-TWO RULES THAT ARE NOT NEGOTIABLE, both learned from the existing lifter's defects:
+Two rules hold throughout:
 
-  * WIDTH IS CARRIED, NEVER FOLDED. `expr.canon()` maps `w` to `x` and erases operand
-    width at 59,073 sites on the corpus binary. That is fine for a name and wrong for a
-    value: a 32-bit destination CLEARS the top half, and compressed builds do Smi
-    arithmetic in 32-bit registers precisely because a tagged Smi fits. So `w3` and `x3`
-    are the same storage at two widths, and the lowering says which one it meant.
+  * Width is carried, never folded. `expr.canon()` maps `w` to `x`, which is fine for a
+    name and wrong for a value: a 32-bit destination clears the top half, and compressed
+    builds do Smi arithmetic in 32-bit registers. `w3` and `x3` are the same storage at
+    two widths, and the lowering says which one was meant.
 
-  * UNMODELLED MEANS OPAQUE, NEVER APPROXIMATED. Anything this file does not understand
-    makes its destination a fresh opaque value rather than a guess. An opaque register is
-    honest and testable; a plausible wrong node is neither. `Lowering.opaque` records
-    which registers went that way so a caller can decline to make claims about them, and
-    so the fuzzer can restrict itself to blocks it is entitled to check.
+  * Unmodelled means opaque, never approximated. Anything this file does not understand
+    makes its destination a fresh opaque value rather than a guess. `Lowering.opaque`
+    records which registers went that way, so a caller can decline to make claims about
+    them and the fuzzer can restrict itself to blocks it can check.
 """
 from __future__ import annotations
 
@@ -32,14 +29,11 @@ RESERVED = frozenset({"x15", "x16", "x17", "x18", "x21", "x22", "x26", "x27", "x
 
 _SHIFTS = {"lsl": "<<", "lsr": ">>", "asr": ">>s", "ror": "ror"}
 
-#: Instructions whose first operand is a SOURCE, not a destination. They write only the
+#: Instructions whose first operand is a source, not a destination. They write only the
 #: condition flags, which this lowering does not model.
 #:
-#: Getting this wrong is destructive rather than merely incomplete: `cmp x1, x2` would
-#: otherwise be read as "x1 is written by something unmodelled", poisoning a register that
-#: is still live and turning every later use of it into an opaque value. Found by lowering
-#: a diamond and seeing the then-arm come back as `?x1 + x3` when the source plainly says
-#: `x1 + x3`.
+#: Without this set `cmp x1, x2` would be read as an unmodelled write of x1, and every
+#: later use of a register that is still live would become an opaque value.
 _NO_DEST = frozenset({"cmp", "cmn", "tst", "teq", "fcmp", "fcmpe", "ccmp", "ccmn"})
 
 #: mnemonic -> DAG operator, for the three-operand register/immediate forms.
@@ -52,8 +46,8 @@ _ALU = {
 def _reg(tok: str):
     """(canonical 64-bit name, width) for a register token, or None.
 
-    The canonical name is the x-form because that is the storage; the width is kept
-    alongside rather than thrown away, which is the whole difference from `canon()`.
+    The canonical name is the x-form because that is the storage. The width is kept beside
+    it.
     """
     t = tok.strip().lower()
     if not t:
@@ -103,14 +97,10 @@ class Lowering:
     def write(self, name: str, value: Node, width: int) -> None:
         if name == "xzr":
             return
-        # A 32-bit destination ZEROES the upper half. Making that explicit keeps every
-        # stored value 64 bits wide, so a later width-consistency check has something to
-        # check and a reader is never left inferring the extension from context.
-        #
-        # It is NOT load-bearing for evaluation today, and saying so is the honest form:
-        # `evaluate` masks a node to its own width, so a 32-bit node already yields the
-        # zero-extended value. Deleting this line changes no result on 5,000 random
-        # inputs, which is how it was measured rather than assumed.
+        # A 32-bit destination zeroes the upper half. Making that explicit keeps every
+        # stored value 64 bits wide, so a reader never has to infer the extension from
+        # context. `evaluate` does not depend on it: it masks a node to its own width, so
+        # a 32-bit node already yields the zero-extended value.
         v = value if width == 64 else self.graph.ext("zext", value, 64)
         self.regs[name] = v
         if self.ssa is not None:
@@ -128,17 +118,16 @@ class Lowering:
 
 
 def _operand(lo: Lowering, tok: str, width: int, nxt: str = ""):
-    """A source operand, applying any `, lsl #n` / `, uxtw` modifier that follows it."""
+    """A source operand, applying any `, lsl #n` / `, uxtw` modifier that follows it.
+    None when the operand or its modifier is not modelled."""
     g = lo.graph
     r = _reg(tok)
     if r is None:
         v = _imm(tok)
         if v is None:
             return None
-        # `add xD, xN, #9, lsl #12` is ONE immediate scaled by the shift, not an immediate
-        # followed by an unrelated modifier. Returning the bare constant made every such
-        # operand 4096 times too small. Caught by evaluating against the hardware, not by
-        # reading: 129 mismatches over 2,361 real corpus runs.
+        # `add xD, xN, #9, lsl #12` is one immediate scaled by the shift, so the shift is
+        # applied to the constant.
         mod = (nxt or "").strip().lower()
         if mod:
             amt = _imm("#" + mod.split("#")[-1]) if "#" in mod else None
@@ -187,9 +176,9 @@ def _split(op: str):
 def lower_block(dis, graph: Graph = None) -> Lowering:
     """Lower a straight-line run of (addr, mnemonic, operands) into the DAG.
 
-    Every instruction either produces a Node for its destination or marks that destination
-    opaque. Nothing is skipped silently: `Lowering.modelled` and `.skipped` count both, so
-    a caller can see how much of a block it is entitled to reason about.
+    An instruction either produces a Node for its destination, marks that destination
+    opaque, or has no destination this file tracks. `Lowering.modelled` and `.skipped`
+    count them, so a caller can see how much of a block was modelled.
     """
     lo = Lowering(graph or Graph())
     for item in dis:
@@ -198,7 +187,7 @@ def lower_block(dis, graph: Graph = None) -> Lowering:
 
 
 def lower_one(lo: Lowering, item, ssa=None, block: int = None) -> None:
-    """Lower ONE instruction into `lo`, optionally through an SSA register file."""
+    """Lower one instruction into `lo`, optionally through an SSA register file."""
     if ssa is not None:
         lo.ssa, lo.block = ssa, block
     g = lo.graph
@@ -208,15 +197,16 @@ def lower_one(lo: Lowering, item, ssa=None, block: int = None) -> None:
         mn = mn.lower()
 
         if mn in _NO_DEST:
-            # Flags only. Nothing to write, and crucially nothing to spoil.
+            # Flags only: nothing to write, and nothing to spoil.
             lo.skipped += 1
             return
 
         dst = _reg(ops[0]) if ops else None
         if dst is None or dst[0] in RESERVED:
-            # No destination register we track. Calls and branches also land here, and a
-            # call additionally destroys the volatile registers, but this lowering is
-            # for straight-line arithmetic, so the caller is expected not to hand it one.
+            # No destination register we track. Calls and branches also land here. A call
+            # also destroys the volatile registers, which is not modelled: this lowering
+            # is for straight-line arithmetic, and the caller is expected not to hand it
+            # one.
             lo.skipped += 1
             return
         name, width = dst

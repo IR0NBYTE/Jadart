@@ -1,27 +1,23 @@
-"""Version / format-epoch resolution.
+"""Resolve a snapshot's version hash and features to a parse profile.
 
 A snapshot's 32-char version hash (MD5 of the VM snapshot source files) identifies a
 "format epoch": the cid table, tag-bit layout, and cluster grammar. The hash alone does
-NOT identify the parse profile, because a BUILD FLAG selects part of the cluster grammar.
-`Deserializer::ReadCluster` gates on `#if !defined(DART_COMPRESSED_POINTERS)`
-(app_snapshot.cc:9391) and routes String, PcDescriptors, CodeSourceMap and
-CompressedStackMaps to RODataDeserializationCluster, whose ReadFill is empty and whose
-payload lives in the data image instead of the stream.
+not select a grammar, because a build flag changes part of it. `Deserializer::ReadCluster`
+gates on `#if !defined(DART_COMPRESSED_POINTERS)` (app_snapshot.cc:9391) and routes
+String, PcDescriptors, CodeSourceMap and CompressedStackMaps to
+RODataDeserializationCluster, whose ReadFill is empty and whose payload is in the data
+image instead of the stream. The arm64, x64 and arm32 builds of one app carry the same
+hash, and arm32 is `no-compressed-pointers`. So the profile key is (hash, architecture,
+pointer model).
 
-So one hash covers structurally incompatible profiles. Measured on this corpus, the arm64,
-x64 and arm32 builds of one app all carry hash ace654289f5abc240509fc941453ebc5, but arm32
-is `no-compressed-pointers` and needs a different fill grammar. The profile key is
-therefore (hash, architecture, pointer model), not the hash alone.
+The target must be resolved before any walk. The alloc-pass self-check (`assigned ==
+num_objects`) passes on an arm32 blob read with the compressed profile, because
+RODataDeserializationCluster::ReadAlloc also reads one varint per object, and the error
+would only show in the fill pass.
 
-That's correctness, not tidiness. The alloc-pass self-check (`assigned == num_objects`)
-PASSES on the arm32 blob under the compressed profile, because
-RODataDeserializationCluster::ReadAlloc also reads exactly one varint per object. jadart
-would walk 437 clusters "successfully" and only fail later, in the fill pass. Resolving the
-target up front turns that silent wrongness into an immediate rejection that says why.
-
-Design rule: never parse with a guessed profile. An
-unknown hash returns None and the caller fails loud with UnknownEpoch; a known hash on a
-target we have no grammar for raises UnsupportedTarget naming the offending token.
+Never parse with a guessed profile. An unknown hash returns None and the caller raises
+UnknownEpoch. A known hash on a target with no grammar raises UnsupportedTarget naming the
+target.
 """
 from __future__ import annotations
 
@@ -39,11 +35,10 @@ from .objstore import LAYOUTS, RootLayout
 class TagLayout:
     """How a cluster tag encodes its cid, and how wide the read is.
 
-    Dart 3.4 changed this outright rather than moving a bit. Before it, ReadCluster read a
-    uint64 holding `cid << 1 | is_canonical` and there was no immutable flag at all; from
-    3.4 the cluster tag IS an object header word, so the cid moved into ClassIdTag's field
-    and canonical/immutable became their own bits. That is the boundary the epoch names
-    refer to."""
+    Before Dart 3.4, ReadCluster read a uint64 holding `cid << 1 | is_canonical`, with
+    no immutable flag. From 3.4 the cluster tag is an object header word: the cid is in
+    ClassIdTag's field, and canonical and immutable have their own bits. The epoch
+    names refer to that boundary."""
 
     # bit positions in the 32-bit object/cluster tag word (raw_object.h)
     cid_shift: int = 12
@@ -69,11 +64,13 @@ class TagLayout:
 
 
 class UnsupportedTarget(JadartError):
-    """The format epoch is recognised but this TARGET has no cluster grammar.
+    """The release is known and jadart has no checked grammar to read this target with.
 
-    Different from UnknownEpoch: there the version itself is unknown; here the version is
-    known and the architecture or pointer model isn't covered. Raised before any snapshot
-    bytes are consumed, so a mismatched profile can never start a walk."""
+    UnknownEpoch is for a version hash that is not registered. This one is raised by
+    `resolve` when the features string names no architecture or pointer model, when the
+    release has no validated cluster grammar, or when this architecture and pointer
+    model is not among the targets validated for it. Only the header has been read by
+    then, so no cluster is walked with the wrong grammar."""
 
 
 # Architectures the features string can name (dart.cc emits "<arch> <os> <pointer model>").
@@ -104,20 +101,20 @@ class Arch:
     def read32_per_word(self) -> int:
         """How many 32-bit reads make one word in the stream.
 
-        An unboxed instance field is written with ReadWordWith32BitReads, whose loop count
-        is kBitsPerWord / kBitsPerInt32 (datastream.h): two on a 64-bit target, one on a
-        32-bit one. Assuming two everywhere reads four bytes too many per unboxed field and
-        desyncs the fill from the first object that has one."""
+        An unboxed instance field is written with ReadWordWith32BitReads, whose loop
+        count is kBitsPerWord / kBitsPerInt32 (datastream.h): two on a 64-bit target,
+        one on a 32-bit one. A wrong count desyncs the fill from the first object that
+        has such a field."""
         return self.word_size // 4
 
     @property
     def instance_header_words(self) -> int:
         """Header slots to skip before an instance's first field.
 
-        The header is UntaggedObject's `uword tags_`, so it is one target word: eight bytes
-        on a 64-bit target and four on a 32-bit one. Field offsets are counted in
-        pointer slots, which is what makes a 64-bit compressed object's header two slots
-        while an uncompressed one's is a single slot either way."""
+        The header is UntaggedObject's `uword tags_`, one target word: eight bytes on a
+        64-bit target and four on a 32-bit one. Field offsets are counted in pointer
+        slots, so the header is two slots with 64-bit compressed pointers and one slot
+        with uncompressed ones."""
         return self.word_size // self.compressed_word_size
 
     @property
@@ -129,8 +126,7 @@ class Arch:
 
     @property
     def grammar_key(self) -> tuple:
-        """What the cluster grammar depends on. arm64 and x64 android share one key, which
-        is why the snapshot layer already parses x64 unmodified."""
+        """What the cluster grammar depends on. arm64 and x64 android share one key."""
         return (self.word_size, self.compressed)
 
     def __str__(self) -> str:
@@ -143,9 +139,7 @@ def parse_features(features: str) -> dict:
     tokens = features.split()
     arch_name = next((t for t in tokens if t in _ARCH_WORDS), None)
     if arch_name is None:
-        # Older releases wrote the target as <arch>-<abi>: "arm64-sysv", "arm-eabi". An
-        # in-the-wild 2021 build reads `... arm64-sysv no-null-safety` and nothing matched,
-        # so even the architecture was lost and `info` could not name the target.
+        # Older releases wrote the target as <arch>-<abi>: "arm64-sysv", "arm-eabi".
         for t in tokens:
             head = t.split("-", 1)[0]
             if head in _ARCH_WORDS:
@@ -179,9 +173,8 @@ class Epoch:
     name: str            # human label
     dart: str            # Dart SDK version(s), best-effort
     tag: TagLayout = field(default_factory=TagLayout)
-    # cid -> class-name numbering. Cluster routing is written against class NAMES, which are
-    # stable, while the numbers behind them are not, so the table has to come from the epoch
-    # rather than from one bundled module.
+    # cid -> class-name numbering. Cluster routing is written against class names, which
+    # are stable. The numbers behind them are not, so the table comes from the epoch.
     cid_table: CidTable = ERA_3_9
     num_predefined_cids: int = 0   # 0 = unknown; boundary for user classes
     # typed-data cid family layout (varies per epoch; class additions shift it).
@@ -191,48 +184,40 @@ class Epoch:
     td_byte_data_view_cid: int = 0
     td_stride: int = 4
     # ObjectPool entry bits. From 3.3 the byte packs TypeBits(0..3), PatchableBit(4) and
-    # SnapshotBehaviorBits(5..7); before that TypeBits is 7 bits wide with PatchableBit at
-    # 7, and two entry types that 3.3 dropped, kSwitchableCallMissEntryPoint and
-    # kMegamorphicCallEntryPoint, are still in the enum. Note this boundary is 3.2/3.3,
-    # one release off the cluster-tag boundary at 3.3/3.4: the format's moving parts do not
-    # change together, which is why each gets its own switch instead of one "old/new" flag.
+    # SnapshotBehaviorBits(5..7). Before that TypeBits is 7 bits wide with PatchableBit at
+    # 7, and the enum still has two entry types that 3.3 dropped,
+    # kSwitchableCallMissEntryPoint and kMegamorphicCallEntryPoint. The cluster tag
+    # changed one release later, at 3.3/3.4, so each has its own switch.
     objpool_has_behavior: bool = True
     # ObjectPool::EntryType numbering. 3.1 orders it kTaggedObject=0, kImmediate=1; 3.2
-    # swapped the two. Nothing about the encoding's SHAPE changes, so every byte-count
-    # check still agrees, a tagged entry is just spelled 0x80 instead of 0x81, and reading
-    # it the other way round treats a ref id as a signed immediate. That is a third boundary
-    # in this one byte, at 3.1/3.2, distinct from the SnapshotBehavior change at 3.2/3.3.
+    # swapped the two. A tagged entry is then spelled 0x80 instead of 0x81. Read the wrong
+    # way round, a ref id is taken for a signed immediate, and every byte-count check
+    # still agrees.
     objpool_tagged_first: bool = False
     # Record layout. From 3.0 the cluster reads a packed RecordShape whose low 16 bits are
-    # the field count. 2.19 instead reads a plain field count followed by a field_names
-    # array ref, so the same leading varint means a different thing and there is one extra
-    # ref per record.
+    # the field count. 2.19 reads a plain field count and then a field_names array ref,
+    # one more ref per record.
     record_has_field_names: bool = False
     # Where TypeClassIdBits starts in UntaggedAbstractType.flags_. The field sits above
-    # NullabilityBits and TypeStateBits, and NULLABILITY CHANGED WIDTH AT 3.5: it is
-    # `BitField<uint32_t, uint8_t, 0, 2>` through 3.4.4 and `BitField<..., 0, 1>` from
-    # 3.5.4 (raw_object.h, UntaggedAbstractType). TypeStateBits is 2 wide either way and
-    # `kTypeClassIdShift = TypeStateBits::kNextBit`, so the shift is 4 on <=3.4 and 3 from
-    # 3.5. jadart hardcoded 3 everywhere, decoding every Type one bit off on six of the
-    # fifteen supported epochs. It did not fail loudly, it just resolved fewer
-    # superclasses: measured 47.3% on 2.19.6 against 55.8% once corrected, and every epoch
-    # lands on the same ~56% plateau afterwards, which is what makes this the right shift
-    # rather than merely a better one.
+    # NullabilityBits and TypeStateBits. Nullability is `BitField<uint32_t, uint8_t, 0,
+    # 2>` through 3.4.4 and `BitField<..., 0, 1>` from 3.5.4 (raw_object.h,
+    # UntaggedAbstractType). TypeStateBits is 2 wide in both and `kTypeClassIdShift =
+    # TypeStateBits::kNextBit`, so the shift is 4 through 3.4 and 3 from 3.5. A wrong
+    # shift raises no error; it resolves fewer superclasses.
     type_class_id_shift: int = 3
     # Which of a FunctionType's six serialized refs is `parameter_types`. The range is
-    # `VISIT_FROM(type_test_stub) .. VISIT_TO`, and `hash` MOVED at 3.1: it is the last
-    # field of UntaggedFunctionType through 3.0.6 (type_test_stub, type_parameters,
-    # result_type, parameter_types, named_parameter_names, hash) and the second field of
-    # UntaggedAbstractType from 3.1.5, which pushes the four that follow it down by one.
-    # Read off raw_object.h for all nineteen registered releases, 3.13.0 included
-    # (type_test_stub and hash at :2984-2985, parameter_types at :3051); the count stays
-    # six, so the byte-count checks agree either way and only a slot's meaning changes.
+    # `VISIT_FROM(type_test_stub) .. VISIT_TO`, and `hash` moved at 3.1. Through 3.0.6 it
+    # is the last field of UntaggedFunctionType (type_test_stub, type_parameters,
+    # result_type, parameter_types, named_parameter_names, hash). From 3.1.5 it is the
+    # second field of UntaggedAbstractType, which pushes the four that follow it down by
+    # one (raw_object.h at 3.13.0: type_test_stub and hash at :2984-2985, parameter_types
+    # at :3051). The count stays six, so the byte-count checks agree either way.
     ftype_params_index: int = 4
-    # Per-cluster fill-spec overrides, same shape as fillwalk._REFS. A class can change how
-    # many refs it serializes without app_snapshot.cc changing a line, because the range is
-    # `VISIT_FROM .. to_snapshot(kFullAOT)` in raw_object.h and that cutoff moves on its own
-    # Library declares fifteen pointers and serializes ten. So the base table holds the
-    # 3.2+ shape and an older epoch states its differences here.
+    # Per-cluster fill-spec overrides, same shape as fillwalk._REFS. The base table holds
+    # the 3.2+ shape and an older epoch states its differences here. How many refs a class
+    # serializes is set by `VISIT_FROM .. to_snapshot(kFullAOT)` in raw_object.h, so it
+    # can change with no change in app_snapshot.cc. Library declares fifteen pointers and
+    # serializes ten.
     fill_overrides: dict = field(default_factory=dict)
     # Clusters whose objects carry a length and a run of refs that length sizes, as
     # fillwalk._fill_sized reads them. Empty before 3.13, the first release whose AOT
@@ -266,15 +251,14 @@ class Epoch:
     # Declaring it lets an unsupported target be rejected instead of mis-parsed.
     grammars: frozenset = frozenset({(8, True)})
     # Where this release's AOT snapshot roots are, which is what names a runtime stub on a
-    # build that carries no symbol for one (objstore.py). Keyed on the RELEASE and not on
-    # the epoch: the root count is the ObjectStore's field count, and that moves nearly
-    # every release while the cluster grammar holds still for years. None means stubs stay
-    # unnamed, which is what every epoch did before #234.
+    # build that carries no symbol for one (objstore.py, #234). Keyed on the release, not
+    # the epoch: the root count is the ObjectStore's field count, which changes in nearly
+    # every release. None means stubs stay unnamed.
     roots: RootLayout | None = None
     notes: str = ""
-    # Every release known to write this hash, as `--version` prints it. Empty means
-    # `dart` alone. `dart` stays the build the entry was registered from, because the
-    # stub and root tables are keyed on it.
+    # Every release known to write this hash, as `--version` prints it. Empty means `dart`
+    # alone. `dart` stays the build the entry was registered from, because the stub and
+    # root tables are keyed on it.
     releases: str = ""
 
     def typed_data_kind(self, cid: int) -> str | None:
@@ -284,10 +268,9 @@ class Epoch:
         return "internal" if (cid - self.td_int8_cid) % self.td_stride == 0 else "view_or_external"
 
 
-# hash -> Epoch. Seeded with what we have measured; grow over time.
-# The hash is a pure function of VM source bytes, so different Dart versions
-# with identical snapshot files can share a hash. Keep this a "format epoch"
-# map, not a strict SDK-version map, and refine with features.
+# hash -> Epoch. The hash is a pure function of VM source bytes, so different Dart
+# versions with identical snapshot files can share one. This is a map of format epochs,
+# not of SDK versions.
 _EPOCHS: dict[str, Epoch] = {
     # measured from a Flutter 3.44.4 / Dart 3.12.2 release build (arm64).
     "ace654289f5abc240509fc941453ebc5": Epoch(
@@ -309,13 +292,12 @@ _EPOCHS: dict[str, Epoch] = {
 }
 
 # The rest of the ObjectHeader era, one entry per distinct snapshot hash. These share
-# 3.12.2's cluster grammar, established by diffing every ReadAlloc and ReadFill body in
-# app_snapshot.cc from 3.4.0 up with the preprocessor resolved for an AOT product build:
-# no cluster changes the bytes it reads. What does move is the class-id table in
-# class_id.h, which tools/gen_epoch.py derives per release.
+# 3.12.2's cluster grammar: every ReadAlloc and ReadFill body in app_snapshot.cc was
+# diffed from 3.4.0 up, with the preprocessor resolved for an AOT product build, and no
+# cluster changes the bytes it reads. The class-id table in class_id.h does change, and
+# tools/gen_epoch.py derives it per release.
 #
-# An identical grammar is still earned per epoch, not assumed: the Tier-A gates have to
-# pass on a real binary before a profile claims a target.
+# A profile claims a target only once the Tier-A gates pass on a real binary.
 _IDENTIFIED = {
     # hash: (name, dart, cid table, td_int8_cid, td_byte_data_view_cid, immutable bit)
     "41be3daaabd524b8aa7423bc24584957": ("objectheader-3.12", "3.12.0", ERA_3_9, 112, 168, 7),
@@ -342,14 +324,10 @@ _IDENTIFIED = {
     # 2.19, the oldest supported. Records still store a field_names array instead of a
     # packed shape, which changes how the Record cluster is read.
     "adb4292f3ec25074ca70abcd2d5c7251": ("cidcanonical-2.19", "2.19.6", ERA_2_19, 113, 169, 0),
-    # Second releases of eras already above, found by running tools/sdk_source.py --identify
-    # over every stable tag and then every beta. Real apps carry them: the corpus widening
-    # turned up four snapshots no registered hash matched, and three are these. The fourth
-    # is still open; see the note under _UNIDENTIFIED.
-    #
-    # A beta is not a curiosity here. Flutter's beta channel pins a Dart build that is a
-    # release tag of its own, and an app published from it carries that build's hash for
-    # ever, so the map has to hold them to cover what is actually shipped.
+    # Second releases of eras already above, found by running tools/sdk_source.py
+    # --identify over every stable tag and then every beta. Betas belong here because
+    # Flutter's beta channel pins a Dart build that is a release tag of its own, and an
+    # app published from it carries that build's hash.
     "aa64af18e7d086041ac127cc4bc50c5e": ("cidcanonical-3.0", "3.0.1", ERA_3_0, 114, 170, 0),
     "8b43434a6666a4f8eb2de8ecf8be4f82": ("cidcanonical-3.3", "3.3.0-174.2.beta",
                                          ERA_3_1, 113, 169, 0),
@@ -367,66 +345,58 @@ _IDENTIFIED = {
     # cid from 28 up is one higher and the typed-data range moves with it. The header
     # bitfields, the Snapshot::Kind numbering, the base objects and every ReadAlloc and
     # ReadFill an AOT snapshot reaches read as they did at 3.13.0. Code state_bits gained
-    # CanBeDeoptimizedBit, which clusters.py no longer decodes (see CODE).
-    # LocalVarDescriptors now hold a ref to a LocalVarDescriptor per entry rather than a
-    # name, which only an entry would show, and the one a product build carries is empty
-    # (_FILL_SIZED).
+    # CanBeDeoptimizedBit, which clusters.py does not decode (see CODE).
+    # LocalVarDescriptors hold a ref to a LocalVarDescriptor per entry rather than a name,
+    # but the one a product build carries is empty (_FILL_SIZED).
     "6b959e9909a17b8e29b0663a6d99e646": ("objectheader-3.14", "3.14.0-315.3.beta",
                                          ERA_3_14, 114, 170, 7),
 }
 
 #: Releases beyond the registered build that write the same hash, read from the SDKs
 #: themselves. Stable 3.14.0, 3.14.1, 3.14.2 and 3.14.3 from the dart-archive each carry
-#: `6b959e99...` in gen_snapshot and write it into an AOT snapshot header, the hash the
-#: 3.14.0-315.3.beta build was registered under; tools/tagwatch.py hashes every tag
-#: from source and names any later 3.14 that moves off it.
+#: `6b959e99...` in gen_snapshot and write it into an AOT snapshot header.
+#: tools/tagwatch.py hashes every tag from source and names any later 3.14 with another
+#: hash.
 _RELEASES = {
     "6b959e9909a17b8e29b0663a6d99e646": "3.14.0 to 3.14.3",
 }
 
-#: Carried by a real app in the sweep and still not placed. Bracketed rather than guessed:
-#: the features string has `no-msan`, which dart.cc gained at 3.5.0, and lacks
-#: `shared_data`, which it gained at 3.9.0, so the build is somewhere in 3.5.x-3.8.x. Every
-#: stable and every beta tag in that window reproduces a different hash, which leaves the
-#: dev tags, 1,601 of them, and each costs a 2.5 MiB fetch to test. Recorded here so the
-#: next person starts from the bracket rather than from nothing.
+#: Hashes seen in a real app and not placed. The features string of this one has
+#: `no-msan`, which dart.cc gained at 3.5.0, and lacks `shared_data`, which it gained at
+#: 3.9.0, so the build is somewhere in 3.5.x-3.8.x. Every stable and beta tag in that
+#: window gives a different hash, which leaves the dev tags.
 _UNIDENTIFIED = {
     "853774151675607809640123f1ab2cab": "Dart 3.5.x-3.8.x dev, arm64 android (com.open_usos)",
 }
 
-# Epoch families that are identified but deliberately not claimed. An entry here keeps its
-# hash in the registry so the failure names the release, and gets an empty grammar set so
-# nothing tries to parse it: the alloc pass would otherwise "succeed" on a wrong grammar and
-# hand back a plausible, fictional object graph. A family leaves this set only when the
-# Tier-A gates pass on a real binary. Empty at the moment; 3.1 sat here until its desync
-# was traced to PatchClass dropping origin_class, now carried in _FILL_OVERRIDES below.
+# Epoch families that are identified but not claimed. An entry here keeps its hash in the
+# registry, so the failure names the release, and gets an empty grammar set, so nothing
+# tries to parse it: the alloc pass can succeed on a wrong grammar and return a false
+# object graph. A family leaves this set only when the Tier-A gates pass on a real binary.
 _UNVALIDATED = set()
 
 # Per-epoch fill deltas against the 3.2+ base table in fillwalk._REFS.
 #
-# PatchClass serializes `VISIT_FROM(patched_class) .. to_snapshot(kFullAOT) = script_`, which
-# is patched_class, origin_class and script in 3.1 but only wrapped_class and script from
-# 3.2 on: origin_class was dropped and the first field renamed. Nothing in app_snapshot.cc
-# records that, so a diff of the serializer sees an unchanged grammar while the fill quietly
-# under-reads one ref for every PatchClass, 440 of them in the corpus app, which is the
-# 785 bytes by which the walk arrived early at the following cluster.
-# Scalar op codes, spelled out rather than imported from fillwalk: that module imports
-# clusters, which imports this one, and the letters are part of the on-disk grammar anyway.
+# PatchClass serializes `VISIT_FROM(patched_class) .. to_snapshot(kFullAOT) = script_`:
+# patched_class, origin_class and script in 3.1, and only wrapped_class and script from
+# 3.2. app_snapshot.cc does not show the change, so a diff of the serializer misses it.
+#
+# The scalar op codes are spelled out because fillwalk cannot be imported here: it imports
+# clusters, which imports this module.
 _T, _B = "T", "B"          # signed varint / one raw byte
 
-#: Keyed on the epoch FAMILY, not the release. Every switch below is a property of the
-#: format era, and keying them on the version string meant that registering a second
-#: release of the same era (3.0.1 beside 3.0.6) silently turned four of them off and
-#: produced a profile nobody had asked for. The family name is what the era is called.
+#: Keyed on the epoch family, not the release. Every switch below is a property of the
+#: format era, and a second release of the same era (3.0.1 beside 3.0.6) must get the same
+#: ones.
 _FILL_OVERRIDES = {
     "cidcanonical-3.1": {"PatchClassCid": (3, [], -1, -1)},
     "cidcanonical-2.19": {
         "PatchClassCid": (3, [], -1, -1),
         # TypeParameter is type_test_stub (inherited) plus hash and bound, where 3.1 has
-        # type_test_stub, hash and a single owner, `hash` moved up into AbstractType in
-        # 3.1, so the count coincidentally stays three. The scalars do differ: 2.19 writes
-        # parameterized_class_id as an int32 and base/index as single bytes, and 3.0 widened
-        # the latter two.
+        # type_test_stub, hash and a single owner. `hash` moved up into AbstractType in
+        # 3.1, so the count stays three. The scalars differ: 2.19 writes
+        # parameterized_class_id as an int32 and base/index as single bytes, and 3.0
+        # widened the latter two.
         "TypeParameterCid": (3, [_T, _B, _B, _B], -1, -1),
         "SubtypeTestCacheCid": (1, [], -1, -1),
         "FfiTrampolineDataCid": (4, [_T], -1, -1),
@@ -441,20 +411,18 @@ _FILL_OVERRIDES = {
         # FfiTrampolineData gained the callback-kind byte in 3.1.
         "FfiTrampolineDataCid": (4, [_T], -1, -1),
         # TypeRef: ReadFromTo over type_test_stub (inherited from UntaggedAbstractType,
-        # which is where VISIT_FROM sits) plus its own `type`, and no scalars. The parent's
-        # field is easy to miss, it is also why Type is three refs and not two.
+        # where VISIT_FROM sits) plus its own `type`, and no scalars.
         "TypeRefCid": (2, [], -1, -1),
     },
 }
-#: The scalar and ref shapes 3.13 reads that no earlier AOT snapshot holds. Through 3.12
-#: these objects lived in the vm snapshot, which jadart never walks; 3.13 writes them into
-#: the one snapshot as the targets of its Roots handles (roots.h, HANDLE_ROOTS_LIST), so a
-#: real app carries a cluster of each. Read from app_snapshot.cc and raw_object.h at
-#: 3.13.0: ApiError and UnwindError are `message`, the second with its
-#: is_user_initiated bool; LanguageError is previous_error through formatted_message, a
-#: token position, a bool and an int8; UnhandledException is exception and stacktrace.
-#: Kept off the base table so an older epoch still refuses one of these rather than
-#: read it with a layout nobody checked there.
+#: The shapes of four error clusters that 3.13 writes and no earlier epoch has a row for.
+#: 3.13 writes these objects into its one snapshot as the targets of its Roots handles
+#: (roots.h, HANDLE_ROOTS_LIST), so a real app carries a cluster of each. Read from
+#: app_snapshot.cc and raw_object.h at 3.13.0: ApiError and UnwindError are `message`, the
+#: second with its is_user_initiated bool; LanguageError is previous_error through
+#: formatted_message, a token position, a bool and an int8; UnhandledException is
+#: exception and stacktrace. Kept off the base table so an older epoch refuses one of
+#: these: nobody has checked the layout there.
 _FILL_OVERRIDES["objectheader-3.13"] = {
     "ApiErrorCid": (1, [], -1, -1),
     "UnwindErrorCid": (1, [_B], -1, -1),
@@ -466,23 +434,20 @@ _FILL_OVERRIDES["objectheader-3.13"] = {
 _FILL_OVERRIDES["objectheader-3.14"] = _FILL_OVERRIDES["objectheader-3.13"]
 
 #: Clusters whose objects open with a length that sizes a run of refs, keyed on the
-#: family: name -> (scalars after the length, fixed refs, refs per element). All three
-#: are ReadFromTo(obj, length) in app_snapshot.cc at 3.13.0.
+#: family: name -> (scalars after the length, fixed refs, refs per element). All three are
+#: ReadFromTo(obj, length) in app_snapshot.cc at 3.13.0.
 #:
-#: Closure is length_and_flags, hash and function, then `length` data slots
-#: (raw_object.h, COMPRESSED_VARIABLE_POINTER_FIELDS after `function`). The one real
-#: app holds 454 of them, 434 of length 1 and 20 of length 2, which is enough to pin
-#: both numbers: no other fixed and per-element count reads the same total. Any other
-#: length is that line extended, on the source's word.
+#: Closure is length_and_flags, hash and function, then `length` data slots (raw_object.h,
+#: COMPRESSED_VARIABLE_POINTER_FIELDS after `function`). Both counts were checked on a
+#: real app, with closures of length 1 and 2. Any other length rests on the source alone.
 #:
-#: ContextScope and LocalVarDescriptors have None for the per-element count, which
-#: means only an EMPTY one is read. Both are debugging data the precompiler drops, so
-#: a product AOT snapshot holds exactly the empty singleton of each, there as a Roots
-#: handle, and that is all any binary here has shown: the length, and for ContextScope
-#: the is_implicit bool behind it. The source says what a longer one would hold (ten
-#: pointers per ContextScope variable; a name per LocalVarDescriptors entry and then
-#: five scalars each), but nothing has checked a byte of that, so one with a length
-#: is refused rather than read on the source's word.
+#: ContextScope and LocalVarDescriptors have None for the per-element count, which means
+#: only an empty one is read. Both are debugging data the precompiler drops, so a product
+#: AOT snapshot holds only the empty singleton of each, there as a Roots handle: the
+#: length, and for ContextScope the is_implicit bool behind it. The source gives a longer
+#: one ten pointers per ContextScope variable, and a name per LocalVarDescriptors entry
+#: and then five scalars each. No binary has confirmed that, so one with a length is
+#: refused.
 _FILL_SIZED = {
     "objectheader-3.13": {
         "ClosureCid": ([], 3, 1),
@@ -491,24 +456,20 @@ _FILL_SIZED = {
     },
 }
 #: 3.14 reads the three the same way. LocalVarDescriptors entries became refs to
-#: LocalVarDescriptor objects, one per entry where 3.13 had a name, which changes what a
-#: longer one would hold and not the empty one a product build carries, so it stays
-#: refused past its length (#449).
+#: LocalVarDescriptor objects, one per entry where 3.13 had a name. The empty one a
+#: product build carries is unchanged, and one with a length is still refused (#449).
 _FILL_SIZED["objectheader-3.14"] = _FILL_SIZED["objectheader-3.13"]
-#: One snapshot per library, from 3.13 (DESIGN 3). The class alloc, the Closure length
-#: and the Code cluster's two stub refs all arrived with it and are switched separately
-#: on the Epoch, so a later release that moves one of them moves one line here.
+#: One snapshot per library, from 3.13 (DESIGN 3). The class alloc, the Closure length and
+#: the Code cluster's two stub refs arrived with it. Each is its own switch on the Epoch,
+#: so a later release can change one of them alone.
 _MERGED = frozenset({"objectheader-3.13", "objectheader-3.14"})
 #: ProgramDeserializationRoots::AddBaseObjects at 3.13.0: null, false, true and the four
 #: sentinels.
 _MERGED_BASE_OBJECTS = 7
 #: The targets a family's grammar has passed the gates on, where that is not all three.
-#: 3.13 is here because the one 3.13 binary there is to check against is arm64 android:
-#: nothing has read an uncompressed (iOS, arm32) 3.13 snapshot, and claiming those on
-#: the strength of this one would be the guess the gates exist to prevent. The key is
-#: (word size, compressed), so it lets an x64 android 3.13 build in as well, as it does
-#: for every other epoch, with no 3.13 binary of that architecture behind it.
-#: 3.14 for the same reason: its one build here is the arm64 android corpus app (#449).
+#: The only 3.13 and 3.14 binaries checked are arm64 android (#449), so uncompressed
+#: targets (iOS, arm32) are not claimed. The key is (word size, compressed), so an x64
+#: android build is let in as well, with no binary of that architecture behind it.
 _GRAMMARS = {"objectheader-3.13": frozenset({(8, True)}),
              "objectheader-3.14": frozenset({(8, True)})}
 #: Every target any epoch's grammar covers.
@@ -529,11 +490,11 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
     _EPOCHS[_h] = Epoch(
         name=_name, dart=_dart, cid_table=_table, releases=_RELEASES.get(_h, ""),
         # ClassIdTag is `BitField<..., SizeTagBits::kNextBit, 20>` throughout this era, so
-        # the cid field sits at bit 12 in all of them. The IMMUTABLE bit did move: a
-        # canonical String cluster tag reads 0x5d082 on 3.12.2 (bit 7) and 0x5d042 on 3.11.5
-        # (bit 6), and 3.4's raw_object.h still spells kImmutableBit = 6 as a literal.
-        # immutable bit 0 marks the pre-3.4 packing, where the flag does not exist and the
-        # cid is not a bitfield at all.
+        # the cid field is at bit 12 in all of them. The immutable bit moved: a canonical
+        # String cluster tag reads 0x5d082 on 3.12.2 (bit 7) and 0x5d042 on 3.11.5 (bit
+        # 6), and 3.4's raw_object.h spells kImmutableBit = 6 as a literal. An immutable
+        # bit of 0 in the table marks the pre-3.4 packing, which has no such flag and
+        # where the cid is not a bitfield.
         tag=(TagLayout(packing="cid_and_canonical") if _imm == 0 else
              TagLayout(cid_shift=12, cid_bits=20, canonical_bit=1, immutable_bit=_imm)),
         num_predefined_cids=_table.num_predefined,
@@ -564,12 +525,11 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
 
 
 def resolve(version_hash: str, features: str) -> Profile | None:
-    """Resolve (hash, features) -> Profile, or None when the hash is unknown.
+    """Resolve (hash, features) to a Profile, or None when the hash is unknown.
 
-    Returning None keeps the fail-loud contract for an unknown version. A KNOWN version on
-    a target we have no grammar for is a different failure and raises UnsupportedTarget
-    instead, because continuing would start a walk that can pass the alloc-pass self-check
-    while parsing the wrong grammar."""
+    Raises UnsupportedTarget for a known version on a target with no grammar, or where
+    the features string names no architecture or pointer model. Continuing would start
+    a walk that can pass the alloc-pass self-check with the wrong grammar."""
     epoch = _EPOCHS.get(version_hash)
     if epoch is None:
         return None                     # unknown epoch: caller raises UnknownEpoch
@@ -580,18 +540,17 @@ def resolve(version_hash: str, features: str) -> Profile | None:
             f"{'architecture' if f['arch'] is None else 'pointer model'}: {features!r}")
     arch = Arch(name=f["arch"], word_size=_ARCH_WORDS[f["arch"]], compressed=f["compressed"])
     if not epoch.grammars:
-        # Identified but unsupported: we know which release this is, we just have no
-        # validated cluster grammar for it. Saying so beats blaming the pointer model.
+        # Identified, but with no validated cluster grammar for any target, so the message
+        # must not blame the pointer model.
         raise UnsupportedTarget(
             f"epoch {epoch.name} (dart {epoch.dart}) is identified but has no validated "
             f"cluster grammar, so there is nothing to parse it with. Deriving one means "
             f"working out this release's per-cluster ReadAlloc deltas and confirming them "
             f"with `--verify` on a binary built by that SDK.")
     if arch.grammar_key not in epoch.grammars and arch.grammar_key in _ALL_GRAMMARS:
-        # A grammar jadart has, held back for this release: nothing built by it for
-        # this target has been through the gates yet (_GRAMMARS). Blaming the pointer
-        # model, as the message below does, would say the reading is missing when what
-        # is missing is the evidence.
+        # A grammar jadart has, held back for this release: no build of it for this target
+        # has been through the gates (_GRAMMARS). The message below would say the grammar
+        # is missing.
         gated = ", ".join(f"{w * 8}-bit {'compressed' if c else 'uncompressed'}"
                           for w, c in sorted(epoch.grammars))
         raise UnsupportedTarget(
@@ -620,12 +579,9 @@ def known_hashes() -> list[str]:
 def _release_order(dart: str) -> tuple:
     """Sort key for a Dart release, prereleases included.
 
-    `3.3.0-174.2.beta` sorts before `3.3.0`, which is where it was built: a beta carries
-    the version it is working TOWARDS. Splitting on dots and calling int() was enough while
-    every registered epoch was a stable release, and stopped being enough the moment a real
-    app turned out to be running a beta, it raised ValueError from inside the handler
-    that builds the unknown-epoch message, so an unplaceable binary reported a parse error
-    instead of the name of the thing that could not be placed."""
+    `3.3.0-174.2.beta` sorts before `3.3.0`: a beta carries the version it is working
+    towards. Must not raise on a prerelease, because the unknown-epoch message is built
+    with it."""
     base, _, pre = dart.partition("-")
     nums = tuple(int(p) if p.isdigit() else 0 for p in base.split("."))
     # A stable release is later than every prerelease of the same number, so it sorts last.

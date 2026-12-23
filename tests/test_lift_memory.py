@@ -510,14 +510,6 @@ def test_a_displacement_below_the_base_is_not_a_negative_field_offset():
     rule for every base: the displacement goes into the base expression and the offset
     stays a field offset, which is what the lifter already prints when the same address
     arrives in a register first.
-
-    The other tools do the same or refuse. Ghidra composes the identical default name,
-    `field_0x` + hex, only after `if (ct->getSize() <= suboff || suboff < 0) throw
-    LowlevelError("PTRSUB out of bounds into struct")` (printc.cc, PrintC::opPtrsub).
-    Hex-Rays moves the negative part into the base: a structure offset applied to a
-    negative number "usually converts the whole (var-num) expression into the
-    CONTAINING_RECORD macro". Binary Ninja cannot spell one, a member offset being
-    unsigned.
     """
     from jadart.expr import lift_function
 

@@ -13,8 +13,7 @@ from helpers import (
 
 
 def test_library_url_maps_to_a_path_like_its_package():
-    # One file per library, in a layout people already know from jadx: a tree mirroring
-    # the program's own package structure.
+    # One file per library, in a tree that mirrors the program's own packages.
     from jadart.export import library_path
     assert library_path("package:myapp/main.dart") == os.path.join("myapp", "main.dart")
     assert library_path("package:flutter/src/widgets/framework.dart") == os.path.join(
@@ -270,8 +269,7 @@ def test_export_takes_a_number_of_processes_from_one(capsys):
 
 
 def test_export_accepts_an_apk():
-    # jadx takes the container. Making a user find lib/arm64-v8a/libapp.so
-    # first is a poor greeting, and it is the step most likely to be got wrong.
+    # The user gives the APK and does not have to find libapp.so in it first.
     import tempfile, zipfile
     from jadart.source import open_source
     from jadart.errors import InputError

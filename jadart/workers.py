@@ -1,16 +1,15 @@
-"""One long job shared among processes, with the answers in the order of the work.
+"""Shares one long job among processes and gives the answers in the order of the work.
 
-Lifting is Python from end to end, so threads take turns and only processes run at once.
-A worker here is a fork: it starts with everything the parent has read, where a fresh
-process would read the binary again. Little of the memory stays shared for long, as
-CPython counts references in the objects themselves: a worker comes to hold about two
-thirds of what the parent does, which is what `automatic` allows for. Where there is no
-fork (Windows), or another thread is running, which a fork would leave holding its locks
-for ever, the caller does the work itself.
+Lifting is all Python, so threads would take turns and only processes run at once. A
+worker is a fork: it starts with everything the parent has read, where a fresh process
+would read the binary again. Little of that memory stays shared for long, because CPython
+counts references in the objects themselves, and `automatic` allows for that. Where there
+is no fork (Windows) or another thread is running, whose locks a fork would leave held for
+ever, the caller does the work itself.
 
-A worker only ever saves time. One that fails at a piece of work, or dies, leaves the
-piece to the caller, who does it in its own process and meets there whatever the worker
-met: the same error, at the same point, as if there had been no worker.
+A worker that fails at a piece of work, or dies, leaves the piece to the caller. The
+caller does it in its own process and meets the same error at the same point as if there
+had been no worker.
 """
 from __future__ import annotations
 
@@ -24,15 +23,14 @@ import struct
 import sys
 import threading
 
-#: How many pieces the work may be cut in. A piece is handed out as one byte of a pipe
-#: all the workers read, which the smallest pipe a system gives holds without a reader.
+#: The most pieces the work may be cut into. A piece is one byte in a pipe all the workers
+#: read, and the smallest pipe a system gives holds this many without a reader.
 MAX_PIECES = 256
 
-#: As many workers as are started unasked. Ten were 6 to 11% faster than eight, for a
-#: fifth more memory.
+#: The most workers started unasked. More gain little for the memory they take.
 MAX_JOBS = 8
 
-#: Where Linux says how much memory a container may take, control groups 2 and 1.
+#: Where Linux says how much memory a container may take: control groups 2, then 1.
 _LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
 
 _SIZE = struct.Struct("<Q")
@@ -47,8 +45,8 @@ def cpus() -> int:
 
 
 def _allowed(have: int) -> int:
-    """`have`, or the memory limit of the container this runs in where that is less. The
-    machine's own size is what a container sees, whatever it was given of it."""
+    """`have`, or the memory limit of the container this runs in where that is less.
+    Inside a container the system reports the whole machine's memory."""
     for name in _LIMITS:
         try:
             with open(name, encoding="ascii") as fh:
@@ -60,7 +58,8 @@ def _allowed(have: int) -> int:
 
 def automatic() -> int:
     """How many workers to start when nobody said: one per CPU up to MAX_JOBS, and no
-    more than would take a quarter of the machine's memory at what this process holds."""
+    more than fit in a quarter of the machine's memory if each holds what this process
+    does. At least one."""
     jobs = min(cpus(), MAX_JOBS)
     try:
         import resource
@@ -74,16 +73,19 @@ def automatic() -> int:
 
 
 def can_fork() -> bool:
-    # `threading` does not know of a thread started below it, as pytest-xdist's is.
+    # `threading` does not know of a thread started through `_thread`, as pytest-xdist's
+    # is.
     below = getattr(_thread, "_count", int)()       # all but the main thread
     return hasattr(os, "fork") and threading.active_count() == 1 and not below
 
 
 def spread(work, pieces: list, jobs: int):
     """Yield the answer for each item of each of `pieces`, a list of lists of items, in
-    order: what `work(piece)` gave, a list as long as the piece, worked out in one of
-    `jobs` forked processes. An item is None where no worker gave its answer, and is the
-    caller's to work out. Close it to stop the workers early."""
+    order. `work(piece)` runs in one of `jobs` forked processes and gives a list as long
+    as the piece.
+
+    An item is None where no worker gave its answer, and is the caller's to work out.
+    Close the generator to stop the workers early."""
     try:
         asks, ask = os.pipe()
     except OSError:                             # out of descriptors
@@ -104,8 +106,8 @@ def spread(work, pieces: list, jobs: int):
         except ChildProcessError:               # the caller has children reaped for it
             pass
 
-    # A collection in a worker would write to every object there is, and so copy all of
-    # what the parent read. Set aside, they are not looked at.
+    # A collection in a worker would write to every object the parent read, and so copy
+    # them all. Frozen objects are not looked at.
     gc.collect()
     gc.freeze()
     try:
@@ -155,13 +157,13 @@ def spread(work, pieces: list, jobs: int):
 
 
 def _worker(work, pieces, asks, w, others) -> None:
-    """A forked process: answer pieces until none is left, and end without returning,
+    """A forked process: answer pieces until none is left. It ends without returning,
     so that nothing of the parent's is run, flushed or cleaned up twice."""
     try:
         # A Ctrl-C reaches every process of the terminal, and the parent reports it.
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         # The reading ends of the workers before this one. Held open, they would keep
-        # those writing to a parent that is gone.
+        # those workers writing to a parent that is gone.
         for fd in others:
             os.close(fd)
         with open(w, "wb") as out:
