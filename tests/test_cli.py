@@ -1,0 +1,667 @@
+"""The command line: listing commands, options, JSON output, refusals."""
+import json
+import os
+import re
+import struct
+
+import pytest
+
+import jadart
+from jadart.snapshot import parse_blob
+
+from helpers import (
+    CLEAN, _ahead_486, _lift_json, _merged_elf, _merged_macho, _needs_capstone, _skip,
+)
+
+
+def test_classes_carry_their_library():
+    # Telling application code from framework code has to come from the snapshot itself.
+    # Every Class records the library it was declared in, so this needs no reference binary,
+    # no locally built comparison app, and no hardcoded list of framework packages, all of
+    # which break on a different Flutter version or a different set of dependencies.
+    from jadart.program import recover_program
+    prog = recover_program(CLEAN)
+    libs = prog.libraries()
+    assert len(libs) > 100, f"only {len(libs)} libraries resolved"
+    assert any(u.startswith("dart:") for u in libs)
+    assert any(u.startswith("package:flutter") for u in libs)
+    # the corpus app's own package, found without comparing against anything
+    own = [u for u in libs if u.startswith("package:flubench_corpus")]
+    assert own, f"the app's own library was not found among {len(libs)}"
+    names = {k.name for u in own for k in libs[u]}
+    assert "BenchAccount" in names
+    assert [k for k in prog.classes if k.name == "BenchAccount"][0].library.startswith(
+        "package:flubench_corpus")
+
+
+def test_lift_and_disasm_by_address_name_the_range_as_functions_does():
+    """`lift` and `disasm` asked for a range by its address printed `sub_0x1e9c18` where
+    `functions` lists it as `build`, and the two commands disagreed on one range (#406).
+    They now take the name from callgraph.range_names, as `functions` and `xrefs` do, in
+    the text header and in the `-j` name, and keep `sub_0x...` for a range with none."""
+    _needs_capstone()
+    import io
+    import json
+    import contextlib
+    from jadart import cli
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main([*argv])
+        assert rc == 0, argv
+        return out.getvalue()
+
+    for addr, name in (("0x1e9c18", "build"), ("0x13f034", "_parse@0150898"),
+                       ("0x136b08", "sub_0x136b08")):
+        head = [ln for ln in run("lift", CLEAN, addr).splitlines()
+                if ln.startswith("// ")]
+        assert head[0].startswith(f"// {name}("), head[0]
+        head = [ln for ln in run("disasm", CLEAN, addr).splitlines()
+                if ln.startswith("// ")]
+        assert head[0].startswith(f"// {name}  @ {addr}"), head[0]
+        for cmd in ("lift", "disasm"):
+            doc = json.loads(run(cmd, CLEAN, addr, "-j"))
+            assert [f["name"] for f in doc["functions"]] == [name], (
+                cmd, doc["functions"])
+
+
+def test_json_output_is_one_parseable_document():
+    # `-j` is what makes this composable with everything else a reverse engineer already
+    # runs. One object per invocation, never a stream, so a caller can json.load it whole.
+    import json
+    import io
+    import contextlib
+    from jadart import cli
+
+    for argv in (["info", CLEAN, "-j"],
+                 ["verify", CLEAN, "-j"],
+                 ["classes", CLEAN, "-f", "BenchAccount", "-j"],
+                 ["strings", CLEAN, "-g", "FLUBENCH", "-j"]):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(argv)
+        doc = json.loads(buf.getvalue())          # raises if anything else leaked to stdout
+        assert doc["ok"] is True, argv
+        assert rc == 0, argv
+
+    # a failure is JSON too, with the same exit code, so a script never reads stderr
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cli.main(["lift", CLEAN, "no_such_symbol_anywhere", "-j"])
+    doc = json.loads(buf.getvalue())
+    assert doc["ok"] is False and doc["count"] == 0
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cli.main(["info", __file__, "-j"])   # a .py file is not a snapshot
+    doc = json.loads(buf.getvalue())
+    assert doc["ok"] is False and doc["exit"] == rc and doc["type"]
+
+
+def test_json_output_is_compact_off_a_terminal_and_indented_on_one():
+    # An agent reads -j through a pipe and pays for every byte. Two-space indentation was
+    # a quarter of `lift -j`, so a pipe gets the compact form; a person at a terminal still
+    # gets it indented. The value is the same either way.
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    for argv in (["info", CLEAN, "-j"],                       # success
+                 ["classes", CLEAN, "-f", "BenchAccount", "-j"],
+                 ["lift", CLEAN, "no_such_symbol_anywhere", "-j"],   # a miss
+                 ["info", __file__, "-j"]):                   # bad input, _json_error
+        pipe, tty = io.StringIO(), Tty()
+        with contextlib.redirect_stdout(pipe):
+            rc_pipe = cli.main(argv)
+        with contextlib.redirect_stdout(tty):
+            rc_tty = cli.main(argv)
+        assert rc_pipe == rc_tty, argv
+        text = pipe.getvalue()
+        assert text.endswith("\n") and text.count("\n") == 1, (argv, text[:200])
+        doc = json.loads(text)
+        assert text == json.dumps(doc, separators=(",", ":"), default=str) + "\n", argv
+        assert json.loads(tty.getvalue()) == doc, argv
+        assert "\n  \"" in tty.getvalue(), argv
+
+
+def _crafted_constants(*argv):
+    """(exit code, stdout, stderr) of `constants` over a crafted pool: 0x10 holds a long
+    string, 0x18 shares 0x10's list, 0x20 names the long string twice."""
+    import contextlib
+    import io
+    from types import SimpleNamespace
+    from unittest import mock
+    from jadart import cli, disasm
+
+    fr = SimpleNamespace(pool=[("ref", 1), ("ref", 1), ("ref", 2), ("ref", 3)],
+                         arrays={1: (10, 11), 2: (11, 12, 11), 3: (12,)},
+                         smi_values={10: 7}, strings={11: "L" * 300, 12: "short"},
+                         functions=[], names={})
+    loaded = (SimpleNamespace(arch=None), fr, None)
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(disasm, "load_instructions", lambda _p: loaded), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = cli.main(list(argv))
+        except SystemExit as e:
+            rc = e.code
+    return rc, out.getvalue(), err.getvalue()
+
+
+def test_constants_prints_the_one_list_a_body_names():
+    """A body names one table, `const[47] @0xb9b0{...}`, and `constants` printed every
+    table in the binary to show it: 173,012 bytes on FluffyChat for one lookup (#357).
+    `constants <libapp.so> 0xb9b0`, or `@0xb9b0` as the body spells it, prints that one.
+
+    Listed alone, it is whole: a slot sharing another's list, or a long string listed
+    earlier in the full dump, is spelled out, never sent to a line this run left out."""
+    import json
+    long_ = "L" * 300
+    rc, out, _ = _crafted_constants("constants", CLEAN, "0x18")
+    assert (rc, out) == (0, f'0x18\t[2]\t0x7, "{long_}"\n'), (rc, out[:200])
+    rc, out, _ = _crafted_constants("constants", CLEAN, "@0x20")
+    assert (rc, out) == (0, f'0x20\t[3]\t"{long_}", "short", same as 0x20[0]\n'), \
+        (rc, out[:200])
+    rc, out, _ = _crafted_constants("constants", CLEAN, "@0x28", "-j")
+    assert rc == 0, out
+    assert json.loads(out) == {"ok": True, "count": 1, "constants": [
+        {"offset": 0x28, "length": 1, "elements": ["short"]}]}
+    # No offset is the whole listing, as before.
+    rc, out, _ = _crafted_constants("constants", CLEAN)
+    assert rc == 0 and out.count("\n") == 4 and "same as 0x10\n" in out, out[:200]
+
+
+def test_constants_at_an_offset_that_is_no_list_is_a_miss():
+    """An offset no const list sits at exits 1 and says so, and prints nothing on stdout:
+    not the list before it, not the one after (#357). `-j` says it as `"ok": false` with
+    the same exit, and an offset that is not a number is a usage error."""
+    import json
+    for off in ("0x11", "@0x1c", "0x30"):
+        rc, out, err = _crafted_constants("constants", CLEAN, off)
+        assert (rc, out) == (1, ""), (off, rc, out)
+        assert "no const list at pool offset" in err, (off, err)
+    rc, out, _ = _crafted_constants("constants", CLEAN, "0x11", "-j")
+    assert rc == 1
+    assert json.loads(out) == {"ok": False, "offset": 0x11, "count": 0, "constants": [],
+                               "error": "no const list at pool offset 0x11"}
+    rc, out, err = _crafted_constants("constants", CLEAN, "@b9b0")
+    assert (rc, out) == (2, "") and "invalid pool offset" in err, (rc, out, err)
+
+
+def test_json_and_text_agree_on_exit_codes():
+    # `jadart -j verify` printed "ok": false on a failed gate and exited 0, so a script
+    # branching on $? saw success where a human reading the same run saw failure.
+    import io
+    import contextlib
+    from jadart import cli
+
+    class Args:
+        libapp = CLEAN
+        json = False
+        symbol = "definitely_not_a_function_name"
+
+    for as_json in (False, True):
+        Args.json = as_json
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.cmd_lift(Args())
+        assert rc == cli.EXIT_MISS, f"json={as_json}: a miss must exit {cli.EXIT_MISS}"
+        if as_json:
+            import json
+            assert json.loads(buf.getvalue())["ok"] is False
+
+
+def test_chain_future_names_the_answer_of_its_subtype_test():
+    """_chainFuture in the clean build calls a subtype test cache stub and tests its
+    answer in x7; the name it tests is the call's (#490)."""
+    _needs_capstone()
+    if not os.path.exists(CLEAN):
+        _skip("  SKIP test_chain_future_names_the_answer_of_its_subtype_test (no fixture)")
+    from jadart.cli import main
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["lift", CLEAN, "0x20058"]) == 0
+    body = [ln.strip() for ln in buf.getvalue().splitlines()]
+    at = body.index("var t0 = pool_0x28.field_0x8(...);")
+    # (a name for the value its two arms leave may be declared in between)
+    assert "if (t0 != NULL) {" in body[at + 1:at + 3] and "var t0;" not in body
+
+
+def test_a_bad_sigs_file_is_a_typed_input_error_on_the_cli(tmp_path, capsys):
+    """functions and symbols with a bad --sigs exit 2 with the path in the message, and
+    -j prints a typed document, not the internal-error one that asks for a bug report."""
+    import json
+    from jadart import cli
+    if not os.path.exists(CLEAN):
+        _skip("  SKIP test_a_bad_sigs_file_is_a_typed_input_error_on_the_cli "
+              "(no clean fixture)")
+    hosts = tmp_path / "hosts"
+    hosts.write_text("127.0.0.1 localhost\n")
+    bad = tmp_path / "bad.sig"
+    bad.write_text("# jadart-signatures-1\nb\tnothex\tx\n")
+    for sigs in (str(tmp_path / "missing.sig"), str(tmp_path), str(hosts), str(bad)):
+        for command in ("functions", "symbols"):
+            assert cli.main([command, CLEAN, "--sigs", sigs]) == 2, (command, sigs)
+            err = capsys.readouterr().err
+            assert sigs in err and "internal error" not in err, err
+            assert cli.main([command, CLEAN, "-j", "--sigs", sigs]) == 2
+            doc = json.loads(capsys.readouterr().out)
+            assert doc["ok"] is False and "internal" not in doc, doc
+            assert sigs in doc["error"], doc
+
+
+def test_info_exposes_the_anchor_so_a_caller_can_do_the_arithmetic():
+    """`info -j` carries the anchor symbol, its address and the rule, so a consumer that
+    only has a pc_offset can work out the address itself."""
+    import io
+    import json as _json
+    import contextlib
+    from jadart import cli
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = cli.main(["info", CLEAN, "-j"])
+    assert rc == cli.EXIT_OK
+    doc = _json.loads(buf.getvalue())
+    a = doc["anchor"]
+    assert a["symbol"] == "_kDartIsolateSnapshotInstructions"
+    assert a["va"] == 0x136A80 and a["file_offset"] == 0x136A80
+    assert a["container"] == "elf"
+    assert "anchor.va + pc_offset" in doc["address_rule"]
+
+
+def test_a_string_is_found_as_typed_and_as_printed():
+    """A literal is printed escaped, so `xrefs string` and `strings -g` take a pattern as
+    printed or as the raw characters alike. The clean fixture's U+202B is printed as
+    `\\u202b`: after #78 xrefs matched only that spelling and `strings -g` only the raw
+    character."""
+    import io
+    import json
+    import contextlib
+    from jadart import cli
+    if not os.path.exists(CLEAN):
+        _skip("  SKIP test_a_string_is_found_as_typed_and_as_printed (no fixture)")
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main(list(argv))
+        return rc, out.getvalue()
+    for pattern in ("\u202b", "\\u202b"):
+        for exact in ((), ("--exact",)):
+            rc, out = run("xrefs", CLEAN, "string", pattern, "-j", *exact)
+            doc = json.loads(out)
+            offsets = [e["pool_offset"] for e in doc["entries"] + doc.get("unloaded", [])]
+            assert rc == 0 and 0x3878 in offsets, (ascii(pattern), exact, doc)
+        rc, out = run("strings", CLEAN, "-p", "-g", pattern)
+        assert rc == 0 and "\\u202b" in out.splitlines(), (ascii(pattern), out[:200])
+        rc, out = run("strings", CLEAN, "-g", pattern)        # the default view too
+        assert rc == 0 and "  \\u202b" in out.splitlines(), (ascii(pattern), out[-300:])
+
+
+def test_info_prints_the_header_fields_escaped(monkeypatch, capsys):
+    """`info` printed the snapshot header's features, and under --lenient its version
+    hash, as the file had them, so a crafted header put an escape sequence on the
+    terminal of a strict, supported binary (#78)."""
+    import unicodedata
+    from jadart import cli, snapshot
+    real = snapshot.parse_libapp_with_anchor
+
+    def crafted(*a, **k):
+        snaps, anchor = real(*a, **k)
+        for h in snaps.values():
+            h.features = "\x1b[31m\u202e " + h.features
+        return snaps, anchor
+    monkeypatch.setattr(snapshot, "parse_libapp_with_anchor", crafted)
+    assert cli.main(["info", CLEAN]) == 0
+    out = capsys.readouterr().out
+    assert not [c for c in out if unicodedata.category(c)[0] == "C" and c not in "\n\t"]
+    assert "features        \\u001b[31m\\u202e " in out, out
+
+
+def test_copywith_on_the_clean_fixture_untags_its_named_argument_index_signed():
+    """#285 as reported: the named-argument walk at 0x5d10 on the clean fixture adds one
+    Smi to the index with `add w2, w5, #2` and untags it with `sbfx x5, x2, #1, #0x1f`,
+    and `lift` printed `((x2 << 1) + 2).toUnsigned(32) >> 1`. Through the library API and
+    `lift`, each of the six reads the low half signed."""
+    _needs_capstone()
+    import contextlib
+    import io
+    from jadart import cli
+    body = [ln.strip() for ln in jadart.decompile(CLEAN, "0x5d10")[0]["body"]]
+    assert "t2 = ((t0 << 1) + 2).toSigned(32) >> 1;" in body, body
+    assert sum(".toSigned(32) >> 1;" in ln for ln in body) == 6, body
+    assert not [ln for ln in body if ".toUnsigned(32) >> 1" in ln], body
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["lift", CLEAN, "0x5d10"]) == 0
+    assert "t2 = ((t0 << 1) + 2).toSigned(32) >> 1;" in out.getvalue(), out.getvalue()
+
+
+def test_lift_json_lists_each_callee_with_its_kind_address_and_count():
+    """An agent reading `lift -j` had to grep `body` for calls and strings, and could not
+    tell a call through a selector from one to an address. Each function now carries
+    `calls`, one entry per callee in order of first appearance, taken from what the
+    lifter resolved while printing: a direct call and an allocation with the range they
+    go to, a stub, a tail branch, a virtual call by its selector and no address, and a
+    call through a value by the expression it calls. A call printed `(...)` counts."""
+    _needs_capstone()
+    f = _lift_json("benchFetchToken")
+    # The stub that starts the async function prints as a call by name, a stub; the
+    # await and the return through its stub print as neither and are not calls (#462).
+    assert [(c["name"], c["kind"]) for c in f["calls"]] == [
+        ("InitAsync", "stub"), ("Future.delayed", "direct"), ("List", "alloc"),
+        ("_interpolate@0150898", "direct")], f["calls"]
+    # one address, the one every command takes back, and a count only past one
+    assert f["calls"][1] == {"name": "Future.delayed", "kind": "direct",
+                             "va": 0x1c15ec}, f["calls"][1]
+    assert f["strings"] == [{"text": '"FLUBENCH{async_marker}:"', "pool": "0x96f8"}]
+    # a call printed with its arguments cut, `Positioned.directional(...)`
+    f = _lift_json("0x23e510")
+    assert "return Positioned.directional(...);" in f["body"]
+    assert ("Positioned.directional", "direct") in [(c["name"], c["kind"])
+                                                     for c in f["calls"]]
+    # a virtual call: the selector as printed and no address; a throw stub
+    f = _lift_json("0x280d70")
+    assert f["calls"] == [{"name": "build", "kind": "virtual"},
+                          {"name": "NullCastError", "kind": "stub",
+                           "va": 0x2d5d00}], f["calls"]
+    # a call through a value: the expression, no address
+    f = _lift_json("0x284a18")
+    assert f["calls"] == [{"name": "this.field_0x10.field_0x20",
+                           "kind": "indirect"}], f["calls"]
+    # a thrown error built by a direct call, and the String it reads
+    f = _lift_json("0x23e4dc")
+    assert [(c["name"], c["kind"]) for c in f["calls"]] == [
+        ("FlutterError.", "direct"), ("throw", "stub")], f["calls"]
+    [s] = f["strings"]
+    assert s["pool"] == "0xf470" and s["text"].startswith('"Widgets that mix ')
+    assert s["text"] in "\n".join(f["body"])
+    # a tail branch to another range, by the name the body prints for it (#359)
+    f = _lift_json("0x29d64c")
+    assert f["body"] == ["return Resume(...);"], f["body"]
+    assert f["calls"] == [{"name": "Resume", "kind": "tail",
+                           "va": 0x2d32a8}], f["calls"]
+    # a class's allocation stub: the class, and the shared stub it allocates through
+    f = _lift_json("0x137250")
+    assert f["body"] == ["return new Matrix4();"], f["body"]
+    assert f["calls"] == [{"name": "Matrix4", "kind": "alloc",
+                           "va": 0x2d43e4}], f["calls"]
+    # neither: both fields are there, empty
+    f = _lift_json("benchWithdraw")
+    assert f["calls"] == [] and f["strings"] == []
+
+
+def test_a_pool_slot_that_holds_a_const_instance_prints_it():
+    """`DiagnosticsNode.message` stored `pool_0x2318` and `pool_0x2138`, an instance of
+    `_NoDefaultValue` and the `DiagnosticLevel` enum's `info`, both stated by the
+    snapshot. A slot loaded into an x register prints the instance now: an enum value by
+    the `_name` it holds, any other instance as its class and its fields (#363)."""
+    _needs_capstone()
+    from jadart.cli import main
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["lift", CLEAN, "DiagnosticsNode.message"]) == 0
+    assert buf.getvalue().splitlines()[1:7] == [
+        "  var t0 = new DiagnosticsProperty();",
+        "  t0.field_0x24 = const _NoDefaultValue@19198569{};",
+        "  t0.field_0x14 = false;",
+        "  t0.field_0x1c = true;",
+        "  t0.field_0x28 = DiagnosticLevel.info;",
+        "  return t0;"]
+
+
+def test_the_clean_fixture_closures_name_their_function_and_context():
+    # benchMakeAdder returns `(int x) => base + x`: an anonymous closure, the range
+    # right after it, over the context that holds `base`. `_run` hands setState one.
+    _needs_capstone()
+    import io
+    import contextlib
+    from jadart import cli
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            assert cli.main([*argv]) == 0, argv
+        return out.getvalue()
+    body = run("lift", CLEAN, "benchMakeAdder")
+    m = re.search(r"return new Closure\((sub_0x[0-9a-f]+), (t\d+)\);", body)
+    assert m, body
+    assert f"var {m.group(2)} = new Context();" in body, body
+    inner = run("lift", CLEAN, m.group(1))
+    assert inner.startswith("// <anonymous closure>("), m.group(1)
+    assert re.search(r"setState\(this, new Closure\(sub_0x[0-9a-f]+, t\d+\)\);",
+                     run("lift", CLEAN, "_run")), run("lift", CLEAN, "_run")
+
+
+def test_the_clean_fixture_awaits_and_returns_in_its_async_functions():
+    """`benchFetchToken` is `await Future.delayed(...)` and a return of an interpolated
+    string, and `_run` awaits it and returns null. Both printed three calls to
+    `sub_0x...` and a `goto` (#462)."""
+    _needs_capstone()
+    import io
+    import contextlib
+    from jadart import cli
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            assert cli.main([*argv]) == 0, argv
+        return out.getvalue()
+    body = run("lift", CLEAN, "benchFetchToken")
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    assert "InitAsync(...);" in lines, body
+    assert any(re.fullmatch(r"await Future\.delayed\(.*\);", ln) for ln in lines), body
+    assert re.fullmatch(r"return _interpolate@\d+\(t\d+\);", lines[-1]), body
+    assert "sub_0x" not in body and "goto" not in body, body
+    body = run("lift", CLEAN, "_run")
+    mine = body[body.index("benchRunAll"):]
+    m = re.search(r"var (t\d+) = benchFetchToken\(t\d+\);\n\s*var (t\d+) = await \1;\n"
+                  r"\s*t\d+\.field_0x18 = \2;\n", mine)
+    assert m, body
+    assert "return NULL;" in mine[m.end():].split("\n\n")[0], body
+
+
+# -- four kinds of input refused by name (docs/whats-coming.md) ----------------------
+
+def _header_463(kind: int, rest: bytes) -> bytes:
+    """A snapshot header: magic, length, `kind`, then `rest` at offset 20, padded."""
+    body = (struct.pack("<I", 0xDCDCF5F5) + bytes(16) + rest).ljust(96, b"\x00")
+    return body[:4] + struct.pack("<qq", len(body), kind) + body[20:]
+
+
+#: A module snapshot header (module_snapshot.cc:2162-2190): kind 3, then the varint 0x81
+#: for format version 1 where an AOT header has its hash, then the CPU name and a NUL.
+_MODULE_463 = _header_463(3, b"\x81arm64\x00\x01\x02\x03")
+
+
+def _arm64e_macho_463() -> bytes:
+    """The minimal merged Mach-O with its cpusubtype patched to arm64e."""
+    out = bytearray(_merged_macho(_header_463(3, b"\x01arm64\x00")))
+    struct.pack_into("<I", out, 8, 0x80000002)
+    return bytes(out)
+
+
+def _inputs_463(tmp_path):
+    """name -> (path, the words its refusal must carry), one crafted file per kind."""
+    feat = _header_463(3, b"ace654289f5abc240509fc941453ebc5"
+                       b"product arm64e ios no-compressed-pointers\x00" + b"\x81" * 5)
+    made = {
+        "module": (_merged_macho(_MODULE_463), "a Dart module snapshot"),
+        "arm64e-features": (_merged_elf(feat), "an arm64e build"),
+        "arm64e-macho": (_arm64e_macho_463(), "an arm64e build"),
+        "bytecode": (b"3CBD" + struct.pack("<I", 4) + bytes(24), "a Dart bytecode file"),
+        "windows": (b"MZ\x90\x00" + bytes(60), "a Windows PE file"),
+    }
+    out = {}
+    for name, (data, words) in made.items():
+        p = tmp_path / f"{name}.bin"
+        p.write_bytes(data)
+        out[name] = (str(p), words)
+    return out
+
+
+def test_four_kinds_jadart_does_not_read_are_refused_by_name(tmp_path):
+    """Each was refused before with a message about something else: an unknown format
+    epoch whose hash was stream bytes, a features string that names no architecture, and
+    an unrecognised container. Each now says what the file is and where to read more."""
+    from jadart.errors import NotReadYet
+    for name, (path, words) in _inputs_463(tmp_path).items():
+        with pytest.raises(NotReadYet) as caught:
+            jadart.header(path)
+        msg = str(caught.value)
+        assert msg.startswith("this is " + words), (name, msg)
+        assert "does not read" in msg and "docs/whats-coming.md" in msg, (name, msg)
+        assert "\n" not in msg, (name, msg)
+        # Still an InputError, and a ContainerError as the two container cases were.
+        assert isinstance(caught.value, (jadart.InputError, jadart.ContainerError))
+
+
+def test_a_module_header_is_refused_before_a_lenient_parse_reads_it():
+    """A parse that is not strict took the module's format version and CPU name as a
+    version hash and returned a header. The refusal comes first, either way."""
+    from jadart.errors import NotReadYet
+    for strict in (True, False):
+        with pytest.raises(NotReadYet, match="module snapshot"):
+            parse_blob(_MODULE_463, "isolate", strict=strict)
+    with pytest.raises(NotReadYet, match="arm64e"):
+        parse_blob(_header_463(3, b"x" * 32 + b"product arm64e ios\x00" + b"\x81" * 5),
+                   "isolate", strict=False)
+
+
+def test_the_refusals_by_name_read_the_same_on_every_command(tmp_path, capsys):
+    for as_json in (False, True):
+        _refusals_on_every_command_463(tmp_path, capsys, as_json)
+
+
+def _refusals_on_every_command_463(tmp_path, capsys, as_json):
+    import json
+    from jadart import cli
+    commands = [["info"], ["libraries"], ["classes"], ["functions"], ["strings"],
+                ["lift", "f"], ["disasm", "f"], ["decompile", "C"], ["xrefs", "f"],
+                ["verify"]]
+    for name, (path, words) in _inputs_463(tmp_path).items():
+        said = set()
+        for cmd in commands:
+            rc = cli.main([cmd[0], *(["-j"] if as_json else []), path, *cmd[1:]])
+            out, err = capsys.readouterr()
+            assert rc == 2, (name, cmd, rc, out, err)
+            if as_json:
+                doc = json.loads(out)
+                assert set(doc) == {"ok", "error", "type", "exit"}, doc
+                assert (doc["ok"], doc["type"], doc["exit"]) == (False, "NotReadYet", 2)
+                said.add(doc["error"])
+            else:
+                assert out == "" and err.count("\n") == 1, (name, cmd, err)
+                assert "Traceback" not in err
+                said.add(err.split("jadart: ", 1)[1].strip())
+        assert len(said) == 1, (name, said)
+        msg = said.pop()
+        assert msg.startswith("this is " + words) and "docs/whats-coming.md" in msg, msg
+
+
+def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():
+    """`removeViewInsets` on the clean fixture boxes a double in line, and printed
+    `(t1 - 15).tags = 0x3e19c;   // 127182 if Smi` and `dmb ishst` where the slow
+    path beside it prints `new double()`. That path saves d1 round the stub's call, so
+    the field is stored the value d1 was made as. `lift` hands the lifter the
+    release's cid table with the allocation stubs (fields.recover_allocations), so
+    class id 62 is `double`, both paths say so, and the field stored after the join is
+    off the one name they both write (#360)."""
+    _needs_capstone()
+    import contextlib
+    import io
+    from jadart import cli
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["lift", CLEAN, "removeViewInsets"]) == 0
+    body = [ln.strip() for ln in out.getvalue().splitlines()]
+    at = body.index("THR.field_0x60 += 16;") + 1
+    made = re.fullmatch(r"var (t\d+) = new double\(\);", body[at])
+    assert made, body
+    end = body.index("} else {")
+    join = [ln.split(" = ")[0] for ln in body[at:end]
+            if ln.endswith(f" = {made.group(1)};")]
+    assert len(join) == 1, body
+    assert re.fullmatch(r"var t\d+ = new double\(\);", body[end + 1]), body
+    assert (f"{join[0]}.field_0x8 = 0.0.max(this.field_0x2c.field_0x20 - "
+            "t0.field_0x20);") in body, body
+    assert not [ln for ln in body if ".tags" in ln or "dmb" in ln], body
+
+
+def test_call_perform_layout_declares_its_loop_name_where_it_is_set():
+    """`_callPerformLayout` on the clean fixture printed `var t3;` at the top and
+    `t3 = a2;` before its loop (#486): the second walk took the first walk's names
+    declared ahead by name, and the first walk's `t3` was the second's `t4`."""
+    _needs_capstone()
+    body = _lift_json("_callPerformLayout")["body"]
+    assert "var t3 = a2;" in body and "t3" not in _ahead_486(body), body
+    assert "t4" in _ahead_486(body), body
+
+
+def test_a_throw_of_a_value_made_once_prints_the_value():
+    """Where the throw prints at the branch to it (#424), the value thrown is made once
+    and read once, so it is inlined: `throw noElement();` (#486). Declared ahead by the
+    first walk's set, taken by name in the second, it was `t92 = noElement();` and
+    `throw t92;` in 14 ranges of each fixture, since a name declared ahead is never
+    inlined."""
+    _needs_capstone()
+    body = _lift_json("isolate+0x7498c")["body"]
+    at = [i for i, ln in enumerate(body) if ln.strip() == "throw noElement();"]
+    assert at and not [ln for ln in body if re.fullmatch(
+        r"\s*(var )?t\d+ = noElement\(\);", ln)], body
+
+
+def test_a_machine_a_command_does_not_read_is_exit_2_from_every_command(monkeypatch):
+    """One refusal, one exit code. `decompile` caught UnsupportedArch itself and left
+    with 2, while `lift`, `disasm`, `xrefs` and `diff` let it reach `_run`, which left
+    with 1: the code for a name that is not in the binary, which a script answers by
+    asking for another name. Every command says 2 now, in text and in the document,
+    and 1 is still what a name nothing goes by gives."""
+    _needs_capstone()
+    import contextlib
+    import dataclasses
+    import io
+    from jadart import cli, disasm
+    real, arch = disasm.load_instructions, ["mips"]
+
+    def other(src, *a, **k):
+        loaded = real(src, *a, **k)
+        object.__setattr__(loaded[0], "arch",
+                           dataclasses.replace(loaded[0].arch, name=arch[0]))
+        return loaded
+
+    def run(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+    monkeypatch.setattr(disasm, "load_instructions", other)
+    name = "benchFetchToken"
+    for argv in (("lift", CLEAN, name), ("disasm", CLEAN, name), ("xrefs", CLEAN, name),
+                 ("diff", CLEAN, CLEAN), ("decompile", CLEAN, "BenchAccount")):
+        rc, out, err = run(*argv)
+        assert rc == cli.EXIT_USAGE == 2, (argv[0], rc, err)
+        assert out == "" and "this snapshot is mips" in err, (argv[0], err)
+        assert "Traceback" not in err and "internal error" not in err, (argv[0], err)
+        rc, out, _err = run(*argv, "-j")
+        doc = json.loads(out)
+        assert rc == 2 and doc["exit"] == 2 and doc["ok"] is False, (argv[0], doc)
+        assert doc["type"] == "UnsupportedArch", (argv[0], doc)
+    # arm32 decodes and is not lifted: the tier 3 commands refuse it with the same code.
+    arch[0] = "arm"
+    for argv in (("lift", CLEAN, name), ("decompile", CLEAN, "BenchAccount")):
+        rc, _out, err = run(*argv)
+        assert rc == 2 and "this snapshot is arm." in err, (argv[0], rc, err)
+    monkeypatch.setattr(disasm, "load_instructions", real)
+    for argv in (("lift", CLEAN, "noSuchName_xyz"), ("disasm", CLEAN, "noSuchName_xyz")):
+        assert run(*argv)[0] == cli.EXIT_MISS == 1, argv[0]

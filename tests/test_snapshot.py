@@ -1,0 +1,1224 @@
+"""The snapshot: header, releases, the alloc and fill passes."""
+import os
+import re
+import struct
+
+import pytest
+
+import jadart
+from jadart.program import recover_program
+from jadart.snapshot import UnknownEpoch, parse_blob, parse_libapp, walk_isolate
+
+from helpers import (
+    CLEAN, DART_3_13, DART_3_14_BETA, EPOCH_HASHES, IOS_DYLIB, _IOS_HOWTO, KNOWN_HASH,
+    OBF, ROOT, _bits, _dart_3_13_snapshot, _held_fr, _held_pool_map, _merged_elf,
+    _minimal_elf64, _needs_capstone, _skip, _wref, _ws, _wu,
+)
+
+
+def test_parses_both_snapshots():
+    s = parse_libapp(CLEAN)
+    assert set(s) == {"vm", "isolate"}
+
+
+def test_version_hash_and_epoch():
+    s = parse_libapp(CLEAN)
+    assert s["isolate"].version_hash == KNOWN_HASH
+    assert s["isolate"].epoch is not None
+    assert s["isolate"].epoch.dart == "3.12.2"
+    # Was pinned to "kModule", which is what made the mislabel durable: Snapshot::Kind
+    # omitted kFullCore, every value from 1 up shifted, and the test locked the result in.
+    # A Flutter release snapshot is kFullAOT. See test_snapshot_kind_matches_the_vm_enum.
+    assert s["isolate"].kind_name == "kFullAOT"
+
+
+def test_base_objects_invariant():
+    # the isolate snapshot's base objects are the vm snapshot's objects
+    s = parse_libapp(CLEAN)
+    assert s["isolate"].num_base_objects == s["vm"].num_objects
+
+
+def test_counts_sane():
+    s = parse_libapp(CLEAN)
+    iso = s["isolate"]
+    assert iso.num_objects > 40000
+    assert iso.num_clusters > 300
+    assert 0 <= iso.first_cluster_cid < 4096  # sane predefined cid range
+
+
+def test_obfuscation_does_not_change_format():
+    # The FORMAT is identical (same epoch); the object POPULATION is not, because
+    # obfuscation strips name strings, removing String objects and reclustering.
+    c = parse_libapp(CLEAN)["isolate"]
+    o = parse_libapp(OBF)["isolate"]
+    assert c.version_hash == o.version_hash
+    assert c.epoch.name == o.epoch.name
+    assert o.num_objects > 20000 and o.num_clusters > 300  # still parses sanely
+    # ~43% of objects vanish under obfuscation: those are the stripped name
+    # strings, which is exactly why name recovery drops to 0%.
+    assert o.num_objects < c.num_objects * 0.75
+
+
+def test_fail_loud_on_unknown_epoch():
+    # length has to be inside the blob: parse_blob rejects an impossible one before it
+    # ever reaches the epoch lookup, and this test is about the epoch lookup.
+    body = (b"deadbeef" * 4) + b"\x00" + bytes([0x80, 0x80, 0x80, 0x80, 0x80])
+    fake = (struct.pack("<I", 0xDCDCF5F5) + struct.pack("<q", len(body))
+            + struct.pack("<q", 2) + body)
+    try:
+        parse_blob(bytes(fake), "test", strict=True)
+    except UnknownEpoch:
+        return
+    raise AssertionError("did not fail loud on unknown epoch")
+
+
+def test_truncated_snapshot_fails_loud():
+    # A truncated/malformed blob must raise TruncatedSnapshot, not a bare IndexError
+    # or ValueError leaking from the stream.
+    from jadart.stream import TruncatedSnapshot
+    # (a) features C-string with no terminator
+    b1 = (struct.pack("<I", 0xDCDCF5F5) + struct.pack("<q", 44) + struct.pack("<q", 2)
+          + b"a" * 32 + b"no-null-here")
+    try:
+        parse_blob(b1, "isolate", strict=False)
+        raise AssertionError("unterminated features string did not fail loud")
+    except TruncatedSnapshot:
+        pass
+    # (b) blob ends before the count varints
+    b2 = (struct.pack("<I", 0xDCDCF5F5) + struct.pack("<q", 1) + struct.pack("<q", 2)
+          + b"a" * 32 + b"feat\x00")
+    try:
+        parse_blob(b2, "isolate", strict=False)
+        raise AssertionError("blob truncated before counts did not fail loud")
+    except TruncatedSnapshot:
+        pass
+
+
+def test_non_flutter_elf_fails_loud_not_silent():
+    # A valid ELF with no Dart snapshot must raise (was: return {} -> CLI printed
+    # nothing and exited 0).
+    import tempfile
+    from jadart.snapshot import parse_libapp
+    with tempfile.NamedTemporaryFile(suffix=".so", delete=False) as f:
+        f.write(_minimal_elf64())
+        path = f.name
+    try:
+        parse_libapp(path)
+        raise AssertionError("non-Flutter ELF returned silently instead of failing loud")
+    except jadart.InputError:
+        # The documented type, not a bare ValueError. A caller writing the `except
+        # jadart.JadartError` the package docstring promises has to be able to catch this,
+        # which is the whole point of the taxonomy.
+        pass
+    finally:
+        os.unlink(path)
+
+
+# FluBench ground truth (tests/fixtures/ground_truth.json)
+GT_CLASSES = ["BenchAccount"]
+GT_FUNCS = ["BenchAccount", "benchCheckSecret", "benchComputeChecksum", "benchDecodeFlag",
+            "benchFetchToken", "benchFirstOrDefault", "benchMakeAdder", "benchMakePair",
+            "benchWithdraw"]
+
+
+def test_alloc_walk_completes_clean():
+    # The alloc walk asserts assigned refs == num_objects internally; reaching here
+    # (no AllocError) means every one of the 356 clusters' read patterns is byte-exact.
+    r = walk_isolate(CLEAN)
+    assert len(r["clusters"]) == r["header"].num_clusters == 356
+    assert r["header"].num_objects == 54145
+
+
+def test_alloc_walk_completes_obf():
+    r = walk_isolate(OBF)
+    assert len(r["clusters"]) == r["header"].num_clusters
+    assert r["header"].num_objects == 30969
+
+
+def test_name_recovery_clean_matches_ground_truth():
+    strings = set(walk_isolate(CLEAN)["strings"])
+    assert all(c in strings for c in GT_CLASSES), "class name recall < 100% on clean"
+    assert all(f in strings for f in GT_FUNCS), "function name recall < 100% on clean"
+
+
+def test_obfuscation_strips_names():
+    # --obfuscate removes the identifier strings from the snapshot; recall drops to 0.
+    strings = set(walk_isolate(OBF)["strings"])
+    assert not any(c in strings for c in GT_CLASSES)
+    assert not any(f in strings for f in GT_FUNCS)
+
+
+def test_fill_walk_byte_exact_clean():
+    # recover_program runs the whole fill pass; walk_fill validates internally by
+    # landing on the roots offset. 2350 Class objects recovered == byte-exact reach.
+    prog = recover_program(CLEAN)
+    assert len(prog.classes) == 2350
+
+
+def test_full_string_pool_recovers_noncanonical_literal():
+    # The non-canonical string literal lives in a late String cluster; only a full
+    # fill walk reaches it.
+    prog = recover_program(CLEAN)
+    assert "FLUBENCH{str_literal_compare}" in set(prog.strings.values())
+
+
+def test_fill_walk_completes_obf():
+    # Obfuscated build fill walk must also complete byte-exactly (fewer named funcs).
+    prog = recover_program(OBF)
+    assert len(prog.classes) > 2000
+    assert "FLUBENCH{str_literal_compare}" in set(prog.strings.values())
+
+
+ARM32 = os.path.join(ROOT, "tests/fixtures/app/build/app/intermediates/flutter/release/"
+                           "armeabi-v7a/app.so")
+
+
+def _isolate_blob_by_magic(path):
+    """Read a snapshot blob without the ELF reader (the arm32 build is ELF32)."""
+    raw = open(path, "rb").read()
+    offs = [i for i in range(0, len(raw) - 4)
+            if struct.unpack_from("<I", raw, i)[0] == 0xDCDCF5F5]
+    return raw[offs[-1]:] if offs else None
+
+
+def test_multiple_epochs_resolve():
+    # Six format epochs, spanning Dart 3.8 to 3.12. Each is keyed on the hash a build from
+    # that release carries, and each declares the grammars it was validated against.
+    from jadart import versions
+    for dart, h in EPOCH_HASHES.items():
+        epoch = versions._EPOCHS.get(h)
+        assert epoch is not None, f"dart {dart} not registered"
+        assert epoch.dart == dart
+        assert epoch.grammars, f"{dart} claims no grammar"
+        p = versions.resolve(h, "product arm64 android compressed-pointers")
+        assert p is not None and p.epoch.dart == dart
+
+
+def test_uncompressed_pointers_parse_end_to_end():
+    # iOS is no-compressed-pointers: String/PcDescriptors/CodeSourceMap/CompressedStackMaps
+    # route through RODataDeserializationCluster, whose ReadFill is empty and whose payload
+    # lives in the RO data image. Getting the object graph AND the identifier pool out of a
+    # target with a different cluster routing is the whole point of the profile split.
+    if not os.path.exists(IOS_DYLIB):
+        _skip(f"  SKIP test_uncompressed_pointers_parse_end_to_end ({_IOS_HOWTO})")
+    from jadart.program import recover_program
+    from jadart.clusters import RODATA
+    prog = recover_program(IOS_DYLIB)
+    names = {k.name for k in prog.user_classes()}
+    assert len(names) > 1000, f"only {len(names)} user classes recovered"
+    # the same app built for Android recovers these; iOS must not silently come back empty
+    assert "LicenseVault" in names and "VaultPage" in names
+    lv = next(k for k in prog.classes if k.name == "LicenseVault")
+    assert {m.name for m in lv.members} >= {"withdraw", "checksum", "checkSecret",
+                                            "classify", "scoreKey"}
+    # the identifier pool is read out of the data image, not the stream
+    assert len(prog.strings) > 5000
+    assert any("JADART{" in s for s in prog.strings.values())
+
+
+def test_cid_table_matches_the_epoch():
+    # The cid table must come from the SAME SDK release as the binaries being parsed. It was
+    # previously expanded from SDK main, which inserted a predefined class at cid 96 and
+    # shifted the whole tail by one: cid 112 read as FfiStructCid when the 3.12.2 truth is
+    # TypedDataInt8ArrayCid, so the anchor of the typed-data range was routed as an FFI
+    # instance. These assertions tie the table to the epoch constants, which were derived
+    # independently (empirically, from the corpus) and so form a real cross-check.
+    from jadart import cids as C, versions
+    from jadart.clusters import routing
+    epoch = versions.resolve(KNOWN_HASH, "product arm64 android compressed-pointers").epoch
+    table = epoch.cid_table
+    assert C.NUM_PREDEFINED_CIDS == epoch.num_predefined_cids == table.num_predefined == 175
+    assert table.name(epoch.td_int8_cid) == "TypedDataInt8ArrayCid"
+    assert table.name(epoch.td_byte_data_view_cid) == "ByteDataViewCid"
+    assert C.kTypedDataInt8ArrayCid == epoch.td_int8_cid
+    # the typed-data anchor must not be swallowed by the FFI instance routing
+    assert epoch.td_int8_cid not in routing(epoch).ffi_instance
+    assert epoch.typed_data_kind(epoch.td_int8_cid) == "internal"
+    assert table.name(96).startswith("Ffi")
+    # constants are resolved through the table, so they cannot drift from it
+    assert C.kStringCid == C.NAME_TO_CID["StringCid"]
+
+
+def test_cid_numbering_is_per_epoch():
+    # The cid behind a class name is not stable across the supported range, so each epoch
+    # carries its own table. Two moves happened inside it, and both are silent: 3.4/3.5
+    # predate Bytecode at cid 19 so their whole tail sits one lower, and 3.6-3.8 order
+    # UnlinkedCall / MonomorphicSmiableCall / CallSiteData differently from 3.9+.
+    from jadart import versions
+    by_dart = {e.dart: e for e in versions.known_epochs()}
+    e34, e38, e312 = by_dart["3.4.4"], by_dart["3.8.1"], by_dart["3.12.2"]
+
+    assert e34.cid_table.num_predefined == 174
+    assert e38.cid_table.num_predefined == e312.cid_table.num_predefined == 175
+    # the shift: String moves with the tail, which is why 3.4 reports first_cid 92
+    assert e34.cid_table.cid("StringCid") == 92
+    assert e312.cid_table.cid("StringCid") == 93
+
+    # The dangerous one. Both names route as FIXED clusters so the alloc pass survives the
+    # swap, and only the fill pass would notice, because their layouts differ (2 refs and a
+    # byte against no refs and two varints). A binary carrying either cluster used to
+    # desync while every acceptance gate stayed green.
+    assert e38.cid_table.cid("UnlinkedCallCid") != e312.cid_table.cid("UnlinkedCallCid")
+    for epoch in (e34, e38, e312):
+        t = epoch.cid_table
+        assert t.name(t.cid("UnlinkedCallCid")) == "UnlinkedCallCid"
+        assert t.name(t.cid("MonomorphicSmiableCallCid")) == "MonomorphicSmiableCallCid"
+
+
+def test_cluster_tag_packing_changed_at_3_4():
+    # Dart 3.4 replaced the cluster tag rather than moving a bit in it. Before it,
+    # ReadCluster read a uint64 of `cid << 1 | is_canonical` with no immutable flag; from
+    # 3.4 the tag IS an object header word. Decoding one as the other yields cid 0 on the
+    # very first cluster, which is what the epoch names are distinguishing.
+    from jadart import versions
+    by_dart = {e.dart: e for e in versions.known_epochs()}
+    old, new = by_dart["3.3.4"].tag, by_dart["3.4.4"].tag
+    assert old.packing == "cid_and_canonical" and old.wide
+    assert new.packing == "objectheader" and not new.wide
+
+    # 0xB9 is a real first-cluster tag from the 3.3 corpus binary: canonical String.
+    assert old.decode(0xB9) == (92, True, False)
+    # the same bytes under the 3.4 layout decode to nothing usable
+    assert new.decode(0xB9)[0] == 0
+    # and a real 3.4 tag: 0x5c042 -> cid 92, canonical. 3.4 reads the immutable flag at bit
+    # 6 (0x40 is set here); 3.12 moved it to bit 7, which is the 0x5c082 spelling.
+    assert new.decode(0x0005C042) == (92, True, True)
+    assert by_dart["3.12.2"].tag.decode(0x0005C082) == (92, True, True)
+
+
+def test_objectpool_entry_bits_changed_at_3_3():
+    # A separate boundary one release earlier, which is the point: the format's moving
+    # parts do not change together. 3.3 added SnapshotBehaviorBits and narrowed TypeBits to
+    # four bits with PatchableBit at 4; before that TypeBits was seven bits wide with
+    # PatchableBit at 7. Reading an older pool the new way makes every patchable entry look
+    # like a non-zero behavior, which skips its value and desyncs the fill.
+    from jadart import versions
+    by_dart = {e.dart: e for e in versions.known_epochs()}
+    assert by_dart["3.2.6"].objpool_has_behavior is False
+    assert by_dart["3.3.4"].objpool_has_behavior is True
+    assert by_dart["3.12.2"].objpool_has_behavior is True
+
+
+def test_unvalidated_epoch_is_identified_but_refused():
+    # An epoch whose grammar has not passed the gates on a real binary must refuse, not
+    # guess. The alloc pass would otherwise "succeed" and return a plausible wrong graph.
+    # Tested against a synthetic epoch so it keeps holding as real versions get gated.
+    from jadart import versions
+    fake = "0" * 32
+    versions._EPOCHS[fake] = versions.Epoch(
+        name="test-ungated", dart="9.9.9", grammars=frozenset(),
+        notes="identified, no validated cluster grammar")
+    try:
+        versions.resolve(fake, "product arm64 android compressed-pointers")
+    except versions.UnsupportedTarget as exc:
+        assert "no validated cluster grammar" in str(exc)
+    else:
+        raise AssertionError("an ungated epoch must refuse rather than parse")
+    finally:
+        del versions._EPOCHS[fake]
+
+
+def test_dart_3_1_object_pool_and_patchclass_deltas():
+    # 3.1 needs two things nothing in app_snapshot.cc reports, and both are invisible to a
+    # byte-count diff of the serializer.
+    from jadart import versions
+    by_dart = {e.dart: e for e in versions.known_epochs()}
+    e31, e32 = by_dart["3.1.5"], by_dart["3.2.6"]
+
+    # ObjectPool::EntryType numbered kTaggedObject first until 3.2 swapped it with
+    # kImmediate. Same shape, so every length check still agrees; a tagged entry is just
+    # spelled 0x80 rather than 0x81, and reading it the other way round consumes a signed
+    # immediate where a ref id was written.
+    assert e31.objpool_tagged_first is True
+    assert e32.objpool_tagged_first is False
+
+    # PatchClass serialized three refs in 3.1 (patched_class, origin_class, script) and two
+    # from 3.2 (wrapped_class, script). The cutoff lives in raw_object.h's
+    # to_snapshot(kFullAOT), not in the serializer, so the fill silently under-read one ref
+    # per object, 440 of them, which is the 785 bytes the walk arrived early by.
+    assert e31.fill_overrides["PatchClassCid"][0] == 3
+    assert not e32.fill_overrides
+    from jadart.fillwalk import _REFS
+    assert _REFS["PatchClassCid"][0] == 2, "the base table stays the 3.2+ shape"
+
+
+def test_dart_2_19_and_3_0_deltas():
+    # The two oldest epochs need changes that live outside the serializer entirely.
+    from jadart import versions
+    by_dart = {e.dart: e for e in versions.known_epochs()}
+    e219, e30, e31 = by_dart["2.19.6"], by_dart["3.0.6"], by_dart["3.1.5"]
+
+    # Record stored a field count plus a field_names array until 3.0 packed the count into
+    # a RecordShape and dropped the array. Same leading varint, different meaning, and one
+    # fewer ref per record.
+    assert e219.record_has_field_names is True
+    assert e30.record_has_field_names is False and e31.record_has_field_names is False
+
+    # TypeRef was a class of its own before 3.1 folded it away, so those epochs need both a
+    # cid for it and a fill spec; later ones simply have no such name in their table.
+    for e in (e219, e30):
+        assert e.cid_table.get("TypeRefCid") > 0
+        assert e.fill_overrides["TypeRefCid"] == (2, [], -1, -1)
+    assert e31.cid_table.get("TypeRefCid") == -1
+
+    # TypeParameter stays three refs across the boundary, but for different reasons: 2.19
+    # is type_test_stub + hash + bound, and 3.1 is type_test_stub + hash + owner because
+    # `hash` moved up into UntaggedAbstractType. Only the scalars give it away.
+    assert e219.fill_overrides["TypeParameterCid"][0] == 3
+    assert e219.fill_overrides["TypeParameterCid"][1] == ["T", "B", "B", "B"]
+    assert e30.fill_overrides["TypeParameterCid"][1] == ["T", "T", "T", "B"]
+    from jadart.fillwalk import _REFS
+    assert _REFS["TypeParameterCid"] == (3, ["T", "T", "B"], -1, -1)
+
+
+def test_library_prefix_has_a_fill_grammar():
+    """`import ... deferred as x` is a cluster the corpus never produced.
+
+    FluffyChat 1.29 (dart 3.12.2, 22.9 MB of Dart) failed at cluster #1080 of 1090 with
+    "no fill grammar for cluster cid 46 (LibraryPrefixCid)". No binary in flubench has one,
+    because flubench is a single app we wrote and it never used a deferred import. That is
+    the corpus being narrow rather than the format being hard.
+
+    The grammar is fixed by the VM: WriteFromTo runs `name` through to_snapshot(kind),
+    which for kFullAOT is `imports_`, so the importer is NOT written and there are two
+    refs, not the three the field list suggests, then num_imports_ as Write<uint16_t>
+    and is_deferred_load_ as Write<bool> (app_snapshot.cc:4711).
+    """
+    from jadart.fillwalk import _REFS, T, B
+    assert "LibraryPrefixCid" in _REFS, "a real app cannot be parsed without it"
+    num_refs, scalars, name_idx, owner_idx = _REFS["LibraryPrefixCid"]
+    assert num_refs == 2, "kFullAOT stops at imports_; importer_ is not serialised"
+    assert scalars == [T, B], "uint16 num_imports then bool is_deferred_load"
+    assert name_idx == 0, "name is the first ref, so a prefix can be named"
+    assert owner_idx == -1, "the importing library is not in the AOT stream to point at"
+
+
+def test_recovered_strings_are_line_safe():
+    # Dart literals are arbitrary text. Written raw, one string holding a newline becomes
+    # two lines, `file` calls the whole dump binary, and grep then skips it SILENTLY, so a
+    # string that was recovered perfectly well reads as missing. That cost real time once.
+    from jadart.fill import printable
+    assert printable("plain") == "plain"
+    assert printable("two\nlines") == "two\\nlines"
+    assert printable("tab\there") == "tab\\there"
+    assert printable("nul\x00byte") == "nul\\x00byte"
+    assert printable("back\\slash") == "back\\\\slash"
+    # not ASCII newlines, but several tools still break lines on them
+    for cp in (0x85, 0x2028, 0x2029):
+        assert "\n" not in printable("a" + chr(cp) + "b")
+        assert printable("a" + chr(cp) + "b") != "a" + chr(cp) + "b"
+    # a lone surrogate from a split UTF-16 pair must not reach the output either
+    assert printable("a\ud800b") == "a\\ud800b"
+    # and the property that matters: no output line ever contains a newline
+    for s in ("a\nb", "a\r\nb", "x" * 10, "\x1b[31m"):
+        assert "\n" not in printable(s)
+
+
+def test_routing_follows_the_epoch_not_the_bundled_table():
+    # Routing rules are written against class NAMES; the cid map they produce must be
+    # rebuilt per epoch, or an older binary gets 3.12's numbering applied to it.
+    from jadart import versions
+    from jadart.clusters import routing, FIXED, STRING, CLASS
+    by_dart = {e.dart: e for e in versions.known_epochs()}
+    for dart in ("3.4.4", "3.8.1", "3.12.2"):
+        epoch = by_dart[dart]
+        t, r = epoch.cid_table, routing(by_dart[dart])
+        assert r.switch[t.cid("StringCid")] == STRING
+        assert r.switch[t.cid("ClassCid")] == CLASS
+        assert r.switch[t.cid("UnlinkedCallCid")] == FIXED
+        assert r.instance_cid == t.cid("InstanceCid")
+        # FfiTrampolineData has its own FIXED cluster and must never be routed as an
+        # FFI instance, in any epoch (this desynced the whole pass when it was).
+        assert t.cid("FfiTrampolineDataCid") not in r.ffi_instance
+
+
+def test_profile_key_includes_arch_and_pointer_model():
+    # The hash alone does not identify a parse profile: the same version hash covers
+    # compressed and uncompressed targets, which use different cluster routing.
+    from jadart import versions
+    p = versions.resolve(KNOWN_HASH, "product arm64 android compressed-pointers")
+    assert p is not None and p.epoch.dart == "3.12.2"
+    assert p.arch.name == "arm64" and p.arch.compressed and p.arch.word_size == 8
+    assert p.arch.rodata_clusters is False
+    # x64 android shares the grammar key with arm64, which is why it parses unmodified
+    x = versions.resolve(KNOWN_HASH, "product x64 android compressed-pointers")
+    assert x.arch.grammar_key == p.arch.grammar_key
+    # an unknown hash still returns None so the caller raises UnknownEpoch
+    assert versions.resolve("0" * 32, "product arm64 android compressed-pointers") is None
+
+
+def test_uncompressed_target_is_rejected_before_parsing():
+    # Regression for a silent-wrongness bug: the arm32 build carries the SAME version hash
+    # but is no-compressed-pointers, which routes String/PcDescriptors/CodeSourceMap/
+    # CompressedStackMaps through RODataDeserializationCluster (app_snapshot.cc:9391).
+    # jadart has no grammar for that, yet the alloc-pass self-check (assigned ==
+    # num_objects) PASSES on it, so the walk used to "succeed" and only fail later in fill.
+    from jadart import versions
+    # 64-bit uncompressed (iOS) and 32-bit arm are both implemented now. The epoch must
+    # claim exactly what it has a grammar for (no more, no less) so a word size nothing
+    # has been gated on still has to be refused.
+    assert versions.resolve(KNOWN_HASH, "product arm64 ios no-compressed-pointers")
+    assert versions.resolve(KNOWN_HASH, "product arm android no-compressed-pointers")
+    for features in ("product riscv32 linux compressed-pointers",    # 32-bit COMPRESSED:
+                                                                     # no such grammar
+                     "product ia32 linux compressed-pointers"):
+        try:
+            versions.resolve(KNOWN_HASH, features)
+            assert False, f"target should be rejected: {features}"
+        except versions.UnsupportedTarget as e:
+            assert "uncompressed" in str(e)
+    if os.path.exists(ARM32):
+        blob = _isolate_blob_by_magic(ARM32)
+        assert blob is not None, "no snapshot magic in the arm32 build"
+        # rejected before any snapshot bytes are consumed, and --lenient does not bypass it
+        for strict in (True, False):
+            try:
+                parse_blob(blob, "isolate", strict=strict)
+                assert False, f"arm32 blob parsed with strict={strict}"
+            except versions.UnsupportedTarget:
+                pass
+
+
+def test_ref_id_is_bounded():
+    # datastream.h ReadRefId expands STAGE exactly four times (28 bits) and then asserts.
+    # Unbounded, a desynced stream silently scans for the next high-bit byte instead of
+    # failing loud.
+    from jadart.stream import ReadStream, TruncatedSnapshot, REF_ID_MAX_BYTES
+    assert REF_ID_MAX_BYTES == 4
+    assert ReadStream(bytes([0x81])).read_ref_id() == 1                    # 1-byte
+    assert ReadStream(bytes([0x01, 0x81])).read_ref_id() == (1 << 7) + 1   # 2-byte
+    try:
+        ReadStream(bytes([0x01] * 8)).read_ref_id()
+        assert False, "unterminated ref id should raise"
+    except TruncatedSnapshot as e:
+        assert "desync" in str(e)
+
+
+def test_a_prerelease_epoch_does_not_break_the_unknown_epoch_message():
+    """The fail-loud path has to survive every version string the map can hold.
+
+    `known_epochs` sorted on `[int(p) for p in dart.split(".")]`, which is fine while every
+    registered epoch is a stable release and raises ValueError the moment one is not. The
+    handler that builds the unknown-epoch message calls it, so registering the first beta
+    turned "this binary carries a hash I do not know" into a bare ValueError from inside
+    the reporting code, the one place that must not fail, because it is what a user gets
+    instead of a wrong answer."""
+    from jadart.versions import known_epochs, _release_order
+
+    got = [e.dart for e in known_epochs()]
+    assert got == sorted(got, key=_release_order), "known_epochs is not in release order"
+    assert _release_order("3.3.0-174.2.beta") < _release_order("3.3.0"), (
+        "a beta carries the version it is working towards, so it comes first")
+    assert _release_order("3.0.1") < _release_order("3.0.6") < _release_order("3.1.0")
+    assert len(got) == len(set(zip(got, range(len(got))))), "sort was not total"
+
+
+def test_an_epoch_switch_keys_on_the_family_not_the_release():
+    """Two releases of one era must get the same profile.
+
+    Every per-epoch switch used to test the version STRING, `_dart in ("2.19.6",
+    "3.0.6", ...)`, so registering 3.0.1 beside 3.0.6 silently turned four of them off
+    and built a profile for an era that does not exist. They key on the family name now,
+    and this is the property that says so."""
+    from jadart.versions import _EPOCHS
+    from collections import defaultdict
+
+    by_family = defaultdict(list)
+    for e in _EPOCHS.values():
+        by_family[e.name].append(e)
+    shared = {n: v for n, v in by_family.items() if len(v) > 1}
+    assert shared, "no era has two releases registered, so this proves nothing"
+    for name, group in sorted(shared.items()):
+        for field in ("objpool_has_behavior", "objpool_tagged_first",
+                      "record_has_field_names", "type_class_id_shift", "fill_overrides",
+                      "num_predefined_cids", "td_int8_cid", "grammars"):
+            vals = {repr(getattr(e, field)) for e in group}
+            assert len(vals) == 1, (
+                f"{name}: {field} differs across releases of one era: {vals}")
+
+
+def test_a_cut_literal_is_read_no_further_than_its_cut():
+    """quoted(s, limit) escaped all of `s` before cutting it, so a pool naming one long
+    string from every slot cost slots times its length (#91). It reads `limit + 1`
+    characters now, and cuts exactly where it did."""
+    import random
+    from unittest import mock
+    from jadart import fill
+
+    def before(s, limit):
+        body = fill.printable(s).replace('"', '\\"')
+        if not limit or len(body) <= limit:
+            return f'"{body}"'
+        out, n = [], 0
+        for ch in s:
+            piece = fill.printable(ch).replace('"', '\\"')
+            if n + len(piece) > limit - 3:
+                break
+            out.append(piece)
+            n += len(piece)
+        return '"' + "".join(out) + '..."'
+
+    rng = random.Random(91)
+    alphabet = 'ab"\\\n\x01\u202e\U0001f600 ,'
+    for _ in range(3000):
+        limit = rng.choice([0, 5, 10, 200])
+        s = "".join(rng.choice(alphabet)
+                    for _ in range(rng.randint(0, 2 * (limit or 20) + 5)))
+        assert fill.quoted(s, limit) == before(s, limit), (s, limit)
+
+    read = []
+    real = fill.printable
+    with mock.patch.object(fill, "printable", lambda t: read.append(len(t)) or real(t)):
+        fill.quoted("A" * 10**6, 200)
+    assert sum(read) <= 2 * 201, f"read {sum(read)} characters to cut at 200"
+
+
+def test_type_class_id_shift_follows_the_nullability_width():
+    """UntaggedAbstractType.flags_ puts TypeClassIdBits above nullability, and nullability
+    narrowed from 2 bits to 1 at Dart 3.5 (raw_object.h: NullabilityBits vs
+    NullabilityBit). So the shift is 4 through 3.4 and 3 from 3.5. Hardcoding 3 decoded
+    every Type one bit off on six of the fifteen epochs, which showed up as fewer resolved
+    superclasses rather than as an error.
+
+    Stated as the rule and not as a list of releases. It was a list once, and it went stale
+    the first time a second release of an existing era was registered: 3.0.1 is pre-3.5 and
+    wants the same shift as 3.0.6, and an enumeration has no way to know that."""
+    from jadart.versions import _EPOCHS, _release_order
+    by_dart = {ep.dart: ep.type_class_id_shift for ep in _EPOCHS.values()}
+    for d, shift in by_dart.items():
+        want = 4 if _release_order(d) < _release_order("3.5.0") else 3
+        assert shift == want, f"dart {d}: shift {shift}, expected {want}"
+    assert any(v == 4 for v in by_dart.values()), "no epoch uses the pre-3.5 shift"
+    assert any(v == 3 for v in by_dart.values()), "no epoch uses the 3.5+ shift"
+
+
+def test_readstream_decoders_are_byte_exact_and_fail_loud():
+    """The varint decoders index the buffer directly and turn IndexError into
+    TruncatedSnapshot, so the bound is checked by CPython rather than by an explicit
+    comparison. Failing loud on a truncated snapshot is a promise this project makes, and
+    the interesting inputs are the short ones, so every input of up to two bytes is tried
+    from every start position: value, resulting stream position and failure must all
+    match a decoder written the obvious way, one bounds-checked byte at a time."""
+    from jadart.stream import (ReadStream, TruncatedSnapshot, END_BYTE_MARKER,
+                               END_UNSIGNED_BYTE_MARKER)
+
+    def reference(data, pos, meth):
+        def byte():
+            nonlocal pos
+            if pos >= len(data):
+                raise TruncatedSnapshot("read past end")
+            b = data[pos]
+            pos += 1
+            return b
+
+        if meth == "read_ref_id":
+            result = 0
+            for _ in range(4):
+                b = byte()
+                result = (b & 0x7F) + (result << 7)
+                if b & 0x80:
+                    return result, pos
+            raise TruncatedSnapshot("ref id did not terminate")
+        marker = END_UNSIGNED_BYTE_MARKER if meth == "read_unsigned" else END_BYTE_MARKER
+        b = byte()
+        if b > 127:
+            return b - marker, pos
+        r = s = 0
+        while b <= 127:
+            r |= b << s
+            s += 7
+            b = byte()
+        return r | ((b - marker) << s), pos
+
+    cases = trunc = 0
+    for n in (0, 1, 2):
+        for v in range(256 ** n):
+            data = v.to_bytes(n, "big") if n else b""
+            for start in range(n + 1):
+                for meth in ("read_unsigned", "read_int", "read_ref_id"):
+                    st = ReadStream(data, start)
+                    try:
+                        got = (getattr(st, meth)(), st.pos)
+                    except TruncatedSnapshot:
+                        got, trunc = None, trunc + 1
+                    try:
+                        want = reference(data, start, meth)
+                    except TruncatedSnapshot:
+                        want = None
+                    assert got == want, f"{meth} {data.hex()}@{start}: {got} != {want}"
+                    cases += 1
+    assert cases > 500000 and trunc > 1000, f"{cases} cases, {trunc} truncations"
+
+
+def test_a_name_from_the_binary_prints_escaped_and_reads_back(monkeypatch):
+    """Function, class and field names come out of the same strings as literals, so a
+    crafted snapshot can put an escape sequence, a carriage return, a bidi override or a
+    zero width space in one. Literals went through printable(); names reached every
+    surface raw, and a terminal ran the escape sequence (#74). They print escaped now,
+    and the escaped spelling is what a command takes back."""
+    _needs_capstone()
+    import io
+    import importlib
+    import contextlib
+    import unicodedata
+    from jadart import cli, fillwalk
+    program_module = importlib.import_module("jadart.program")
+    real = fillwalk.walk_fill
+
+    def crafted(*a, **k):
+        fr = real(*a, **k)
+        for ref, s in list(fr.strings.items()):
+            if s in ("BenchAccount", "benchWithdraw"):
+                fr.strings[ref] = s + "\x1b[31m\r\u202e\u200b"
+        return fr
+    monkeypatch.setattr(fillwalk, "walk_fill", crafted)
+    monkeypatch.setattr(program_module, "walk_fill", crafted)
+    shown = "\\u001b[31m\\u000d\\u202e\\u200b"
+    for argv, want in ((["functions", CLEAN, "-n", "100000"], "benchWithdraw"),
+                       (["classes", CLEAN], "BenchAccount"),
+                       (["decompile", CLEAN, "BenchAccount" + shown], "benchWithdraw"),
+                       (["xrefs", CLEAN, "function", "benchWithdraw" + shown],
+                        "benchWithdraw"),
+                       (["disasm", CLEAN, "benchWithdraw" + shown], "benchWithdraw"),
+                       # the script holds it in a JavaScript string, backslash doubled
+                       (["hook", CLEAN, "benchWithdraw" + shown], None)):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        text = out.getvalue() + err.getvalue()
+        assert rc == 0, (argv[0], rc, err.getvalue()[:200])
+        raw = {hex(ord(c)) for c in text
+               if unicodedata.category(c)[0] == "C" and c not in "\n\t"}
+        assert not raw, (argv[0], sorted(raw))
+        assert want is None or want + shown in text, (argv[0], want)
+
+
+def test_visible_escapes_what_hides_a_character_and_leaves_a_name_alone():
+    """The escaping names get: controls, format characters such as a bidi override,
+    separators, blank-rendering letters, and a backslash so that the result reads back.
+    A plain name comes back as the same object. `backslash=False` is for text that may
+    already be escaped. `FillResult.names` is `strings` through it, and is rebuilt when
+    `strings` is replaced, so a copy never reads another's cache (#74)."""
+    import copy
+    from jadart.fill import visible
+    from jadart.fillwalk import FillResult
+    plain = "_FluBenchPageState@310063981.build"
+    assert visible(plain) is plain
+    assert visible("a b") == "a b"                       # a space is no escape
+    assert visible("x\x1by") == "x\\u001by"
+    assert visible("x\u202ey\u200bz\u3164") == "x\\u202ey\\u200bz\\u3164"
+    assert visible("a\\b") == "a\\\\b" and visible("a\\b", backslash=False) == "a\\b"
+    assert visible("\U000e0001") == "\\U000e0001"            # a tag character, astral
+    fr = FillResult(strings={1: "ok", 2: "bad\x1b"}, functions=[], fields=[], classes=[],
+                    types={}, codes=[], pool=[], end_pos=0)
+    assert dict(fr.names) == {1: "ok", 2: "bad\\u001b"} and fr.names.get(3, "") == ""
+    other = copy.copy(fr)
+    other.strings = {2: "fine"}
+    assert other.names[2] == "fine" and fr.names[2] == "bad\\u001b"
+
+
+def _read_name(text):
+    """A name as visible() prints it, read back left to right: its characters, and its
+    length as written when it was cut, else None."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] != "\\":
+            out.append(text[i])
+            i += 1
+        elif text[i + 1:i + 2] == "\\":
+            out.append("\\")
+            i += 2
+        elif text[i + 1:i + 2] in ("u", "U"):
+            n = 4 if text[i + 1] == "u" else 8
+            out.append(chr(int(text[i + 2:i + 2 + n], 16)))
+            i += 2 + n
+        else:
+            m = re.fullmatch(r"\\\.\.\. \((\d+) chars\)", text[i:])
+            assert m, f"a backslash that is neither an escape nor a cut: {text[i:]!r}"
+            return "".join(out), int(m.group(1))
+    return "".join(out), None
+
+
+def test_a_long_name_is_cut_after_an_escape_and_says_how_long_it_was():
+    """visible() with a limit: a name whose escaped text is longer is cut at the end of
+    an escape, and `\\... (N chars)` follows, N its length as written. Read left to right
+    it is the only backslash that starts no escape, so no name can spell a cut, and only
+    `limit + 1` characters of a long name are read (#94)."""
+    import random
+    from unittest import mock
+    from jadart.fill import uncut, visible
+    assert visible("a" * 200, limit=200) == "a" * 200
+    assert visible("a" * 201, limit=200) == "a" * 200 + "\\... (201 chars)"
+    cut = visible("x" * 196 + chr(0x1f) + "z", limit=200)      # not half of `\\u001f`
+    assert cut == "x" * 196 + "\\... (198 chars)", cut
+    spelled = "a\\... (5 chars)"                      # a name that spells a cut
+    assert _read_name(visible(spelled, limit=200)) == (spelled, None)
+    assert uncut(visible(spelled, limit=200)) == visible(spelled)
+
+    rng = random.Random(94)
+    alphabet = "ab.\\ (5)" + chr(1) + chr(0x202e) + chr(0xe0001)
+    for _ in range(3000):
+        limit = rng.choice([1, 5, 12, 200])
+        s = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 2 * limit + 5)))
+        shown = visible(s, limit=limit)
+        head, n = _read_name(shown)
+        if n is None:
+            assert head == s and shown == visible(s) and len(shown) <= limit, (s, limit)
+            assert uncut(shown) == shown, (s, limit)
+        else:
+            assert uncut(shown) == visible(head), (s, limit, shown)
+            # the longest start of the name that fits once escaped, and its whole length
+            assert n == len(s) and s.startswith(head), (s, limit, shown)
+            more = visible(s[:len(head) + 1])
+            assert len(visible(head)) <= limit < len(more), (s, limit)
+
+    from jadart import fill
+    read = []
+    real = fill.visible
+    for big, most in (("A" * 10**6, 201), (chr(1) * 10**6, 2 * 201)):
+        read.clear()                 # a name needing no escape is cut from its head
+        def counted(t, *a, **k):
+            read.append(len(t))
+            return real(t, *a, **k)
+        with mock.patch.object(fill, "visible", counted):
+            assert fill.visible(big, limit=200).endswith("\\... (1000000 chars)")
+        assert sum(read[1:]) <= most, f"read {sum(read[1:])} characters to cut at 200"
+
+
+def test_names_escape_a_string_once_however_many_refs_name_it():
+    """`FillResult.names` kept an escaped copy per ref, and refs on one RO data string
+    share one object since #91: 3,000 of them on one 20,000 character name that needs
+    escaping made 3,000 copies, 60M characters. It keeps one per string now, cut (#94)."""
+    from jadart.fillwalk import FillResult
+    s = chr(1) + "A" * 19999
+    fr = FillResult(strings={100 + k: s for k in range(3000)}, functions=[], fields=[],
+                    classes=[], types={}, codes=[], pool=[], end_pos=0)
+    shown = {id(fr.names[100 + k]) for k in range(3000)}
+    assert len(shown) == 1, f"{len(shown)} copies of one name"
+    assert fr.names[100] == "\\u0001" + "A" * 194 + "\\... (20000 chars)"
+
+    class Compared(str):             # counts the whole comparisons a lookup makes
+        calls = 0
+
+        def __eq__(self, other):
+            Compared.calls += 1
+            return str.__eq__(self, other)
+        __hash__ = str.__hash__
+    first, second = Compared("B" * 10**5), Compared("B" * 10**5)
+    fr.strings.update({1: first, 2: second})
+    for _ in range(300):             # a second equal copy is looked up by itself
+        fr.names[1], fr.names[2]
+    assert Compared.calls == 0, f"{Compared.calls} whole comparisons for 600 lookups"
+
+
+def test_a_literal_escapes_what_a_name_does():
+    """printable() escaped C0 controls, DEL, surrogates and NEL/LS/PS, and let C1 controls
+    and format characters through: 150 C1 characters and a bidi embedding went out raw in
+    the clean fixture's strings.txt, and a literal holding U+202E reversed the line it was
+    printed on (#78). It escapes what a name does now, in its own spelling."""
+    from jadart.fill import printable
+    plain = "Withdraw $1,000 now"
+    assert printable(plain) is plain
+    assert printable("a\nb\tc\rd\\e") == "a\\nb\\tc\\rd\\\\e"           # as before
+    assert printable("\x00\x7f\x85\x9f") == "\\x00\\x7f\\x85\\x9f"
+    assert printable("\u202ehi\u200b") == "\\u202ehi\\u200b"
+    assert printable("1\u00a0000\u3164") == "1\\xa0000\\u3164"
+    assert printable("\U000e0001x\ud800") == "\\U000e0001x\\ud800"
+    assert printable("\U0001f600 caf\u00e9") == "\U0001f600 caf\u00e9"    # text stays
+
+
+def test_dart_3_13_reads_the_clusters_the_merged_snapshot_changed():
+    """Four reads differ between 3.12 and 3.13, and each is its own switch.
+
+    Class alloc is one count where it was a predefined list and a count, a Closure
+    carries a length in both passes, the Code fill opens with two stub refs, and
+    ContextScope, LocalVarDescriptors and the four error classes reach an AOT snapshot
+    for the first time because the vm snapshot that held them is gone. Each switch is
+    put back in turn to show the walk needs it."""
+    import dataclasses
+    from jadart import versions
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import FillError, walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_3_13]
+    arch = versions.Arch("arm64", 8, True)
+    assert (epoch.name, epoch.dart, epoch.merged) == ("objectheader-3.13", "3.13.0", True)
+    _blob, stream, (base, objects, nclusters, fill_end) = _dart_3_13_snapshot()
+    assert base == epoch.base_objects == 7
+
+    def walk(e, data=stream):
+        st = ReadStream(data, 0)
+        clusters = walk_alloc(st, base, objects, nclusters, epoch=e, arch=arch)
+        return clusters, walk_fill(st, clusters, e, arch=arch)
+
+    clusters, fr = walk(epoch)
+    assert fr.end_pos == fill_end, "the fill did not end where the roots begin"
+    assert [(c.name[:-3], c.count, c.start_ref) for c in clusters] == [
+        ("Mint", 1, 8), ("ObjectPool", 1, 9), ("ObjectPool", 1, 10), ("String", 3, 11),
+        ("Class", 3, 14), ("Closure", 2, 17), ("ContextScope", 1, 19),
+        ("LocalVarDescriptors", 1, 20), ("ApiError", 1, 21), ("UnwindError", 1, 22),
+        ("LanguageError", 1, 23), ("UnhandledException", 1, 24), ("Code", 3, 25)]
+    by_name = {c.name: c for c in clusters}
+    assert by_name["ClassCid"].predefined_cids is None
+    assert by_name["ClassCid"].main_count == 0
+    assert by_name["ClosureCid"].lengths == [0, 2]
+    assert [c & 0xFFFFFFFF for _r, _n, c, _s in fr.classes] == [5, 4000, (1 << 20) + 3]
+    assert set(fr.class_unboxed) == {5, 4000}, "a top-level class has no bitmap to read"
+    assert fr.codes == [(25, 9, 0), (26, 1, 1), (27, 1, 2)], (
+        "a code's owner is the first ref after its payload info, past the two stubs")
+    assert fr.code_stub_refs == [(26, 27)]
+    assert fr.sized_lengths == {5: [0, 2], 6: [0], 7: [0]}
+    assert fr.pool == [("ref", 11), ("ref", 11)], "the global pool, and only it"
+
+    # Each switch back at its 3.12 value: the stream no longer walks, or no longer ends
+    # where it ends.
+    for off in ({"class_alloc_predefined": True}, {"closure_sized": False},
+                {"code_stub_refs": False}, {"fill_sized": {}}, {"fill_overrides": {}}):
+        older = dataclasses.replace(epoch, **off)
+        try:
+            ended = walk(older)[1].end_pos
+        except jadart.JadartError:
+            continue
+        assert ended != fill_end, f"{off} changed nothing this stream can see"
+
+    # And 3.12.2 itself refuses these bytes rather than reading them some other way.
+    with pytest.raises(jadart.JadartError):
+        walk(versions._EPOCHS[KNOWN_HASH])
+
+    # Every pool_0x offset indexes the global pool, so a second pool with entries is
+    # refused: read on, its entries would sit in front of the global pool's and shift
+    # every index, and nothing in the stream says which pool the code uses.
+    _blob, two, _counts = _dart_3_13_snapshot(second_pool=1)
+    with pytest.raises(FillError) as e:
+        walk(epoch, two)
+    assert "ObjectPools with entries to 2" in str(e.value)
+
+    # A ContextScope or LocalVarDescriptors with anything in it is refused too. A
+    # product AOT snapshot holds only the empty singleton of each, so no binary has
+    # shown what the source says a longer one holds, and this one is written the way
+    # the source describes it: reading it would be taking that on trust.
+    _blob, scoped, _counts = _dart_3_13_snapshot(scope_vars=1)
+    with pytest.raises(FillError) as e:
+        walk(epoch, scoped)
+    assert "ContextScope of length 1" in str(e.value)
+
+
+def test_a_dart_3_13_library_reads_end_to_end(tmp_path, monkeypatch):
+    """The same snapshot inside the container a 3.13 build ships: one data symbol, one
+    text symbol, no vm snapshot. This is what runs on a checkout with no real 3.13 app.
+
+    It stops at the commands that read the stream. The blob has no data image behind
+    it, so there is no instructions table for the others to find."""
+    import contextlib
+    import dataclasses
+    import io
+    import json
+    from jadart import cli, versions
+    from jadart.program import recover_program
+    from jadart.snapshot import parse_libapp_with_anchor, walk_isolate
+
+    blob, _stream, _counts = _dart_3_13_snapshot()
+    path = tmp_path / "libapp.so"
+    path.write_bytes(_merged_elf(blob))
+
+    heads, anchor = parse_libapp_with_anchor(str(path))
+    assert list(heads) == ["isolate"]
+    hdr = heads["isolate"]
+    assert (hdr.epoch.dart, hdr.kind, hdr.kind_name) == ("3.13.0", 2, "kFullAOT")
+    assert (hdr.num_base_objects, hdr.num_clusters) == (7, 13)
+    assert anchor["symbol"] == "_kDartSnapshotText" and anchor["size"] == 16
+
+    prog = recover_program(str(path))
+    assert (prog.epoch_name, prog.dart) == ("objectheader-3.13", "3.13.0")
+    assert [(k.name, k.class_id & 0xFFFFFFFF) for k in prog.classes] == [
+        ("Class", 5), ("Foo", 4000), ("", (1 << 20) + 3)]
+    assert [k.name for k in prog.user_classes()] == ["Foo"]
+
+    # The canonical String cluster is the fourth here and the tenth in a real app. The
+    # quick path used to answer "no strings" whenever it was not the first.
+    assert walk_isolate(str(path))["strings"] == ["Foo", "Class", "bar"]
+    assert walk_isolate(str(path), full=True)["strings"] == ["Class", "Foo", "bar"]
+    # Only on a 3.13 epoch, though. An older one keeps the quick path's answer for a
+    # first cluster that is not String, which is none, so a crafted pre-3.13 file is
+    # read as before. Its header numbers kFullAOT as every release before 3.13 does,
+    # 3, or the kind check refuses it before the walk (#260).
+    older = dataclasses.replace(hdr.epoch, merged=False)
+    monkeypatch.setitem(versions._EPOCHS, DART_3_13, older)
+    pre = tmp_path / "pre_3_13.so"
+    pre.write_bytes(_merged_elf(_dart_3_13_snapshot(kind=3)[0]))
+    assert walk_isolate(str(pre))["strings"] == []
+    monkeypatch.setitem(versions._EPOCHS, DART_3_13, hdr.epoch)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli.main(["-j", "info", str(path)]) == 0
+    doc = json.loads(buf.getvalue())
+    assert doc["snapshots"]["isolate"]["kind"] == "kFullAOT"
+    assert doc["snapshots"]["isolate"]["dart"] == "3.13.0"
+    assert doc["anchor"]["symbol"] == "_kDartSnapshotText"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli.main(["classes", str(path)]) == 0
+    assert "class Foo" in buf.getvalue()
+
+
+def test_a_dart_3_13_header_the_vm_would_not_load_is_refused(tmp_path):
+    """A 3.13 header is read only as what the VM would load it as: an app's AOT
+    snapshot, kind 2, with seven base objects.
+
+    The kind range check was written for the older enum, where 3 is kFullAOT. In the
+    3.13 enum 3 is kModule, so a kModule header passed it and parsed as a program, and
+    with every gate passing (#254 review). The base objects are what every ref is
+    counted from, and the VM FATALs on a count other than the one it provides; read on,
+    a count of 8 shifted every ref by one and `classes` still exited 0."""
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+
+    path = tmp_path / "libapp.so"
+    for knobs, says in (({"kind": 3}, "kind 3 (kModule)"),
+                        ({"kind": 1}, "kind 1 (kFullJIT)"),
+                        ({"kind": 0}, "kind 0 (kFull)"),
+                        ({"base": 8}, "8 base objects")):
+        blob, _stream, _counts = _dart_3_13_snapshot(**knobs)
+        path.write_bytes(_merged_elf(blob))
+        for strict in (True, False):           # --lenient knows this release too
+            with pytest.raises(jadart.InputError) as e:
+                parse_libapp(str(path), strict=strict)
+            assert says in str(e.value), (knobs, str(e.value))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert cli.main(["-j", "info", str(path)]) == 2
+        assert json.loads(buf.getvalue())["type"] == "InputError"
+
+    blob, _stream, _counts = _dart_3_13_snapshot()
+    path.write_bytes(_merged_elf(blob))
+    hdr = parse_libapp(str(path))["isolate"]
+    assert (hdr.kind_name, hdr.num_base_objects) == ("kFullAOT", 7)
+
+
+def test_parameter_types_is_read_from_the_slot_each_release_keeps_it_in():
+    # `hash` is UntaggedFunctionType's last pointer through 3.0.6 and
+    # UntaggedAbstractType's second from 3.1.5, so the four pointers after it sit one
+    # slot later from 3.1 on. Read off raw_object.h for all nineteen registered releases,
+    # and checked here by the RELEASE each epoch is, not by the family name the table
+    # is keyed on, so a family registered under the wrong name fails.
+    from jadart import versions
+    seen = set()
+    for ep in versions._EPOCHS.values():
+        major, minor = (int(x) for x in re.match(r"(\d+)\.(\d+)", ep.dart).groups())
+        early = (major, minor) < (3, 1)
+        assert ep.ftype_params_index == (3 if early else 4), (ep.name, ep.dart)
+        seen.add(early)
+    assert seen == {True, False}
+
+
+def test_a_slot_holding_a_crafted_instance_prints_bounded_and_escaped():
+    """Everything here comes out of the binary. An instance that names itself, one that
+    holds a long string with control characters in it, and a chain of a thousand
+    instances each print within the bound, escaped, and spell at most _DEPTH + 1 of the
+    instances they reach, whatever the chain's length (#443, #363)."""
+    from jadart import held as H
+    from jadart.versions import Arch
+    arch = Arch(name="arm64", word_size=8, compressed=True)
+    s = "a\x1b[2J\n\u202e" + "x" * 5000
+    chain = {200 + k: (600, 0, (200 + k + 1, 11)) for k in range(1000)}
+    inst = {100: (600, 0, (100, 11, 100)), **chain}
+    fr = _held_fr([("ref", 100), ("ref", 200), ("imm", 0x3ff0000000000000)],
+                  instances=inst, strings={11: s, 12: "Lo\x07op"},
+                  classes=[(50, 12, 600, 0)])
+    h = H.Holdings(fr, arch)
+    text = h.lift_object(0x10)
+    assert text.startswith("const Lo\\u0007op{field_0x8: const Lo\\u0007op{")
+    assert len(text) <= H._CUT and text.isprintable() and "\x1b" not in text
+    spelled = []
+    real = H.Holdings._spell
+
+    def count(self, ref, depth):
+        spelled.append(ref)
+        return real(self, ref, depth)
+    H.Holdings._spell = count
+    try:
+        alone = _held_fr([("ref", 200)], instances=inst, strings={11: s, 12: "Lo\x07op"},
+                         classes=[(50, 12, 600, 0)])
+        text = H.Holdings(alone, arch).lift_object(0x10)
+    finally:
+        H.Holdings._spell = real
+    assert len(spelled) <= H._DEPTH + 1 and len(text) <= H._CUT
+    assert h.slot(0x20) == {"kind": "immediate", "value": "0x3ff0000000000000",
+                            "double": "1.0"}
+    assert h.slot(0x28) is None and h.slot(0x14) is None
+
+
+def test_the_fill_keeps_no_entry_for_each_object_a_cluster_declares():
+    """A crafted instance cluster declares 200,000 objects with no fields, which cost
+    the stream nothing. The fill kept a tuple for each, 40 MB here and 781 MB at four
+    million; it keeps their shape and reads one back when asked (#443)."""
+    import tracemalloc
+    import types
+    from jadart import fillwalk as F
+    from jadart.stream import ReadStream
+    cl = types.SimpleNamespace(count=200_000, next_field_offset=2, cid=5000,
+                               start_ref=1_000_000)
+    st = ReadStream(bytes([0x80]) + b"\x00" * 16)       # bitmap 0, nothing else
+    store = F.Instances(st.data) if hasattr(F, "Instances") else {}
+    tracemalloc.start()
+    try:
+        F._fill_instance(st, cl, None, store)
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert st.pos == 1 and len(store) == 200_000
+    assert peak < 64 * 1024, peak
+    assert store[1_000_005] == (5000, 0, ()) and 1_200_000 not in store
+
+
+def test_a_slot_naming_a_base_object_the_vm_snapshot_states_says_what_it_is():
+    """Where the vm snapshot was read (#460), a base object from its first ref on is a
+    string, a Smi or an Array it states, and says so; one the VM makes before any
+    snapshot, below that ref, is a vm object, and so is a base object it states as
+    something else, since what is kept of it is no more than its ref."""
+    from jadart import held as H
+    from jadart.versions import Arch
+    fr = _held_fr([("ref", 50), ("ref", 120), ("ref", 121), ("ref", 130)],
+                  strings={120: "add"})
+    fr.first_ref, fr.spans = 200, [(200, 10_000, 600, "LoopCid")]
+    fr.base_first_ref = 100
+    fr.smi_values = {121: 2}
+    h = H.Holdings(fr, Arch(name="arm64", word_size=8, compressed=True))
+    assert [h.object(r)["kind"] for r in (50, 120, 121, 130)] == [
+        "vm object", "string", "int", "vm object"]
+    assert h.object(120)["value"] == '"add"'
+    fr.base_first_ref = 0
+    h = H.Holdings(fr, Arch(name="arm64", word_size=8, compressed=True))
+    assert h.object(120)["kind"] == "vm object"
+
+
+def test_an_instance_read_back_from_the_stream_is_the_one_the_fill_read():
+    """Each object of a cluster with fields reads back as the fill read it, wherever it
+    sits between two of the positions the fill keeps: a ref, and an unboxed word made
+    of two 32-bit reads, low half first (#443)."""
+    from jadart import fillwalk as F
+    from jadart.stream import ReadStream
+    import types
+    n = 40
+    body = b"".join(bytes([0x80 | (i + 1), 0xC0 + i, 0xC0 + (i % 3)]) for i in range(n))
+    st = ReadStream(bytes([0x88]) + body + b"\x00")   # slot 3 of 2 + 2 is unboxed
+    cl = types.SimpleNamespace(count=n, next_field_offset=4, cid=600, start_ref=50)
+    store = F.Instances(st.data)
+    F._fill_instance(st, cl, None, store)
+    assert st.pos == 1 + 3 * n and len(store) == n and 50 + n not in store
+    for i in (39, 0, 15, 16, 21, 17):
+        assert store[50 + i] == (600, 8, (i + 1, i | (i % 3) << 32)), i
+    assert store.get(49) is None and sorted(store)[:2] == [50, 51]
+
+
+def test_a_double_reads_back_to_the_bits_the_slot_holds():
+    """The text is for a reader to take as the number: `float()` of it gives back the
+    same 64 bits, -0.0 and the smallest subnormal among them, NaN prints as the one NaN
+    Dart spells and any other payload prints nothing, since no literal gives it (#362)."""
+    import math
+    import random
+    import struct
+    from jadart.held import double_text
+    rnd = random.Random(362)
+    cases = [0.0, -0.0, 1.0, 255.0, -2.5, 1e16, 1e-7, 5e-324, 1.7976931348623157e308,
+             0.1, 0.040449936, float("inf"), float("-inf")]
+    cases += [struct.unpack("<d", struct.pack("<Q", rnd.getrandbits(64)))[0]
+              for _ in range(2000)]
+    for x in cases:
+        if math.isnan(x):
+            continue
+        text = double_text(_bits(x))
+        if math.isinf(x):
+            assert text == ("-double.infinity" if x < 0 else "double.infinity")
+            continue
+        assert _bits(float(text)) == _bits(x), (x, text)
+    assert double_text(_bits(-0.0)) == "-0.0" and double_text(_bits(1e16)) == "1e+16"
+    assert double_text(0x7FF8000000000000) == "double.nan"
+    assert double_text(0x7FF0000000000001) is None
+    assert double_text(0xFFF8000000000000) is None
+    assert double_text(0x7FF0000000000000) == "double.infinity"
+
+
+def test_a_const_instance_slot_spells_only_its_own_class_siblings():
+    """Whether a slot's text is one more than one object spells is asked of the slots
+    whose class has the same name, and only of those; a lift that asks for one slot
+    reads one class's instances, not the pool's (#363)."""
+    fr = _held_fr([("ref", 100), ("ref", 101), ("ref", 102), ("ref", 103)],
+                  instances={100: (600, 0, (11,)), 101: (600, 0, (12,)),
+                             102: (601, 0, (11,)), 103: (601, 0, (12,))},
+                  strings={11: "hi", 12: "Loop", 13: "Other"},
+                  classes=[(50, 12, 600, 0), (51, 13, 601, 0)])
+    h = _held_pool_map(fr).held
+    asked = []
+    real = h._inst_text
+
+    def counted(ref, depth):
+        asked.append(ref)
+        return real(ref, depth)
+    h._inst_text = counted
+    assert h.lift_object(16) == 'const Loop{field_0x8: "hi"}'
+    assert sorted(set(asked)) == [100, 101], asked
+
+
+def test_code_state_bits_do_not_decide_the_code_fill():
+    """A Code's state_bits word says nothing about how much of its fill is written (#449).
+
+    The serializer allocates no discarded Code from 2.19 on, so every Code in the cluster
+    has payload info and six refs. 3.14 put CanBeDeoptimizedBit in front of AliveBit and
+    DiscardedBit, so bit 3, once DiscardedBit, is AliveBit and is set on every live
+    Code. Read as DiscardedBit it cut each fill to one ref and the Function cluster
+    after it desynced on the first 3.14 build."""
+    from jadart import versions
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    arch = versions.Arch("arm64", 8, True)
+    alive, optimized = 1 << 3, 1 << 0
+    tag = _ws(epoch.cid_table.cid("CodeCid") << 12)
+    # Codes 8 and 9, none deferred; they are also the two stubs the fill opens with.
+    alloc = tag + _wu(2) + _ws(alive) + _ws(alive | optimized) + _wu(0)
+    code = lambda owner: _wref(owner) + _wref(1) * 5           # noqa: E731
+    fill = _wref(8) + _wref(9) + _wu(0) + code(2) + _wu(1) + code(3)
+    st = ReadStream(alloc + fill + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 9, 1, epoch=epoch, arch=arch)
+    assert [(c.name, c.count, c.main_count) for c in clusters] == [("CodeCid", 2, 2)]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(alloc + fill), "the fill did not end where it was written"
+    assert fr.codes == [(8, 2, 0), (9, 3, 1)], "a live Code was read as discarded"
+    assert fr.code_stub_refs == [(8, 9)] and fr.code_payload_info == {0: 0, 1: 1}
+
+
+def test_dart_3_14_entry_names_the_stable_releases_that_write_its_hash():
+    """Stable 3.14.0 to 3.14.3 write the hash the 3.14 beta was registered under.
+
+    Read from the official macOS arm64 SDKs: each one's gen_snapshot carries
+    6b959e99..., and an AOT snapshot each compiles has it in its header. `--version`
+    says so, while `dart` stays the beta build the stub and root tables are keyed on.
+    The desktop snapshots are uncompressed, a target nothing has gated for 3.14, so
+    they are still refused by name."""
+    import io
+    import contextlib
+    from jadart import cli, versions
+
+    epoch = versions._EPOCHS[DART_3_14_BETA]
+    assert epoch.releases == "3.14.0 to 3.14.3" and epoch.dart == "3.14.0-315.3.beta"
+    assert all(not e.releases for h, e in versions._EPOCHS.items() if h != DART_3_14_BETA)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            cli.main(["--version"])
+        except SystemExit:
+            pass
+    row = [ln for ln in buf.getvalue().splitlines() if "objectheader-3.14" in ln]
+    assert len(row) == 1 and "dart 3.14.0 to 3.14.3 6b959e99" in row[0], row
+    feats = ("product no-asan no-msan no-tsan no-shared_data no-code_comments "
+             "no-dwarf_stack_traces arm64 macos no-compressed-pointers")
+    with pytest.raises(versions.UnsupportedTarget) as e:
+        versions.resolve(DART_3_14_BETA, feats)
+    assert "supported for 64-bit compressed pointers only" in str(e.value), str(e.value)

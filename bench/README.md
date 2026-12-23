@@ -38,9 +38,8 @@ Jadart's own authors. Read RESULTS.md before quoting any number.
 It plants the recorded programs of each seed, exports the planted library with this
 checkout's Jadart, and prints the Jadart and baseline rows at levels M and S. No clang and
 no network is needed. RESULTS.md was made with Jadart 1.5.0, and the commit that added
-bench/ gives the same rows exactly; a later Jadart may move them. Five tests in
-`tests/test_core.py` (`test_the_benchmark_...`) run the harness on ten
-programs in a few seconds.
+bench/ gives the same rows exactly; a later Jadart may move them. The tests in
+`tests/test_bench.py` run the harness on ten programs in a few seconds.
 
 ## Track B
 

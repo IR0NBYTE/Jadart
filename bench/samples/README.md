@@ -2,7 +2,7 @@
 
 What Jadart printed for a few planted programs, so that a test can read it with the
 adapters in `bench/adapters/` where there is no unicorn
-(`test_the_benchmark_reads_jadarts_recorded_text` in `tests/test_core.py`).
+(`test_the_benchmark_reads_jadarts_recorded_text` in `tests/test_bench.py`).
 
 Nothing here is written by hand. Each file is Jadart's own output with whole lines cut:
 the bodies kept are complete and unchanged, everything between them is gone.

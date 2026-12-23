@@ -10,3 +10,28 @@ import sys
 
 if os.environ.get("JADART_TEST_NO_CAPSTONE"):
     sys.modules["capstone"] = None
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from helpers import CLEAN
+
+
+@pytest.fixture(scope="module")
+def clean_loaded():
+    from jadart.disasm import load_instructions
+    return load_instructions(CLEAN)
+
+
+@pytest.fixture
+def xrefs_cli(monkeypatch, clean_loaded):
+    from jadart import cli
+    from jadart import disasm
+
+    monkeypatch.setattr(
+        disasm,
+        "load_instructions",
+        lambda _path: clean_loaded,
+    )
+    return cli

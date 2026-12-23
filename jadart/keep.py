@@ -15,7 +15,7 @@ to disk and nothing is read back, so there is no stored form for a crafted, stal
 foreign file to stand in for.
 
 What may be kept is what no caller changes. Every kept result is read by its callers and
-by the lifter and written by none of them (tests/test_core.py compares a kept answer with
+by the lifter and written by none of them (tests/test_serve.py compares a kept answer with
 a fresh one, command by command). A table a caller does write to is built inside one kept
 function per way it is finished: fields.lift_tables takes `accessors` because `lift`
 folds accessor names into the field layout and `decompile` does not.

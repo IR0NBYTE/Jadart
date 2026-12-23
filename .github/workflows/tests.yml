@@ -44,11 +44,6 @@ jobs:
         working-directory: /tmp
         run: jadart --version
 
-      # pytest, not `python tests/test_core.py`. The script's own runner collects
-      # `globals()` at the point it runs, so while that block sat mid-file CI executed 180
-      # of 188 tests and reported success, and the eight it silently dropped were the
-      # whole field-layout suite. The block is at EOF now and a test keeps it there, but
-      # the collector that cannot have the problem is the one to run in CI.
       # -rs prints why each test skipped. Seventy tests used to skip by printing and
       # returning, which pytest counts as a PASS and whose print it captures, so the
       # suite reported 192 green while 131 had run. They raise unittest.SkipTest now,
