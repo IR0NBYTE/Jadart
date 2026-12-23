@@ -3,8 +3,11 @@
 Rules: RULES.md. They were drafted before any number, but not all fixed then: five
 changes followed the first numbers, all on 2026-12-15 (phantom counting, the mutation
 check, defined events only, call arguments, and the changes after a review of the
-review), each logged with its reason at the bottom of RULES.md. Every column is printed
-as measured, including the ones Jadart loses.
+review), each logged with its reason at the bottom of RULES.md. A sixth followed on
+2026-12-22: what track B taught about reading dae's and AOTopsy's text was applied here
+too (#600). It raises both a little and moves no other tool. Where it moved a number the
+old one stands beside the new. Every column is printed as measured, including the ones
+Jadart loses.
 
 ## Read this first: track A favours Jadart by construction
 
@@ -59,13 +62,16 @@ Level M:
 |---|---|---|---|---|
 | disasm | 500 | 880/0/0/0/0 | 1.000 [1.000,1.000] | 1.000 [1.000,1.000] |
 | Jadart | 500 | 877/2/1/0/1 | 0.997 [0.992,1.000] | 0.997 [0.992,1.000] |
-| AOTopsy | 500 | 434/53/393/0/15 | 0.865 [0.828,0.899] | 0.493 [0.454,0.534] |
-| dae | 500 | 498/95/78/209/26 | 0.805 [0.769,0.839] | 0.566 [0.528,0.606] |
+| AOTopsy | 500 | 446/53/381/0/15 | 0.868 [0.833,0.901] | 0.507 [0.467,0.548] |
+| AOTopsy, before change 6 | 500 | 434/53/393/0/15 | 0.865 [0.828,0.899] | 0.493 [0.454,0.534] |
+| dae | 500 | 500/93/77/210/26 | 0.808 [0.772,0.842] | 0.568 [0.529,0.608] |
+| dae, before change 6 | 500 | 498/95/78/209/26 | 0.805 [0.769,0.839] | 0.566 [0.528,0.606] |
 | flutterdec | 156 | 141/10/38/691/9 | 0.881 [0.828,0.932] | 0.160 [0.128,0.193] |
 | flutterdec + Blutter | 281 | 252/15/59/554/12 | 0.903 [0.860,0.943] | 0.286 [0.250,0.323] |
 
-Level S: only dae changes (329/37/320/194/26, precision 0.839 [0.797,0.881], recall
-0.374 [0.342,0.408]). Jadart, AOTopsy and both flutterdec rows print no raw register line
+Level S: only dae changes: 330/36/319/195/26, precision 0.842 [0.800,0.884], recall 0.375
+[0.343,0.409] (before change 6: 329/37/320/194/26, 0.839 [0.797,0.881] and 0.374
+[0.342,0.408]). Jadart, AOTopsy and both flutterdec rows print no raw register line
 that decides a site, so their S rows equal their M rows; the baseline is not scored at S.
 
 ## Every site: all 1,025 event sites (change 3 not applied)
@@ -76,20 +82,23 @@ Level M:
 |---|---|---|---|
 | disasm | 782/0/243/0/0 | 1.000 [1.000,1.000] | 0.763 [0.726,0.800] |
 | Jadart | 781/3/241/0/1 | 0.995 [0.990,0.999] | 0.762 [0.725,0.800] |
-| AOTopsy | 401/59/564/1/15 | 0.844 [0.807,0.879] | 0.391 [0.358,0.430] |
-| dae | 464/121/188/252/26 | 0.759 [0.720,0.798] | 0.453 [0.417,0.492] |
+| AOTopsy | 412/59/553/1/15 | 0.848 [0.812,0.883] | 0.402 [0.368,0.441] |
+| AOTopsy, before change 6 | 401/59/564/1/15 | 0.844 [0.807,0.879] | 0.391 [0.358,0.430] |
+| dae | 465/119/188/253/26 | 0.762 [0.724,0.802] | 0.454 [0.418,0.493] |
+| dae, before change 6 | 464/121/188/252/26 | 0.759 [0.720,0.798] | 0.453 [0.417,0.492] |
 | flutterdec | 130/13/64/818/9 | 0.855 [0.794,0.915] | 0.127 [0.101,0.154] |
 | flutterdec + Blutter | 230/18/114/663/12 | 0.885 [0.839,0.930] | 0.224 [0.195,0.254] |
 
-Level S: again only dae changes (322/40/428/235/26, precision 0.830 [0.785,0.873],
-recall 0.314 [0.285,0.345]).
+Level S: again only dae changes: 323/39/427/236/26, precision 0.832 [0.788,0.875], recall
+0.315 [0.287,0.346] (before change 6: 322/40/428/235/26, 0.830 [0.785,0.873] and 0.314
+[0.285,0.345]).
 
 Why change 3 was made: the hand check found `wrong` returns where the CPU returned a
 register the call stub had overwritten (0xdead... values). No text can be right at such a
 site, so change 3 keeps only the 880 sites whose value the disassembly baseline itself
 reproduces. The baseline gets only 0.763 recall on all 1,025, which is the size of that
 effect. **Change 3 lifts Jadart's recall more than the rivals'**: Jadart +0.235 (0.762 to
-0.997), dae +0.113, AOTopsy +0.102, flutterdec +0.033, with Blutter +0.062 (level M).
+0.997), dae +0.115, AOTopsy +0.105, flutterdec +0.033, with Blutter +0.062 (level M).
 Jadart sits almost exactly on the baseline, so it gains everything the baseline gains.
 Both tables are printed so the reader can judge; the order of the tools is the same in
 both.
@@ -110,6 +119,8 @@ register x1 as it stands at the call (RULES.md change 5).
 | flutterdec | 16/0/1/62 | 0.203 | 16/0/1/62 | 0.203 |
 | flutterdec + Blutter | 27/1/6/45 | 0.342 | 27/1/6/45 | 0.342 |
 
+Change 6 moves nothing in this table.
+
 Jadart's 7 calls printed as `clone(...)` with no argument become 1 correct, 4 wrong and
 2 unknown at M. dae prints every call as `Matrix4_clone()` and leaves arguments in
 registers, which only M reads.
@@ -125,15 +136,16 @@ with no backward branch, 126 sites (880 rule), level M:
 | disasm | 126/0/0/0 | 1.000 | 1.000 |
 | Jadart | 126/0/0/0 | 1.000 [1.000,1.000] | 1.000 [1.000,1.000] |
 | AOTopsy | 111/14/1/0 | 0.888 [0.824,0.942] | 0.881 [0.818,0.935] |
-| dae | 108/5/1/12 | 0.956 [0.906,0.992] | 0.857 [0.775,0.924] |
+| dae | 110/3/1/12 | 0.973 [0.940,1.000] | 0.873 [0.797,0.937] |
+| dae, before change 6 | 108/5/1/12 | 0.956 [0.906,0.992] | 0.857 [0.775,0.924] |
 | flutterdec | 30/1/0/95 | 0.968 [0.893,1.000] | 0.238 [0.138,0.345] |
 | flutterdec + Blutter | 55/0/0/71 | 1.000 [1.000,1.000] | 0.437 [0.310,0.560] |
 
-At S dae falls to 70/1/44/11 (precision 0.986, recall 0.556). On all 1,025 sites (150 in
-these programs) recall is Jadart 0.793, AOTopsy 0.713, dae 0.687, flutterdec 0.193 and
-0.347 with Blutter, with the baseline at 0.787. Without loops, AOTopsy and dae come much
-closer to Jadart on recall, and Jadart's recall is not separated from AOTopsy's on all
-sites (CIs overlap).
+At S dae falls to 71/0/44/11 (precision 1.000, recall 0.563; before change 6 70/1/44/11,
+0.986 and 0.556). On all 1,025 sites (150 in these programs) recall is Jadart 0.793,
+AOTopsy 0.713, dae 0.693 (before change 6 0.687), flutterdec 0.193 and 0.347 with Blutter,
+with the baseline at 0.787. Without loops, AOTopsy and dae come much closer to Jadart on
+recall, and Jadart's recall is not separated from either's on all sites (CIs overlap).
 
 ## flutterdec
 
@@ -197,19 +209,23 @@ too: 0, 1, 38, 50-56, 66, 67, 69-71, 74-78, 81-100, 102, 104, 107, 108, 110, 111
 ## Second seed (777)
 
 The same pipeline on a second generator seed, 777 (500 planted programs, 898 defined
-sites, level M only). Generated and run during that review
-(`plant.py gen 777 500`, then the same commands); the tables above are seed 20261215.
+sites). Generated and run during that review (`plant.py gen 777 500`, then the same
+commands); the tables above are seed 20261215. Level M:
 
 | tool | bodies | c/w/u/m/ph | precision [95% CI] | recall [95% CI] |
 |---|---|---|---|---|
 | disasm | 500 | 898/0/0/0/0 | 1.000 [1.000,1.000] | 1.000 [1.000,1.000] |
 | Jadart | 500 | 894/3/1/0/0 | 0.997 [0.991,1.000] | 0.996 [0.990,1.000] |
-| AOTopsy | 500 | 440/38/416/4/13 | 0.896 [0.866,0.925] | 0.490 [0.451,0.535] |
-| dae | 500 | 490/91/65/252/25 | 0.809 [0.771,0.846] | 0.546 [0.507,0.588] |
+| AOTopsy | 500 | 452/39/403/4/13 | 0.897 [0.866,0.927] | 0.503 [0.464,0.549] |
+| AOTopsy, before change 6 | 500 | 440/38/416/4/13 | 0.896 [0.866,0.925] | 0.490 [0.451,0.535] |
+| dae | 500 | 493/90/60/255/24 | 0.812 [0.775,0.849] | 0.549 [0.510,0.591] |
+| dae, before change 6 | 500 | 490/91/65/252/25 | 0.809 [0.771,0.846] | 0.546 [0.507,0.588] |
 | flutterdec | 156 | 124/3/33/738/6 | 0.932 [0.874,0.984] | 0.138 [0.108,0.171] |
 | flutterdec + Blutter | 281 | 257/12/76/553/16 | 0.902 [0.856,0.942] | 0.286 [0.247,0.324] |
 
-The last row was also scored at level S, where it is the same.
+Level S was scored later, on 2026-12-22. Again only dae changes: 321/45/298/234/24,
+precision 0.823 [0.779,0.871], recall 0.357 [0.321,0.393] (read as before change 6:
+320/45/302/231/25, 0.821 [0.775,0.869] and 0.356 [0.320,0.392]).
 
 ## The rivals on Linux
 
@@ -217,31 +233,41 @@ Every rival row but the ones with Blutter was made with a macOS arm64 binary. On
 2026-12-22 AOTopsy, dae and flutterdec were built for Linux x86_64 from the same tags and
 run on both replayed seeds through the Linux side of `rivals/run.sh`. Every count,
 interval and argument column recorded above came out the same: 880 and 1,025 sites at M
-and S, the programs with no loop, and seed 777. No recorded row was replaced.
+and S, the programs with no loop, and seed 777. No recorded row was replaced. Change 6
+was made after that, on the outputs of these Linux runs.
 
 ## AOTopsy sensitivities (not the headline)
 
 - Reading AOTopsy's `while (C) { if (C) {` as `while (true) {` (a guess at the countdown
-  loops it prints without the countdown): 521 correct, 74 wrong, precision 0.805, recall
-  0.592 at 880 sites, level M. Recall rises, precision falls; Jadart stays ahead on both.
-- Resolving AOTopsy's host-named fields (such as `hashCode_f79f8`) to offsets would add at
-  most 12 correct sites.
+  loops it prints without the countdown): 537 correct, 75 wrong, precision 0.809, recall
+  0.610 at 880 sites, level M (before change 6: 521, 74, 0.805 and 0.592). Recall rises,
+  precision falls; Jadart stays ahead on both.
+- This list also said that putting AOTopsy's host-named fields (such as `hashCode_f79f8`)
+  back to offsets would add at most 12 correct sites. Change 6 does it for every named
+  field, and it adds 12.
 
 ## Headline (RULES.md: "ahead on both" needs both intervals wholly above)
 
 - Jadart is ahead of every rival on both, at M and S, on 880 sites and on all 1,025
   sites, and on seed 777.
-- No rival is ahead of another rival on both, on either seed. The single-measure
-  separations do not hold across seeds: AOTopsy's precision lies above dae's on all sites
-  (0.807 > 0.798) and on seed 777 (0.866 > 0.846) but not at 880 on seed 20261215;
-  flutterdec's precision lies above dae's only on seed 777, and with Blutter on both at
-  level M (0.860 > 0.839, 0.856 > 0.846) but not at S; AOTopsy's recall lies above
-  dae's only at level S (0.454 > 0.408), which seed 777 did not measure. The one stable
-  rival ordering is that flutterdec has the lowest recall, with either backend.
-- Programs with no loop, 880 rule: Jadart is ahead of AOTopsy and dae on both; against
-  flutterdec, with either backend, only recall separates (its precision interval reaches
-  1.000). On all sites Jadart's recall (0.718 lower bound) is not separated from
-  AOTopsy's (0.791 upper) or dae's (0.765 upper).
+- No rival is ahead of another rival on both, on either seed or level. On one measure
+  these hold on both seeds:
+  - flutterdec has the lowest recall, with either backend. Only with Blutter at level S on
+    seed 777 do the intervals touch (0.324 upper, dae's 0.321 lower).
+  - AOTopsy's recall lies above dae's at level S (0.467 > 0.409, and 0.464 > 0.393 on seed
+    777). It was not claimed for both before, as seed 777 had not been scored at S.
+  - At level M and not at S, dae's precision lies below that of flutterdec with Blutter
+    (0.860 > 0.842, 0.856 > 0.849) and, on all sites, below AOTopsy's (0.812 > 0.802,
+    0.839 > 0.792).
+
+  AOTopsy's precision over dae's at 880 (0.866 > 0.849) and flutterdec's own backend's
+  (0.874 > 0.849) hold only on seed 777.
+- Programs with no loop, 880 rule: Jadart is ahead of AOTopsy on both. Against dae, and
+  against flutterdec with either backend, only recall separates, for their precision
+  intervals reach 1.000. **Before change 6 this line said Jadart was ahead of dae on both
+  here; read in the order of the code, dae has 3 wrong sites and not 5, and that no longer
+  holds.** On all sites Jadart's recall (0.718 lower bound) is not separated from
+  AOTopsy's (0.791 upper) or dae's (0.772 upper).
 
 ## Where Jadart loses
 
@@ -326,7 +352,22 @@ fields), 8 with an unknown value, 2 at `_block_N()`. Of the 30 read, 24 are the 
 19 the run had just left a `while ((X & 3) == 0)` loop the CPU counts down), 5 the budget
 and 1 a named field; a reader agrees each is unknown under RULES.md (the code that runs
 next is code AOTopsy says it left out; the budget loops print no countdown). AOTopsy has
-no `missing` site left at 880 (1 on all 1,025), so that sheet is empty.
+no `missing` site left at 880 (1 on all 1,025), so that sheet is empty. After change 6 it
+has 381 unknown sites: 309 at the marker, 64 over the budget, 4 on a branch on an unknown
+value, 2 with an unknown value and 2 at `_block_N()`.
+
+**After change 6** the wrong sites of dae were drawn anew (30 of the 93, seed 105) and
+read up to the line where its text first leaves the CPU's path or sets another value:
+**30/30 hold**. The 30 of the first check had missed the reader's fault, for it made only
+2 of the 95. So every run of register lines was checked as well: 6,642 runs in the 1,000
+texts of both seeds, each stepped beside the instructions its lines are tagged with. As
+printed, 243 runs leave another value in a register than the code does; in the order of
+the code 25 do, and there the fault is dae's: in 23 it left out a write that a later line
+reads, and in 2 (programs 131 and 463) it folded in the wrong one. In one place the text
+can be read two ways (program 159: `if (x23 != 0)` tests the x23 from before the `x23 = 3`
+above it); it is read as printed. AOTopsy's 53 wrong sites are the same ones as before. On
+seed 777 it has one more, in program 391: it stores `arg0 ^ arg4` in every turn of a loop
+where the code works the value out anew each time.
 
 ## Adapter fixes made during the hand check (every tool rescored after each)
 
@@ -343,6 +384,12 @@ no `missing` site left at 880 (1 on all 1,025), so that sheet is empty.
    comments, so runs fell into dead code. 880 sites: wrong 95 to 54, precision 0.764 to
    0.861.
 6. AOTopsy: a `_block_N()` call is unknown (see the hand check). Wrong 54 to 53.
+7. dae (RULES.md change 6): a run of register writes is read in the order of the code, by
+   the address on each line, and not as printed. 880 sites: wrong 95 to 93 (program 343).
+8. dae: a jump to an instruction that prints nothing goes on to the next line that is
+   printed, but not past a branch. 5 jumps in 4 programs of seed 777, none in 20261215.
+9. AOTopsy: a field printed by name is read at its offset. Correct 434 to 446. A call it
+   folded into a store gets back the name later lines use, which moves no site.
 
 ## Fairness notes
 
@@ -351,7 +398,8 @@ no `missing` site left at 880 (1 on all 1,025), so that sheet is empty.
   and the events count unknown, not missing, the reading kinder to AOTopsy (a reader
   might infer the countdown). This costs AOTopsy recall, not precision; see the
   sensitivity section for the `while (true)` reading.
-- AOTopsy's named fields other than `type_arguments_field` count unknown.
+- AOTopsy's named fields count unknown where the name leaves more than one place, or none
+  (change 6; before it, all but `type_arguments_field` did).
 - dae prints no call arguments and bare returns (hence levels M and S).
 - Events whose value or path depends on a register the call stub overwrote are dropped for
   every tool (RULES.md change 3); 880 event sites remain (1025 before the change).
@@ -516,8 +564,10 @@ concern the truth and not a reader. AOTopsy gained 552 correct sites by them, da
 Jadart 46, and flutterdec lost 2 correct and 62 wrong and phantom ones. So the first table
 was unfair to the rivals and is not to be quoted.
 
-Track A was not scored again. dae's lines are put in the order of the code here and read
-as printed there, so track A may count dae too low.
+Track A was scored again with what its readers share with these: dae's lines in the order
+of the code and its jumps, and AOTopsy's named fields. It had counted both too low, dae by
+0.002 of recall and AOTopsy by 0.014 (RULES.md, change 6 of track A). The code that orders
+dae's lines is now one for both tracks; with it every row here comes out the same.
 
 ## Audit of the readers
 

@@ -1,6 +1,7 @@
 """dae 0.1.17 spelling, as the calibration plants
 showed it (plant.py calib, calibrate.py)."""
 import re
+from adapters.lines import at_once
 from ir import Dialect, strip_comments
 
 
@@ -13,7 +14,7 @@ class Dae(Dialect):
 
     def body_lines(self, text):
         out = []
-        for ln in text.rstrip().split("\n")[1:-1]:
+        for ln in at_once(text.rstrip().split("\n")[1:-1]):
             m = re.search(r"// (0x[0-9a-f]+)\s*$", ln)
             if m:                                 # dae tags each line with its address; gotoLabel jumps to one
                 out.append(f"L_{m.group(1)}:")

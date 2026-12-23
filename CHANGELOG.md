@@ -72,7 +72,7 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   the CPU, store by store, call by call and at the return. Jadart 1.5.0, AOTopsy 1.6.0,
   dae 0.1.17 and flutterdec 0.1.0-alpha.4 are scored, on two seeds, with intervals and
   hand checks of every rival's wrong, missing and unknown sites. Jadart leads on values
-  (precision and recall 0.997, where the rivals reach 0.80 to 0.88 and 0.16 to 0.57) and
+  (precision and recall 0.997, where the rivals reach 0.81 to 0.88 and 0.16 to 0.57) and
   trails on speed and on output that parses as Dart. The programs come from the
   generator Jadart is fuzzed on, which favours it; `bench/RESULTS.md` says so first.
   `bench/rerun_jadart.sh` reproduces Jadart's rows with no rival installed.
@@ -374,6 +374,16 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   have written the slot or FP may stand between. The slot is the object too from then
   on: read back after the header, it printed `return t0 - 15;` beside a `new double();`
   nothing used (#576).
+
+- **Track A of the benchmark read dae and AOTopsy a little too low.** Writing track B
+  showed faults of the readers that track A shared. dae prints a run of register writes by
+  the name of the register, and the lines were read as printed, not in the order of the
+  code; a jump to an instruction that prints nothing was followed nowhere; and a field
+  AOTopsy prints by name, `x20._alpha`, counted as unknown. Mended and scored again on
+  both seeds, dae goes from 0.805 to 0.808 in precision and from 0.566 to 0.568 in
+  recall, AOTopsy from 0.865 to 0.868 and from 0.493 to 0.507. Jadart and flutterdec do
+  not move. Jadart stays ahead of every rival on both; but on the 72 programs with no
+  loop it is no longer ahead of dae on precision, as `bench/RESULTS.md` said (#600).
 
 - **The benchmark's readers of rival output are tested on every run.** `bench/` reads
   what AOTopsy, dae and flutterdec print with one adapter each, and nothing in the suite
