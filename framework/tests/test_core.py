@@ -39258,10 +39258,57 @@ def test_diff_refuses_what_it_cannot_compare(monkeypatch, tmp_path):
     monkeypatch.setattr(disasm, "load_instructions", lambda src: arm)
     rc, out, _err = _d_cli(CLEAN, CLEAN, "-j")
     doc = json.loads(out)
-    assert rc == 1 and doc["type"] == "UnsupportedArch" and "arm64" in doc["error"]
+    assert rc == 2 and doc["type"] == "UnsupportedArch" and "arm64" in doc["error"]
+    assert doc["exit"] == 2
     # `diff` is a command word, so `jadart diff a b` is not read as the old form.
     from jadart import cli
     assert "diff" in cli._COMMANDS and not cli._looks_legacy(["diff", "a", "b"])
+
+
+def test_a_machine_a_command_does_not_read_is_exit_2_from_every_command(monkeypatch):
+    """One refusal, one exit code. `decompile` caught UnsupportedArch itself and left
+    with 2, while `lift`, `disasm`, `xrefs` and `diff` let it reach `_run`, which left
+    with 1: the code for a name that is not in the binary, which a script answers by
+    asking for another name. Every command says 2 now, in text and in the document,
+    and 1 is still what a name nothing goes by gives."""
+    _needs_capstone()
+    import contextlib
+    import dataclasses
+    import io
+    from jadart import cli, disasm
+    real, arch = disasm.load_instructions, ["mips"]
+
+    def other(src, *a, **k):
+        loaded = real(src, *a, **k)
+        object.__setattr__(loaded[0], "arch",
+                           dataclasses.replace(loaded[0].arch, name=arch[0]))
+        return loaded
+
+    def run(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+    monkeypatch.setattr(disasm, "load_instructions", other)
+    name = "benchFetchToken"
+    for argv in (("lift", CLEAN, name), ("disasm", CLEAN, name), ("xrefs", CLEAN, name),
+                 ("diff", CLEAN, CLEAN), ("decompile", CLEAN, "BenchAccount")):
+        rc, out, err = run(*argv)
+        assert rc == cli.EXIT_USAGE == 2, (argv[0], rc, err)
+        assert out == "" and "this snapshot is mips" in err, (argv[0], err)
+        assert "Traceback" not in err and "internal error" not in err, (argv[0], err)
+        rc, out, _err = run(*argv, "-j")
+        doc = json.loads(out)
+        assert rc == 2 and doc["exit"] == 2 and doc["ok"] is False, (argv[0], doc)
+        assert doc["type"] == "UnsupportedArch", (argv[0], doc)
+    # arm32 decodes and is not lifted: the tier 3 commands refuse it with the same code.
+    arch[0] = "arm"
+    for argv in (("lift", CLEAN, name), ("decompile", CLEAN, "BenchAccount")):
+        rc, _out, err = run(*argv)
+        assert rc == 2 and "this snapshot is arm." in err, (argv[0], rc, err)
+    monkeypatch.setattr(disasm, "load_instructions", real)
+    for argv in (("lift", CLEAN, "noSuchName_xyz"), ("disasm", CLEAN, "noSuchName_xyz")):
+        assert run(*argv)[0] == cli.EXIT_MISS == 1, argv[0]
 
 
 def test_diff_finds_the_apps_own_functions_in_the_obfuscated_build():

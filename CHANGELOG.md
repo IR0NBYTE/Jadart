@@ -78,6 +78,9 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   claims and help texts now say what this version does. Counts are from the committed
   clean fixture, and an older figure says which release it was measured on.
 
+- **A build a command does not read is exit code 2 from every command.** `lift`,
+  `disasm`, `xrefs` and `diff` left with 1, the code for a name that is not there.
+
 - **`bench/` and EVAL.md now cover Jadart alone.**
 
 - **`docs/lift-cost.md` says where the time of a lift went.** Every change to the lifter
