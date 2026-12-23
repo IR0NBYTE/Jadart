@@ -335,14 +335,29 @@ def _reachable(entries, fr, rows, class_cid, concrete) -> dict:
     kids = defaultdict(list)
     for c, p in parent.items():
         kids[p].append(c)
+    full = None                                 # the cells that hold a function
     for ref, (nm, cid) in owned.items():
         if ref in homes:
             continue
         heirs = _heirs(cid, nm, defines, kids, concrete)
-        for off in range(-min(heirs), len(entries) - max(heirs)) if heirs else ():
-            if all(entries[off + h] is not None for h in heirs) and any(
-                    entries[off + h] == slots[ref] + 1 for h in heirs):
-                at[off][ref] = None
+        if not heirs:
+            continue
+        # The offsets where no cell of its row is empty and one is its own, lowest first.
+        # The cells are the bits of one integer, so a shift tries every offset at once.
+        if full is None:
+            full = int("".join("0" if e is None else "1" for e in reversed(entries)), 2)
+        mine, low = 0, min(heirs)
+        for k in rows.get(slots[ref], ()):
+            mine |= 1 << k
+        every, some = -1, 0
+        for h in heirs:
+            every &= full >> h - low
+            some |= mine >> h - low
+        fit = every & some
+        while fit:
+            bit = fit & -fit
+            at[bit.bit_length() - 1 - low][ref] = None
+            fit ^= bit
     faces, arrays = getattr(fr, "class_interfaces", None) or {}, getattr(
         fr, "arrays", None) or {}
     ups = {c: [p] for c, p in parent.items()}   # class id -> the ones it is under
