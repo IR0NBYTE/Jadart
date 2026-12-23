@@ -518,6 +518,7 @@ What to know before relying on it:
 | [docs/support.md](docs/support.md) | platform and version support in detail |
 | [docs/whats-coming.md](docs/whats-coming.md) | three Dart SDK changes that alter what a binary holds, and how to tell each from its bytes |
 | [docs/x86_64-design.md](docs/x86_64-design.md) | reading x86_64 code: registers, patterns, the decoder, how tier 3 lifts it, and what checks it |
+| [docs/lift-cost.md](docs/lift-cost.md) | why `lift` takes more than three times what it did on 1.1.0: each change that cost 3%, and what it bought |
 | [DESIGN.md](DESIGN.md) | the annotated Dart AOT snapshot format, cited to dart-lang/sdk |
 | [EVAL.md](EVAL.md) | evaluation against existing tools, and the failure taxonomy |
 | [skills/](skills/flutter-reverse-engineering/SKILL.md) | a portable Flutter reverse-engineering skill for coding agents |
