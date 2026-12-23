@@ -412,8 +412,9 @@ def test_placing_the_sections_past_the_body_is_linear():
     scan every line printed so far for the temps it declares, and a crafted range of
     4,000 `ret` took 6.8 s where main took 0.02 s (#266). Right after `_reenter` drops
     to bare registers there is no temp to drop, so the scan runs only where the state
-    spells one. Measured as CPU time against a range a quarter the size, so a slow or
-    busy machine does not decide it: four times the code may cost four times as much."""
+    spells one. Measured as CPU time against a range a quarter the size: four times the
+    code may cost four times as much. A busy core slows CPU time too, so a ratio over the
+    limit is measured again, up to eight rounds, and quadratic code is over it in each."""
     import time
     from jadart.expr import lift_function
 
@@ -422,8 +423,11 @@ def test_placing_the_sections_past_the_body_is_linear():
         start = time.process_time()
         lift_function(ann)
         return time.process_time() - start
-    small = min(took(1000) for _ in range(3))
-    large = min(took(4000) for _ in range(3))
+    small = large = float("inf")
+    for done in range(1, 9):
+        small, large = min(small, took(1000)), min(large, took(4000))
+        if done >= 3 and large < 8 * small:
+            break
     assert large < 8 * small, (small, large)
 
 
