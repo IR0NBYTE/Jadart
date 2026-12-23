@@ -3,8 +3,8 @@
 Ties the alloc walk + fill walk together and resolves the object graph into a
 readable program: classes (with name, superclass, fields, methods) and functions.
 `emit_tier0` renders that as skeleton Dart, the "JADX moment": a navigable
-class/method/field tree, which no other Flutter RE tool produces. Bodies are out
-of scope for Tier 0 (they need the instruction lift).
+class/method/field tree. Bodies are out of scope for Tier 0 (they need the
+instruction lift).
 """
 from __future__ import annotations
 
@@ -652,8 +652,8 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
     """The unified JADX-for-Flutter view: the Tier 0 class header (extends + members)
     with each method's body, at the requested tier:
       tier 3 (default): expression reconstruction (pseudo-Dart statements)
-      tier 2:           control-flow skeleton with annotated arm64 bodies
-      tier 1:           block-labelled annotated arm64 (structured=False)
+      tier 2:           control-flow skeleton with annotated machine code
+      tier 1:           block-labelled annotated machine code (structured=False)
     structured=False forces tier 1."""
     from .branches import exits, row_kinds
     from .disasm import (load_instructions, disassemble_function, build_pool_map,

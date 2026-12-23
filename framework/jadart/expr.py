@@ -12,16 +12,16 @@ Design (honest, never wrong):
 - Everything here is best-effort *display*. The abstraction drops details the source
   didn't have: Smi tag/untag, pointer decompression, 32-bit masks are shown, but
   element addressing collapses `base + index*scale` back to `base[index]`.
-- Any instruction the lifter doesn't model is emitted verbatim as its arm64 line, so
-  no information is lost and nothing is fabricated.
+- Any instruction the lifter doesn't model is emitted verbatim as the machine's own line,
+  so no information is lost and nothing is fabricated.
 - Call arguments are reconstructed where it can be done safely, by resolving the callee's
   register arity (see entry_arity). A callee that takes its arguments on the stack gets
   what the caller pushed, one that takes registers and the stack gets both, and a call
   whose list cannot be read renders as `name(...)` rather than a guess.
-- Field *names* are not recoverable at all. AOT tree-shakes the metadata: the class
+- Most field *names* are gone. AOT tree-shakes the metadata: the class
   offset_in_words_to_field table is empty for every class in the corpus and most Field
-  objects are gone with it, so fields render by byte offset, `x1.field_0x8`. That's a
-  property of the format, not a gap here.
+  objects are gone with it, so a field whose name did not survive (fields.py) renders by
+  byte offset, `x1.field_0x8`. That's a property of the format, not a gap here.
 
 Register roles for this epoch, confirmed against the FluBench 3.12.2 build and
 constants_arm64.h: x15=SP, x29=FP, x30=LR, x26=THR, x27=PP, x28=HEAP_BASE,
@@ -2589,9 +2589,8 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
     The frame chain is what strip_boilerplate blanked, read as it was (`raw`): the
     prologue's move of SP and the epilogue's pop off SP. And the pop that ends an FFI
     call's frame, `mov x15, x29; ldr x29, [x15], #8`, which is the chain only with that
-    move just before it (`prev`, the row before in the block), as blutter's leave-frame
-    matcher takes it (CodeAnalyzer_arm64.cpp, tryConsumeLeaveFrameRestore): without it,
-    a pop off SP puts whatever was pushed in FP. All 2,550 such pops in the clean
+    move just before it (`prev`, the row before in the block): without it, a pop off
+    SP puts whatever was pushed in FP. All 2,550 such pops in the clean
     fixture and the seven app-sweep libraries have the move. The epilogue's pair pop
     is read the same way, blanked or not: `Assembler::LeaveFrame` (assembler_arm64.cc)
     is `mov SP, FP` and then the pop, so a pop with no such move in front of it pops a
@@ -4601,8 +4600,8 @@ _FLAG_KILL = frozenset({"negs", "adcs", "sbcs", "ccmp", "ccmn", "fccmp", "fccmpe
 #: The flags and the value are two definitions of one instruction, and only the flags
 #: were modelled here, so `subs x0, x1, x2` printed as arm64 where `sub x0, x1, x2`
 #: prints `x1 - x2`, and the register it wrote read as nothing: 262 raw lines on the
-#: clean fixture, the only difference being the flag suffix (#239). Every other tool
-#: splits the two. Ghidra translates one instruction to a sequence of p-code operations
+#: clean fixture, the only difference being the flag suffix (#239). The two come apart
+#: cleanly. Ghidra translates one instruction to a sequence of p-code operations
 #: each of which writes at most one varnode, so the register result is its own operation
 #: and the flag bits are theirs. Binary Ninja lifts the value as the ordinary definition
 #: and emits the flag IL beside it, only where a consumer reads it. LLVM's AArch64
@@ -13523,8 +13522,7 @@ class Lifter:
             # true, and a load there reads the word inside the object, which `ldr x0,
             # [x22, #0x20]` printed as `true` (#317). The VM's own decoder names the two
             # off an `add` alone (instructions_arm64.cc, `IsAddSubImmOp` with Rn NULL_REG,
-            # kTrueOffsetFromNull and kFalseOffsetFromNull in pointer_tagging.h), and so
-            # do aotopsy and blutter.
+            # kTrueOffsetFromNull and kFalseOffsetFromNull in pointer_tagging.h).
             role = _T.roles.get(base)
             if _T.consts_base == _THR and g(base).text == _THR:
                 role = _THR
@@ -15785,7 +15783,7 @@ class Lifter:
         the clean fixture were, and 78 `csel` lines printed as arm64 while the same select
         in the same block as its `cmp` rendered exactly (#239).
 
-        The other tools keep this fact in state rather than per block. VEX holds a thunk
+        This fact belongs in state rather than per block. VEX holds a thunk
         of the last flag-setting op and its operands in GUEST STATE (`CC_OP`, `CC_DEP1`,
         `CC_DEP2`) and computes the condition where it is READ, so it crosses an edge like
         any value; Hex-Rays makes the condition its own microinstruction over the two
@@ -17383,7 +17381,7 @@ class Lifter:
         # the body is 8,975, and 9,781 of the extra ones run BEFORE the loop. The three
         # questions asked of this set are what the loop WRITES, what it carries, and
         # whether a break leaves it, and a block that ran before the loop answers none of
-        # them (#228). It is also the body the field means: LLVM's loop is the maximal
+        # them (#228). It is also the usual meaning: LLVM's loop is the maximal
         # strongly connected set whose every entering edge reaches the header, and
         # Ghidra's `LoopBody` marks the same one off the back edges.
         nodes = self._back_loop(header)
@@ -22155,9 +22153,8 @@ def _jumps_back(blocks, stmts, i) -> bool:
 
 #: The same bound for a block that returns or jumps out (#425): a `return` and the moves
 #: into x0 before it, short as the throws are, less the rows strip_boilerplate blanked,
-#: the five that box the result among them. flutterdec inlines a block of 3 instructions
-#: that returns, aotopsy one of 5 lines with 3 ways in at most; more than that copied at
-#: each way in is more for a reader than the goto it saves.
+#: the five that box the result among them. More than that copied at each way in is more
+#: for a reader than the goto it saves.
 _TAIL_COPY = 8
 #: And for a block that goes on to one other, `t7 = false;` and the join after it.
 _VALUE_COPY = 3

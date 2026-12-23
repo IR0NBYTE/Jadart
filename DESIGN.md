@@ -1,7 +1,7 @@
 # Technical design: version-robust Dart AOT snapshot parser + recovery
 
 Grounding for the framework's core. Source of truth: `dart-lang/sdk` @ `c6d9d592`
-(main, 2026-07-04), cloned under `unflutter/dart-sdk/`. Line citations are to that
+(main, 2026-07-04), cloned locally. Line citations are to that
 checkout. Items we could not confirm from source are marked UNVERIFIED.
 
 ## 1. Snapshot stream layout
@@ -226,7 +226,7 @@ version-specific, but the CLASS_LIST macro structure is mechanically parseable p
 - VM verification `VerifyVersion` (:9732) is an exact `strncmp(...,32)`; `VerifyFeatures`
   (:9767) exact-matches product/JIT/AOT/arch/OS/null-safety/compressed-pointers flags.
 - No official hash->SDK-version table exists; community maps (nfalliere gist,
-  hadysata/flutter-versions, darter info/versions.md) are reusable. The hash is a pure
+  hadysata/flutter-versions) are reusable. The hash is a pure
   function of source bytes, so different versions with identical snapshot files collide, and
   the hash carries no arch/flags. DESIGN RULE: key the format description off BOTH the hash
   and the features flags, and treat the hash as a "format epoch" id, not a precise version.
@@ -250,8 +250,7 @@ Can the drifting parts be auto-derived? Partially. The realistic answer is a HYB
    are written by hand-written imperative code, not derivable from the struct.
 3. The imperative WriteFill/ReadFill bodies are the hard blocker: bespoke control flow,
    bit-packing, per-kind conditionals, cross-object ordering (Code before Function). There is
-   NO declarative schema in the SDK. This is exactly why Blutter compiles the SDK and why
-   unflutter hand-codes each version.
+   NO declarative schema in the SDK.
 4. Self-description helps for USER data: once ClassSerializationCluster is parsed, each Class
    object yields user-class name, superclass, field names, field offsets, so user instance
    clusters (the bulk of app data) decode generically from the snapshot itself. But the ~50
@@ -274,24 +273,19 @@ RECOMMENDED ARCHITECTURE:
   that epoch.
 - A small hand-maintained overlay for the imperative bits of each ReadFill.
 - Because app_snapshot.cc changes rarely and locally, you update ONLY the clusters whose
-  WriteFill diffed between two SDK tags. That is far cheaper than unflutter's full
-  re-hand-coding and far more portable than Blutter's per-version SDK recompile.
+  WriteFill diffed between two SDK tags. No SDK build and no full re-hand-coding.
 - Fail loud, never silent: reject-or-degrade-with-warning on an unknown (hash, features),
-  never confidently parse with a guessed profile. This is the single most important fix over
-  unflutter (see below).
+  never confidently parse with a guessed profile (see below).
 
 ## 8. Why "fail loud" is the headline correctness fix
 
-unflutter's unknown-hash path silently falls back to the 3.9.2 profile, then to
-ProfileUnknown (default TaggedPointerShift:1, ObjectAlignment:8) rather than erroring. Its
-README caps at 3.10.7; 3.11.0 and 3.12.0-dev were added Feb 2026 but ONLY for their exact
-known build hashes, so any other 3.11/3.12 hash hits the silent fallback (this is what our
-Dart 3.12.2 binary did: parsed, no version banner, no build-id in metadata). Its issue #1
-shows the footgun as a mid-fill crash (a libapp.so mis-detected as 2.10.0 then
-`fill: cluster 396 ... value too large`). Blutter avoids this by construction (it only runs
-when it built the matching SDK) but pays the per-version SDK-compile cost, is Android arm64
-only, and needs a Linux-ish toolchain. Our design takes neither horn: version-parameterized
-grammar (portable, no SDK build) PLUS explicit epoch detection that refuses to guess.
+A silent fallback on an unknown hash parses the file with some other release's profile and
+prints no warning. Where the two formats agree the output is right by luck; where they do
+not it is wrong with nothing to say so, or the walk dies mid-fill on a value too large for
+its cluster. Every build of a new release that is not one of the exact known hashes takes
+that path, and our own Dart 3.12.2 binary is one such build. So the design is a
+version-parameterized grammar (portable, no SDK build) PLUS explicit epoch detection that
+refuses to guess.
 
 ## 9. Decompilation ceiling (what recovery can and cannot produce)
 
@@ -301,7 +295,8 @@ the Kernel/AST.
 Survives (recoverable -> a rich headers + annotated-disassembly view):
 - library/class/function NAMES (String objects; kept for stack traces unless full obfuscate).
 - class hierarchy (super, interfaces, mixins).
-- field layout: names, offsets, declared types.
+- field layout: offsets and declared types; names only for the fields whose `Field` object
+  survived tree shaking (README.md, limits).
 - function signatures/types (Type, FunctionType, TypeParameter, TypeArguments).
 - code entry points (Code -> instruction offsets), PcDescriptors (PC->source-position ids),
   ExceptionHandlers.
@@ -322,8 +317,7 @@ signatures, only for bodies.
 
 Product implication for a "JADX for Flutter": JADX-quality output = the class/method/type
 tree + xrefs + strings + annotated disasm, with pseudocode bodies as the stretch. That
-skeleton alone already beats every current tool's usability, because none of them present a
-navigable, decompiler-style class tree.
+skeleton alone is already usable: a navigable, decompiler-style class tree.
 
 ## 10. Implementation index (file:function anchors)
 
@@ -345,6 +339,9 @@ navigable, decompiler-style class tree.
 
 ## 11. Decompiler target tiers (RE to Dart)
 
+This was the plan. The tiers that shipped are numbered differently: see README.md, What it
+recovers, tier by tier.
+
 Original Dart source is unrecoverable (AOT discards the Kernel AST). The realistic target is
 readable, typed, roughly-recompilable pseudo-Dart, staged in tiers so each ships:
 
@@ -358,10 +355,10 @@ readable, typed, roughly-recompilable pseudo-Dart, staged in tiers so each ships
 - Tier 3 - Async/closure re-sugaring. Reconstruct async/await and closures from the
   SuspendState/Context state machines. Research frontier; paper-worthy alone.
 
-Dart advantage over stripped-C decompilation: types, signatures, field names/offsets, class
-hierarchy, selectors, and the ObjectPool all survive, so output is typed and named, not
-anonymous. Hard parts: object-pool ABI (R27/PP), tagged-Smi x2 arithmetic, runtime stub
-naming, optimizer effects, async state machines.
+Dart advantage over stripped-C decompilation: types, signatures, field offsets (and some
+names), class hierarchy, selectors, and the ObjectPool survive, so output is typed and
+named, not anonymous. Hard parts: object-pool ABI (R27/PP), tagged-Smi x2 arithmetic,
+runtime stub naming, optimizer effects, async state machines.
 
 Two routes (composable): (a) pragmatic, lift into Ghidra with a Dart calling-convention +
 type model, take its C-pseudocode, run a Dart-ization pass (fastest to Tier 1);
@@ -375,8 +372,8 @@ fidelity via compile-and-diff or a manual rubric).
 ## 12. Signature matching (jadart/signatures.py)
 
 The problem it solves is narrow and worth stating exactly. Name recovery reads names out
-of the snapshot, and on an ordinary build that returns 72.5% of code ranges. Under
-`--obfuscate` it returns 2.2%, and the missing 97.8% is not hidden anywhere in the file:
+of the snapshot, and on an ordinary build that returns 83.6% of code ranges. Under
+`--obfuscate` it returns 2.9%, and the missing 97.1% is not hidden anywhere in the file:
 Dart's obfuscator renames dart:core and the framework along with the app, so the strings
 `toRadixString` and `padLeft` do not exist in the binary. Parsing harder cannot help. The
 names have to come from somewhere else, and the only honest somewhere is a reference build
@@ -409,9 +406,9 @@ weight than in Ghidra and the pool referents carry more.
 **Three match levels**, reported rather than collapsed: `context` (shape, pool referents,
 and callee shapes all agree), `pool` (shape and referents), `shape` (masked instructions
 only). Measured against an application in no reference, with ground truth for every
-function: 99.3% overall, 99.4% at `context`, which is where 97% of matches land. Precision
-falls to 93.8% at `pool` and 96.8% at `shape`, which is the reason the level is part of
-the result and not an implementation detail.
+function, at 1.1.0: 99.3% overall, 99.4% at `context`, which is where 97% of matches land.
+Precision falls to 93.8% at `pool` and 96.8% at `shape`, which is the reason the level is
+part of the result and not an implementation detail.
 
 **Two exclusion classes, both found by measurement, not anticipated.** dart:core wraps many
 different natives in one identical thunk whose only distinguishing operand is a pool slot
@@ -812,7 +809,7 @@ writes its roots: the isolate `ObjectStore`'s pointer fields in declaration orde
 code calls, each a `Code` whose instructions-table slot already maps to a pc, so the
 root INDEX identifies the stub. The index means something only through the release's own
 `OBJECT_STORE_FIELD_LIST`, which tools/gen_objstore.py expands the way gen_cids.py
-expands the cid enum: eleven distinct root runs cover the nineteen registered epochs, 244
+expands the cid enum: twelve distinct root runs cover the twenty registered epochs, 244
 roots at 3.12 and 224 at 2.19. At 3.13 the run is 1,689, because the Roots struct and
 the class table are read ahead of the ObjectStore (section 3), and the stubs are 173
 handles of that struct rather than ObjectStore fields; gen_objstore.py assembles that
@@ -839,9 +836,8 @@ the counterexample: `allocate_float64_array_stub` opens with the same `str x30, 
 the return discipline from the body (Ghidra's discovered non-returning functions, LLVM's
 attribute inference, Binary Ninja's `can_return`) is sound and needs no table, and it is
 kept here as the text check above, but it yields no source meaning: no `throw`, no
-allocation type, and a call still prints as a call. Blutter reaches the same facts this
-uses by compiling the matching Dart SDK per version; a generated table gets them without
-a toolchain.
+allocation type, and a call still prints as a call. A generated table gets those facts
+without compiling the matching Dart SDK per version.
 
 WHAT IT CHANGED, on the clean fixture's whole image: `(...)` calls 9,196 to 5,139, lines
 188,930 to 184,380, byte-offset fields 55,572 to 55,181, and 1,705 `throw` plus 886
@@ -926,7 +922,7 @@ while the two `if`s above it lost their else arms to the edge. The same edge fed
 a phi met a value from a path that never arrives, and 1,224 statements on the clean
 fixture printed under a `throw`.
 
-THE FIX IS THE ONE EVERY OTHER TOOL MAKES, at the IR and not at the printer. angr adds
+THE FIX IS THE ESTABLISHED ONE, at the IR and not at the printer. angr adds
 an inferred return edge at a call and REMOVES it when the callee turns out not to
 return, re-recovering the CFG and dropping what is no longer reachable. Ghidra clears
 the fall-through of a non-returning call and its decompiler eliminates the unreachable
@@ -984,7 +980,7 @@ block printed after the loop was one no run enters, and the state the lines afte
 are spelled from carried its writes. On a generated graph that state said `x2 = x9 + 27`
 where the CPU leaves x2 at the value the function was called with.
 
-WHERE THE OTHER TOOLS ARE. LLVM states the rule from the other end: for a basic block not
+WHAT THE RULE RESTS ON. LLVM states it from the other end: for a basic block not
 reachable from the entry the concept of loops is undefined, since dominance is undefined
 as well, and its LoopInfo is built over the dominator tree, which holds no such block.
 Hex-Rays deletes them outright (`mba_t::remove_empty_and_unreachable_blocks`), and
@@ -1089,7 +1085,7 @@ reading of a block with no justified way in may be that everything is. That belo
 
 ### What a flag-setting instruction writes, and where its comparison can be read
 
-Two halves of #239, and the same shape as the other tools' answer in both.
+Two halves of #239, and each takes its shape from how LLVM, VEX and Ghidra model it.
 
 THE VALUE AND THE FLAGS ARE TWO DEFINITIONS OF ONE INSTRUCTION, and only the flags were
 modelled. `subs x0, x1, x2` printed as arm64 where `sub x0, x1, x2` prints `x1 - x2`, the
@@ -1174,7 +1170,7 @@ one at all, step BELOW the object: a pre-indexed backward copy (`_quickCopy` at 
 an untagged role base, so the old spelling's one genuine ambiguity never arose in
 practice; it printed a field at a negative offset instead, which no object has.
 
-THE OTHER TOOLS EITHER MOVE THE NEGATIVE PART INTO THE BASE OR REFUSE. Ghidra builds the
+A NEGATIVE PART MOVES INTO THE BASE OR IS REFUSED. Ghidra builds the
 very same default name this output borrowed, `field_0x` plus hex, and guards it:
 `PrintC::opPtrsub` reaches that `ostringstream` only past
 `if (ct->getSize() <= suboff || suboff < 0) throw LowlevelError("PTRSUB out of bounds into
@@ -1391,9 +1387,8 @@ clean fixture calls 0x39e78 with `this` in x1; the only Function at that range i
 `RenderParagraph` is not a subclass of `_RenderInkFeatures`. Where (b') and the
 receiver's own class both speak they disagree 13 times out of 1,070 on the clean fixture
 and 146 of 3,953 on dev.labplus.app, so a callee's result type (b) says nothing about a
-call site's result either. AOTopsy seeds every function's receiver from its owner and
-copies a callee's exit state into the caller (internal/typetrack/interproc.go:245,
-intraproc_handlers_call.go:185); this is the counterexample to that.
+call site's result either. Seeding every function's receiver from its owner and copying a
+callee's exit state into the caller would go wrong on exactly this case.
 
 **(a), (d), (e) and (f) are measured to zero or single digits on the fixture** and are
 not built. (a) names 17 accesses on the clean fixture and all 17 are the receiver, which
@@ -1527,11 +1522,7 @@ subtype closure over every `interfaces` array, VM classes this snapshot does not
 included, and is not built. An earlier version of the analysis, which left out of a join
 the predecessors the entry does not reach, named one access more: on
 uk.me.amugofjava.anytime, 0x9f3ac reads a `parentData` reloaded on a path a catch
-handler joins. AOTopsy takes no proof
-from a type-testing stub at all: a `TTS:` pool entry only names a call target
-(internal/typetrack/intraproc_handlers_call.go:99), and its one class narrowing sets the
-register a 32-bit `cmp` compared, the class id rather than the object, on the equal edge
-(intraproc.go:543).
+handler joins.
 
 **(f') is built, and it is the receiver again.** `Function::Owner` (object.cc:11358) is a
 Class, or a PatchClass whose `wrapped_class` is the class, and the lifter read only the

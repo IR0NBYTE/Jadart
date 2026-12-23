@@ -4,7 +4,7 @@ Every disassembler opens on a function list (radare2's `afl`, IDA's Functions wi
 Ghidra's Symbol Tree) and answers "who calls this" (`axt`, Ghidra's References To). jadart
 had neither: `classes` lists members class by class, which leaves out top-level functions
 and everything obfuscation stripped an owner from, and `xrefs` resolved ObjectPool entries
-only. Measured on the corpus that is 349 pool references against 34,979 direct calls, so
+only. On the clean fixture that is 312 pool references against 34,979 direct calls, so
 the old answer to "where is this used" covered one call site in a hundred.
 
 WHAT A DART AOT FUNCTION TABLE HAS THAT A NATIVE ONE DOES NOT:
@@ -24,7 +24,7 @@ CALL EDGES COME IN THREE KINDS and only the first is a plain `bl`:
 
     direct      bl #target                     34,979 sites on the corpus binary
     indirect    blr xN (blx rN on arm32)        5,370   closures and virtual dispatch
-    pool        ldr xN,[x27,#off] -> a Function    349   torn off and called later
+    pool        ldr xN,[x27,#off] -> a Function    312   torn off and called later
 
 The indirect ones are where a Dart image differs most from native code. A virtual call
 goes through the dispatch-table register, and jadart already recovers the selector behind

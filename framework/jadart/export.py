@@ -4,13 +4,12 @@ Every other command needs you to already know a name. That is backwards for a fi
 at an unknown binary, which is what a decompiler is usually for. This takes an APK, an IPA,
 a libapp.so or an iOS App binary and writes out everything it can recover.
 
-The layout follows the tools people already use, rather than inventing one:
+The layout follows jadx, rather than inventing one:
 
   jadx -d out app.apk        ->  out/sources/<package path>/Class.java
-  blutter <dir> out          ->  out/asm/<library path>.dart, out/pp.txt, out/objs.txt
 
-Both put decompiled code in a directory tree that mirrors the program's own package
-structure, and both drop supporting dumps beside it. So:
+It puts decompiled code in a directory tree that mirrors the program's own package
+structure, and drops supporting dumps beside it. So:
 
     out/
       sources/                    one file per library, mirroring its url
@@ -34,9 +33,9 @@ it is the only part jadart leaves more readable than the zip did, it decodes the
 NOTICES and the binary AssetManifest. Everything else is inventoried in container.txt and
 attributed to the tool that owns it.
 
-The url -> path mapping is Blutter's (DartLibrary::CreatePath): strip `package:`, put
-`dart:core` under `dart/core.dart`, and give an obfuscated library its token as a filename.
-Matching it means output from the two tools can be diffed directly.
+The url -> path mapping: strip `package:`, put `dart:core` under `dart/core.dart`, name a
+generated file from its `.dart_tool` directory on, and give an obfuscated library its
+token as a filename.
 """
 from __future__ import annotations
 
@@ -72,7 +71,7 @@ def is_framework(url: str) -> bool:
 
 
 def library_path(url: str) -> str:
-    """Library url -> relative file path, following Blutter's DartLibrary::CreatePath."""
+    """Library url -> relative file path; the rule is in the module docstring."""
     if url.startswith("package:"):
         rel = url[len("package:"):]
     elif url.startswith("dart:"):
@@ -82,9 +81,9 @@ def library_path(url: str) -> str:
         rel = url[i + 1:] if i >= 0 else url.rsplit("/", 1)[-1]
     elif re.fullmatch(r"dart\.[\w.]+", url):
         # Internal patch libraries carry a NAME and no url, in dotted form: dart.core,
-        # dart._internal. They own the private VM classes (_RegExp, _SendPort), so skipping
-        # them the way blutter does would drop several hundred classes. Land them beside
-        # their dart: siblings.
+        # dart._internal. They own the private VM classes (_RegExp, _SendPort), so
+        # skipping them would drop several hundred classes. Land them beside their
+        # dart: siblings.
         rel = "dart/" + url[len("dart."):].replace(".", "/") + ".dart"
     else:
         # obfuscated builds reduce the url to a token with no path in it
@@ -936,11 +935,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         fh.write(f"  anonymous     {stats['classes_anonymous']} classes have no name in the "
                  f"snapshot at all (mixin applications and similar); there is nothing to "
                  f"call them\n")
-        fh.write("  field names   AOT tree-shakes the metadata; fields render by byte "
-                 "offset\n")
+        fh.write("  field names   AOT tree-shakes most of them; a field prints its name "
+                 "where one survived and its byte offset otherwise\n")
         unread = "unknownArgs" if dart else "..."
-        fh.write("  arguments     shown only where the callee's register arity is known; "
-                 f"stack-convention calls render as ({unread})\n")
+        fh.write("  arguments     shown where they could be read; the others render as "
+                 f"({unread})\n")
         fh.write("  unmodelled    any instruction the lifter does not model is emitted as "
-                 "its arm64 line rather than guessed\n")
+                 "its own machine line rather than guessed\n")
     return stats

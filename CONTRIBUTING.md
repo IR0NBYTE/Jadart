@@ -8,29 +8,31 @@ from the same bytes).
 
 - Bug reports. Include the snapshot version hash and the exact command you ran.
 - A new Dart epoch: derive a release's cluster grammar and prove it with the gates.
-- A new target: 32-bit / ELF32, or another container.
+- A new target: arm32 at Tier 3, or another container.
 - Decompiler quality: expressions, control flow, naming.
-- Corpus and evaluation: more binaries, more comparison rows in EVAL.md.
+- Corpus and evaluation: more binaries, more measurements in EVAL.md.
 
 ## Getting started
 
 You need python3 and nothing else for the core. Disassembly needs capstone.
 
 ```bash
-cd jadart/framework
-pip install -e '.[disasm]' pytest
+git clone https://github.com/IR0NBYTE/Jadart.git
+cd Jadart/framework
+python3 -m pip install -e '.[disasm,test]'
+
 python3 -m pytest tests -q      # none may fail; README.md, Tests, has the count
 ```
 
 Use pytest, not `python3 tests/test_core.py`. The file still carries a script runner for
 convenience, but pytest is the only collector that cannot miss a test.
 
-`./check.sh` from the repository root runs the suite, the acceptance gates on both
+`./check.sh` from the repository root runs the suite, the acceptance gates on both arm64
 fixtures, the measured claims, the code fences of every `.md` and `.markdown` file, added
 or not, and the no-capstone install. `./check.sh --full` adds the CFG edge check, the
 determinism diff and the benchmark against `flubench/bench/baseline.json`. Run it before
-you open a pull request. CI runs the same checks on it, all but the benchmark, and a
-merge needs them to pass.
+you open a pull request. CI runs the same checks on it, all but the benchmark, and a merge
+needs them to pass.
 
 A change that is meant to make something faster, or that has to make something slower,
 retakes the baseline with `python3 tools/bench.py --baseline` from `framework/` and says
@@ -54,8 +56,8 @@ Flutter install. To also exercise the ELF symbol backfill, point it at any unstr
 JADART_REALAPP_LIB=/path/to/libapp.so python3 -m pytest tests -q
 ```
 
-`JADART_EXTRA_BINARIES` does the same for the optional iOS and x64 fixtures: a
-colon-separated list of paths, each one skipped with a message when absent.
+`JADART_EXTRA_BINARIES` does the same for the optional iOS fixtures and other x64 builds:
+a colon-separated list of paths, each one skipped with a message when absent.
 
 Use the tool on something before you change it. Run these from `framework/`:
 
@@ -66,10 +68,9 @@ python3 -m jadart decompile path/to/libapp.so BenchAccount
 
 ## Correctness comes first
 
-Read this part before writing code. Jadart exists because the other tools in this space
-guess. Meet unflutter with a snapshot it doesn't know and it falls back to its newest
-hand-coded profile, then prints confident nonsense. Three rules follow from not doing
-that.
+Read this part before writing code. Jadart exists to never guess. A parser that meets a
+snapshot it doesn't know and falls back to its newest profile prints confident nonsense.
+Three rules follow from not doing that.
 
 **Never guess a grammar.** If the version, the architecture or the pointer model isn't
 one we have validated, raise and stop. `UnsupportedTarget` fires before a single snapshot
@@ -97,10 +98,14 @@ lengths the fill pass re-reads (G4), instance geometry against that cid's Class 
 (G6), `Function.code_index - 1` against the instructions-table slot (G7), the dispatch
 table anchor (G11). One binary is a hypothesis, not support.
 
+Some registered releases rest on fewer than three binaries, or have no `--obfuscate` build
+behind them. [docs/support.md](docs/support.md) names them. They are the exceptions, and a
+new release still needs the three.
+
 When something can't be recovered, render the honest form and say why. Instance fields
 print as `this.field_0x8` because AOT tree-shakes the field names. A selector no two
 classes corroborate stays `sel_0x<off>`. An instruction the lifter doesn't model falls
-back to its arm64 line. Nothing is invented.
+back to the machine's own line. Nothing is invented.
 
 ## Adding support for a new Dart version
 
@@ -126,8 +131,8 @@ python3 tools/gen_epoch.py --tag 3.11.5
 ```
 
 It emits `grammars` empty on purpose. A generated epoch identifies the version and still
-refuses to parse it, which gives the useful failure ("dart 3.11.5, identified, no
-validated cluster grammar") instead of a confident wrong answer.
+refuses to parse it, which gives the useful failure ("epoch ... (dart 3.11.5) is
+identified but has no validated cluster grammar") instead of a confident wrong answer.
 
 **3. Get a binary.** `tools/build_corpus.py` drives the FluBench app through pinned SDKs
 and collects one `libapp.so` per format hash.
@@ -150,17 +155,15 @@ bug the gates are there to catch.
 
 Check the open issues first. These come straight from the roadmap and are real:
 
-- **A new Dart release.** Every Flutter stable and beta since 2.19.6 is registered, so
-  the next one is the task, and the steps above are the whole recipe. An
-  "unknown format epoch" issue with a version hash is the usual starting point.
+- **A new Dart release.** Every Flutter stable since 2.19.6 is registered, with the betas
+  that need an entry of their own, so the next one is the task, and the steps above are
+  the whole recipe. An "unknown format epoch" issue with a version hash is the usual
+  starting point.
 - **arm32 at Tier 3.** Tiers 1 and 2 already decode `armeabi-v7a`; the lifter refuses
-  because it has no register-role model for the arm32 calling convention.
-  [docs/support.md](docs/support.md) says exactly where it stops and why.
+  because its output does not yet pass `semdiff`. [docs/support.md](docs/support.md) says
+  exactly where it stops and why.
 - **A navigable UI.** Output is a flat dump right now. Cross-references, click-through
   from a call to its target, a class tree.
-- **Blutter and Ghidra rows in EVAL.md.** Both are pending in the comparison table.
-  Running them over the FluBench corpus and scoring with `flubench/score.py` closes a hole
-  in the evaluation and needs no Jadart internals.
 
 Anything bigger than a weekend, open an issue first so we can agree on the approach before
 you do the work.

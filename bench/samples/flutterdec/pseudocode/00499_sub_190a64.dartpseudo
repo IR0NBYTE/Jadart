@@ -1,6 +1,0 @@
-dynamic sub_190a64(dynamic receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
-  dynamic tmp1;
-
-  reg20.f23 = reg24;
-  reg20.f39 = receiver;
-}

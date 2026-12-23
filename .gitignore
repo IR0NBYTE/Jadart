@@ -8,7 +8,6 @@ flubench/artifacts/symbols/
 *.apk
 *.so
 !flubench/artifacts/*/lib/arm64-v8a/libapp.so
-*.unflutter/
 __pycache__/
 *.pyc
 
@@ -20,10 +19,6 @@ dist/
 .venv/
 venv/
 .pytest_cache/
-
-# vendored third-party trees (clone separately; see README)
-unflutter/
-blutter/
 
 # IDE + OS cruft
 .idea/

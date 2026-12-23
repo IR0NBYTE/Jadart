@@ -1,8 +1,8 @@
 # Phase 1: systematic evaluation
 
-Comparing the existing Flutter RE tools on a controlled corpus (FluBench), to
-map the capability frontier and build the failure taxonomy that tells us where
-the new framework's technique must live.
+Measuring Jadart on a controlled corpus (FluBench) and on real applications: what it
+recovers, what it refuses, how far each format profile reaches, and the failure taxonomy
+that says where its technique has to live.
 
 ## Method
 
@@ -11,15 +11,13 @@ string literals are exact ground truth. score.py measures recall. The corpus is
 optimizer-resistant (@pragma never-inline + runtime-seeded inputs) so we measure
 the tool, not the AOT optimizer (see FINDINGS.md, Phase 0).
 
-## Tool comparison (on the Dart 3.12.2 arm64 corpus)
+## Recovery on the Dart 3.12.2 arm64 corpus
 
-The comparison below is run on one epoch so the tools are measured against the same bytes;
-Jadart's own coverage is nineteen epochs and four targets, measured further down.
+One row per stage of Jadart, all on one epoch so each stage is measured against the same
+bytes. Coverage across twenty epochs and four targets is measured further down.
 
 | tool | build | classes | functions | strings | decompiles? | offline | version-ID |
 |------|-------|---------|-----------|---------|-------------|---------|-----------|
-| unflutter | clean | 100% | 100% | 100% | no (asm) | yes | silent-fallback |
-| unflutter | obf | 0% | 0% | 100% | no (asm) | yes | silent-fallback |
 | Jadart (M2) | clean | 100% | 100% | 100% | not yet | yes | fail-loud |
 | Jadart (M2) | obf | 0% | 0% | 100% | not yet | yes | fail-loud |
 | Jadart (M3) | clean | 100% | 100% | 100% | Tier 0 skeleton | yes | fail-loud |
@@ -29,31 +27,26 @@ Jadart's own coverage is nineteen epochs and four targets, measured further down
 | Jadart (T2) | clean | 100% | 100% | 100% | structured pseudo-Dart (if/else/loop) | yes | fail-loud |
 | Jadart (T3) | clean | 100% | 100% | 100% | pseudo-Dart **expressions** (field/arith/call/return) | yes | fail-loud |
 | Jadart (T3.4) | clean | 100% | 100% | 100% | expressions + **named virtual calls** (`x2.addListener(...)`) | yes | fail-loud |
-| Blutter | - | pending (WP-5) | | | no (asm) | yes | per-version SDK |
-| Ghidra+scripts | - | pending | | | pseudocode (C) | yes | manual |
 
-M3 note: Jadart is now the ONLY tool in this table that emits structured Dart (a Tier 0
-class/method skeleton), not assembly or C-pseudocode. It walks the whole fill pass
-byte-exactly and resolves the object graph, so it recovers not just a flat name list but the
-structure: `benchWithdraw` is placed inside `class BenchAccount`, 1842 named classes with
-their methods. This is the headline decompiler gap (failure taxonomy item 4) being closed at
+M3 is the first stage that emits structured Dart (a Tier 0 class/method skeleton) and not
+only names. It walks the whole fill pass byte-exactly and resolves the object graph, so it
+recovers not just a flat name list but the structure: `benchWithdraw` is placed inside
+`class BenchAccount`, 1842 named classes with their methods. This is the headline
+decompiler gap (failure taxonomy item 4) being closed at
 Tier 0. Reproduce (from framework/): `python3 -m jadart.cli <libapp.so> --tier0 --filter Bench`.
 
 Reading:
-- unflutter clean recovery is near-perfect even though it cannot positively
-  identify Dart 3.12.2. Obfuscation zeroes name recovery (identifiers are
-  stripped from the snapshot; ~43% of objects removed, measured via Jadart),
-  while string literals survive (--obfuscate does not encrypt them).
-- Jadart (M2) now EQUALS unflutter's name recall (clean 100/100/100, obf 0/0/100)
-  from a scratch, version-robust parser, and does it fail-loud instead of by
-  silent-fallback. It walks the whole alloc pass byte-exactly (lands on num_objects)
+- Obfuscation zeroes name recovery (identifiers are stripped from the snapshot; ~43% of
+  objects removed), while string literals survive (--obfuscate does not encrypt them).
+- Jadart (M2) recalls 100/100/100 on the clean build and 0/0/100 on the obfuscated one
+  from a scratch, version-robust parser that fails loud on a version it does not know.
+  It walks the whole alloc pass byte-exactly (lands on num_objects)
   and reads the canonical String cluster to recover the identifier pool. Reproduce:
   `python3 flubench/score.py --truth flubench/artifacts/ground_truth.json --jadart-lib
   flubench/artifacts/clean/lib/arm64-v8a/libapp.so --label clean`.
 - Key eval finding: parsing the 3.12.2 binary against the main (3.13-dev) SDK source
   exposed three format drifts (Closure alloc, Class alloc, cid numbering). Jadart
-  handles them per-epoch; unflutter absorbs the same drift silently by falling back to
-  its newest hand-coded profile. This is direct evidence for the version-robustness gap
+  handles them per-epoch. This is direct evidence for the version-robustness gap
   (failure taxonomy item 2) and that a per-epoch parameterization closes it.
 
 ## Test-phase hardening (Tier 1/2)
@@ -68,8 +61,6 @@ disassembly and structuring stages. All are now covered by regression tests
    `idx*8`, a 16-byte (2-slot) shift that mislabelled constants. Confirmed against a
    unique-string anchor: benchCheckSecret's only string constant is
    `FLUBENCH{str_literal_compare}`, which resolves correctly only under `(off-0x10)/8`.
-   unflutter shares the same off-by-2 in its pool annotation (harmless for its name
-   recovery, which does not use pool offsets).
 2. Far pool loads. Constants past the 12-bit scaled-ldr range (~0x7ff8) are loaded as
    `add xD, x27, #hi; ldr xN, [xD, #lo]`. These were unhandled, so every string in the
    high pool (e.g. the flag literal above) went unresolved. The annotator now tracks the
@@ -96,8 +87,8 @@ Tier 2 recovers control flow but leaves each block as annotated arm64. Tier 3 li
 instructions into pseudo-Dart *expressions* by abstract interpretation over the register
 file (jadart/expr.py): a register->expression map is threaded through the structured
 statement tree, forked at branches and merged after them, with loop-carried variables
-materialised via a liveness pass. This is the headline decompiler gap, no other Flutter RE
-tool emits expressions; they stop at assembly (unflutter, Blutter) or C-pseudocode (Ghidra).
+materialised via a liveness pass. This is the headline decompiler gap: the output is
+expressions, not assembly.
 
 What it models: object field load/store (`this.field_0x8`), arithmetic (`+ - * & | ^` and
 shifts, with 32-bit masks and Smi untag shown), integer/`bool`/`null` constants (the latter
@@ -136,17 +127,15 @@ Virtual-dispatch attribution (Tier 3.3): a call through the X21 dispatch table (
 class-id-indexed virtual/interface dispatch) renders as `receiver.sel_0x<off>(...)` instead of
 an opaque `(dynamic call)`. The lifter traces the class-id load (`ubfx cid,[recv,#-1]`), the
 per-selector offset added to it, and the `[x21, idx]` table load back to the receiver register
-and the offset; the offset is stable program-wide, so it identifies the selector. Over the
-corpus ~74% of dispatch sites recover both the receiver and the offset, and 2,580 of the
-clean fixture's 3,333 (77.4%).
+and the offset; the offset is stable program-wide, so it identifies the selector. On the
+clean fixture 3,325 of the 3,333 dispatch sites recover both the receiver and the offset
+(99.8%).
 
-## Tier 3.4: virtual-call selector NAMES (a capability no public tool has)
+## Tier 3.4: virtual-call selector NAMES
 
 Tier 3.3 leaves a virtual call as `x1.sel_0x4778(...)`: the right receiver and a stable
-selector id, but not a name. Every other tool stops in the same place, including the strongest
-one, Blutter recompiles the exact Dart SDK and still prints `r0 = GDT[cid_x0 + 0x4778]()`
-(`blutter/src/il.h`). Tier 3.4 closes it by parsing the serialized global dispatch table, which
-no tool had decoded.
+selector id, but not a name. Tier 3.4 names it by parsing the serialized global dispatch
+table.
 
 **Locating the table is exact, not a search.** It is written last in the isolate stream, after
 the fill pass and the roots, so its start is not at a fixed offset and the intervening roots
@@ -190,22 +179,23 @@ the clean build's `.textScaleFactor`, a double getter, was printed for a call wh
 is tested as a bool (#128). So where a selector's implementations return a double in d0
 and a call site reads its result from x0, the call is not given the name.
 
-Measured (clean build, 0 exceptions): 133 selectors recovered; of the 2,580 dispatch sites
-whose offset is recovered, 607 have a named offset (23.5%), counted over every function's
-`detect_dispatch` sites; the x0 check leaves 2 of them unnamed. By that count it was 974
-(37.8%) with the 168 names the vote alone accepts; the 318 of 1,108 given here before were
-counted with an older lifter. The vote has to be untied as well: `Counter.most_common` had
-been breaking a tie by insertion order, so 144 names rested on which candidate happened to
-be counted first. Those stay `sel_0x<off>`, which is the honest rendering. Property
-selectors render as accessors (`x0 = this.foo;`) rather than calls.
+Measured (clean build, 0 exceptions): 136 selectors recovered; of the 3,333 dispatch
+sites, 1,744 have a named offset (52.3%), counted over every function's `detect_dispatch`
+sites. When the checks were added, the vote alone accepted 168 names and they left 133.
+The vote has to be untied as well: `Counter.most_common` had been breaking a tie by
+insertion order, so 144 names rested on which candidate happened to be counted first.
+Those stay `sel_0x<off>`, which is the honest rendering. Property selectors render as
+accessors (`x0 = this.foo;`) rather than calls.
 
-Two honest limits, both measured rather than assumed. `--obfuscate` builds yield ~1 selector:
-the vote needs identifiers, and obfuscation removes them, so Jadart keeps `sel_0x<off>` instead
-of inventing names. `dwarf_stack_traces_mode` builds also yield ~1: there the ELF `.symtab`
-still has the real `Class.method` names (and Jadart uses them for the vote), but only 245 of
-2175 Functions retain the snapshot `Code` -> owner-`Class` link the offset arithmetic needs, so
-there are too few anchors to corroborate. Both degrade to the Tier 3.3 rendering, never to a
-guess. Reproduce with `python3 -m jadart.cli <libapp.so> --selectors`.
+Two honest limits, both measured rather than assumed. `--obfuscate` builds yield one or
+two selectors (2 on the obfuscated fixture): the vote needs identifiers, and obfuscation
+removes them, so Jadart keeps `sel_0x<off>` instead of inventing names.
+`dwarf_stack_traces_mode` builds also yield ~1: there the ELF `.symtab` still has the real
+`Class.method` names (and Jadart uses them for the vote), but only 245 of 2175 Functions
+(counted at 1.1.0) retain the snapshot `Code` -> owner-`Class` link the offset arithmetic
+needs, so there are too few anchors to corroborate. Both degrade to the Tier 3.3
+rendering, never to a guess. Reproduce with
+`python3 -m jadart.cli <libapp.so> --selectors`.
 
 Call-argument reconstruction (Tier 3.1): a direct call renders its arguments (`foo(x0, x3)`)
 by resolving the callee's register arity, the count of contiguous x1..xk that are live on
@@ -241,27 +231,27 @@ field renders `this.field_0x8` and always will.
 Not true: that the 420 are all statics. **245 of them are instance fields**, each carrying
 `Smi::New(Field::TargetOffsetOf(field))` - its own byte offset in compressed words
 (app_snapshot.cc:2238). Across the 44 cached third-party apps it is **36,555 instance
-fields of 59,160**, and **32,205 of 32,205** place inside their owner class's declared
-`instance_size` with none outside. Those are printed by name wherever the base's
-class is stated. That was `this` alone until a class's own allocation stub was read as the
-statement of what a `bl` allocates, and until an implicit accessor was read as the name of
-its own Field's slot where that Field's name is a VM-snapshot string (#240, #258): on the
-clean fixture the three channels clear 1,626 of the 55,089 lines that would otherwise
-carry a byte offset, 1,598 of them on `this`, 103 of those in methods whose owner is a
-`PatchClass` and whose receiver class is the class it wraps (#240). A cast states a
-fourth base's class on the edges after it, where no class implements the destination:
-96 accesses on the clean fixture, all from `Field` objects, take the byte-offset lines
-from 52,626 to 52,556 on the commit that added it, and 305 to 496 accesses are named on
-each of the seven app-sweep libraries (#240).
+fields of 59,160** (counted at 1.1.0), and **32,205 of 32,205** place inside their owner
+class's declared `instance_size` with none outside. Those are printed by name wherever the
+base's class is stated. That was `this` alone until a class's own allocation stub was read
+as the statement of what a `bl` allocates, and until an implicit accessor was read as the
+name of its own Field's slot where that Field's name is a VM-snapshot string (#240, #258):
+on the clean fixture the three channels cleared 1,626 of the 55,089 lines that would
+otherwise have carried a byte offset when they were added, 1,598 of them on `this`, 103 of
+those in methods whose owner is a `PatchClass` and whose receiver class is the class it
+wraps (#240). A cast states a fourth base's class on the edges after it, where no class
+implements the destination: 96 accesses on the clean fixture, all from `Field` objects,
+took the byte-offset lines from 52,626 to 52,556 on the commit that added it, and 305 to
+496 accesses were named on each of the seven app-sweep libraries (measured at 1.4.0,
+#240).
 
-Measured reach on the lifted output, corpus binary: **1,364 of 11,177** `this.field_0x`
-occurrences become names (12.2%), clearing **1,273 of 10,134** lines that carried one
-(12.6%); over all lifted lines the byte-offset symptom goes 42,278 -> 41,617 (27.8% ->
-27.4%). On real apps: hacki 6,201 of 36,239 this-lines (17.1%), com.k.todo 4,246 of 23,573
-(18.0%). Three byte-exact gates decide whether the map is safe to print, G12 (offset
-inside `instance_size`), G14 (offset against the displacement an implicit getter compiled
-to), G15 (the unboxed-fields bitmap against that getter's register width), and all three
-report 0 disagreements on all 33 corpus binaries and 44 real apps.
+Measured reach on the lifted output, clean fixture: names clear **1,739 of the 11,776**
+lines that would otherwise carry a `this.field_0x` (14.8%). On real apps, measured at
+1.1.0: hacki 6,201 of 36,239 this-lines (17.1%), com.k.todo 4,246 of 23,573 (18.0%). Three
+byte-exact gates decide whether the map is safe to print, G12 (offset inside
+`instance_size`), G14 (offset against the displacement an implicit getter compiled to),
+G15 (the unboxed-fields bitmap against that getter's register width), and all three report
+0 disagreements on all 33 corpus binaries and 44 real apps.
 
 (Virtual-dispatch selector names, once listed here as the remaining achievable refinement,
 are now recovered, see Tier 3.4 above.)
@@ -284,8 +274,8 @@ literals recovered from the snapshot (which include the app's hardcoded flag), w
 site through a far pool load (the test-phase fix above), and
 `--disasm _FlagCheckPageState._checkFlag` resolves the real name to its code. The backfill needs a
 .so that still carries a symbol table (an unstripped build intermediate, a debug .so, or a
-matching --split-debug-info file); a fully stripped shipped .so loses the names for every
-tool. Reproduce against any such .so:
+matching --split-debug-info file); a fully stripped shipped .so has lost those names.
+Reproduce against any such .so:
 `JADART_REALAPP_LIB=<libapp.so> python3 framework/tests/test_core.py`.
 
 ## Target resolution: closing a hole in our own fail-loud claim
@@ -380,9 +370,9 @@ and no VM build.
 
 Measured across the Dart releases Flutter stable has shipped:
 
-Fifteen epochs are registered and gated, from Dart 2.19.6 to 3.12.2. The full table with
-hashes is `jadart --version`, or `python3 tools/measure.py`; the shape of it is what matters
-here:
+Twenty epochs are registered, to Dart 3.14.3. The fifteen from 2.19.6 to 3.12.2 are the
+ones this section measures. The full table with hashes is `jadart --version`, or `python3
+tools/measure.py`; the shape of it is what matters here:
 
 | Dart | epoch family | note |
 |------|--------------|------|
@@ -474,18 +464,20 @@ object header's **immutable bit moved from 6 to 7**. A canonical String cluster 
 `0x5d042` on 3.11.5 and `0x5d082` on 3.12.2. `ClassIdTag` itself is unchanged
 (`BitField<..., SizeTagBits::kNextBit, 20>` in both), which is why the cid still decodes.
 
-So the three other epochs are listed in `versions.py` as **identified but unsupported**, with
-an empty grammar set. Jadart reports "dart 3.11.5, identified, no validated cluster grammar"
-instead of "unknown version" - more useful, and still a refusal. Supporting one is now a
-bounded task rather than an open question: derive that release's per-cluster ReadAlloc deltas
-and confirm them with `--verify` against the corpus binary that already exists.
+So the three other epochs were first listed in `versions.py` as **identified but
+unsupported**, with an empty grammar set. All of them have a grammar now. For an epoch
+without one, Jadart reports "epoch ... (dart 3.11.5) is identified but has no validated
+cluster grammar" instead of "unknown version" - more useful, and still a refusal.
+Supporting one is now a bounded task rather than an open question: derive that release's
+per-cluster ReadAlloc deltas and confirm them with `--verify` against the corpus binary
+that already exists.
 
 ## Third-party evidence: 48 real apps nobody here compiled
 
-Everything above this section is measured on flubench, which is fifteen epochs of ONE app,
-the one we wrote. That is a controlled corpus and it is why the gates are byte-exact, but
-it can only exercise Dart features we thought to put in the app. It cannot fail in a way we
-did not imagine.
+Everything above this section is measured on flubench, which is ONE app, the one we wrote,
+built once per epoch. That is a controlled corpus and it is why the gates are byte-exact,
+but it can only exercise Dart features we thought to put in the app. It cannot fail in a
+way we did not imagine.
 
 `tools/appsweep.py` widens the evidence to F-Droid. It range-reads each APK's zip central
 directory to find `lib/arm64-v8a/libapp.so` without downloading the APK, then range-fetches
@@ -530,79 +522,49 @@ that is a release of its own and an app published from it carries that hash for 
 app in 48 rather than four. Refusing it by name, with the `--identify` line that would
 place it, is still the correct behaviour rather than a gap to close by guessing.
 
-## The field in November 2026, re-measured on the same bytes
+## Whole-image figures on the clean fixture
 
-The table at the top of this file was run in Phase 0. Three things about it have
-expired, and one of them is the tool every row was scored against.
+Measured on 1.3.0 in November 2026 over every code range of the clean fixture, except the
+wall clock, which was taken on the releases named in its row.
 
-**unflutter's upstream is gone.** `zboralski/unflutter`, the Go snapshot analyzer those
-rows were measured against, has been removed by its author. A community continuation
-sits at `KristijanZic/unflutter`, and the maintained successor is `BroNils/aotopsy`, a
-fork that adds x86_64, a decompiler, whole-program type inference and Frida export. The
-unflutter rows stay as a record of what was measured then, because they cannot be re-run
-from the source they were measured against.
+| axis | jadart |
+|---|---|
+| wall clock, whole image | 5.75 s `lift` and 4.55 s `export` on 1.1.0, 23.7 s and 4.7 s on 1.5.0 |
+| code ranges rendered | 8,194 |
+| lines of pseudocode | 184,060 |
+| field accesses printed | 71,036, of which 2,693 by name |
+| named (class, offset) pairs in the field map | 2,019 over 504 classes |
+| dispatch sites | 3,333, 2,580 with receiver and offset (77.4%) |
+| dispatch sites given a source name | 607, from 133 decoded selectors |
+| allocations naming their class | 3,848 of 4,425 `new` sites |
+| `goto` lines | 5,493 (3.0%) in 1,414 of 8,194 functions |
+| code the renderer leaves out | none, and `tools/cfgcheck.py` checks every rendered edge against the CFG for every block in the image |
+| iOS / Mach-O | parses an App.framework dylib: 2,248 classes, 8,153 members, 11,169 strings, and lifts its bodies |
+| exceptions over both fixtures | 0 over 16,382 ranges |
 
-**Two tools emit pseudo-Dart now.** Taxonomy item 4 below said every tool stops at
-annotated assembly or Ghidra C. That was true when it was written and is false now:
-AOTopsy writes a `.dart` file per function, and `caverav/flutterdec` (Rust,
-0.1.0-alpha.2) writes `.dartpseudo`. The claim that survives measurement is narrower and
-it is the one below about selector names.
-
-**Blutter is unchanged in shape:** Android arm64 only, and a per-version Dart SDK
-compile.
-
-### AOTopsy, head to head on the committed fixtures
-
-Built from `main` on 2026-11-06 with `go build ./cmd/aotopsy`, which takes 3.2 s and
-needs nothing but a Go toolchain, then run on the same two fixtures jadart is measured
-on. Every number below is from one run of each tool over every code range of the clean
-fixture.
-
-| axis | jadart 1.3.0 | AOTopsy |
-|---|---|---|
-| wall clock, whole image | not taken on 1.3.0; 5.75 s `lift` and 4.55 s `export` on 1.1.0, 23.7 s and 4.7 s on 1.5.0 | 12.8 s analyze, 21.0 s with `--decompile` |
-| code ranges rendered | 8,194 | 8,194 |
-| lines of pseudocode | 184,060 | 261,039 |
-| field accesses printed | 71,036, of which 2,693 by name | 71,068, of which 0 by name |
-| named (class, offset) pairs in the field map | 2,019 over 504 classes | 1,987 instance slots over 1,917 classes |
-| dispatch sites | 3,333, 2,580 with receiver and offset (77.4%) | 3,425, 2,319 with an offset (67.7%) |
-| dispatch sites given a SOURCE NAME | 607, from 133 decoded selectors | 0 |
-| allocations naming their class | 3,848 of 4,425 `new` sites | 0 of 918 `AllocateObject` sites |
-| `goto` lines | 5,493 (3.0%) in 1,414 of 8,194 functions | 31,500 (12.1%) |
-| code the renderer leaves out | none, and `tools/cfgcheck.py` checks every rendered edge against the CFG for every block in the image | 5,223 `code omitted by the structured walk` notes, 8,322 orphan-block notes |
-| iOS / Mach-O | parses an App.framework dylib: 2,248 classes, 8,153 members, 11,169 strings, and lifts its bodies | `error: open: elfx: not an ELF file`, exit 1 |
-| exceptions over both fixtures | 0 over 16,382 ranges | 0 over 16,382 ranges |
-
-Field accesses are counted with the same regex on both sides, over the lifted body of
-every range. That the two totals land within 32 of each other on 71,000 accesses is the
-check that they are looking at the same thing.
+Reproduce with `python framework/tools/quality.py
+flubench/artifacts/clean/lib/arm64-v8a/libapp.so`.
 
 The first row says `lift` takes about four times what it took on 1.1.0. Which changes made
 it so, what each one bought and what is left to gain is in
 [docs/lift-cost.md](docs/lift-cost.md), measured on another machine.
 
-### What that looks like on a function whose source is public
+### Three bodies whose source is public
 
 `vault_logic`'s `LicenseVault` is an app with the Dart source in the repository, so the
 three bodies below have a right answer rather than a plausible one.
 
 `withdraw`, source `if (amount > balance) return false; balance -= amount; return
-true;`. Both tools get it right, and AOTopsy reads better: it puts the positive branch
-first and it prints 250 in decimal. jadart prints `if (this.field_0x8 < 0xfa)` with the
-inverted test and the hex literal, though it does name the receiver `this` where AOTopsy
-calls it `accumulator`.
+true;`. It comes back right, printed as `if (this.field_0x8 < 0xfa)`: the test is inverted
+and the literal is in hex.
 
-`classify`, a four-way comparison chain returning string literals. Both correct. AOTopsy
-prints the bounds as 40 and 80, jadart as 0x28 and 0x50. Both name the argument by the
-register it arrived in, `arg1` and `a1`, the same slot. The two differ on when the name
-holds: AOTopsy seeds every argument register with a name at entry (`seedEntryState`,
-ssa.go) and a block no edge reaches again (`runFixpoint`), and `benchComputeChecksum`
-below reads `arg2` for an x3 the body overwrote at 0x1eeccc, an instruction its lifter
-has no case for; jadart prints the name only while the register has been written on no
-path to the line, which `tools/irfuzz.py --args` scores against the CPU.
+`classify`, a four-way comparison chain returning string literals. Correct, with the
+bounds printed as 0x28 and 0x50. The argument is named by the register it arrived in,
+`a1`, and only while that register has been written on no path to the line, which
+`tools/irfuzz.py --args` scores against the CPU.
 
-`checksum`, source `acc = (acc * 31 + b) & 0xffffffff` over a list. jadart recovers the
-loop and the accumulator:
+`checksum`, source `acc = (acc * 31 + b) & 0xffffffff` over a list. The loop and the
+accumulator are recovered:
 
 ```
 var t0 = 0;
@@ -617,30 +579,12 @@ while (true) {
 return t0;
 ```
 
-AOTopsy returns 0 from the first comparison, loses the accumulator, the multiply, the
-mask and the element read, and marks the rest omitted:
-
-```
-while (true) {
-  block_2:;
-  if (0 >= arg2) { return 0; }
-  else if (classId(arg1.f11) << 1 != 188) { block_6:; continue; }
-  else { goto block_6; }
-}
-// --- code omitted by the structured walk, shown verbatim ---
-```
-
-That is the shape of the whole comparison. AOTopsy renders a body more pleasantly where
-it renders one; jadart recovers more of what the body does.
-
-### The real-app result, and the release that was missing
+## Dart 3.13 on a real app, and the release that was missing
 
 The fixtures above are one app we wrote. FluffyChat's current F-Droid build
 (`chat.fluffy.fluffychat`, a 26.1 MB `libapp.so` pulled by `tools/appsweep.py`) is an app
-neither tool was tuned on, and it is Dart 3.13.0, the current Flutter stable. AOTopsy
-parses it: 88,618 functions, 10,679 classes, 12 s. When this section was first measured
-jadart refused it, correctly, since no epoch held its hash, and on the version-reach
-axis the competitor was ahead for anything built today.
+Jadart was not tuned on, and it is Dart 3.13.0, the Flutter stable of November 2026. When
+it was first tried Jadart refused it, correctly, since no epoch held its hash.
 
 Two separate things stopped us and both are closed. 3.13 changed the container: that
 build exports `_kDartSnapshotData` and `_kDartSnapshotText`, where every earlier release
@@ -654,22 +598,17 @@ epoch was unregistered, hash `0451907c2eaa8467e848c0067bfe8ed4` (#254). Nine thi
 the stream differ from 3.12; DESIGN.md section 3 lists them with their source lines.
 Each was taken from the 3.13.0 tag and then held to the gates on this binary.
 
-| on FluffyChat, Dart 3.13.0 | jadart | AOTopsy |
-|---|---|---|
-| code ranges | 88,618 | 88,618, at the same 88,618 addresses |
-| classes | 10,713 | 10,679 |
-| acceptance gates | Tier A 13 of 13, Tier B 3 of 3, 551,075 checks, in 0.8 s | has none |
-| whole image to source | 1,102,633 lines in 125 s, 403 MB peak | not run here |
+| on FluffyChat, Dart 3.13.0 | jadart |
+|---|---|
+| code ranges | 88,618 |
+| classes | 10,713 |
+| acceptance gates | Tier A 13 of 13, Tier B 3 of 3, 551,075 checks, in 0.8 s |
+| whole image to source | 1,102,633 lines in 125 s, 403 MB peak |
 
-Where the two differ it is a filter or a boundary, not a parse. The 34 classes only we
-list are the ones whose instance size is zero, the variable-length VM classes such as
-`_OneByteString`, `_List` and the typed-data lists: AOTopsy's class listing skips
-those (`internal/analysis/class_layouts.go:112`), and every one of the 10,679 it does
-list is in ours under the same class id and the same name. Of the 88,618 ranges,
-AOTopsy gives an owning class for 79,575 and we give the same owner for every one of
-them. One range differs in size, the last: ours runs to the end of the instructions
-image, 88 bytes of which the final 12 are trap padding after the `ret`, and AOTopsy's
-stops at 52, inside the body.
+34 of the classes are the ones whose instance size is zero, the variable-length VM
+classes such as `_OneByteString`, `_List` and the typed-data lists. The last range runs to
+the end of the instructions image: 88 bytes, of which the final 12 are trap padding after
+the `ret`.
 
 The cost on a real app this size, each a fresh process: `info` 0.05 s and 60 MB,
 `classes` 0.7 s and 211 MB, `symbols` 1.0 s and 289 MB, one class decompiled 1.3 to
@@ -677,181 +616,88 @@ The cost on a real app this size, each a fresh process: `info` 0.05 s and 60 MB,
 the whole export above, 2,572 libraries and 83,330 methods. A second export wrote the
 same 2,577 files byte for byte.
 
-Seven snapshots were pulled for this section with `tools/appsweep.py`, out of 199 Flutter
-apps a partial probe of F-Droid's largest packages turned up. Both tools identify all
-seven. Where both identify a build they agree on the era and differ on the label: we
-name the stable release we registered the hash under (3.11.5, 3.5.4, 3.3.4, 2.19.6),
-AOTopsy names the era (3.11.0, 3.5.0, 3.3.0, 2.19.0). Neither is wrong, because one
-format hash covers several patch releases.
+### Seven snapshots across six Dart versions
 
-On all seven, jadart's acceptance gates pass: Tier B 3 of 3 on each and Tier A 11 of 11
+Seven snapshots were pulled with `tools/appsweep.py`, out of 199 Flutter apps a partial
+probe of F-Droid's largest packages turned up. All seven are identified. The label is the
+stable release the hash was registered under (3.11.5, 3.5.4, 3.3.4, 2.19.6), and one
+format hash covers several patch releases, so the app may be on a neighbouring patch.
+
+On all seven the acceptance gates pass: Tier B 3 of 3 on each and Tier A 11 of 11
 on the six older ones, 13 of 13 on the 3.13 one, which has two gates of its own (DESIGN
 3); between 120,163 and 551,075 byte-exact checks per app and 1,808,644 in total, with
 no failures. These are apps nobody here compiled, across six Dart versions.
 
-The output comparison also holds away from our own fixture. On `kzs.th000.tsdm_client`
-(Dart 3.11.5, 16 MB, 48,906 functions), the two tools agree on the shape of the image and
-split the same way they do on FluBench:
+### Whole-image figures on a real app
 
-| axis | jadart | AOTopsy |
-|---|---|---|
-| lines, whole image | 857,974 in 98 s | 1,306,702 in 143 s |
-| lines carrying an unnamed value | 66,037 (7.7%) | 429,316 (32.9%) |
-| lines carrying an unnamed field | 274,186 (32.0%) | 246,001 (18.8%), none named |
-| `goto` lines | 18,951 (2.2%), in 10.7% of functions | 145,533 (11.1%) |
-| dispatch sites | 16,630, 8,073 with receiver and offset (48.5%) | 16,961, 6,455 with an offset (38.1%) |
-| dispatch sites named | 1,524, from 893 decoded selectors | 0 |
-| code left out of the rendering | none | 27,525 notes |
+`kzs.th000.tsdm_client` (Dart 3.11.5, 16 MB, 48,906 functions):
 
-### Refusal behaviour, which is the axis this file was started for
+| axis | jadart |
+|---|---|
+| lines, whole image | 857,974 in 98 s |
+| lines carrying an unnamed value | 66,037 (7.7%) |
+| lines carrying an unnamed field | 274,186 (32.0%) |
+| `goto` lines | 18,951 (2.2%), in 10.7% of functions |
+| dispatch sites | 16,630, 8,073 with receiver and offset (48.5%) |
+| dispatch sites named | 1,524, from 893 decoded selectors |
+| code left out of the rendering | none |
+
+## Refusal behaviour
 
 Five malformed inputs built from the clean fixture (truncated at half, truncated after
-the header, 256 KiB of the payload XOR 0xff, empty, ELF header only): both tools refuse
-all five, neither crashes and neither hangs. jadart exits 2 with a typed message,
-AOTopsy exits 1 with an error. The DoS and untyped-failure half of the threat model is a
-draw.
+the header, 256 KiB of the payload XOR 0xff, empty, ELF header only) are all refused, with
+no crash and no hang: exit 2 with a typed message.
 
-An unregistered version hash is not. Relabel the clean fixture with a hash no registry
-holds and jadart refuses before parsing, naming the hash, the span it supports and the
-command that would place the build (exit 2). AOTopsy picks a grammar anyway and dies
-inside the fill pass, `cluster 332 (String CID 93): string 17/23 data: stream:
-unexpected end of data` (exit 1), on bytes that are in fact Dart 3.12.2: the fallback it
-chose does not fit the file it was handed. `aotopsy doctor` on the same file prints
-`Support: OK` with an empty Dart version, which is the one answer in this comparison
-that is actively misleading. Neither tool emits a fabricated object graph, so the
-outcome is the same and the difference is the quality of the refusal.
+An unregistered version hash is refused before parsing. Relabel the clean fixture with a
+hash no registry holds and the message names the hash, the span Jadart supports and the
+command that would place the build (exit 2).
 
 Relabel it as a different grammar era instead (3.12.2 bytes carrying the 2.19.6 hash)
-and both refuse with the offending cluster named: jadart `no alloc pattern for cid 2
-(FreeListElement) under epoch cidcanonical-2.19`, AOTopsy `cluster 34 (CID 2): unknown
-fill kind 21`. Relabel it within an era (the 3.10 hash) and both parse, both report the
-version the label claims, and jadart's gates pass 11 of 11 Tier A and 3 of 3 Tier B over
-66,323 checks. That is the honest result rather than a miss: the version label is read
-from the file, and where two epochs share a grammar for the clusters an app uses,
-nothing in the bytes contradicts it.
+and it is refused with the offending cluster named: `no alloc pattern for cid 2
+(FreeListElement) under epoch cidcanonical-2.19`. Relabel it within an era (the 3.10 hash)
+and it parses, reports the version the label claims, and the gates pass 11 of 11 Tier A
+and 3 of 3 Tier B over 66,323 checks. That is the honest result rather than a miss: the
+version label is read from the file, and where two epochs share a grammar for the clusters
+an app uses, nothing in the bytes contradicts it.
 
-One defect to report upstream: AOTopsy's pseudocode prints the raw tagged displacement
-as its field token, so `balance`, which its own `classes.jsonl` records at byte offset
-8, prints as `.f7`, and an array's first element at offset 16 prints as `.f15`. The two
-outputs cannot be cross-referenced without knowing to add one.
+## Failure taxonomy (the gaps Jadart has to cover)
 
-### What AOTopsy has that jadart does not
-
-x86_64 decompilation, a claimed span of Dart 2.10 through 3.13 against our 19 epochs
-from 2.19 to 3.13, IDA, Ghidra, Frida, SARIF and DOT export, behavioural keyword
-classification,
-a function-fingerprint dictionary for unnamed code, and an import path for darter's
-output on older versions. Its name-recovery agreement against each build's own ELF
-`.symtab` is reported as 90.2% over 44 ground-truth builds, which is a measurement
-jadart does not have an equivalent of.
-
-Three things in its renderer are better than ours and are worth taking: an incoming
-argument prints as `arg0` where we print `x2`, a comparison against an untagged constant
-prints in decimal where we print hex, and the positive arm of a two-way branch comes
-first. None of them changes what is recovered; all three change how much of it a reader
-can hold.
-
-### flutterdec, read rather than run
-
-`caverav/flutterdec` (Rust, 7 crates, 123 dependencies, 0.1.0-alpha.2) advertises
-readable pseudo-Dart with named Flutter selectors for Android arm64. The naming is not a
-dispatch table decode: `crates/flutterdec-decompiler/src/helpers/selector_table/` holds
-329 lines of hardcoded selector tables (`FLUTTER_SELECTORS`, `DART_CORE_SELECTORS` and
-four more), and `classify_standard_selector` normalises a string it already has and
-looks it up in them. It can therefore label a call whose name is already present as a
-string and cannot name a selector that is not in its tables. It was not built or run
-here, because a Rust toolchain is a 1.5 GB llvm download on this host; what is stated
-above is from its source. That source also says it stops before Dart 3.13:
-`crates/flutterdec-loader/src/lib.rs:223` asks for the four pre-3.13 snapshot symbols
-by name and fails with `missing symbol` on a library that exports the merged pair.
-
-### Blutter, and what it costs to get an answer out of it
-
-Not run. The setup, measured from its README and `blutter.py` rather than guessed: a
-C++20 compiler (g++ 13 or clang 16 and up), `cmake`, `ninja`, `pkg-config`, `icu4c`,
-`capstone`, `pyelftools` and `requests`, and then, for any Dart version whose `blutter`
-executable is not already built, an automatic checkout and compile of the matching Dart
-SDK. It also needs `libflutter.so` next to `libapp.so`, because that is where it reads
-the version from; a bare snapshot needs `--dart-version <version>_<os>_<arch>` supplied
-by hand. Our fixtures ship `libapp.so` alone, which is the common case for an iOS build,
-a split APK, or a snapshot pulled out of an archive, and it is the case Blutter cannot
-start from unaided.
-
-Nor does it reach Dart 3.13, at the checkout read here (4a60ac6).
-`extract_dart_info.py:20`
-takes the version hash from `_kDartVmSnapshotData`, which a 3.13 library does not
-export, and `blutter/src/ElfHelper.cpp:118` to `:139` requires all four pre-3.13
-symbols by the names the SDK's own `dart_api.h` defines, which the 3.13 header no
-longer does. Its design runs the matching Dart VM over the two snapshots, one through
-`Dart_Initialize` and one through `Dart_CreateIsolateGroup`, so a single merged
-snapshot is a change to that design rather than a new table.
-
-### How to reproduce this section
-
-```bash
-git clone --depth 1 https://github.com/BroNils/aotopsy && cd aotopsy
-go build ./cmd/aotopsy
-LIB=<jadart>/flubench/artifacts/clean/lib/arm64-v8a/libapp.so
-./aotopsy $LIB --out /tmp/aot --decompile --all -q
-find /tmp/aot/dart -name '*.dart' -exec cat {} + | grep -c 'dispatchCall(selector:'
-cd <jadart> && .venv/bin/jadart lift $LIB benchComputeChecksum
-.venv/bin/python framework/tools/quality.py $LIB
-```
-
-## Failure taxonomy (the gaps a new tool must cover)
-
-1. Version-ID: silent fallback (unflutter) -> confidently-wrong output or
-   mid-parse crash (its issue #1). FIX: fail loud on unknown epoch (Jadart does).
-2. Version reach: unflutter hand-codes each format (caps documented at 3.10.7;
-   3.11/3.12 only for exact hashes); Blutter recompiles the SDK per version.
+1. Version-ID: a silent fallback on an unknown version gives confidently-wrong output or
+   a mid-parse crash. FIX: fail loud on unknown epoch (Jadart does).
+2. Version reach: a format hand-coded per release, or an SDK rebuilt per release, stops
+   at the last one somebody added.
    FIX: version-parameterized grammar with auto-generated cid/field skeletons
    (DESIGN.md section 7). Dart 3.13 was the test of that: it merged the vm and
    isolate snapshots, nine things in the stream changed, and each became a switch
    or a generated table, placed by diffing the release's source and settled by the
    gates on a real app (DESIGN.md section 3). What it left open is in Pending.
-3. Obfuscation: names are gone from the snapshot; no tool recovers them (only
+3. Obfuscation: names are gone from the snapshot and are not recovered (only
    string xrefs survive to locate a function). Semantic renaming is open (could
    use cross-build diffing or an offline LLM; a research bet).
-4. Decompilation: in Phase 0 every tool stopped at (annotated) assembly or
-   Ghidra-C. That is no longer the field: AOTopsy and flutterdec both emit
-   pseudo-Dart as of 2026 (see the section above, which measures AOTopsy's against
-   ours on the same bytes). What no tool does is resolve a virtual call to its
-   source selector name out of the serialized dispatch table: AOTopsy recovers the
-   offset for 2,319 of 3,425 sites and names none, flutterdec matches known names
-   from a hardcoded table, Blutter prints `GDT[cid_x0 + 0x4778]()`. Field names are
-   not impossible either, as this file said: 2,693 of the clean fixture's 71,036
-   field accesses are printed by name from three channels (#240).
-5. Scope: Blutter is Android-arm64 only, AOTopsy is ELF only and refuses an iOS
-   dylib, flutterdec is Android arm64 only, so iOS is unsupported elsewhere. CLOSED for
-   the snapshot layer by Jadart: Mach-O containers are read, and the uncompressed-pointer
-   grammar iOS uses (RODataDeserializationCluster, identifier pool in the RO data image) is
-   implemented and passes 8/8 gates. The corpus objection turned out to be false, since
+4. Decompilation: annotated assembly is not source. Tier 3 emits expressions, and
+   Tier 3.4 resolves a virtual call to its source selector name out of the serialized
+   dispatch table. Field names are not impossible either, as this file once said: 2,693
+   of the clean fixture's 71,036 field accesses are printed by name from three channels
+   (#240).
+5. Scope: iOS as well as Android. CLOSED for
+   the snapshot layer: Mach-O containers are read, and the uncompressed-pointer
+   grammar iOS uses (RODataDeserializationCluster, identifier pool in the RO data image)
+   is implemented and passes 8/8 gates. The corpus objection turned out to be false, since
    Flutter 3.44.4 gen_snapshot writes App.framework itself, so a production-identical iOS
    artifact builds from the cached ios-release gen_snapshot with no Xcode at all.
 6. Split snapshots / deferred units: not covered here yet; add to the corpus.
 
 ## Pending
 
-- A Blutter run, to fill the Blutter rows above. Its setup cost is measured in the
-  section above; what is missing is the output.
-- A multi-Dart-version sweep of the other tools, to fill the version-robustness axis.
-  AOTopsy claims 2.10 through 3.13 over 93 sample builds; only its 3.12 behaviour, and
-  its counts on one 3.13 app, are measured here.
 - More Dart 3.13 binaries. The epoch is gated on one Android arm64 app. An iOS or
   arm32 build of 3.13 is refused until one has been through `verify`, an x86_64 one
   shares the grammar key and has no binary behind it, and the committed fixtures stay
   3.12.2 until the pinned SDK moves, so CI covers 3.13 with a hand-written snapshot
   and not a real one.
-- A Ghidra-plus-scripts backend, for the pseudocode column.
-- A real-app comparison. Both tools agree closely on the committed fixtures, which are
-  one app we wrote; the apps in `tools/appsweep.py`'s F-Droid set are the ones neither
-  tool was tuned on.
-
-Each of these is scoped in [CONTRIBUTING.md](CONTRIBUTING.md) and needs no Jadart internals.
+- Split snapshots and deferred units, taxonomy item 6.
 
 ## How to reproduce
 
 ```bash
-bash flubench/run.sh                    # unflutter rows
 cd framework && python3 -m pytest tests -q   # jadart core validation
 ```

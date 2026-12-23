@@ -40,7 +40,7 @@ _EXAMPLES = """\
 examples:
   jadart info libapp.so                    header, epoch, target, object counts
   jadart classes libapp.so -f Bench        Tier 0 skeleton, names matching Bench
-  jadart disasm libapp.so benchWithdraw    annotated arm64 for one symbol
+  jadart disasm libapp.so benchWithdraw    annotated machine code for one symbol
   jadart decompile libapp.so BenchAccount  class header plus reconstructed bodies
   jadart decompile libapp.so Foo -t 2      same class, control-flow view
   jadart selectors libapp.so               virtual-dispatch selector names
@@ -69,7 +69,7 @@ def emit(obj, code: int = EXIT_OK) -> int:
 
     One object per run, never a stream of them: a caller can `json.load` the whole thing
     without framing it first, which is what makes `jadart -j ... | jq` work the way people
-    expect from r2's `cmdj` or any of the other tools they already have.
+    expect from r2's `cmdj`.
 
     The exit code has to be passed in rather than assumed successful. `-j` used to report 0
     on every path that printed `"ok": false` (including a failed acceptance gate) so a
@@ -244,7 +244,7 @@ _DART_HELP = ("spell tier 3 so that it parses as Dart: f(unknownArgs) for f(...)
 
 
 def cmd_export(args) -> int:
-    """Decompile the whole binary to a browsable source tree, the way jadx and blutter do."""
+    """Decompile the whole binary to a browsable source tree, the way jadx does."""
     from .export import export
     if getattr(args, "dart", False) and args.tier != 3:
         return _fail(JadartError("--dart spells tier 3; leave out -t, or give -t 3"))
@@ -437,7 +437,7 @@ def cmd_lift(args) -> int:
 
 
 def cmd_disasm(args) -> int:
-    """Tier 1: annotated arm64 for every code range under one name."""
+    """Tier 1: annotated machine code for every code range under one name."""
     from .branches import row_kinds
     from .disasm import (load_instructions, disassemble_range, named_ranges,
                          annotate, build_pool_map, addr_label, rebase_operand, va_of,
@@ -1069,7 +1069,7 @@ def cmd_diff(args) -> int:
 
 
 def cmd_symbols(args) -> int:
-    """Every code range with the addresses other tools use, or a script that applies them."""
+    """Every code range with its virtual address, or a script that names them."""
     from . import __version__, interop
     from .disasm import load_instructions
     label = getattr(args, "container", None) or str(args.libapp)
@@ -2222,7 +2222,7 @@ def _common() -> argparse.ArgumentParser:
 def _add(sub, common, name: str, summary: str) -> argparse.ArgumentParser:
     p = sub.add_parser(name, parents=[common], help=summary, description=summary)
     p.add_argument("libapp", metavar="<libapp.so>",
-                   help="path to the Flutter shared object (or the iOS App binary)")
+                   help="an APK, an IPA, a directory, libapp.so, or the iOS App binary")
     return p
 
 
@@ -2258,7 +2258,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--replace", action="store_true",
                    help="write over an earlier export in DIR; only the files an export "
                         "writes are removed")
-    p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3)
+    p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3,
+                   help="1 machine code, 2 control flow, 3 pseudo-Dart (default)")
     p.add_argument("-a", "--app", action="store_true",
                    help="only the app's own libraries, skipping dart: and package:flutter")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
@@ -2332,9 +2333,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="list only functions whose name in either build matches")
     p.add_argument("--only", choices=("changed", "undecided", "added", "removed",
                                       "unchanged", "position", "lookalike"),
-                   help="list only that one of the four, the look-alike groups, the "
-                        "pairs proven unchanged, or the pairs unchanged by position; "
-                        "the last two are where a function of OLD went in NEW")
+                   help="list only one group: changed, undecided, added, removed, "
+                        "lookalike, unchanged, or position (paired by position "
+                        "alone); the last two are where a function of OLD went in NEW")
     p.add_argument("-n", "--limit", type=int, default=50, metavar="N",
                    help="list at most N of each (default 50; 0 for all)")
     p.add_argument("--body", action="store_true",
@@ -2367,12 +2368,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_hook)
 
     p = _add(sub, common, "lift", "Tier 3 pseudo-Dart for one function")
-    p.add_argument("symbol", help="function name, including top-level functions")
+    p.add_argument("symbol", help="a function name, top-level ones included, or an "
+                        "address such as 0x1eebac")
     p.add_argument("--dart", action="store_true", help=_DART_HELP)
     _add_sigs(p)
     p.set_defaults(func=cmd_lift)
 
-    p = _add(sub, common, "disasm", "annotated arm64 for one symbol")
+    p = _add(sub, common, "disasm", "annotated machine code for one symbol")
     p.add_argument("symbol", metavar="SYMBOL",
                    help="a recovered function name, or an ELF .symtab name on "
                         "dwarf builds")

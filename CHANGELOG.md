@@ -15,14 +15,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 - **The open benchmark has a track B: real functions of real apps.** Track A plants
   programs from the generator Jadart is fuzzed on, which favours it. Track B takes 12
-  Flutter apps of F-Droid and 50 functions of each by a rule fixed before any tool saw
-  one, steps the real code on an emulated CPU in made-up states, and holds each tool's
-  text to every store, call, return and throw. 575 of the 600 can be run. Of 3,197 events
-  Jadart shows 98.7% right, 42 unknown and none wrong; dae 89.2%, AOTopsy 80.4% and
-  flutterdec 8.3%. `bench/RESULTS.md` has the intervals, the first scores beside the final
-  ones, how often the reading of each rival was at fault in the events checked by hand,
-  what the track is biased towards and what Jadart loses: mostly a value read back from a
-  frame slot whose write the text never shows (#600).
+  Flutter apps of F-Droid and 50 functions of each by a rule fixed before any was
+  decompiled, steps the real code on an emulated CPU in made-up states, and holds the
+  printed text to every store, call, return and throw. 575 of the 600 can be run. Of 3,197
+  events Jadart shows 98.7% right, 42 unknown and none wrong. `bench/RESULTS.md` has the
+  intervals, what the track is biased towards and what Jadart loses: mostly a value read
+  back from a frame slot whose write the text never shows (#600).
 
 - **Tier 3 reads x86_64.** `lift`, `decompile`, `export` and `ffi` print pseudo code for
   an x86_64 build, `--dart` and `-j` included; they stopped at tier 2 and refused it by
@@ -41,15 +39,6 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 - **`semdiff` scores builds given on the command line**, named by release and machine, as
   well as those of the corpus (#589).
 
-- **`bench/` has a second flutterdec row, fed by Blutter and an APK.** The first row used
-  the backend that recovers no names. With Blutter it prints 281 of the 500 planted
-  functions where it printed 156, and recall is 0.286 against 0.160 (0.286 against 0.138
-  on seed 777) at a precision that is not told apart. The 219 it misses are in `dart:`
-  libraries, which Blutter leaves out of the dump flutterdec reads. The rivals now run on
-  Linux too, in a network namespace, and `bench/rivals/run.sh` runs nothing where it
-  cannot deny the network. AOTopsy, dae and flutterdec built for Linux score exactly what
-  the macOS binaries did. (#599)
-
 - **`export --dart` and `lift --dart` print text that parses as Dart.** Tier 3 is
   pseudo-Dart, and `f(...)`, `name@123`, `a u< b`, `goto L;` and a label before a
   closing brace stop a Dart parser: `dart format` took 1,581 of the clean fixture's
@@ -66,16 +55,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   the mode does not declare them away. Without the flag the tree is byte for byte
   what it was.
 
-- **`bench/` scores Flutter decompilers by running what they print.** Each tool
-  decompiles a copy of the clean fixture with 500 generated programs planted over real
-  bodies, and the text it prints for each is run under one interpreter and compared with
-  the CPU, store by store, call by call and at the return. Jadart 1.5.0, AOTopsy 1.6.0,
-  dae 0.1.17 and flutterdec 0.1.0-alpha.4 are scored, on two seeds, with intervals and
-  hand checks of every rival's wrong, missing and unknown sites. Jadart leads on values
-  (precision and recall 0.997, where the rivals reach 0.81 to 0.88 and 0.16 to 0.57) and
-  trails on speed and on output that parses as Dart. The programs come from the
-  generator Jadart is fuzzed on, which favours it; `bench/RESULTS.md` says so first.
-  `bench/rerun_jadart.sh` reproduces Jadart's rows with no rival installed.
+- **`bench/` scores Jadart by running what it prints.** It decompiles a copy of the clean
+  fixture with 500 generated programs planted over real bodies, and the text it prints for
+  each is run under an interpreter and compared with the CPU, store by store, call by call
+  and at the return, on two seeds and with intervals. Jadart 1.5.0 has precision and
+  recall 0.997. The programs come from the generator Jadart is fuzzed on, which favours
+  it; `bench/RESULTS.md` says so first. `bench/rerun_jadart.sh` reproduces the rows.
 
 - **`tools/tagwatch.py` names every Dart tag whose hash is not registered.** A release
   that moves the snapshot format used to surface as a user's UnknownEpoch report. The
@@ -88,6 +73,12 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   Dart tags only: a Flutter beta whose Dart build has no published tag is not seen.
 
 ### Changed
+
+- **The docs were checked against the tool.** Commands, sample output, counts, support
+  claims and help texts now say what this version does. Counts are from the committed
+  clean fixture, and an older figure says which release it was measured on.
+
+- **`bench/` and EVAL.md now cover Jadart alone.**
 
 - **`docs/lift-cost.md` says where the time of a lift went.** Every change to the lifter
   since 1.1.0 was timed against the one before it. Fourteen cost 3% or more, twelve of
@@ -381,26 +372,6 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
   on: read back after the header, it printed `return t0 - 15;` beside a `new double();`
   nothing used (#576).
 
-- **Track A of the benchmark read dae and AOTopsy a little too low.** Writing track B
-  showed faults of the readers that track A shared. dae prints a run of register writes by
-  the name of the register, and the lines were read as printed, not in the order of the
-  code; a jump to an instruction that prints nothing was followed nowhere; and a field
-  AOTopsy prints by name, `x20._alpha`, counted as unknown. Mended and scored again on
-  both seeds, dae goes from 0.805 to 0.808 in precision and from 0.566 to 0.568 in
-  recall, AOTopsy from 0.865 to 0.868 and from 0.493 to 0.507. Jadart and flutterdec do
-  not move. Jadart stays ahead of every rival on both; but on the 72 programs with no
-  loop it is no longer ahead of dae on precision, as `bench/RESULTS.md` said (#600).
-
-- **The benchmark's readers of rival output are tested on every run.** `bench/` reads
-  what AOTopsy, dae and flutterdec print with one adapter each, and nothing in the suite
-  ran them: the benchmark's tests need unicorn, which CI does not have, and score only
-  Jadart's text. A change that broke an adapter would have moved a rival's row in
-  `RESULTS.md` and passed. `bench/samples/` now holds a few bodies of each tool's
-  recorded output, cut from the scored run, with what the CPU did for each, and a test
-  per tool checks which programs are found, where a body ends and the label of every
-  site, with no rival binary, no unicorn and no capstone. Each regular expression in the
-  adapters was broken in turn, and every break fails a test. The adapters and the scores
-  are unchanged. (#597)
 - **A call lists the arguments its caller passes on untouched.** A function that hands a
   parameter to a call in the register it came in sets no register for it, and the whole
   list printed `(...)`: `_completeError(...)` for `_completeError(this.field_0x24, a1,
@@ -2547,8 +2518,7 @@ code means what it meant. A few things a script may hold on to are different:
   `if ((THR.field_0x60 + ((t0 << 32 >> 32) + 31 & 0xfffffffffffffff0)) u>=
   THR.field_0x60) {`. Against the unicorn oracle, of 422 programs that set, branch or
   select on one of the four between x registers, 40 entry states each, 166 printed a
-  wrong test and none does now. aotopsy and flutterdec print these conditions with
-  the signed operators; blutter and unflutter print no condition. `mi` and `pl`, the
+  wrong test and none does now. `mi` and `pl`, the
   signed conditions after an add, and a compare of w registers print as they did.
 - **A field read and an element that may be one word are named before the store.** The
   elements of an object are the words from its data offset up, and a read at a fixed
@@ -2902,7 +2872,7 @@ may hold on to are different:
   call's printed list. Not a Dart name or type, neither of which the snapshot keeps for
   these, and not a position in the Dart parameter list, since a double rides in a V
   register beside them. jadx's fallback is the same shape, `rN` for a parameter with no
-  debug name (NameGen.java); AOTopsy's `arg1` is the same slot.
+  debug name (NameGen.java).
 
   Whether a register STILL holds the argument at a use is decided the way it always was
   for `this`: `Lifter._leaf` prints the name only while the state map has never recorded
@@ -3078,13 +3048,11 @@ may hold on to are different:
   G17 compares the 456 lengths a Closure, ContextScope or LocalVarDescriptors states in
   each pass. G13 compares the header's base objects with the seven the release fixes.
 
-  Against AOTopsy on the same file: 88,618 code ranges at the same 88,618 addresses,
-  and the same owning class on every one of the 79,575 it gives an owner for. It lists
-  10,679 classes to our 10,713; the 34 are the zero-size VM classes its listing skips,
-  and all 10,679 are in ours under the same id and name. All 173 stubs are named, a
-  stub named as a throw has no `ret` in its body, and a whole `export` is 2,572
-  libraries, 83,330 methods and 1,102,633 lines in 125 s at a 403 MB peak, the same
-  bytes on a second run. `functions` is the peak of any command, 558 MB.
+  What it gives on that file: 88,618 code ranges and 10,713 classes, 34 of them the
+  zero-size VM classes. All 173 stubs are named, a stub named as a throw has no `ret` in
+  its body, and a whole `export` is 2,572 libraries, 83,330 methods and 1,102,633 lines in
+  125 s at a 403 MB peak, the same bytes on a second run. `functions` is the peak of any
+  command, 558 MB.
 
   What it does not claim. 64-bit compressed pointers only, the target of that one
   binary: an iOS or arm32 3.13 build is refused by name, and an x86_64 one shares the
@@ -3231,20 +3199,11 @@ may hold on to are different:
   their cluster is.** It returned an empty list whenever the first cluster was not
   String, which is every 3.13 snapshot. Through 3.12 a canonical String cluster is
   always first, so nothing changes there.
-- **EVAL.md re-measures the field, because the tool it was scored against no longer
-  exists.** `zboralski/unflutter`, the backend every row of the Phase 0 comparison used,
-  has been removed by its author; the maintained successor is `BroNils/aotopsy`, a fork
-  that adds x86_64, a decompiler and Frida export, and `caverav/flutterdec` is a second
-  new entrant that emits pseudo-Dart. So taxonomy item 4, that every other tool stops at
-  assembly or Ghidra C, is no longer true and says so. AOTopsy was built and run on the
-  same two fixtures: it renders the same 8,194 ranges in 261,039 lines against our
-  185,227, sees 71,068 field accesses against our 71,036 and names none of them against
-  our 2,693, recovers a selector offset for 2,319 of 3,425 dispatch sites against our
-  2,580 of 3,333 and names none against our 607, prints 31,500 goto lines against our
-  5,493, and leaves 5,223 bodies partly unrendered where we leave none. It refuses an
-  iOS dylib that we parse. On the real apps it is the other way around: FluffyChat's
-  current F-Droid build is Dart 3.13.0, which AOTopsy reads and we refuse, and the
-  section says so rather than leaving the axis unmeasured.
+- **EVAL.md measures the whole image again.** On the two fixtures Jadart renders 8,194
+  ranges in 185,227 lines, sees 71,036 field accesses and names 2,693 of them, recovers a
+  selector offset for 2,580 of 3,333 dispatch sites and names 607, prints 5,493 goto lines
+  and leaves no body partly unrendered. FluffyChat's current F-Droid build is Dart 3.13.0,
+  which it refuses, and the section says so rather than leaving the axis unmeasured.
 
 - **Every countable claim in the README was re-measured against this commit.** Each was
   true when it was written, none of them is gated, and the page itself describes that
@@ -3500,7 +3459,6 @@ may hold on to are different:
   stood in for the call's outgoing arguments go, and `ThemeData.(...)` takes the stored
   values, 68 lines out and 13 in, every one classified. The other eight are
   byte-identical.
-  None of aotopsy, blutter, flutterdec and unflutter folds such an address into a slot.
 
 - **An offset off the null register carries the tag bias.** x22 holds null, which the VM
   loads from `Thread::object_null_offset()`: an ObjectPtr, tagged like any other object.
@@ -3513,10 +3471,8 @@ may hold on to are different:
   `NULL[x2]`. `add x0, x22, #0x20` and `#0x30` still print `true` and `false`:
   `kTrueOffsetFromNull` and `kFalseOffsetFromNull` (`pointer_tagging.h`, two and three
   times `kObjectAlignment`, 0x20 and 0x30 on a 64-bit target) are distances between two
-  tagged pointers, and that table is not keyed on the set. aotopsy and flutterdec seed
-  x22 as the value `null` and take a field off it down the tagged path; blutter names
-  the two Bools off the `add` alone. arm32 has no null register. On the nine binaries
-  one line changes in each, nine in all, the header-byte read:
+  tagged pointers, and that table is not keyed on the set. arm32 has no null register. On
+  the nine binaries one line changes in each, nine in all, the header-byte read:
   `(NULL - 1).field1_0x1` to `NULL.field1_0x0`.
 
 - **x29 and x30 read as the frame again where the frame chain gives it back.**
@@ -3540,9 +3496,9 @@ may hold on to are different:
   inside `true`, printed `return true;` (#317). The table is read on the load path only
   where it is the thread's, as on arm32, and the load prints `NULL.field_0x20`. The VM's
   own decoder names the two off an `add` alone (`instructions_arm64.cc`, Rn NULL_REG,
-  with `kTrueOffsetFromNull` and `kFalseOffsetFromNull` from `pointer_tagging.h`), and so
-  do aotopsy and blutter. The nine binaries load from x22 once each, `ldurb` at -1, and
-  their tier 3 dump is byte-identical to main's.
+  with `kTrueOffsetFromNull` and `kFalseOffsetFromNull` from `pointer_tagging.h`). The
+  nine binaries load from x22 once each, `ldurb` at -1, and their tier 3 dump is
+  byte-identical to main's.
 
 - **An `stp` off an element address prints both stores.** An element store printed one
   target, so `add x2, x3, x4, lsl #3; stp x5, x6, [x2]` printed `x3[x4] = x5;` and
@@ -3690,9 +3646,9 @@ may hold on to are different:
   forward may-analysis over the graph, linear in rows plus edges: a load into x29, a
   move or add from another register and an `ldp` into it off any base but SP end the
   role; the frame chain gives it back, the prologue's move, the epilogue's pop and an
-  FFI frame's `ldr x29, [x15], #8`, taken as the chain only right after `mov x15, x29`,
-  as blutter's leave-frame matcher takes it (all 2,550 of those pops in the clean
-  fixture and the seven app-sweep libraries have the move); and FP plus or minus an
+  FFI frame's `ldr x29, [x15], #8`, taken as the chain only right after `mov x15, x29`
+  (all 2,550 of those pops in the clean fixture and the seven app-sweep libraries have
+  the move); and FP plus or minus an
   immediate keeps what it held, the frame where it held the frame (#165), the loaded
   value where it held that. Past such a write the load, store and write-back go
   through x29 as through any register, `_frame_plan` leaves them as written, and a
@@ -4340,9 +4296,7 @@ may hold on to are different:
   check counts as the whole one, and the clean fixture's `functions` output is byte for
   byte the same; a byte less is refused. On the two fixtures and the seven app-sweep
   libraries, 2.19.6 to 3.13.0, the table ends 138,752 to 949,280 bytes before the
-  symbol does, and all nine load as before. AOTopsy refuses the 938,140 cut with exit 1,
-  `instrtable: data too short for table at offset 938240 (need 938272, have 938140)`,
-  without naming the symbol. Closes #256.
+  symbol does, and all nine load as before. Closes #256.
 
 - **A store pins a live read of the same slot whichever way either one spells it.**
   `Lifter._pin_mem` decides may-alias on the selector: two accesses at one offset are one
@@ -4439,8 +4393,8 @@ may hold on to are different:
   nearly all of them `_quickCopy`'s backward copy loop at 0x1aace0 (`ldr x16, [x1, #-8]!`,
   at -2, -4, -8 and -16) plus a walk off one saved interior pointer from -64 to -176.
   `Lifter._frame_read` was written to avoid exactly this and its docstring says so, but
-  nothing applied the rule to a base that is not a frame register. The other tools move
-  the negative part into the base or refuse to spell it. Ghidra composes the same default
+  nothing applied the rule to a base that is not a frame register. The negative part
+  belongs in the base, or is not spelled. Ghidra composes the same default
   name, `field_0x` plus hex, only past `if (ct->getSize() <= suboff || suboff < 0) throw
   LowlevelError("PTRSUB out of bounds into struct")` (`PrintC::opPtrsub`), and upstream of
   the printer `TypeStruct::isOffsetValid` answers false for a negative offset, so
@@ -4518,7 +4472,7 @@ may hold on to are different:
   where `sub x0, x1, x2` prints `x1 - x2`, the only difference being the flag suffix, and
   the register it wrote then read as nothing: 262 raw lines on the clean fixture, 131
   `subs`, 103 `ands` and 28 `adds`. The flags and the value are two definitions of one
-  instruction and only the flags were modelled. Every other tool splits them. Ghidra
+  instruction and only the flags were modelled. The two come apart cleanly. Ghidra
   translates one instruction to a sequence of p-code operations each of which writes at
   most one varnode, so the register result is its own operation and the flag bits are
   theirs. Binary Ninja lifts the value as the ordinary definition and puts the flag IL
@@ -4534,7 +4488,7 @@ may hold on to are different:
 - **A select reads the comparison the one block that reaches it left.** `_flag_cond`
   declined wherever the flags were set in another block, which was 102 of its 106 declines
   on the clean fixture, and 78 `csel` lines printed as arm64 while the same select beside
-  its own `cmp` rendered exactly. The other tools keep this fact in state rather than per
+  its own `cmp` rendered exactly. This fact belongs in state rather than per
   block: VEX holds the last flag-setting op and its operands in guest state (`CC_OP`,
   `CC_DEP1`, `CC_DEP2`) and computes the condition where it is READ, so it crosses an edge
   like any value; Hex-Rays makes the condition its own microinstruction over the two
@@ -4869,7 +4823,7 @@ are different now:
   line before the loop computed. That is #206's class, reached by counting a pre-loop
   write as the loop's. The three questions asked of that set, what the loop writes, what
   it carries, and whether a break leaves it, now ask the natural body off the back edges,
-  which is also what the field means by a loop: LLVM's is the maximal strongly connected
+  which is also the usual meaning of a loop: LLVM's is the maximal strongly connected
   set whose every entering edge reaches the header, and Ghidra's `LoopBody` marks the same
   one by Tarjan's method. 723 statements that ended in a bare register are gone, 8,872
   lines change on each fixture and the image is 394 shorter, `regline` falls 26,432 to
@@ -5090,7 +5044,7 @@ are different now:
   calls, which is on `irfuzz`'s own list of what it cannot check, so this shape is one no
   oracle sees either way.
 
-  This is what the field does rather than reuse the register's name. Ghidra emits an
+  A fresh name is the usual answer, not the register's own. Ghidra emits an
   INDIRECT at a call, a placeholder for possible indirect effects used for SSA
   construction, whose output carries nothing through from before it; GCC's RTL SSA makes a
   clobber a definition in its own right, marking the register as holding an unknown value.
@@ -6437,7 +6391,7 @@ values a script may hold on to are different now:
 
 ### Added
 
-- **`jadart symbols`: the names, at addresses other tools can use.** Every code range with
+- **`jadart symbols`: the names, at their virtual addresses.** Every code range with
   its virtual address, file offset, size and the address calls actually enter at, as a
   table, as JSON, or as a script for radare2, Ghidra or IDA that names all of them inside
   the tool. It shares the address model the rest of the release moved to: every address is
@@ -6500,10 +6454,8 @@ values a script may hold on to are different now:
     with the reason.
   - Tested against a running app: hooking a small CTF build on an emulator logged the
     receiver in `x1`, the submitted string in `x2` as `_OneByteString`, and the verdict
-    function returning a `Bool`. For comparison, blutter's template reads every argument
-    from `x15 + 8*i`, which on Dart 3 holds none of the register-passed ones and whose
-    index 0 is the last stack argument rather than the first; its hook address is a
-    `0xdeadbeef` placeholder and its first line throws until hand-edited.
+    function returning a `Bool`. On Dart 3 none of the register-passed arguments is at
+    `x15 + 8*i`, and index 0 there is the last stack argument rather than the first.
 - What was run against the real tool, and what was not. The radare2 script was applied in
   radare2 6.0.9 and the Ghidra script imported and run headless under Ghidra 12.1.4
   (PyGhidra). IDA was not available, so its script was checked against a model of

@@ -63,7 +63,7 @@ jobs:
       # two checks of `--dart`: the one that runs `dart format` needs the Dart SDK, and
       # the one that scores the respelled text in the benchmark needs unicorn. So does
       # the x86_64 oracle (#589), which runs crafted code beside its printed text, and
-      # the one test of track B that steps real functions on the CPU (#600). Its eight
+      # the one test of track B that steps real functions on the CPU (#600). Its six
       # others read what that CPU did from a recording and run here.
       # The last is the Dart 3.13 gate on a real app (#254): the pinned SDK is 3.12.2,
       # so no 3.13 fixture can be built here, and the one 3.13 binary is a stranger's

@@ -1,9 +1,0 @@
-dynamic closure_(dynamic receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
-  if (reg19 == 0) {
-    return receiver;
-  }
-  reg20.f7 = (param6 ^ reg19);
-  reg20.f39 = param6;
-  reg20.f7 = reg20.f31;
-  return reg20.f23;
-}

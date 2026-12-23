@@ -27,8 +27,7 @@ couldn't survive.
 
 ## Prior art
 
-Does another tool do this (unflutter, Blutter, Ghidra)? What does it emit, and where does
-it stop?
+Does another tool do this? What does it emit, and where does it stop?
 
 ## Scope
 

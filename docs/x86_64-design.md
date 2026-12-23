@@ -6,6 +6,7 @@ Status: all three stages are built. Stages 1 and 2 (#448) are `disasm`, `functio
 still read arm64 only and refuse x86_64 by name. What stage 3 does, how it was checked
 and what it leaves raw is under [Stage 3](#stage-3-as-built); the rest of this page is
 the proposal the work started from, corrected where a binary has since said otherwise.
+Line numbers into Jadart are from before the work.
 
 SDK paths are at commit `f3f72dd63911938effc75feacc86f52022216c67` of dart-lang/sdk, the
 commit [whats-coming.md](whats-coming.md) pins. A bare file name stands for a file in one
@@ -28,9 +29,8 @@ so a fact in them is the SDK's word at one commit, unless the text says it was m
 The proposal was to do stage 1, then stage 2 after a stop, and not to start stage 3. The
 owner decided to build stage 3 as well (#589). The reasons given then:
 
-Stage 1 is about 750 lines of code. It turns a refusal into a listing with names, which
-is what the requests on blutter's tracker ask for (the issue lists #202, #166 and #49)
-and what AOTopsy already prints. It also buys something arm64 work cannot: one app built
+Stage 1 is about 750 lines of code. It turns a refusal into a listing with names. It also
+buys something arm64 work cannot: one app built
 for two machines, so each build checks the other's call graph and strings.
 
 The case against is reach. iOS is arm64 only. An APK built for every ABI carries the
@@ -96,11 +96,11 @@ at 2.8 million a second in a loop, against 1.1 million for arm64.
 
 A decoder of our own is the wrong first step. The x64 assembler is 3,011 lines of
 emitters with prefixes, ModRM and SSE forms, so even a reader that only finds lengths
-is several hundred lines that must be proven against capstone anyway. AOTopsy uses a
-full decoder too, Go's `x86asm` (`internal/arch/x86/decode.go`). Our own reader is
+is several hundred lines that must be proven against capstone anyway. Our own reader is
 worth having later, for speed: `A64Words` finds calls without decoding
-(`disasm.py:1485`). x64 has no fixed slots, so `functions` and `xrefs` would take the
-decoded path as arm32 does (`callgraph.py:253`).
+(`disasm.py:1485`). x64 has no fixed slots, so the plan was for `functions` and `xrefs` to
+take the decoded path as arm32 does (`callgraph.py:253`); stage 3 below says what was
+built.
 
 Variable length breaks four things:
 
@@ -112,7 +112,7 @@ Variable length breaks four things:
 - **Recovery.** A word capstone rejects is printed as `.word` and stepped over
   (`disasm.py:446-496`). On x64 a rejected byte means the sweep has lost its place:
   print the rest of the range as `.byte`, at tier 2 as at tier 1, with `?` for a
-  condition whose flags come from past one. AOTopsy steps one byte and carries on.
+  condition whose flags come from past one.
 - **The word readers.** `branches.py` classes a branch by the top byte of its word
   (`branches.py:59`). x64 needs a table on the first opcode byte: `E8`, `E9`, `EB`,
   `70` to `7F`, `0F 80` to `0F 8F`, `FF /2`, `FF /4`, `C3`
@@ -161,8 +161,7 @@ unzip -o build/app/outputs/flutter-apk/app-release.apk lib/x86_64/libapp.so \
 ```
 
 The obfuscated twin adds `--obfuscate --split-debug-info=DIR`. Older releases come from
-`tools/build_corpus.py`, pointed at the `android-x64-release` engine folder. Tests skip
-without the fixture, as the arm32 ones do.
+`tools/build_corpus.py`, pointed at the `android-x64-release` engine folder.
 
 **Stage 1, tier 1: about 750 lines and 400 of tests.** `disasm`, `functions`, `xrefs`
 and `decompile -t 1` print x86_64 with pool entries, stubs and calls named. Gates: the
@@ -307,6 +306,3 @@ table names may have too few classes agreeing on it in the other's.
   the shapes the generator writes. Calls, allocations, casts and awaits are not run: those
   rest on tests over crafted rows, `semdiff`, the comparison above and 48 functions read
   against their disassembly by hand, with no wrong line found.
-
-Credit: the one-byte recovery, the x64 dispatch shape and reading a condition from its
-flag setter were checked against AOTopsy's source, which is BSD licensed.

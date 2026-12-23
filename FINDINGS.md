@@ -1,16 +1,13 @@
 # Flutter/Dart RE research: baseline findings
 
-**This is the survey that came BEFORE the framework, kept as written.** It records what
-the off-the-shelf offline toolchain could do against Dart 3.12.2 in August 2026, which is
-the baseline `framework/` was built to beat. Two things have moved since and are marked
-inline: capstone is installed and is what the framework runs on, and several of the open
-questions below are answered in EVAL.md. Blutter and Ghidra are still not usable here, so
-nothing in this repo compares itself against them.
+**This is the survey that came BEFORE the framework, and the log of its first phases.** It
+records what was learned about Dart 3.12.2 and about the format from August 2026 on. Two
+things have moved since and are marked inline: capstone is installed and is what the
+framework runs on, and several of the open questions below are answered in EVAL.md.
 
 
-Goal: map what the offline reverse-engineering toolchain can and cannot do against
-modern Flutter (Dart AOT) apps, and find where the real limits are. Everything here
-runs locally, no cloud, no paid API.
+Goal: find out what can be read offline from modern Flutter (Dart AOT) apps, and where the
+real limits are. Everything here runs locally, no cloud, no paid API.
 
 ## Test target
 
@@ -29,50 +26,30 @@ Snapshot build-id (both): `ace654289f5abc240509fc941453ebc5`. Flag string lives 
 
 - Flutter 3.44.4, Dart 3.12.2, Android SDK (platforms 34/35/36), JBR 21 (NOT JDK 25).
 - radare2 / rabin2, jadx, apktool, frida (python), nm/objdump/strings: installed.
-- Go 1.25.4: installed. unflutter: built from source in this workspace.
-- Blutter: cloned, NOT built (no compiled binary, no Dart SDK). Ghidra: NOT
-  installed. capstone (python): **installed since**, along with unicorn, the
+- capstone (python): **installed since**, along with unicorn, the
   framework's disassembly and its differential oracles both rest on them.
 - Xcode / CocoaPods: absent, so iOS is out of scope on this machine.
 
-## Tool results vs Dart 3.12.2
+## What a Dart 3.12.2 build gives up
 
-| Tool | Result | Limitation |
-|---|---|---|
-| strings | flag literal recovered instantly, clean AND obfuscated | strings only; no logic or structure |
-| radare2 raw | disassembles ARM64; IDs lang=dart; sees the 5 snapshot blobs | no function boundaries/names; lands on the snapshot header as "invalid"; no Dart-ABI awareness |
-| unflutter | parsed 3.12.2: 11058 funcs, 2321 classes, 95.3% call resolution, string xrefs; clean build recovered `_FlagCheckPageState._checkFlag` by name + annotated the flag in the pool | see notes below |
-| Blutter | not tested | needs a compiled Dart 3.12.2 SDK; heavy on macOS with no Xcode CLT |
-| Ghidra + unflutter scripts | not tested | Ghidra not installed; would add C-like pseudocode via the `__dartcall` convention |
-
-## Key result: obfuscation vs unflutter
-
-- Clean build: readable names recovered (`FlagCheckPage`, `_checkFlag`). Read the check directly.
-- Obfuscated build: those names are stripped; the same functions come out as
-  `stub_6e444` / `stub_116b28`. The string cross-reference still survives, so unflutter
-  pinpoints exactly which anonymous functions load the flag. The crack path holds:
-  find the string, find its xref, that is the check. You lose the name, not the location.
+- `strings` recovers the flag literal instantly, clean AND obfuscated. It gives strings
+  only, no logic or structure.
+- Raw arm64 disassembly has no function boundaries or names in it: those are in the
+  snapshot, and a reader without the Dart ABI lands on the snapshot header as "invalid".
+- Clean build: readable names are recoverable (`FlagCheckPage`, `_checkFlag`). Read the
+  check directly.
+- Obfuscated build: those names are stripped, and gone from the snapshot. The string
+  cross-reference still survives and pinpoints exactly which anonymous functions load the
+  flag. The crack path holds: find the string, find its xref, that is the check. You lose
+  the name, not the location.
 
 Practical takeaway: `--obfuscate` renames identifiers but does NOT encrypt string
-literals, so for any crackme that stores its secret as a literal, the offline toolchain
-solves it trivially (strings alone, or unflutter to locate the check).
-
-## unflutter limitations logged
-
-1. No positive version identification for Dart 3.12.2. It printed no "Dart SDK" banner
-   and `dart_meta.json` carries no build-id/version; it silently fell back to its
-   newest-known model (3.4.3-3.10.7 ObjectHeader tag style). Correct here (verified
-   against the clean build), but an unverified fidelity risk for other 3.11/3.12 apps.
-2. Obfuscated identifier names are unrecoverable (they are gone from the snapshot).
-3. Output is annotated assembly, not decompiled Dart. Runtime-stub calls (string
-   equality, etc.) show as raw BL offsets, so reading the actual comparison still means
-   reading Dart-ABI assembly (X26 thread ptr, X27 pool, X28 heap base, compressed ptrs).
-4. Needs Graphviz for SVG render (not installed; JSON/DOT still produced).
+literals, so an app that stores its secret as a literal gives it up to `strings` alone.
 
 ## Open questions for the project
 
 Four of these are answered, and the answers live in EVAL.md and framework/README.md
-rather than here: version identification across releases (fifteen format epochs keyed on
+rather than here: version identification across releases (twenty format epochs keyed on
 version hash, architecture and pointer model, so a release with no registered grammar
 fails loudly instead of being guessed at), fidelity across versions Jadart cannot
 positively ID (the acceptance gates run on 33 binaries over 13 epochs, including real
@@ -80,15 +57,8 @@ F-Droid apps), whether annotated assembly can become readable Dart (Tier 3 does,
 bare registers on the clean build), and whether obfuscated builds keep their structure
 (they do; the names are gone, the call graph and string xrefs are not).
 
-The rest stand, and two of them cannot be answered on this machine at all:
+The rest stand:
 
-
-- unflutter fidelity across Dart versions it cannot positively ID. Build the same app on
-  Dart 3.8 / 3.10 / 3.11 / 3.12 and diff name-recovery and xref correctness.
-- Blutter on macOS: is the SDK-build feasible without Xcode CLT, and does it beat
-  unflutter on obfuscated builds (object-pool fidelity, Frida hook generation)?
-- Does Ghidra + unflutter's `__dartcall` convention turn the recovered `stub_*` functions
-  into readable pseudocode for the comparison?
 - Hardened targets: rebuild the flag check to defeat strings (SHA-256 compare, runtime
   XOR-decrypt, char-by-char). Where does the static offline path break, and does dynamic
   Frida (hook the compare on an AVD) or a local-LLM asm summarizer (r2ai + Ollama) close
@@ -100,27 +70,15 @@ The rest stand, and two of them cannot be answered on this machine at all:
 - Dart version: 3.8, 3.10, 3.11, 3.12
 - Obfuscation: off, `--obfuscate`, `--obfuscate --split-debug-info`
 - Flag storage: literal, hash-compare, runtime-decrypt, char-by-char computed
-- Tools: strings, radare2, Ghidra(+unflutter), unflutter, Blutter, Frida (dynamic), r2ai+Ollama
+- Methods: strings, disassembly, the snapshot parser, Frida (dynamic), r2ai+Ollama
 - Metrics: name-recovery %, can-you-find-the-check (Y/N), offline-only (Y/N), version
   robustness, analyst effort.
 
 ## Phase 0 (FluBench) baseline
 
 Harness built (flubench/): a labeled construct app (8 constructs), a source->ground-truth
-extractor, and a scorer that runs a tool and measures symbol recall. First tool scored:
-unflutter, Dart 3.12.2, arm64.
-
-Scorecard (recall vs ground truth):
-
-| build | classes | functions | strings |
-|-------|---------|-----------|---------|
-| clean | 1/1 (100%) | 9/9 (100%) | 1/1 (100%) |
-| obfuscated | 0/1 (0%) | 0/9 (0%) | 1/1 (100%) |
-
-Reading: on a clean build unflutter recovers everything (names, class, string literal),
-near-perfect fidelity even though it cannot positively identify Dart 3.12.2. Obfuscation
-zeroes name recovery (identifiers are stripped from the snapshot) while string literals
-survive (--obfuscate does not encrypt them).
+extractor, and a scorer that measures symbol recall. Jadart's own scores are under Phase 2
+below and in EVAL.md.
 
 Two methodology findings from Phase 0 (both were bugs that made the FIRST run meaningless,
 and both generalize to every future construct):
@@ -136,9 +94,9 @@ and both generalize to every future construct):
    before mining literals.
 
 Both rules are now enforced in flubench/ and documented in flubench/README.md. This is the
-value of Phase 0: establish a measurement you can trust before comparing tools.
+value of Phase 0: establish a measurement you can trust before quoting a number.
 
-Next: add a Blutter backend to the scorer, sweep Dart versions (FVM), and add Tier 1+ body
+Next: sweep Dart versions (FVM), and add Tier 1+ body
 fidelity (compile-and-diff) so the benchmark grades decompilation, not just name recall.
 
 ## Phase 2 (Jadart parser core) baseline
@@ -153,7 +111,7 @@ counts, cluster tags), validated against the Dart 3.12.2 build (6 passing tests)
 - Isolate snapshot: 54145 objects, 356 clusters; first cluster cid decodes to 93 (sane
   predefined range), confirming the tag-bit layout (cid = bits 12-31).
 - Fail-loud: an unknown (hash, features) epoch raises rather than guessing. This is the
-  headline correctness fix over unflutter's silent fallback.
+  headline correctness rule.
 
 New measured finding (via Jadart): obfuscation removes ~43% of snapshot objects
 (clean 54145 -> obf 30969, delta 23176) at nearly constant cluster count (356 -> 355). Those
@@ -168,7 +126,7 @@ num_objects (54145 clean, 30969 obf), reading all 356 (clean) / 355 (obf) cluste
 a strong self-check: any wrong per-cluster read pattern desyncs the varint stream and misses the
 count. It then reads the canonical String cluster's fill for the interned identifier pool.
 
-Name recall vs FluBench ground truth (equal to unflutter, the prior best):
+Name recall vs FluBench ground truth:
 - clean: classes 1/1 (100%), functions 9/9 (100%), strings 1/1 (100%). Also recovered
   _FluBenchPageState, benchRunAll, and the source URI package:flubench_corpus/constructs.dart.
 - obf:   classes 0/1, functions 0/9, strings 1/1 (the literal survives; identifiers are gone).
@@ -178,8 +136,8 @@ stripped identifier names). Reproduce:
 
 Version-drift found and fixed (the C3 version-robustness thesis, demonstrated): the SDK source is
 checked out at main (3.13-dev), one version ahead of the 3.12.2 binary. Three format drifts had to
-be handled per-epoch, each confirmed against the binary and cross-checked with unflutter's
-version-parameterized model:
+be handled per-epoch, each confirmed against the binary and cross-checked with the SDK
+source of its own release:
 1. Closure alloc is FIXED in 3.12 (count only); main added a per-object `length` (inline captured
    context) in 3.13. Reading it as variable injected ~1.2M bogus "lengths" and desynced.
 2. Class alloc reads predefined_count + predefined x ReadCid(int32) + new_count; main refactored
@@ -197,8 +155,8 @@ hand-coding.
 
 Jadart now walks the ENTIRE fill pass, not just the first String cluster. The fill pass runs
 every cluster's per-object field data in alloc order; the walker consumes all 356 clusters
-byte-exactly and lands on the roots at 0x0e0394 (clean), validated cluster-by-cluster against
-unflutter's `--debug-fill` per-cluster offsets. It recovers the full object graph:
+byte-exactly and lands on the roots at 0x0e0394 (clean), validated cluster-by-cluster
+against per-cluster fill offsets from an outside dump. It recovers the full object graph:
 - clean: 9013 strings, 7892 functions (name + owner refs), 2350 classes (name refs + cids).
 - obf:   6048 strings, 1602 functions, 2298 classes (fewer named funcs; obfuscation strips them).
 The non-canonical string literal FLUBENCH{str_literal_compare} now resolves from the full pool.
@@ -206,8 +164,7 @@ The non-canonical string literal FLUBENCH{str_literal_compare} now resolves from
 Resolving the refs gives STRUCTURE, not a flat name list: benchWithdraw is recovered as a
 method of class BenchAccount (its Function.owner ref points at the BenchAccount Class object).
 `jadart --tier0` emits skeleton Dart - class headers with method signatures - for 1842 named
-classes. This is the Tier 0 "JADX moment" (contribution C4); no other Flutter RE tool emits a
-structured class/method tree.
+classes. This is the Tier 0 "JADX moment" (contribution C4).
 
 Tier 0 enrichment (superclass + member kinds), all from the same fill walk:
 - Superclass (`extends`): Class fill ref[9] is super_type (a Type); resolving Type ->
@@ -241,7 +198,7 @@ Proof (benchWithdraw, `if (amount > balance) return false; balance -= amount; re
   add x0,x22,#0x20 ; ret   ; return true
 Byte-accurate and semantically exact.
 
-Call-target annotation is the "beats every current tool" step. A pc_offset -> function-name map
+Call-target annotation is the next step. A pc_offset -> function-name map
 (from the code ranges + recovered Function names) resolves direct BL targets. benchRunAll's body
 annotates to a readable call graph: `bl -> benchCheckSecret`, `-> benchComputeChecksum`,
 `-> benchMakeAdder`, `-> benchFirstOrDefault`, `-> benchWithdraw`, each followed by `-> writeln` -
@@ -253,8 +210,8 @@ Entries that are refs to a String or Function get labelled, so pool loads annota
 referenced constant: in benchRunAll, `ldr x1, [x27, #0x810]  ; = "charCodes"` (near the string
 processing) and `ldr x1, [x27, #0x1238]  ; = "Invalid MIME type"` (next to the base64 encode /
 benchDecodeFlag), contextually exact. So a recovered method now reads as annotated arm64 with
-BOTH named call targets and named string/const references. unflutter and the others stop at raw
-`bl #offset` / `ldr [x27,#off]`; Jadart names both. `jadart --disasm <func>` prints the listing.
+BOTH named call targets and named string/const references. `jadart --disasm <func>` prints
+the listing.
 
 ## Phase 3 Tier 2 (control-flow reconstruction)
 
@@ -273,9 +230,9 @@ regions fall back to `goto` (never wrong). `--decompile <Class>` uses the struct
 default. 22 tests pass (Tier 2 tests capstone-gated). This is structured pseudo-Dart from a stripped
 AOT binary, the C4 decompiler contribution reaching Tier 2 on the common control-flow shapes.
 
-Key fill-grammar facts for the 3.9-3.12 AOT PRODUCT / compressed-pointers profile (ported from
-unflutter fill.go/fillspec.go, cross-checked with app_snapshot.cc/raw_object.h, validated by
-the byte-exact oracle):
+Key fill-grammar facts for the 3.9-3.12 AOT PRODUCT / compressed-pointers profile (partly
+ported from BSD licensed Go code, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md);
+cross-checked with app_snapshot.cc/raw_object.h, validated by the byte-exact oracle):
 - Fill refs use ReadRefId (big-endian) for Dart >= 2.18 (NOT ReadUnsigned). Getting this codec
   wrong desyncs the entire fill pass; it is the single most important fill detail.
 - Class fill: 13 refs (name = ref 0) + class_id + 3 int32 sizes + 2 int16 counts + state_bits +

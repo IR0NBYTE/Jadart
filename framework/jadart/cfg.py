@@ -1699,7 +1699,7 @@ def structure(blocks, entry, orphans: bool = False, cut=frozenset(), entries=(),
         nothing. Cifuentes 1994 ch.6 calls this the follow node.
 
         The immediate post-dominator is the right answer whenever there IS one, but on
-        the corpus binary 36% of conditionals post-dominate at the virtual exit, because
+        the corpus binary 38.5% of conditionals post-dominate at the virtual exit, because
         each arm ends in its own `return` and the only thing they have in common is the
         exit itself. The arms were then walked one after the other with no stopping
         point, so whichever ran second arrived at the block they share, found it already

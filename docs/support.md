@@ -66,11 +66,24 @@ about 2.5 MiB over HTTP, with no clone and no VM build. Predicted and observed h
 agreed on every corpus build, so a release can be identified before any binary of it exists.
 
 **Dart 2.19.6 through 3.14.3 are supported**: twenty registered format epochs across
-sixteen grammar families, each gated on a real binary. Every one through 3.12.2 is also
-gated on a 32-bit build of that release. 3.13 and 3.14 are not: each is gated on one
+sixteen grammar families, each gated on a real binary. Thirteen are also gated on a 32-bit
+build of that release: 2.19.6, 3.0.6, 3.1.5, 3.2.6, 3.3.4, 3.4.4, 3.5.4, 3.6.2, 3.7.2,
+3.9.2, 3.10.9, 3.11.5 and 3.12.2. The rest are not. 3.13 and 3.14 are each gated on one
 Android arm64 build, so they claim 64-bit compressed pointers and refuse an iOS or arm32
-build by name. Three of the twenty are beta builds, because Flutter's beta channel pins
-a Dart release of its own and an app published from it carries that hash for ever.
+build by name. Three of the twenty were registered from beta builds, because Flutter's
+beta channel pins a Dart release of its own and an app published from it carries that hash
+for ever.
+
+The rule for a new release is three independently built binaries, one of them an
+`--obfuscate` build ([CONTRIBUTING.md](../CONTRIBUTING.md)). These rest on less:
+
+- One binary: 2.19.0-444.2.beta, 3.0.1 and 3.3.0-174.2.beta, on one F-Droid app each, and
+  3.13.0 and 3.14, on one Android arm64 build each.
+- At most two: 3.0.6, 3.1.5 and 3.8.1.
+- An `--obfuscate` build has been through the gates for 3.12.0 (x86_64) and 3.12.2 (arm64)
+  only.
+
+A new release still needs the three.
 
 The 3.14 entry, hash `6b959e9909a17b8e29b0663a6d99e646`, covers stable 3.14.0 to 3.14.3
 and the beta Flutter 3.50.0-0.4.pre ships, Dart 3.14.0-315.3.beta, which is the build it

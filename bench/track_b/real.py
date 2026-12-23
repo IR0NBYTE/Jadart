@@ -262,7 +262,7 @@ def main():
     ap.add_argument("apps")
     ap.add_argument("outs")
     ap.add_argument("--rows", default=os.path.join(HERE, "drawn.json"))
-    ap.add_argument("--tools", default="disasm,jadart,aotopsy,dae,flutterdec")
+    ap.add_argument("--tools", default="disasm,jadart")
     ap.add_argument("--level", default="M", choices=("M", "S"))
     ap.add_argument("--mutate", type=float, default=0.0)
     ap.add_argument("--out")

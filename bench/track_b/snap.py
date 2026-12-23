@@ -1,7 +1,7 @@
 """What the harness knows of one app: its machine code, where each function starts, which
 library it belongs to, which addresses are stubs of the runtime, and what each slot of
 the object pool holds. Read by Jadart's loader (as plant.py's hosts are in track A), the
-same facts for every tool, and none of them from a tool's text. `table_starts` reads the
+same facts for every text, and none of them read from one. `table_starts` reads the
 starts a second time, from the raw instructions table, without that loader."""
 import os
 import pickle

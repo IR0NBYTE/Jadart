@@ -7,11 +7,11 @@ the whole fill pass lets us reach the Class and Function clusters, read each obj
 NAME ref, and resolve it against the string pool. That gives the object-graph
 structure behind a Tier-0 skeleton.
 
-Grammar source: unflutter internal/cluster/{fill.go,fillspec.go} resolved to the
-Dart 3.9-3.12 AOT PRODUCT / compressed-pointers profile, cross-checked with
-runtime/vm/{app_snapshot.cc,raw_object.h}. Validated byte-for-byte against unflutter's
-per-cluster fill offsets (`unflutter _debug clusters --debug-fill`): the walk must land
-exactly at the roots (end of the fill section).
+Grammar partly ported from BSD licensed Go code, see THIRD_PARTY_NOTICES.md, resolved to
+the Dart 3.9-3.12 AOT PRODUCT / compressed-pointers profile and cross-checked with
+runtime/vm/{app_snapshot.cc,raw_object.h}. Validated byte-for-byte against per-cluster
+fill offsets from an outside dump: the walk must land exactly at the roots (end of the
+fill section).
 
 Profile constants (Dart 3.12.2): fill refs = ReadRefId; compressed pointers (instance
 header = 2 words); Code numRefs=6, no text-offset-delta, no interleaved state_bits;

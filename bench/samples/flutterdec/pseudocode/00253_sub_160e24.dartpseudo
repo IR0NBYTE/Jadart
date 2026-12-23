@@ -1,5 +1,0 @@
-dynamic sub_160e24(dynamic receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic obj6, dynamic param7) {
-  if (!(obj6.f31 != 0)) {
-    return param1;
-  }
-}

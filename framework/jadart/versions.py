@@ -19,7 +19,7 @@ RODataDeserializationCluster::ReadAlloc also reads exactly one varint per object
 would walk 437 clusters "successfully" and only fail later, in the fill pass. Resolving the
 target up front turns that silent wrongness into an immediate rejection that says why.
 
-Design rule, and the main fix over unflutter: never parse with a guessed profile. An
+Design rule: never parse with a guessed profile. An
 unknown hash returns None and the caller fails loud with UnknownEpoch; a known hash on a
 target we have no grammar for raises UnsupportedTarget naming the offending token.
 """

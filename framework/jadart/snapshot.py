@@ -246,7 +246,8 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
         # hashes answers none of those: a reader wants to know whether their app is inside
         # the supported range and, if not, how to place it.
         known = versions.known_epochs()
-        lo, hi = (known[0].dart, known[-1].dart) if known else ("?", "?")
+        lo, hi = ((known[0].dart, (known[-1].releases or known[-1].dart).split()[-1])
+                  if known else ("?", "?"))
         f = versions.parse_features(features)
         target = f["arch"] or "unknown arch"
         if f["compressed"] is not None:

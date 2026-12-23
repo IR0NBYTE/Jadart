@@ -225,7 +225,6 @@ class Dialect:
     name = "base"
     callee = set()
     asm = False
-    call_sets_x0 = False
     ALIAS = {}
 
     def body_lines(self, text):
@@ -320,10 +319,7 @@ class Run:
         self.ev.append(("call", target, vals or None, self.at))
         for r in CLOBBER:
             self.reg[r] = None
-        v = self.rets[k % len(self.rets)]
-        if self.d.call_sets_x0:
-            self.reg["x0"] = v
-        return v
+        return self.rets[k % len(self.rets)]
 
     def ev_(self, n):
         k = n[0]
@@ -371,17 +367,6 @@ class Run:
             return self.load(None if base is None else (base + fa[0]) & M64, fa[1])
         if k == "call":
             name, args = n[1], n[2]
-            if name == "__ld":
-                b, o = self.ev_(args[0]), self.ev_(args[1])
-                w = args[2][1] if len(args) > 2 else None
-                return self.load(None if b is None or o is None else (b + o) & M64, w)
-            if name == "__st":
-                b, o, v = self.ev_(args[0]), self.ev_(args[1]), self.ev_(args[2])
-                w = args[3][1] if len(args) > 3 else None
-                self.store(None if b is None or o is None else (b + o) & M64, w, v)
-                return None
-            if name in ("__unk",):
-                return None
             return self.do_call(name, args)
         if k == "meth":
             if n[1][0] == "name" and self.lookup(n[1][1]) is None and self.d.reg_of(n[1][1]) is None \

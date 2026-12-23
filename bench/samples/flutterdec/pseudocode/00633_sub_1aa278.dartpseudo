@@ -1,3 +1,0 @@
-dynamic sub_1aa278(dynamic receiver, dynamic param1, dynamic param2, dynamic param3, dynamic param4, dynamic param5, dynamic param6, dynamic param7) {
-  reg20.f7 = param1;
-}

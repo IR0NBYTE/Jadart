@@ -1,6 +1,6 @@
 """The parts of the expression oracle the bench uses: the constants of the emulated
 memory map, the expression parser, the input draws and the call patcher. The parser
-reads the pseudo-Dart operators every tool prints; `ir.py` runs statements with it."""
+reads the pseudo-Dart operators a text prints; `ir.py` runs statements with it."""
 import os, sys, re, struct
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get("JADART_FW", os.path.join(HERE, "..", "framework")))
