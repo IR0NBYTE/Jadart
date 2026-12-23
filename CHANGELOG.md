@@ -147,6 +147,9 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **Without capstone, the first lift is freed like any other.** The import error kept
+  for the refusal held it in memory for as long as the process ran.
+
 - **x86_64: `lea` of a bare number into a 32 bit register has no sign.** `lea eax, [-8]`
   read `0xfffffffffffffff8` and reads `0xfffffff8` now.
 

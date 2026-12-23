@@ -49571,6 +49571,39 @@ ret
 
 
 
+def test_a_decoder_that_does_not_import_keeps_no_frame_of_its_importer():
+    # disasm.py kept the exception that capstone's import raised, to say it in the
+    # refusal. An exception holds the frame it was raised in and every frame under it,
+    # so whoever imported the module first was never freed. Where that was a lift, at
+    # held.py's read of a pool slot, its graph and walk stayed for the life of the
+    # process, and the test below counted them or not by which test had run before it
+    # in a run without capstone. The text is kept now, and the refusal reads the same.
+    import subprocess
+    code = ("import gc, sys, weakref\n"
+            "sys.modules['capstone'] = None\n"
+            "class Held:\n"
+            "    pass\n"
+            "def first():\n"
+            "    mine = Held()\n"
+            "    from jadart import disasm\n"
+            "    return weakref.ref(mine)\n"
+            "ref = first()\n"
+            "gc.collect()\n"
+            "import jadart\n"
+            "from jadart import disasm\n"
+            "try:\n"
+            "    disasm.require_decoder(None)\n"
+            "except jadart.MissingDisassembler as e:\n"
+            "    said = str(e)\n"
+            "assert 'the import failed with: ModuleNotFoundError(' in said, said\n"
+            "print('kept' if ref() is not None else 'ok')\n")
+    top = os.path.join(os.path.dirname(__file__), "..")
+    out = subprocess.run([sys.executable, "-c", code],
+                         env=dict(os.environ, PYTHONPATH=top), capture_output=True,
+                         text=True, timeout=120)
+    assert out.stdout == "ok\n", out.stdout + out.stderr[-2000:]
+
+
 def test_a_lift_leaves_nothing_for_the_garbage_collector():
     # A function inside `_lift_function` that names itself is a cycle, which keeps the
     # graph, the walk and all they hold of every function until a collection. The text
