@@ -74,6 +74,10 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Changed
 
+- **Commands that lift one function start faster.** `jadart lift` of one function takes
+  about 36% fewer CPU cycles. The time went into the table that says which functions a
+  virtual call can reach. What is printed is the same.
+
 - **The docs were checked against the tool.** Commands, sample output, counts, support
   claims and help texts now say what this version does. Counts are from the committed
   clean fixture, and an older figure says which release it was measured on.
