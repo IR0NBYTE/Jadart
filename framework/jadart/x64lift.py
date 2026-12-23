@@ -1093,7 +1093,9 @@ class _Tr:
         # from again, which `d` is once the first row has read both.
         if m.index is None:
             if base is None:
-                self._set("mov", d, 64, f"#{disp:#x}")
+                # A number, of which a 32 bit register takes the low half and no sign.
+                n = disp & 0xFFFFFFFF if bits == 32 else disp
+                self._set("mov", d, 64, f"#{n:#x}")
                 return
         elif base is None:
             self._set("lsl" if sh else "mov", d, bits, m.index,

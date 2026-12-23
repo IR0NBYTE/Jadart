@@ -147,6 +147,9 @@ A new Dart format epoch is a minor release, because it only ever adds binaries t
 
 ### Fixed
 
+- **x86_64: `lea` of a bare number into a 32 bit register has no sign.** `lea eax, [-8]`
+  read `0xfffffffffffffff8` and reads `0xfffffff8` now.
+
 - **A frame slot some store prints for prints every store a read of it may follow.** A
   read past two nested loops showed the inner loop's value where the CPU holds the outer
   one's (#572).

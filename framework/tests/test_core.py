@@ -41804,6 +41804,32 @@ def _x64_lift(code, names=(), **kw):
     return " ".join(ln.strip() for ln in lift_function(ann, {}, arch=img.arch, **kw))
 
 
+def test_x64_lea_of_a_number_into_a_32_bit_register_has_no_sign():
+    """`lea eax, [-8]` leaves 0xfffffff8 in rax, the low half of the address under
+    zeros, and it read as the 64 bit number 0xfffffffffffffff8. The compiler writes a
+    number with `mov`, so this is a body somebody else made, and it reads as what the
+    machine does. Each case is stepped on the CPU where there is one."""
+    _needs_capstone()
+    cases = (("8d0425f8ffffffc3", "lea eax, [-8]; ret", 0xFFFFFFF8),
+             ("8d042500000080c3", "lea eax, [0x80000000]; ret", 0x80000000),
+             ("8d042578563412c3", "lea eax, [0x12345678]; ret", 0x12345678),
+             ("488d0425f8ffffffc3", "lea rax, [-8]; ret", 0xFFFFFFFFFFFFFFF8))
+    for code, asm, want in cases:
+        assert _x64_lift(code) == f"return {want:#x};", asm
+    if not _unicorn_available():
+        return
+    import unicorn
+    from unicorn import x86_const as x
+    for code, asm, want in cases:
+        raw = bytes.fromhex(code)
+        mu = unicorn.Uc(unicorn.UC_ARCH_X86, unicorn.UC_MODE_64)
+        mu.mem_map(0x10000, 0x1000)
+        mu.mem_write(0x10000, raw)
+        mu.reg_write(x.UC_X86_REG_RAX, 0x1122334455667788)
+        mu.emu_start(0x10000, 0x10000 + len(raw) - 1)
+        assert mu.reg_read(x.UC_X86_REG_RAX) == want, asm
+
+
 def test_x64_two_operand_arithmetic_reads_as_what_it_computes():
     """Two operand arithmetic overwrites its first source, an operand may be memory,
     read or read and written, and `lea` adds without an access: each reads as the value
