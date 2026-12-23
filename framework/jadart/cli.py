@@ -2696,12 +2696,16 @@ def _run(args, src=None) -> int:
         if isinstance(e, UnsupportedArch):
             # The snapshot parsed; only the machine-code layer is out of reach. Say which
             # commands still work rather than leaving the user to find out one at a time.
+            # It is input the command does not take, so the code is the one `decompile`,
+            # `export`, `ffi` and `verify` give when they catch it themselves, and `hook`
+            # for a build it does not cover. EXIT_MISS is left to a name that is not
+            # there, which a caller answers by asking for another.
             if _JSON[0]:
-                return _json_error(e, EXIT_MISS)
+                return _json_error(e, EXIT_USAGE)
             error(e)
             print("  try: jadart classes / libraries / strings / info / verify",
                   file=sys.stderr)
-            return EXIT_MISS
+            return EXIT_USAGE
         if isinstance(e, JadartError):
             return _fail(e)
         # Anything left is a bug in jadart, and it gets its own exit code and its own

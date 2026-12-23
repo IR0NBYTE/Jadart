@@ -34,7 +34,10 @@ except Exception as exc:                       # noqa: BLE001 - reported, not sw
     # installed capstone to install capstone, when the real cause was an ABI mismatch in
     # the bundled libcapstone, ten minutes to find something the exception already said.
     _HAVE_CAPSTONE = False
-    _CAPSTONE_IMPORT_ERROR = exc
+    # Its text and not the exception: that holds the frame that raised it and every
+    # frame under it, so whoever imported this module first, a lift where held.py reads
+    # a pool slot, stayed in memory with all it held for as long as the process ran.
+    _CAPSTONE_IMPORT_ERROR = repr(exc)
 
 from .macho import open_container
 from .branches import B54, CALL, CJUMP, CLASS, JUMP, NONE
@@ -436,7 +439,7 @@ def require_decoder(image: InstrImage) -> str:
     if not _HAVE_CAPSTONE:
         # The import error, when there was one. "install capstone" is the wrong advice for
         # a user who installed it and hit an ABI mismatch, and the exception already knew.
-        why = (f"\n  the import failed with: {_CAPSTONE_IMPORT_ERROR!r}"
+        why = (f"\n  the import failed with: {_CAPSTONE_IMPORT_ERROR}"
                if _CAPSTONE_IMPORT_ERROR is not None else "")
         raise MissingDisassembler(
             "reading instructions needs capstone, which is an optional extra because "
