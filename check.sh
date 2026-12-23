@@ -15,8 +15,8 @@ JADART=${JADART:-$PWD/.venv/bin/jadart}
 FULL=0
 [ "${1:-}" = "--full" ] && FULL=1
 
-CLEAN=flubench/artifacts/clean/lib/arm64-v8a/libapp.so
-OBF=flubench/artifacts/obf/lib/arm64-v8a/libapp.so
+CLEAN=tests/fixtures/clean/lib/arm64-v8a/libapp.so
+OBF=tests/fixtures/obf/lib/arm64-v8a/libapp.so
 fail=0
 
 step() {
@@ -28,21 +28,21 @@ step() {
 if [ ! -x "$PY" ]; then
   echo "No interpreter at $PY."
   echo "Set one up with:"
-  echo "  python3 -m venv .venv && .venv/bin/pip install -e './framework[disasm,test]'"
+  echo "  python3 -m venv .venv && .venv/bin/pip install -e '.[disasm,test]'"
   exit 2
 fi
 
 # The suite is order-independent, so run it in parallel when pytest-xdist is installed
-# (framework[test]); this is wall-clock only. Fall back to serial if it is absent.
+# (the test extra); this is wall-clock only. Fall back to serial if it is absent.
 PAR=
 if "$PY" -c 'import xdist' 2>/dev/null; then PAR="-n auto"; fi
-step "test suite" env -C framework "$PY" -m pytest tests -q -rs $PAR
+step "test suite" "$PY" -m pytest tests -q -rs $PAR
 
 # CI also runs the suite with no capstone installed, and every test that decodes an
 # instruction has to skip there rather than fail. Run that here as well, or the first
 # sign of a test that forgot to skip is a red CI run (#277).
 step "the suite skips rather than errors without capstone" \
-  env -C framework JADART_TEST_NO_CAPSTONE=1 "$PY" -m pytest tests -q $PAR
+  env JADART_TEST_NO_CAPSTONE=1 "$PY" -m pytest tests -q $PAR
 
 # Byte-exact, and the reason a wrong grammar is caught rather than guessed at. The exit
 # code is the contract: 0 when every applicable Tier-A gate passed.
@@ -51,21 +51,21 @@ for f in "$CLEAN" "$OBF"; do
     "$JADART" verify "$f"
 done
 
-# The measured claims in EVAL.md, against what the tool actually reports.
-step "measured claims still hold" "$PY" framework/tools/measure.py --check
+# The numbers the docs state, against what the tool reports.
+step "measured claims still hold" "$PY" tools/measure.py --check
 
 # One unclosed fence inverts the fences after it until something realigns them, and the
 # file still looks right in an editor (#39). The skill file is read by agents, so the docs
 # are on the release path too. It asks git for the files, so it needs a git checkout.
-step "Markdown code fences close" "$PY" framework/tools/fencecheck.py --tracked
+step "Markdown code fences close" "$PY" tools/fencecheck.py --tracked
 
 # The package has to work without the disasm extra, or that claim is only true untested.
 step "parses with no capstone" "$PY" - <<'PYEOF'
 import sys
 sys.modules["capstone"] = None
-sys.path.insert(0, "framework")
+sys.path.insert(0, ".")
 import jadart
-n = len(jadart.strings("flubench/artifacts/clean/lib/arm64-v8a/libapp.so"))
+n = len(jadart.strings("tests/fixtures/clean/lib/arm64-v8a/libapp.so"))
 print(f"   {n} strings recovered with capstone blocked")
 PYEOF
 
@@ -73,18 +73,18 @@ if [ "$FULL" = 1 ]; then
   # A rendered edge the CFG does not have is the worst defect this tool can ship: the
   # output stays plausible and says control goes somewhere it cannot.
   for f in "$CLEAN" "$OBF"; do
-    step "no function claims an edge its CFG lacks" "$PY" framework/tools/cfgcheck.py "$f"
+    step "no function claims an edge its CFG lacks" "$PY" tools/cfgcheck.py "$f"
   done
   # That compares the rendering with the CFG, so it passes a wrong CFG rendered
   # faithfully: arm32's `pop {fp, pc}` ran on into the code after it in a quarter of its
   # functions and it read 0 (#45). Its exit check reads the words through capstone
   # instead, on fixed arm32 words always and on the issue's arm32 corpus build when it is
   # present (none is committed).
-  step "arm32 returns end their block" "$PY" framework/tools/cfgcheck.py --synthetic
-  a32=flubench/corpus/arm32-2.19.6/libapp.so
+  step "arm32 returns end their block" "$PY" tools/cfgcheck.py --synthetic
+  a32=tests/corpus/arm32-2.19.6/libapp.so
   if [ -e "$a32" ]; then
     step "no arm32 function runs on past a return" \
-      "$PY" framework/tools/cfgcheck.py "$a32"
+      "$PY" tools/cfgcheck.py "$a32"
   else
     printf '\n== no arm32 function runs on past a return\n   skipped: no %s\n' "$a32"
   fi
@@ -98,12 +98,12 @@ if [ "$FULL" = 1 ]; then
     done
     diff -r "$t/1" "$t/424242" >/dev/null && echo "   identical across two hash seeds"'
 
-  # The costs in README.md come from flubench/bench/baseline.json, and this is what stops
+  # The costs in README.md come from bench/speed/baseline.json, and this is what stops
   # a change from quietly making one workload slower. A change that is meant to move a
   # number retakes the baseline with tools/bench.py --baseline and says so. On another
   # machine, BENCH_BASELINE points this at one taken there, on main, before the change.
-  step "no workload got slower than the baseline" "$PY" framework/tools/bench.py --check \
-    --file "${BENCH_BASELINE:-flubench/bench/baseline.json}"
+  step "no workload got slower than the baseline" "$PY" tools/bench.py --check \
+    --file "${BENCH_BASELINE:-bench/speed/baseline.json}"
 fi
 
 echo

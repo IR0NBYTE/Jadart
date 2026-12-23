@@ -2,7 +2,7 @@
 
 What Jadart printed for a few planted programs, so that a test can read it with the
 adapters in `bench/adapters/` where there is no unicorn
-(`test_the_benchmark_reads_jadarts_recorded_text` in `framework/tests/test_core.py`).
+(`test_the_benchmark_reads_jadarts_recorded_text` in `tests/test_bench.py`).
 
 Nothing here is written by hand. Each file is Jadart's own output with whole lines cut:
 the bodies kept are complete and unchanged, everything between them is gone.
@@ -26,7 +26,7 @@ holds a raw instruction line would still need one, and none of these does.
 ## track_b/
 
 The same for track B: eight functions of the repository's own fixture,
-`flubench/artifacts/clean/lib/arm64-v8a/libapp.so` (Dart 3.12.2), so nothing of the
+`tests/fixtures/clean/lib/arm64-v8a/libapp.so` (Dart 3.12.2), so nothing of the
 twelve apps is here. `rows.json` lists them as `drawn.json` lists the 600.
 `jadart/` holds Jadart's text of these eight at commit 0908807, whole lines cut around
 them.

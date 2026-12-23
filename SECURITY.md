@@ -1,89 +1,51 @@
 # Security policy
 
-## The threat model is the point
+Jadart is made to open binaries its user did not build and does not trust, so every
+input is treated as hostile.
 
-Jadart exists to open binaries you did not build and do not trust. A malware sample, a
-competitor's APK, a CTF challenge written specifically to be hostile. Every input is
-attacker-controlled by definition, and "don't open untrusted files" is not advice this tool
-can take.
+## What a crafted input must not do
 
-So the security bar is: **a crafted snapshot must never do anything worse than produce a
-clean error.** Concretely, no input should be able to make Jadart
+- Execute code, or make Jadart load a file the user did not name.
+- Write outside the directory given to `export -o`, the file given to `signatures -o` or
+  the socket given to `serve --socket`.
+- Use memory or disk without bound.
+- Parse without an error and give a structurally wrong result.
 
-- execute code, or load anything the user did not point it at,
-- write outside the output directory passed to `export -o`, the file passed to
-  `signatures -o` and the socket passed to `serve --socket`,
-- consume unbounded memory or disk,
-- or, worst of all for a tool like this, **silently return a wrong answer** (see below).
+## What is in place
 
-## What is already hardened
-
-These are deliberate, tested properties rather than assumptions:
-
-- **Every stream read is bounds-checked.** Truncated, empty, all-zero and randomly
-  perturbed snapshots exit `2` with a message rather than a traceback. Reference ids are
-  bounded to 4 bytes.
-- **Zip members are size-checked before extraction**, so a decompression bomb in an APK or
-  IPA is refused rather than written to disk.
-- **`export` strips `.` and `..` from every library URL** before it becomes a path, and
-  extracted members are taken by basename, so a crafted library name cannot escape the
-  output directory.
-- **`export` writes no library over another.** No two libraries' files are one file on
-  a disk that ignores case, none is where another needs a directory, and a path is held
-  to 16 directories and about 400 bytes, 120 a component, so a crafted library name
-  cannot overwrite another library or stop the export. Assets from an APK or IPA take the
-  same rule.
-- **A container's tables cannot cost more than the file.** ELF and Mach-O names, symbol
-  tables and sections are found by offsets and counts the file gives. A symbol on a name
-  offset read already is skipped, and a file whose tables come to more bytes than it
-  holds, which only overlapping ones can, exits `2`.
-- **A stripped binary is read for two snapshots at most.** Without snapshot symbols, the
-  scan for the snapshot magic stops at a third hit, and the file exits `2` before any of
-  them is parsed: a library holds two at most, the vm and the isolate one.
-- **A snapshot header's features string is bounded.** Past 4096 bytes the header exits
-  `2`; a real one from an AOT build is under 160.
-- **Unknown format versions are refused, not guessed at.** This is a security property, not
-  only a correctness one: a mis-parsed snapshot produces a plausible-looking object graph,
-  and someone auditing an app would act on it.
+- Every read of the stream is bounds checked. Truncated, empty and corrupted snapshots
+  exit 2 with a message.
+- A member of an APK or IPA is inflated under a size limit, and nothing is unpacked to
+  disk.
+- `export` removes `.` and `..` from every library URL before using it as a path. A path
+  is limited to 16 directories, 120 bytes a component and about 400 bytes in all, and
+  no file is written over another, also on a file system that ignores case.
+- An ELF or Mach-O whose tables come to more bytes than the file holds exits 2.
+- A stripped binary with more than two snapshot magics exits 2 before any is parsed.
+- A features string longer than 4096 bytes exits 2.
+- An unknown format version is refused. A snapshot read with the wrong grammar gives a
+  believable object graph, and someone auditing an app would act on it.
 
 ## Reporting
 
-Please report privately first: open a **GitHub security advisory** on the repository
-rather than a public issue. Include the input that triggers it if you can share it, or a
-description of how to generate one.
+Report privately with a GitHub security advisory on the repository. Include the input
+if you can share it, or how to make one. There is no bounty. You are credited in the
+release notes if you want to be.
 
-There is no bounty. Credit in the release notes if you want it.
+In scope:
 
-### In scope
+- anything in the first list above;
+- path traversal, resource exhaustion, writes outside the output directory;
+- a crafted input that passes every gate of `jadart verify` with a wrong parse.
 
-- Anything from the list at the top of this file.
-- Path traversal, resource exhaustion, or writes outside the output directory.
-- A parse that succeeds on a crafted input while producing structurally wrong output. This
-  is the interesting class for this project: the acceptance gates (`jadart verify`) exist to
-  make it detectable, so a way to pass all gates with a wrong parse is a real finding.
+Not in scope, and welcome as ordinary issues:
 
-### Not in scope
+- a refusal of an unknown release, an unsupported target or a file that is not Flutter;
+- an error with a message and exit code 1 or 2;
+- exit code 3 or a Python traceback. Both are bugs in Jadart;
+- findings in `capstone`, which belong upstream.
 
-- **Jadart refusing to parse something.** A refusal is the designed behaviour for an
-  unknown format version, an unsupported target, or a non-Flutter file. If the message is
-  wrong or unhelpful, that is a normal bug. Please file it as one.
-- **Crashes with a clean error message and a documented exit code.** Exit `1` means the
-  thing you asked for is not in that binary; exit `2` means it will not parse. Exit `3`
-  is a bug in jadart and worth reporting, but as a normal issue rather than privately:
-  it says the failure was not the input's doing.
-- **That the tool works.** Recovering a class tree and method bodies from a shipped app is
-  the intended function, not a vulnerability.
-- Findings in `capstone`, which is an optional dependency. Report those upstream.
+## Use
 
-## An unhandled traceback is a bug worth filing
-
-If any input makes Jadart print a Python traceback instead of a message, that is a defect
-even when it is not exploitable: it means an error path was never considered, and those are
-where the exploitable ones live. A plain issue is fine for these.
-
-## On what this tool is for
-
-Jadart is for reverse engineers, security reviewers, and anyone auditing software they have
-a right to audit. Whether analysing a particular binary is lawful depends on where you are
-and what you agreed to when you obtained it. That is your call to make, not something a
-README can settle for you.
+Whether you may analyse a given binary depends on where you are and on what you agreed
+to when you got it. That is for you to establish.

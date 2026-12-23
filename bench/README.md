@@ -38,9 +38,8 @@ Jadart's own authors. Read RESULTS.md before quoting any number.
 It plants the recorded programs of each seed, exports the planted library with this
 checkout's Jadart, and prints the Jadart and baseline rows at levels M and S. No clang and
 no network is needed. RESULTS.md was made with Jadart 1.5.0, and the commit that added
-bench/ gives the same rows exactly; a later Jadart may move them. Five tests in
-`framework/tests/test_core.py` (`test_the_benchmark_...`) run the harness on ten
-programs in a few seconds.
+bench/ gives the same rows exactly; a later Jadart may move them. The tests in
+`tests/test_bench.py` run the harness on ten programs in a few seconds.
 
 ## Track B
 
@@ -70,7 +69,7 @@ each. To repeat the run, in a new folder W given as an absolute path:
     python3 bench/track_b/sheet.py "$W/apps" "$W/outs" 30 600
 
 `choose.py apps` and `draw.py` make apps.json and drawn.json again, byte for byte. Set
-`JADART_FW` to the `framework/` of another checkout to export with that Jadart. The apps
+`JADART_FW` to another checkout to export with that Jadart. The apps
 are untrusted files: Jadart reads them and nothing runs them.
 
 The export takes 1 to 6 minutes an app on 4 cores of a Linux x86_64 machine that other

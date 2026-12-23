@@ -1,0 +1,156 @@
+# Reading the output
+
+What Jadart prints is pseudo-Dart: Dart syntax where the binary supports it, and a marked
+spelling where it does not. This page lists the spellings.
+
+## Tiers
+
+`decompile -t N` and `export -t N` choose how far the pipeline runs. `lift` is tier 3.
+
+| tier | what you get |
+|---|---|
+| 0 | classes, members and the superclass chain, from the snapshot alone (`classes`) |
+| 1 | machine code per function, with call targets and pool constants named (`disasm`) |
+| 2 | the same code inside recovered `if`, `else` and loops |
+| 3 | expressions: field reads and writes, arithmetic, calls with arguments, returns |
+
+Tier 3 is the default. arm32 stops at tier 2 ([support.md](support.md)).
+
+## What a gap looks like
+
+Jadart does not fill in what it could not read. Each kind of gap has one spelling, so it
+can be searched for and counted.
+
+| you see | it means |
+|---|---|
+| `this.field_0x8` | a field at byte offset 8 whose name is not in the binary |
+| `f(...)` | a call whose argument list was not recovered |
+| `?` | a value that was not recovered |
+| `x1.sel_0xb34(...)` | a virtual call whose selector has no name in the binary |
+| `sub_0x1eebac` | a function with no name, called by its address |
+| `x4`, `d2` | a register whose value the lifter has no expression for |
+| `x4_unknown` | a register read after a call that may have changed it |
+| `csel x2, x16, x2, ls` | an instruction the lifter does not model, printed as it is |
+| `goto L_0x248;` | a jump that the structuring could not turn into a block |
+| `runtime_0x470(...)` | a call into the VM runtime, named by its slot in the thread |
+| `pool_0x9760` | an object pool entry that resolves to no name |
+| `f();  // no code` | a function the snapshot lists with no body in the binary |
+| `TRUNCATED` | a function of more than 4,000 instructions, cut there |
+| `padLeft~(...)` | a name matched from a reference build with `--sigs`, not read here |
+
+`export --dart` and `lift --dart` respell these so the text parses as Dart
+([usage.md](usage.md#text-that-parses-as-dart)).
+
+## Names
+
+A function name comes from one of four places. `functions` counts them in its first line
+and `functions -j` gives the `origin` of each:
+
+- `snapshot`: the name is stored in the binary.
+- `symtab`: the name is in the ELF symbol table. A build with `dwarf_stack_traces_mode`
+  moves names there, so they survive only in a library that was not stripped.
+- `roots`: a VM stub, named by its position in the snapshot's root list.
+- `signature`: matched against a reference build. It ends in `~` and is an inference.
+
+`t0`, `t1` are names the lifter gives a value it has to refer to later, the result of a
+call for example. `this` is the receiver. `THR` is the current thread, `NULL` the null
+object, `SP` and `FP` the Dart stack and frame pointers.
+
+## Arguments
+
+`a1` is the value the function was entered with in its second argument register. The
+argument registers are x1, x2, x3, x5, x6 and x7 on arm64, counted from 0, so `a0` is
+where an instance method's `this` arrives. That is a position among registers and no
+more: a double is passed in a floating point register beside these, so `a1` is not
+always the second Dart parameter, and the parameter's name and type are not in the
+binary.
+
+The signature lists the registers the body reads, without the receiver: `classify(a1)`.
+`f()` reads none. `f(...)` is a function whose list was not read, because it takes its
+arguments on the stack with an arguments descriptor, or takes a double.
+
+An argument passed on the stack is named the same way when the snapshot states how many
+parameters the function has. Otherwise the read stays a frame read,
+`var t0 = FP.field_0x10;`.
+
+A name is printed only while the register still holds the entry value on every path to
+that line. After a write, a call or a join that disagrees, the register prints bare or
+under a new name.
+
+## Calls
+
+- A direct call prints the callee's name and the arguments read from its argument
+  registers.
+- A virtual call prints `receiver.name(...)` when the dispatch table gives the selector a
+  name, and `receiver.sel_0x<offset>(...)` when it does not. A name needs two classes that
+  agree on it; an offset two different names claim gets none.
+- A runtime stub prints as the operation it performs: `throw`, `new List()`,
+  `throw NullCastError()`.
+- A function that returns a record of two fields returns them in two registers. The call
+  reads as one name with two fields, `t0.$1` and `t0.$2`, and the function prints
+  `return (a, b);`.
+
+## Fields and memory
+
+`x1.field_0x8` is the field at offset 8 of the object `x1` points at. Heap pointers are
+tagged, so the instruction reads at machine offset 7.
+
+A field prints by name where the snapshot kept its `Field` object and the class of the
+base is stated: `this`, an object the function allocated itself, or a value just cast to
+a class. `x3.field_0x8` keeps its offset even when some class has a field there, because
+nothing in the binary says what `x3` is.
+
+The frame and the thread are not heap objects, so their offsets carry no tag:
+`FP.field_0x10` is offset 0x10 exactly, and so is `THR.field_0x68`.
+
+A plain field read is eight bytes, or four for a compressed pointer. Other widths say so:
+`.field2_0x0` is two bytes, `.field1_0x0` one, `.field16_0x0` sixteen. `x1.tags` is the
+header word of the object `x1` points at.
+
+## Comparisons
+
+`<`, `<=`, `>` and `>=` are signed, as in Dart. `u<`, `u<=`, `u>` and `u>=` compare the
+same two words as unsigned numbers, which Dart has no operator for. A bounds check is
+where the difference matters: `if (x1 u>= x2) { throw RangeError(); }` also throws for an
+index of -1. A condition whose flags the lifter could not trace prints `?`.
+
+## x86_64
+
+The same tiers print the same way with that machine's names: a bare register is `rax` or
+`xmm1`, and a raw instruction is an x86_64 one. Arguments arrive in rdi, rsi, rdx, rbx,
+r8 and r9, so `a1` is what arrived in rsi. Three spellings are more common there:
+
+- a shift by a register prints the masking the machine does, `x << (t1 & 63)`;
+- a compare of doubles states the NaN test the code makes,
+  `!(isNaN(a) || isNaN(b)) && a == b`;
+- a 32-bit value prints `& 0xffffffff` or `.toUnsigned(32)` where a write cleared the
+  upper half.
+
+## Addresses
+
+Every address Jadart prints is a virtual address: the value of the exported symbol
+`_kDartIsolateSnapshotInstructions` plus the offset of the code in that image. It is the
+address a disassembler or a debugger shows for the same instruction. From Dart 3.13 the
+symbol is `_kDartSnapshotText`. `jadart info` prints the one the binary exports:
+
+```
+$ jadart info libapp.so | tail -4
+[addresses]
+  anchor          _kDartIsolateSnapshotInstructions
+  anchor va       0x136a80  (file offset 0x136a80, 1833776 bytes)
+  rule            the address jadart prints is this plus the pc_offset
+```
+
+Any address Jadart printed can be given back to a command. These forms are accepted:
+
+```
+jadart disasm libapp.so 0x1eebac          # the virtual address, as printed
+jadart disasm libapp.so isolate+0xb812c   # an offset into the instructions image
+jadart disasm libapp.so .text+0xb812c     # the same offset, as old releases printed it
+jadart disasm libapp.so va+0x1393dc       # force the address reading
+```
+
+In `-j` output every record with a `pc_offset` also has its `va`.
+
+One thing is not an address: a block label in tiers 2 and 3, `L_0x<offset>`, is an offset
+from the start of the instructions image. It names a place inside one function.

@@ -1,47 +1,19 @@
-# Track A results (2026-12-15)
+# Benchmark results
 
-Rules: RULES.md. They were drafted before any number, but not all fixed then: five
-changes followed the first numbers, all on 2026-12-15 (phantom counting, the mutation
-check, defined events only, call arguments, and the changes after a review of the
-adapters), each logged with its reason under "Changes after the first number" in RULES.md.
-A sixth followed on 2026-12-22, for a fault of the body reader found in track B; it moves
-no row here. Every column is printed as measured, including the ones Jadart does badly in.
+Track A scores Jadart on generated programs planted in a real library. Track B scores it
+on 600 functions of 12 published apps. [RULES.md](RULES.md) says how a text is run and
+how a site is labelled.
 
-## Read this first: track A favours Jadart by construction
+In every table c/w/u/m/ph = correct, wrong, unknown, missing, phantom. Level M runs the
+raw register lines a text leaves; level S marks them unknown. `disasm` is the baseline:
+the instructions themselves, run under the same interpreter. Every column is printed as
+it was measured.
 
-The planted programs come from the generator Jadart's own lifter is fuzzed on
-(`gen.py` here, copied from Jadart's fuzzing setup), and Jadart has been tuned against
-exactly this distribution. The benchmark is also made by Jadart's own authors. So track A
-checks that the oracle and the adapter work, and that Jadart holds on the kind of code it
-was tuned on. It does not say how Jadart does on real code. Track B (real functions of
-real apps, not generated ones) is there for that, and no claim about Jadart should rest on
-track A alone. Its results are in the second half of this file, "Track B results".
+# Track A (2026-12-15)
 
-## What is scored
+Jadart v1.5.0, release commit 95e7985 (the annotated tag object is 95907ad).
 
-| row | version |
-|---|---|
-| Jadart | v1.5.0, release commit 95e7985 (the annotated tag object is 95907ad) |
-| disasm | baseline: the planted instructions, run under the same interpreter |
-
-run_tools.sh holds the export commands.
-
-## Seeds and inputs
-
-- Fixture: a copy of flubench/artifacts/clean/lib/arm64-v8a/libapp.so (the original is
-  never written).
-- `plant.py gen 20261215 500 DIR`: 1100 programs generated, 500 planted over real bodies.
-  The 500 are recorded in programs/seed_20261215.json.gz; `plant.py replay` plants them
-  again without the generator.
-- Environments: `random.Random(pid*1000+17)`, 8 per program. Bootstrap: 2000 program
-  resamples, seed 7. Mutation: `random.Random(11*100003+pid)`. Hand-check sample: seed 5.
-- Scoring: `score.py DIR --level M` and `--level S`, each again with `--all-sites`, and
-  the mutation run `score.py DIR --level M --mutate 0.1 --tools disasm`.
-
-## Main table: 880 defined event sites over 500 programs (RULES.md change 3)
-
-c/w/u/m/ph = correct, wrong, unknown, missing, phantom. Level M runs raw register lines;
-level S marks them unknown.
+## Defined sites: 880 in 500 programs
 
 Level M:
 
@@ -50,10 +22,10 @@ Level M:
 | disasm | 500 | 880/0/0/0/0 | 1.000 [1.000,1.000] | 1.000 [1.000,1.000] |
 | Jadart | 500 | 877/2/1/0/1 | 0.997 [0.992,1.000] | 0.997 [0.992,1.000] |
 
-Level S: Jadart prints no raw register line that decides a site, so its S row equals its M
-row; the baseline is not scored at S.
+Jadart prints no raw register line that decides a site, so its S row equals its M row.
+The baseline is not scored at S.
 
-## Every site: all 1,025 event sites (change 3 not applied)
+## All 1,025 sites
 
 Level M, and Jadart's row is the same at S:
 
@@ -62,19 +34,17 @@ Level M, and Jadart's row is the same at S:
 | disasm | 782/0/243/0/0 | 1.000 [1.000,1.000] | 0.763 [0.726,0.800] |
 | Jadart | 781/3/241/0/1 | 0.995 [0.990,0.999] | 0.762 [0.725,0.800] |
 
-Why change 3 was made: the hand check found `wrong` returns where the CPU returned a
-register the call stub had overwritten (0xdead... values). No text can be right at such a
-site, so change 3 keeps only the 880 sites whose value the disassembly baseline itself
-reproduces. The baseline gets only 0.763 recall on all 1,025, which is the size of that
-effect. **Change 3 lifts Jadart's recall by 0.235**, from 0.762 to 0.997 (level M). Jadart
-sits almost exactly on the baseline, so it gains everything the baseline gains. Both
-tables are printed so the reader can judge.
+The main table leaves out the 145 sites where the CPU returns a register the call stub
+overwrote: no text can be right there, and the baseline itself does not reproduce them
+(RULES.md, change 3). That rule lifts Jadart's recall by 0.235, from 0.762 to 0.997.
+Jadart sits almost on the baseline, so it gains what the baseline gains.
 
-## Call arguments (a separate column, not in precision or recall)
+## Call arguments
 
-79 instances (a defined call whose preceding instruction writes x1 and whose x1 the
-baseline knows). At S an argument counts only if the text prints it; at M a call that
-prints no argument passes the register x1 as it stands at the call (RULES.md change 5).
+A separate column, not in precision or recall. 79 instances: a defined call whose
+preceding instruction writes x1 and whose x1 the baseline knows. At S an argument counts
+only if the text prints it; at M a call that prints no argument passes the register x1
+as it stands at the call (RULES.md, change 5).
 
 | row | M c/w/u/m | M recall | S c/w/u/m | S recall |
 |---|---|---|---|---|
@@ -88,21 +58,20 @@ Jadart's 7 calls printed as `clone(...)` with no argument become 1 correct, 4 wr
 
 428 of the 500 programs use the generator's one loop idiom (a backward branch over an
 `and xN, xM, #3` countdown), so the main table is mostly a loop table. The 72 programs
-with no backward branch, 126 sites (880 rule), level M:
+with no backward branch have 126 defined sites. Level M:
 
 | row | c/w/u/m | precision [95% CI] | recall [95% CI] |
 |---|---|---|---|
 | disasm | 126/0/0/0 | 1.000 | 1.000 |
 | Jadart | 126/0/0/0 | 1.000 [1.000,1.000] | 1.000 [1.000,1.000] |
 
-On all 1,025 sites (150 in these programs) recall is Jadart 0.793 (lower bound 0.718),
-with the baseline at 0.787.
+On all sites of these programs (150) Jadart's recall is 0.793, lower bound 0.718, with
+the baseline at 0.787.
 
 ## Second seed (777)
 
-The same pipeline on a second generator seed, 777 (500 planted programs, 898 defined
-sites): `plant.py gen 777 500`, then the same commands. The tables above are seed
-20261215. Level M, and Jadart's row is the same at S:
+The same commands on generator seed 777: 500 planted programs, 898 defined sites. Level
+M, and Jadart's row is the same at S:
 
 | row | bodies | c/w/u/m/ph | precision [95% CI] | recall [95% CI] |
 |---|---|---|---|---|
@@ -119,55 +88,56 @@ wrapped in `class C { ... }`):
 | Jadart | 500 | 0 | 0.000 |
 | Jadart, `export --dart` | 500 | 500 | 1.000 |
 
-Jadart's default text is not Dart: `clone(...)` argument placeholders and statement labels
-such as `L_0x584:` before a closing brace fail the parser in every body.
+Jadart's default text is not Dart: `clone(...)` argument placeholders and statement
+labels such as `L_0x584:` before a closing brace fail the parser in every body.
 
 The `--dart` row was added after the scored run. It is the same text respelled
-(`clone(unknownArgs)`, `L_0x584:;`, `goto(#L_0x584);`), and `run_tools.sh jadart_dart`
-with `score.py --tools jadart,jadart_dart` scores it through the reverse map,
+(`clone(unknownArgs)`, `L_0x584:;`, `goto(#L_0x584);`). `run_tools.sh jadart_dart` with
+`score.py --tools jadart,jadart_dart` scores it through the reverse map,
 `jadart.dartspell.unspell`: on seed 20261215 the two rows are equal site for site at
 both levels, 877 of 880 correct.
 
-Wall time for the whole library (run_tools.sh, one job at a time on a shared machine),
+Wall time for the whole library (`run_tools.sh`, one job at a time on a shared machine),
 single runs: 4.127 s on all cores (8 jobs), 24.682 s on one thread.
 
-## Validation
+## Bias
 
-1. disasm baseline precision at M: 1.000 (stop condition met).
+Track A favours Jadart. The planted programs come from the generator Jadart's own lifter
+is fuzzed on (`gen.py`), Jadart has been tuned against this distribution, and the
+benchmark is made by Jadart's authors. So track A checks that the oracle and the adapter
+work and that Jadart holds on the kind of code it was tuned on. It does not say how
+Jadart does on real code: track B is there for that, and no claim about Jadart should
+rest on track A alone.
+
+## Method
+
+- Fixture: a copy of tests/fixtures/clean/lib/arm64-v8a/libapp.so (the original is
+  never written).
+- `plant.py gen 20261215 500 DIR`: 1100 programs generated, 500 planted over real
+  bodies. The 500 are recorded in programs/seed_20261215.json.gz; `plant.py replay`
+  plants them again without the generator.
+- Environments: `random.Random(pid*1000+17)`, 8 per program. Bootstrap: 2000 program
+  resamples, seed 7. Mutation: `random.Random(11*100003+pid)`. Hand-check sample: seed 5.
+- Scoring: `score.py DIR --level M` and `--level S`, each again with `--all-sites`, and
+  the mutation run `score.py DIR --level M --mutate 0.1 --tools disasm`.
+- `run_tools.sh` holds the export commands.
+- The rules were drafted before any number. Six changes followed the first numbers; they
+  are listed in RULES.md, "Changes after the first number". The sixth moves no row here.
+
+Validation:
+
+1. The baseline's precision at M is 1.000 (stop condition met).
 2. 10% mutation of the baseline's decided sites: 86 sites mutated, wrong rate
    86/880 = 9.77% (target 10% within 2 points).
-3. Hand check: no count is recorded for Jadart's 2 wrong sites. handcheck.py prints the
-   sheet for them.
+3. Hand check: no count is recorded for Jadart's 2 wrong sites. `handcheck.py` prints
+   the sheet for them.
 
-# Track B results (2026-12-22)
+# Track B (2026-12-22)
 
-Rules: RULES.md, from "Track B: real functions of real apps" on. The rule for the apps,
-the 12 apps, the 600 functions and the way a real body is run were each committed before
-a text of any of them was read. The rule, the apps and the functions have not changed
-since. What did change after the first scores is how the texts are read, and two faults of
-the CPU's side were mended. Both sets of scores are below.
+## 3,197 event sites in 575 functions of 12 apps
 
-## Read this first: what track B is biased towards
-
-- **It is made by Jadart's authors.** The function list and the class layouts are read by
-  Jadart's loader, and the readers were written by people who know Jadart's text best. A
-  reading may be too kind to it.
-- **The functions are not the ones Jadart was tuned on**, and neither are the apps. No
-  Jadart row here holds a fix that came from one of them.
-- **The apps are open source ones from F-Droid**, 12 of them, with their names in the
-  snapshot, on Dart 2.19.6 to 3.12.2, arm64. An obfuscated app, a newer release or another
-  architecture is not measured.
-- **The functions have 48 to 1024 bytes** and belong to the app or its packages, not to
-  the SDK or to Flutter. In longer ones Jadart does worse.
-- **It scores what a text says happens and nothing else.** Good names, types, short
-  text and speed count for nothing here. Unknown costs recall and not precision, which is
-  kind to a text that says it does not know.
-
-## Main table: 3,197 event sites in 575 functions of 12 apps
-
-c/w/u/m/ph = correct, wrong, unknown, missing, phantom. "Whole" counts the functions with
-every event right and no phantom. The intervals are over apps, which is what a claim about
-another app rests on.
+"Whole" counts the functions with every event right and no phantom. The intervals are
+over apps, which is what a claim about another app rests on.
 
 Level M:
 
@@ -177,18 +147,18 @@ Level M:
 | Jadart 7a63879 | 575 | 3155/0/42/0/0 | 1.000 [1.000,1.000] | 0.987 [0.978,0.995] | 563 |
 | Jadart 2f1bb69 | 575 | 3155/0/42/0/0 | 1.000 [1.000,1.000] | 0.987 [0.978,0.995] | 563 |
 
-7a63879 is the commit this work began on; main has the same code as 0908807. 2f1bb69 is a
-later main with the fixes made since, none of them from these functions. It prints 14 of
-the 575 bodies in another way and no label differs. An interval of [1.000,1.000] means
-that no wrong event was found in 3,155, not that there can be none: at that count a rate
-of one in a thousand would show none about one time in 23.
+7a63879 is the commit this work began on; main has the same code as 0908807. 2f1bb69 is
+a later main with the fixes made since, none of them from these functions. It prints 14
+of the 575 bodies in another way and no label differs.
 
-Over functions the interval of Jadart's recall is [0.973,0.996].
+An interval of [1.000,1.000] means that no wrong event was found in 3,155, not that
+there can be none: at that count a rate of one in a thousand would show none about one
+time in 23. Over functions the interval of Jadart's recall is [0.973,0.996].
 
 Level S, where a value only a raw register line gives is unknown: Jadart 3146/0/51/0/0,
 recall 0.984 [0.975,0.993], for both commits.
 
-### By app
+## By app
 
 Jadart's precision and recall at level M, in the order of apps.json.
 
@@ -207,7 +177,7 @@ Jadart's precision and recall at level M, in the order of apps.json.
 | me.ahmetcetinkaya.whph | 3.8.1 | 43 | 163 | 1.000 / 1.000 |
 | org.proninyaroslav.libretrack | 3.6.2 | 50 | 270 | 1.000 / 1.000 |
 
-### By event
+## By event
 
 Correct of all sites at level M. The argument column is no part of precision or recall.
 
@@ -221,22 +191,21 @@ Correct of all sites at level M. The argument column is no part of precision or 
 
 ## What Jadart loses
 
-- **42 sites are unknown in Jadart's text**, in 12 functions. 38 of them, in ten
-  functions, come from one gap: a value is read back from a frame slot as
-  `(FP - 8).field_0x0` and no line of the text shows the write to that slot. docs/usage.md
-  documents that form of the read. It is the main reason Jadart leaves a value unknown,
-  and one such read at a branch loses everything behind it (16 sites in function 371).
+- 42 sites are unknown in Jadart's text, in 12 functions. 38 of them, in ten functions,
+  come from one gap: a value is read back from a frame slot as `(FP - 8).field_0x0` and
+  no line of the text shows the write to that slot. It is the main reason Jadart leaves
+  a value unknown, and one such read at a branch loses everything behind it (16 sites in
+  function 371).
 - The other 4, in functions 40 and 496, are at `FP[...]`, an argument by its place from
   the end. Neither the text nor the docs give the scale of that index, so it is unknown.
-- **19 calls are printed as `f(...)`**, with no argument, though the code sets some.
-- **No wrong value was found.** The first scoring said there were 11 and 12 phantoms, in
-  12 functions. Each was a fault of the scorer.
-- **It is slow.** On one machine that other work shared Jadart took 68 to 364 seconds an
-  app. This was no timing run.
+- 19 calls are printed as `f(...)`, with no argument, though the code sets some.
+- No wrong value was found.
+- Time: on one machine that other work shared, Jadart took 68 to 364 seconds an app.
+  This was no timing run.
 
-## How many functions could be run
+## Functions that could not be run
 
-575 of the 600. The other 25 are not run, for a reason in the binary alone:
+575 of the 600 were run. The other 25 are not, for a reason in the binary alone:
 
 | why | functions |
 |---|---|
@@ -245,43 +214,56 @@ Correct of all sites at level M. The argument column is no part of precision or 
 | the body calls a stub the loader has no name for (`async`, the app on Dart 3.8.1) | 5 |
 | the body calls a runtime entry of the thread | 3 |
 
-The runs reach 81% of the instructions of the 575. An event on a path none of the 8 states
-took is not scored.
+The runs reach 81% of the instructions of the 575. An event on a path none of the 8
+states took is not scored.
 
-## The first scores, and what changed
+## Bias
+
+Track B is made by Jadart's authors: the function list and the class layouts are read
+by Jadart's loader, and the readers were written by people who know Jadart's text best,
+so a reading may be too kind to it. The apps and the functions are not ones Jadart was
+tuned on, and no Jadart row holds a fix that came from one of them. They are 12 open
+source apps from F-Droid with their names in the snapshot, on Dart 2.19.6 to 3.12.2 and
+arm64, and functions of 48 to 1024 bytes that belong to the app or its packages; an
+obfuscated app, a newer release, another architecture and longer functions, where Jadart
+does worse, are not measured. Only what a text says happens is scored: names, types,
+short text and speed count for nothing, and an unknown costs recall and not precision,
+which is kind to a text that says it does not know.
+
+## Method
+
+The rule for the apps, the 12 apps, the 600 functions and the way a real body is run
+were each committed before a text of any of them was read, and have not changed since.
+
+How the texts are read did change after the first scores, and two faults of the CPU's
+side were mended (RULES.md, "Changes to track B after the first number"). The readers
+had been written on a fixture of one Dart release, and the apps have nine. Jadart's
+output is the same in both rows:
 
 | Jadart 7a63879 | c/w/u/m/ph | precision | recall |
 |---|---|---|---|
 | first (a421e91) | 3109/11/66/11/12 | 0.993 | 0.972 |
 | final | 3155/0/42/0/0 | 1.000 | 0.987 |
 
-Jadart's output is the same in both. The readers changed: they had been written on a
-fixture of one Dart release, and the apps have nine. Every change is listed in RULES.md,
-"Changes to track B after the first number"; 1 to 4 came first and brought Jadart to its
-final row. Two of them concern the truth and not a reader. In all Jadart gained 46 correct
-sites.
+The 11 wrong sites and 12 phantoms of the first row were each a fault of the scorer.
 
-## Audit of the readers
+Every event of Jadart's that is not correct was read by hand (RULES.md, "Audit of the
+readers"): there is no wrong one and no phantom, and the 42 unknown ones were read with
+0 scorer faults. The same people wrote the readers and read the events. A reader from
+outside would be the better judge, and the sheet for it is one command (README.md).
 
-RULES.md, "Audit of the readers", says how. A scorer fault is an event whose label is the
-reader's doing and not the text's. Every event of Jadart's that is not correct was read:
-there is no wrong one and no phantom, and all 42 unknown ones were read with 0 faults.
+Validation:
 
-The same people wrote the readers and read the events. A reader from outside would be the
-better judge, and the sheet for it is one command (README.md).
-
-## Validation
-
-- **Baseline**: 1.000 at levels M and S on all 575 functions.
-- **Mutation** (seed 11): 10% of the baseline's right events altered gives 10.2% wrong,
-  327 of 3,197, within the 2 points allowed. No other label appears.
-- **Hand check**: 8 events of Jadart's, drawn at random with seed 600, were each read
-  against the disassembly and the CPU's path: **8 of 8 hold**. That is fewer than the 30
+- Baseline: 1.000 at levels M and S on all 575 functions.
+- Mutation (seed 11): 10% of the baseline's right events altered gives 10.2% wrong, 327
+  of 3,197, within the 2 points allowed. No other label appears.
+- Hand check: 8 events of Jadart's, drawn at random with seed 600, were each read
+  against the disassembly and the CPU's path, and 8 of 8 hold. That is fewer than the 30
   RULES.md asks for. This draws 30:
 
       python3 bench/track_b/sheet.py APPS OUTS 30 600
 
-- **A text that runs off its end** makes no return.
+- A text that runs off its end makes no return.
 
 ## Not checked
 
