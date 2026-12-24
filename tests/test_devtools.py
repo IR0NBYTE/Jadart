@@ -762,6 +762,84 @@ def test_bench_check_does_not_judge_the_time_of_a_workload_spread_over_every_cor
     assert len(failures) == 1 and failures[0].startswith("bench: lift median"), failures
 
 
+def test_parsefuzz_is_seeded_and_reports_what_is_not_a_refusal(tmp_path):
+    """tools/parsefuzz.py damages a library, or the archive around it, and runs commands
+    on each mutant. A short run on the ELF fixture, a Mach-O and the zip layer is part
+    of the suite, so a reader that starts to crash on damaged input is seen here."""
+    import hashlib
+    import json
+    import struct
+    import subprocess
+    import jadart.elf
+    from jadart.stream import ReadStream
+    from helpers import _merged_macho
+    if not hasattr(os, "fork"):
+        _skip("  SKIP no fork on this platform")
+    root = os.path.join(os.path.dirname(__file__), "..")
+    sys.path.insert(0, os.path.join(root, "tools"))
+    try:
+        import parsefuzz
+    finally:
+        sys.path.pop(0)
+    data = open(CLEAN, "rb").read()
+
+    # The same seed makes the same mutants, and another seed makes others.
+    def first(seed, layers=("ehdr", "phdr", "sym", "head", "stream", "cut"), count=6):
+        made = []
+        for n, what, blob, _suffix in parsefuzz.mutants(data, layers, seed):
+            if n == count:
+                return made
+            made.append((what, hashlib.sha256(blob).hexdigest()))
+    assert first(1) == first(1) != first(2)
+    assert len({digest for _what, digest in first(1)}) == 6
+
+    # A Mach-O has its own tables: the fixture's header under the merged names.
+    blob = jadart.elf.Elf(data).symbol_bytes("_kDartIsolateSnapshotData")
+    st = ReadStream(blob, 52)
+    st.read_cstring()
+    header = bytearray(blob[:st.pos]) + bytes([0x80] * 5)
+    struct.pack_into("<q", header, 4, len(header))
+    dylib = tmp_path / "App"
+    dylib.write_bytes(_merged_macho(bytes(header)))
+    assert {"mhdr", "lcmd", "msym", "mstr", "head"} <= set(
+        parsefuzz.regions(dylib.read_bytes()))
+    assert {"ehdr", "phdr", "shdr", "sym", "str", "vmhead", "stream", "rodata"} <= set(
+        parsefuzz.regions(data))
+
+    def run(*argv, plant=""):
+        # In a process of its own: the tool forks a child for every mutant.
+        code = (f"import sys; sys.path.insert(0, {os.path.join(root, 'tools')!r})\n"
+                f"import parsefuzz\n{plant}\nsys.exit(parsefuzz.main(sys.argv[1:]))\n")
+        out = subprocess.run(
+            [sys.executable, "-c", code, *argv, "--seed", "1", "--commands", "info",
+             "--slow", "5000", "-j"],
+            env=dict(os.environ, PYTHONPATH=root), capture_output=True, text=True,
+            timeout=300)
+        return out.returncode, json.loads(out.stdout)
+
+    for target, count, layers in (
+            (CLEAN, 10, ("phdr", "sym", "head", "stream", "zip")),
+            (str(dylib), 24, ())):
+        rc, report = run(target, "--count", str(count),
+                         *(a for layer in layers for a in ("--layer", layer)))
+        assert (rc, report["mutants"], report["findings"]) == (0, count, []), report
+        # some mutants are refused and some are read: the run is not all one answer
+        assert len(report["last_exit_codes"]) == 2, report
+
+    # A reader that raises something of its own is a finding, named by where it rose.
+    rc, report = run(CLEAN, "--count", "3", "--layer", "cut", plant=(
+        "import jadart.snapshot as snap\n"
+        "real = snap.open_container\n"
+        "def boom(data):\n"
+        f"    if len(data) != {len(data)}: raise KeyError('planted')\n"
+        "    return real(data)\n"
+        "snap.open_container = boom\n"))
+    assert rc == 1
+    (found,) = report["findings"]
+    assert (found["kind"], found["count"]) == ("crash", 3)
+    assert found["key"].startswith("KeyError at ")
+
+
 def test_guard_bench_holds_a_run_to_the_last_release():
     # The per change baseline is retaken by every change that moves a number, so ten
     # steps of 1.3x each pass it and `lift` went 6.1 s to 18.4 s between two releases.
