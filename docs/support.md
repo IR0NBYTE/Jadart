@@ -31,7 +31,10 @@ there, and the lifted output does not yet agree with the test app's source. Ever
 read from the snapshot (classes, libraries, strings, selectors) works.
 
 **iOS.** An `App.framework/App` binary or an IPA. For Dart 3.13 and 3.14 the evidence is
-builds made here, not an app from a store: see below.
+builds made here, not an app from a store: see below. A universal binary is read
+through its arm64 slice, or its x86_64 slice where it has no arm64 one. An IPA taken
+from the App Store is encrypted with FairPlay and is refused with those words: dump
+the decrypted binary from a device the app is installed on, and give Jadart that.
 
 ## Dart releases
 

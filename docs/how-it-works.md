@@ -36,6 +36,12 @@ follow the section headers to them, since a section header can point at bytes th
 program never uses. Where the file leaves open which table or symbol a loader would
 take, it is refused.
 
+A Mach-O is read the same way. An address is found through the segments, which are
+what dyld maps, and an image through the export trie, or through the external symbols
+of the symbol table in a file with no trie. Of a universal file one slice is read,
+arm64 before x86_64, and `info` says which. A binary still encrypted by the App Store
+(FairPlay) is refused: its snapshot is ciphertext until a device has decrypted it.
+
 ## What survives
 
 | in the binary | not in the binary |
