@@ -1671,3 +1671,44 @@ def test_a_kind_3_snapshot_through_3_12_is_still_read_and_only_the_module_bytes_
     blob[21:27] = b"zzzzz\x00"                 # 0x81 without a CPU name: not a module
     with pytest.raises(UnknownEpoch):
         parse_blob(bytes(blob), "isolate")
+
+
+def test_a_members_name_reaches_no_output_with_its_control_characters(tmp_path):
+    """An archive names its own members, so the name of the snapshot's is text out of the
+    file. Printed raw, an escape code in it drove the terminal from the first line of
+    every command, and a newline in it forged a line of the report."""
+    import zipfile
+    from jadart import source
+    from jadart.errors import InputError
+    from helpers import _fresh
+    member = "lib/arm64-v8a/\x1b[2J\x1b]0;x\x07\u202eab\nline libapp.so"
+    apk = str(tmp_path / "app.apk")
+    with open(CLEAN, "rb") as fh, zipfile.ZipFile(apk, "w") as z:
+        z.writestr(member, fh.read())
+    src = source.open_source(apk)
+    assert src.member == member                 # the name itself, to read the archive by
+
+    def clean(text):
+        return not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]", text) and \
+            "\nline libapp.so" not in text
+
+    assert clean(src.label) and "\\u001b[2J" in src.label
+    for argv in (["info", apk], ["verify", apk], ["diff", apk, apk]):
+        rc, out, err = _fresh(argv)
+        assert rc == 0 and clean(out) and clean(err), argv
+        assert "\\u001b[2J" in out + err, argv
+    # The refusal of a member past the size limit names it too.
+    old = source.MAX_SNAPSHOT_BYTES
+    try:
+        source.MAX_SNAPSHOT_BYTES = 100
+        with pytest.raises(InputError) as e:
+            source.open_source(apk)
+    finally:
+        source.MAX_SNAPSHOT_BYTES = old
+    assert clean(str(e.value)) and "\\u001b[2J" in str(e.value)
+    # A plain name is printed as it was.
+    plain = str(tmp_path / "plain.apk")
+    with open(CLEAN, "rb") as fh, zipfile.ZipFile(plain, "w") as z:
+        z.writestr("lib/arm64-v8a/libapp.so", fh.read())
+    assert source.open_source(plain).label == plain + "!lib/arm64-v8a/libapp.so"
+    assert _fresh(["info", plain])[2] == "// libapp.so from plain.apk\n"

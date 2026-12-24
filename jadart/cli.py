@@ -2659,7 +2659,8 @@ def _run(args, src=None) -> int:
     for itself, and `jadart serve` for each command line it is sent."""
     if src is not None:
         if src.member:
-            print(comment(f"// {os.path.basename(src.member)} from "
+            from .source import shown
+            print(comment(f"// {shown(os.path.basename(src.member))} from "
                           f"{os.path.basename(src.origin)}"), file=sys.stderr)
             # Keep the container itself: `export` unpacks the assets and the Android side
             # out of it, and the Source carries only the member it read.
