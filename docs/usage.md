@@ -473,6 +473,13 @@ as good as unchanged. Across two versions of an app it is not known. A new Dart 
 Flutter release renumbers class ids and offsets, so across releases many functions are
 `changed` for that reason alone.
 
+`-a`, `--app` lists only the functions declared outside `dart:` and `package:flutter`,
+in either build, as `libraries -a` does. A new Flutter release changes thousands of
+framework functions, and without `--app` the lists open with them. The first line then
+says how many each list leaves out, and the counts under it are still of every
+function. Code the snapshot places in no library is left out too, which on an
+obfuscated build is most of it.
+
 `-f STR` narrows by name, `--only LIST` picks one list, `-n` bounds each list, and
 `--body` prints a diff of the tier 3 bodies of the first five changed functions. With a
 clean and an obfuscated build of one source, `--only position` and `--only unchanged`

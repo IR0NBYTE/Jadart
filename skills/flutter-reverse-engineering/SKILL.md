@@ -320,6 +320,7 @@ the reason `code`: those are different instructions. Across two Dart or framewor
 releases many `code` rows are renumbered class ids.
 
 ```
+jadart diff old.apk new.apk --app               # without dart: and package:flutter
 jadart diff old.apk new.apk -f Auth --body      # what changed in them, as a diff
 jadart diff clean.so obf.so --only unchanged -f benchCheckSecret -j  # where it went
 jadart diff clean.so obf.so --only position -f benchRunAll -j    # and what it rests on

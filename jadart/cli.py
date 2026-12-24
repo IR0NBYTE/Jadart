@@ -1049,10 +1049,25 @@ def cmd_diff(args) -> int:
     want = (args.filter or "").lower()
     rank = {r: k for k, r in enumerate(D.REASONS)}
 
-    def keep(i, j):
-        """Whether the pair is listed: no filter, or it is in either side's name."""
+    only_app = getattr(args, "app", False)
+    from .export import is_framework
+
+    def own(side, i):
+        """Whether function `i` is declared in a library that is not Dart's or
+        Flutter's, the rule of `libraries -a`. Code the snapshot places in no library
+        is not shown to be the app's."""
+        lib = side.owner.get(side.starts[i], ("", ""))[0] if i >= 0 else ""
+        return bool(lib) and not is_framework(lib)
+
+    def named(i, j):
+        """No filter, or it is in either side's name."""
         return (not want or (i >= 0 and want in old.label(i).lower())
                 or (j >= 0 and want in new.label(j).lower()))
+
+    def keep(i, j):
+        """Whether the pair is listed: by -f, and with --app by either side's
+        library, since an obfuscated build names none."""
+        return named(i, j) and (not only_app or own(old, i) or own(new, j))
     changed = sorted(((i, j, why) for i, j, why, _w in d.changed if keep(i, j)),
                      key=lambda c: (rank[c[2][0]], old.starts[c[0]]))
     undecided = sorted(((i, j, why) for i, j, why, _w in d.undecided if keep(i, j)),
@@ -1062,6 +1077,20 @@ def cmd_diff(args) -> int:
     added = [j for j in d.added if keep(-1, j)]
     groups = [(a, b) for a, b in d.groups
               if any(keep(i, -1) for i in a) or any(keep(-1, j) for j in b)]
+    left_out = None
+    if only_app:
+        # How much --app took out of each list, counted before --only empties any.
+        whole = {"changed": sum(named(i, j) for i, j, _w, _k in d.changed),
+                 "undecided": sum(named(i, j) for i, j, _w, _k in d.undecided),
+                 "removed": sum(named(i, -1) for i in d.removed),
+                 "added": sum(named(-1, j) for j in d.added),
+                 "lookalike": sum(any(named(i, -1) for i in a)
+                                  or any(named(-1, j) for j in b)
+                                  for a, b in d.groups)}
+        kept = {"changed": len(changed), "undecided": len(undecided),
+                "removed": len(removed), "added": len(added),
+                "lookalike": len(groups)}
+        left_out = {k: {"left_out": whole[k] - kept[k], "of": whole[k]} for k in whole}
     same = []
     if args.only:
         changed = changed if args.only == "changed" else []
@@ -1159,6 +1188,12 @@ def cmd_diff(args) -> int:
                               "old": [one(old, i) for i in cut(a)],
                               "new": [one(new, j) for j in cut(b)]}
                              for a, b in cut(groups)]}
+        if left_out is not None:
+            doc["app"] = {
+                "keeps": "a function declared in a library that is not dart: or "
+                         "package:flutter, in either build. The summary counts every "
+                         "function",
+                **left_out}
         if args.only == "unchanged":
             doc["listed"]["unchanged"] = len(same)
             doc["unchanged"] = [{"basis": ["proof"], "matched_by": D.BY[d.by[i]],
@@ -1181,6 +1216,12 @@ def cmd_diff(args) -> int:
 
     for note in notes:
         print(comment(f"// {note}"), file=sys.stderr)
+    if left_out is not None:
+        print(comment(
+            "// --app lists a function declared outside dart: and package:flutter, "
+            "and leaves out " + ", ".join(
+                f"{v['left_out']} of {v['of']} {k}" for k, v in left_out.items())
+            + ". The counts below are of every function"))
     for which, side in (("old", old), ("new", new)):
         print(comment(f"// {which}  {side.src.label}  Dart {side.dart}  "
                       f"{side.n} functions"))
@@ -2807,6 +2848,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("new", metavar="<new>", help="the later build")
     p.add_argument("-f", "--filter", metavar="STR",
                    help="list only functions whose name in either build matches")
+    p.add_argument("-a", "--app", action="store_true",
+                   help="list only functions declared outside dart: and "
+                        "package:flutter, as `libraries -a` does; the first line says "
+                        "how many each list leaves out")
     p.add_argument("--only", choices=("changed", "undecided", "added", "removed",
                                       "unchanged", "position", "lookalike"),
                    help="list only one group: changed, undecided, added, removed, "
