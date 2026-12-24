@@ -920,6 +920,56 @@ def test_a_container_listing_escapes_the_names_it_was_given(tmp_path):
     assert "a\\u202egnp.key_[31m" in listed["summary.txt"], listed["summary.txt"]
 
 
+def test_an_address_pasted_without_0x_is_read_as_one_and_said():
+    """`disasm F 1eebac` said "no function named", and `disasm F 224384` printed the
+    function decimal 224384 is in, another one, without a word."""
+    _needs_capstone()
+    import json
+    import jadart
+    from helpers import _fresh
+    from jadart.disasm import bare_hex, load_instructions, named_ranges
+    assert [bare_hex(t) for t in ("1eebac", " 1EEBAC ", "224384", "0x1eebac", "add",
+                                  "addr", "", "f" * 17)] == [
+        0x1eebac, 0x1eebac, None, None, 0xadd, None, None, None]
+    image, fr, _hdr = load_instructions(CLEAN)
+    want = named_ranges(image, fr, "0x1eebac")
+    assert want[0][0] == "benchWithdraw"
+    for cmd in ("disasm", "lift"):
+        for text in ("1eebac", "1EEBAC", "1eebb4"):         # the last is inside it
+            rc, out, err = _fresh([cmd, CLEAN, text])
+            assert rc == 0 and "benchWithdraw" in out.splitlines()[0], (cmd, text)
+            assert err == (f"jadart: no function is named {text!r}: read as the number "
+                           f"0x{text.lower()}\n")
+            assert out == _fresh([cmd, CLEAN, "0x" + text])[1]
+        # Not an address of this binary: said, with where the code is.
+        rc, out, err = _fresh([cmd, CLEAN, "ffeebac"])
+        assert rc == 1 and out == "" and err == (
+            "jadart: no function named 'ffeebac' recovered; as an address, 0xffeebac is "
+            f"not in the code, which runs from 0x{image.anchor_va:x} to "
+            f"0x{image.anchor_va + len(image.text):x}\n")
+        # A name that is not hex digits gets no such tail, and 0x forms no note.
+        rc, out, err = _fresh([cmd, CLEAN, "noSuchFunctionHere"])
+        assert rc == 1 and err == (
+            "jadart: no function named 'noSuchFunctionHere' recovered\n")
+        assert _fresh([cmd, CLEAN, "0x1eebac"])[2] == ""
+        assert _fresh([cmd, CLEAN, "benchWithdraw"])[2] == ""
+        # Decimal stays decimal, as documented, but says where the hex reading starts.
+        rc, out, err = _fresh([cmd, CLEAN, "224384"])
+        assert rc == 0 and "copyInverse" in out.splitlines()[0]
+        assert err == ("jadart: 224384 is read as a decimal number and is inside the "
+                       "function at 0x16d234; write 0x224384 for the function that "
+                       "starts at that address\n")
+        assert _fresh([cmd, CLEAN, "128"])[::2] == (0, "")  # 0x128 starts nothing
+    # A function whose name is hex digits is found by its name first.
+    names = {fr.names.get(nr) for _ref, nr, _ow, _kt in fr.functions}
+    hexy = sorted(n for n in names if n and bare_hex(n) is not None)
+    assert "add" in hexy
+    assert all(nm.split(".")[-1] == "add" for nm, _cr in named_ranges(image, fr, "add"))
+    assert json.loads(_fresh(["-j", "lift", CLEAN, "1eebac"])[1])["functions"][0][
+        "va"] == 0x1eebac
+    assert jadart.decompile(CLEAN, "1eebac")[0]["name"] == "benchWithdraw"
+
+
 def test_a_range_with_no_name_is_labelled_by_its_address_and_read_back():
     """`sub_0x<n>` carries the address the rest of the output prints for the range, and
     the label, or the number in it, reaches that range.

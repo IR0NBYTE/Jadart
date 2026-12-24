@@ -708,8 +708,7 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
     seen_pc = set()
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
 
-    addr = _parse_addr(name, image)
-    if addr is not None:
+    def at(addr):
         cr = by_pc.get(addr)
         if cr is None:                     # inside a range rather than at its start
             cr = next((c for c in image.all_ranges
@@ -722,6 +721,10 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
         from .callgraph import range_names
         nm = range_names(image, fr).get(cr.pc_offset, ("",))[0]
         return [(nm or sub_label(image, cr.pc_offset), cr)]
+
+    addr = _parse_addr(name, image)
+    if addr is not None:
+        return at(addr)
 
     # Matched as printed: a name holding a control character is escaped everywhere it
     # appears (#74) and a long one is cut (#94), so the printed spelling must read back.
@@ -763,7 +766,20 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
         collect(lambda nm: "@" in nm and bare_name(nm) == name)
     if not out and "." in name:
         out = _owned_ranges(image, fr, name)
+    if not out and bare_hex(name) is not None:
+        # `1eebac`, an address pasted without its `0x`. Last, so that a function called
+        # `add` or `face` is still found by its name.
+        out = at(_parse_addr("0x" + name.strip(), image))
     return out
+
+
+def bare_hex(text: str):
+    """The number `text` spells if it is hex digits with no `0x` and at least one letter
+    among them, else None. All digits is a decimal number (_parse_addr)."""
+    t = text.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{1,16}", t) and not t.isdigit():
+        return int(t, 16)
+    return None
 
 
 #: The key Dart appends to a library-private name, `_State@1234`, wherever it stands.

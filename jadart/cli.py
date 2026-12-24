@@ -444,6 +444,36 @@ def _shared_by(image, fr, cr) -> dict:
     return {"shared_by": names} if names else {}
 
 
+def _no_such_address(image, text: str) -> str:
+    """What to add to "no function named" when `text` is hex digits without `0x`: it
+    was tried as an address, and no code is there."""
+    from .disasm import bare_hex
+    n = bare_hex(text)
+    if n is None or image.anchor_va is None:
+        return ""
+    lo = image.anchor_va
+    return (f"; as an address, 0x{n:x} is not in the code, which runs from 0x{lo:x} to "
+            f"0x{lo + len(image.text):x}")
+
+
+def _say_how_read(image, text: str, ranges) -> None:
+    """A line on stderr where a number without `0x` was read in a way its writer may
+    not expect: as hex since no function has that name, or as decimal where the same
+    digits in hex are where a function starts."""
+    from .disasm import bare_hex, va_of, _parse_addr
+    t = text.strip()
+    if bare_hex(t) is not None and len(ranges) == 1 and ranges[0][0] != t:
+        error(f"no function is named {t!r}: read as the number 0x{bare_hex(t):x}")
+    elif t.isdigit() and len(ranges) == 1 and image.anchor_va is not None:
+        as_hex = _parse_addr("0x" + t, image)
+        cr = ranges[0][1]
+        if as_hex != cr.pc_offset and any(c.pc_offset == as_hex
+                                          for c in image.all_ranges):
+            error(f"{t} is read as a decimal number and is inside the function at "
+                  f"0x{va_of(image, cr.pc_offset):x}; write 0x{t} for the function "
+                  f"that starts at that address")
+
+
 def cmd_lift(args) -> int:
     """Tier 3 for a single function, including top-level ones that belong to no class."""
     from .disasm import (load_instructions, named_ranges, disassemble_range, annotate,
@@ -467,8 +497,10 @@ def cmd_lift(args) -> int:
             return emit({"ok": False, "symbol": args.symbol, "count": 0,
                          "functions": [], "error": "no function of that name recovered"},
                         EXIT_MISS)
-        print(f"jadart: no function named {args.symbol!r} recovered", file=sys.stderr)
+        error(f"no function named {args.symbol!r} recovered"
+              + _no_such_address(image, args.symbol))
         return EXIT_MISS
+    _say_how_read(image, args.symbol, ranges)
     many = _many_matches(args, image, fr, ranges)
     if many is not None:
         return many
@@ -570,8 +602,10 @@ def cmd_disasm(args) -> int:
         if as_json:
             return emit({"ok": False, "symbol": args.symbol, "count": 0, "functions": [],
                          "error": "no function of that name recovered"}, EXIT_MISS)
-        error(f"no function named {args.symbol!r} recovered")
+        error(f"no function named {args.symbol!r} recovered"
+              + _no_such_address(image, args.symbol))
         return EXIT_MISS
+    _say_how_read(image, args.symbol, ranges)
     many = _many_matches(args, image, fr, ranges)
     if many is not None:
         return many
