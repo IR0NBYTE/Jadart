@@ -3099,17 +3099,27 @@ def _call_forgets(mn: str, note: str) -> frozenset:
 
     For most calls that is the result register, which `bl` and `blr` both set, and the
     volatile set `_clobber_call` forgets. A stub that `_classify_stub` marks "suppress"
-    gives the register file back, so there it is the result register, LR and what any
-    stub may write without saving it, x16 and x17 (`_STUB_SCRATCH`). A stub whose name
-    says `WithoutFPURegs` keeps no FPU register and adds the d registers of
+    gives the register file back, so there it is LR and what any stub may write
+    without saving it, x16 and x17 (`_STUB_SCRATCH`). A stub whose name says
+    `WithoutFPURegs` keeps no FPU register and adds the d registers of
     `_CALL_CLOBBERS` (#508). A type-testing stub gives back four registers only, so
-    there it is the volatile set less `_TTS_KEEPS` (#510)."""
+    there it is the volatile set less `_TTS_KEEPS` (#510).
+
+    None of the three hands a result back, so the result register is not among them.
+    The stack overflow stubs push and pop every register round the runtime call and
+    store no result (GenerateSharedStubGeneric, stub_code_compiler_arm64.cc:287-312,
+    and stub_code_compiler.cc:1708-1720, at 3.12.2). The write barrier's spills what
+    it uses, x2 to x4 (:2052-2053). A type-testing stub keeps the instance, which is
+    in the result register (TypeTestABI::kPreservedAbiRegisters,
+    constants_arm64.h:237-253). With the result register counted, the slow path of a
+    stack check in a loop was a write of x0 to every join round it, and a value x0
+    held across the loop printed as the bare register."""
     stub = _stub_of(note) if mn == "bl" else None
     # `_CALL_CLOBBERS` is read at each call because arm32 rebinds it.
     if stub is not None and stub[0] == "suppress":
         return _stub_forgets("TypeTest" if "TypeTest" in note else
                              "WithoutFPURegs" if "WithoutFPURegs" in note else "",
-                             _CALL_CLOBBERS, _T.ret_int, _lr(), _TTS_KEEPS)
+                             _CALL_CLOBBERS, _lr(), _TTS_KEEPS)
     return _with(_CALL_CLOBBERS, _T.ret_int)
 
 
@@ -3124,12 +3134,12 @@ def _with(regs: frozenset, reg: str) -> frozenset:
 @functools.lru_cache(64)
 
 
-def _stub_forgets(kind: str, clobbers: frozenset, ret: str, lr: str,
+def _stub_forgets(kind: str, clobbers: frozenset, lr: str,
                   tts_keeps: frozenset) -> frozenset:
     """`_call_forgets` for a stub that gives the register file back. `kind` is the part
     of its name that says what it does not give back. The target's registers are
     arguments, so that a cached answer belongs to one target (#596)."""
-    got = {ret, lr} | _STUB_SCRATCH
+    got = {lr} | _STUB_SCRATCH
     if kind == "TypeTest":
         got |= clobbers - tts_keeps
     elif kind:
@@ -3159,6 +3169,11 @@ def _stub_kills(note: str, de: int) -> int:
     got = _stub_defs(note, None)
     return de if got is None else _reg_mask(got)
 
+
+#: `_stub_kills(note, -1)` by note: -1 for a row that is no call to a stub that gives
+#: the register file back. A hit costs no call, for the pass that asks at every `bl` of
+#: every block (#346). Emptied where the target changes, as the masks are its own.
+_STUB_KILL = _Memo(lambda note: _stub_kills(note, -1))
 
 #: `_addr_facts`' fact for a register that may hold a value arithmetic made.
 _AF_CALC = ("c",)
@@ -5107,8 +5122,10 @@ def _liveness(blocks) -> tuple:
     use, dfn = {}, {}
     for b, blk in blocks.items():
         u = d = 0
-        for (_a, mn, o, _n) in blk.insns:
+        for (_a, mn, o, n) in blk.insns:
             de, us = _DEFUSE_CACHE[mn][o].masks
+            if mn == "bl" and "_iso_stub_" in n:
+                de = _stub_kills(n, de)
             u |= us & ~d
             d |= de
         use[b], dfn[b] = u, d
@@ -8859,6 +8876,10 @@ class Lifter:
                     for k in range(len(blk.insns) - 1, -1, -1):
                         after[k] = m
                         de, us = _DEFUSE_CACHE[blk.insns[k][1]][blk.insns[k][2]].masks
+                        if blk.insns[k][1] == "bl" and "_iso_stub_" in blk.insns[k][3]:
+                            kept = _STUB_KILL[blk.insns[k][3]]     # as `_lift_block`
+                            if kept != -1:
+                                de = kept
                         m = us | more.get(k, 0) | (m & ~de)
                 for k, dst in zip(keys, ops):
                     if after[i] & _reg_mask((canon(dst),)):
@@ -13413,7 +13434,9 @@ class Lifter:
             exc = g(_T.ret_int)        # captured before the call clobbers it (throw)
             allocs = "_iso_stub_Allocate" in note
             kept = self._keep_saved(st) if allocs else _NO_REGS
-            st.set(_T.ret_int, V(_T.ret_int, P_ATOM))
+            stub = _stub_of(note)
+            if stub is None or stub[0] != "suppress":
+                st.set(_T.ret_int, V(_T.ret_int, P_ATOM))
             # Read the outgoing area before dropping it, as `blr` does. `entry_arity`
             # declines when the callee reads its arguments off the stack, and the outgoing
             # area is where the caller pushed them.
@@ -13423,7 +13446,6 @@ class Lifter:
             # A direct call consumes the outgoing area as an indirect one does. Left
             # behind, its arguments would be read back as those of the next `blr`.
             _drop_outgoing(st)
-            stub = _stub_of(note)
             if stub is not None:                # a VM runtime stub, not a source call
                 kind, label = stub
                 if kind == "suppress":
@@ -13436,7 +13458,7 @@ class Lifter:
                     # The exceptions are LR, which the `bl` itself writes (#162), and what
                     # `_stub_defs` says any stub may write: x16 and x17, and the d
                     # registers at a stub whose name says it keeps no FPU register (#508).
-                    # x0 was set above.
+                    # x0 is not one: it holds what it held (`_call_forgets`).
                     st.forget(_lr())
                     # A type-testing stub gives back only four registers (`_TTS_KEEPS`).
                     # `_call_forgets` lists the rest, whatever they held before the call
@@ -16065,6 +16087,12 @@ class Lifter:
                 de, us = _DEFUSE_CACHE[insns[k][1]][insns[k][2]].masks
                 if insns[k][1] == "ret":
                     us = self._ret_use(insns[k][0], us)
+                elif insns[k][1] == "bl" and "_iso_stub_" in insns[k][3]:
+                    # A stub that gives the registers back writes what the walk
+                    # forgets at it and no more, as for every other liveness here.
+                    kept = _STUB_KILL[insns[k][3]]
+                    if kept != -1:
+                        de = kept
                 m = us | more.get(k, 0) | (m & ~de)
         self._insns, self._row_live = insns, after
         # Registers live into a join this block feeds (a successor more than one block
@@ -22218,6 +22246,7 @@ def use_target(tgt: Target):
     _DEFUSE_INTERN.clear()              # `named` leaves out this target's own registers
     _AF_ROW_CACHE.clear()
     _SPELLED_BIT.clear()
+    _STUB_KILL.clear()
     FPU_ARG_REGS, _TTS_KEEPS = tgt.fpu_args, tgt.tts_keeps
     _FPU_MASKS = [_reg_mask((r,)) for r in FPU_ARG_REGS]
     _SITE_MASKS = _site_masks()
@@ -22239,6 +22268,7 @@ def use_target(tgt: Target):
         _AF_ROW_CACHE.clear()
         _AF_ROW_CACHE.update(af_rows)
         _SPELLED_BIT.clear()
+        _STUB_KILL.clear()
 
 
 class Tier3Graph(NamedTuple):

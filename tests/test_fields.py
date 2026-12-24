@@ -214,16 +214,17 @@ def test_a_cast_names_the_fields_of_the_value_it_let_through():
     # only if x0 is assignable to the Type in x8, and an inline check that jumps to the
     # same place proves it for the classes it accepts, so on the edges after the cast,
     # and only there, the value's slots have the class's names. A read BEFORE the cast of
-    # the very same slot keeps its offset (#240).
+    # the very same slot keeps its offset (#240). x0 is a copy of x1 and the stub gives it
+    # back, so the value past the cast prints as x1.
     after = [("ldur", "x5, [x0, #0x13]")]
     out = _cast_body(_cast_rows(tail=after), _cast_layout())
     assert "x20.field_0x8 = x1.field_0x14;" in out, out
-    assert "x20.field_0x10 = x0.next;" in out, out
+    assert "x20.field_0x10 = x1.next;" in out, out
     # A cid no instance can have, an abstract class's, is no counterexample, and nor is
     # one the class table leaves unused above the VM's own.
     for cid in (9, 30):
         out = _cast_body(_cast_rows(cid=cid, tail=after), _cast_layout())
-        assert "x0.next" in out, (cid, out)
+        assert "x1.next" in out, (cid, out)
     # Through a frame slot the value is spilled to across a call, and back.
     out = _cast_body(_cast_rows(head=[("stur", "x1, [x29, #-8]")],
                                 tail=[("bl", "#0x800"), ("ldur", "x0, [x29, #-8]")]
@@ -1562,7 +1563,8 @@ def test_each_copy_of_a_row_is_read_as_its_own_way_in_leaves_it():
         src = _WAYS_425.format(a=a, b=b, tail="ldur x0, [x0, #0x13]")
         out = _cast_body([(mn, op, stub) if mn == "bl" else (mn, op)
                           for mn, op in _rows_485(src, 0)], _cast_layout())
-        assert out.count("return x0.next;") == 1, (a, out)
+        # (past the cast x0 is the x1 it was copied from; the other way never set it)
+        assert out.count("return x1.next;") == 1, (a, out)
         assert out.count("return x0.field_0x14;") == 1, (a, out)
 
     state = _double_408((), ("d0",), False)

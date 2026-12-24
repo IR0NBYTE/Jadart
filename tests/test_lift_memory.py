@@ -2429,7 +2429,10 @@ def test_a_write_barrier_is_cut_only_where_its_rows_are_the_barrier():
     # A branch past more than the call: the rows it skips and the call there print.
     got = _lift_485("mov x12, #7\ntst x16, x28, lsr #32\nb.eq LF\nbl WB\nLA:\n"
                     + _STORE_509 + "LF:\nbl CALL\nb LA\n")
-    assert test in got and any(ln.endswith("= foo(...);") for ln in got), got
+    # (the barrier's way prints nothing, the stub giving back what it was handed, so
+    # the test is of the other way)
+    other = "if ((x16 & (HEAP >>> 32)) == 0) {"
+    assert other in got and any(ln.endswith("= foo(...);") for ln in got), got
 
 
 def test_guard_the_write_barriers_compiled_code_has_are_still_cut():

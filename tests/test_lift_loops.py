@@ -7,7 +7,8 @@ from helpers import (
     _CHECK_423, _CHECK_485, _FIRST_485, _FORMS_333, _LOOP_574, _MONO_ROWS, _RANGE_424,
     _SLOW_485, _STACK_424, _STORE_485, _THROW_424, _ahead_486, _capstone_available,
     _chain_584, _checks_485, _count_505, _gotos_kept, _graphs_282, _lift, _lift_340,
-    _lift_485, _lift_502, _lift_asm, _lift_noted, _lift_rows, _no_gotos_425, _pair_502,
+    _lift_485, _lift_502, _lift_asm, _lift_noted, _lift_rows, _no_gotos_425, _noted_509,
+    _pair_502,
     _rows_333, _rows_485, _rows_noted_425, _second_485, _skip, _tag_read,
 )
 
@@ -2109,20 +2110,21 @@ def test_the_walk_and_the_loop_sets_read_one_list_at_a_type_testing_stub():
     """What the walk forgets at a type testing stub and what a loop is told the stub
     may write were two lists, and the walk's was the shorter. Both are `_call_forgets`
     now: the registers a call may write but for the four the stub hands back, on arm64
-    and under arm32's names (#510)."""
+    and under arm32's names (#510). The result register is in neither list: none of
+    these stubs hands a result back."""
     import jadart.expr as E
     tts = "  ; -> _iso_stub_DefaultTypeTestStub"
     got = E._call_forgets("bl", tts)
     assert E._stub_defs(tts, frozenset(("x0",))) == got
-    assert got == (E._A64_CLOBBERS - {"x1", "x2", "x8"}), sorted(got)
-    assert {"x3", "x7", "x14", "x16", "x17", "d0", "d30", "x0", "x30"} <= got
+    assert got == (E._A64_CLOBBERS - {"x0", "x1", "x2", "x8"}), sorted(got)
+    assert {"x3", "x7", "x14", "x16", "x17", "d0", "d30", "x30"} <= got
     for other in ("  ; -> _iso_stub_StackOverflowSharedWithFPURegsStub",
                   "  ; -> _iso_stub_WriteBarrierWrappersStub"):
-        assert E._call_forgets("bl", other) == {"x0", "x30", "x16", "x17"}, other
+        assert E._call_forgets("bl", other) == {"x30", "x16", "x17"}, other
     with E.use_target(E.ARM32):
         got = E._call_forgets("bl", tts)
-        assert {"r3", "r9", "r12", "d0", "d7", "r0", "r14"} <= got, sorted(got)
-        assert not got & {"r1", "r2", "r8"}, sorted(got)
+        assert {"r3", "r9", "r12", "d0", "d7", "r14"} <= got, sorted(got)
+        assert not got & {"r0", "r1", "r2", "r8"}, sorted(got)
 
 
 def test_guard_a_loop_past_a_type_testing_stub_reads_its_names():
@@ -3532,3 +3534,134 @@ def test_a_label_past_a_loop_reads_no_name_the_loop_took_back():
     at = next(i for i, ln in enumerate(got) if ln.startswith("goto L_"))
     under = got[got.index(got[at][5:-1] + ":") + 1]
     assert under == "x20.field_0x18 = x9 + 1;", got
+
+
+#: A value loaded into x0, a loop whose header is a stack check and that never writes
+#: x0, and x0 pushed for a call past the loop: `_grow` in `List.addAll` of Dart 2.18.
+#: The two holes take rows for the loop's body and the rows of the check's slow path.
+_KEPT_X0 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    ldr x0, [x29, #0x18]
+    ldr x4, [x29, #0x10]
+    ldr x6, [x29, #0x20]
+    cmp x4, x6
+    b.le DONE
+    mov x3, x6
+    LOOP:
+    ldr x16, [x26, #0x48]
+    cmp x15, x16
+    b.ls SLOW
+    BACK:
+    {body}
+    lsl x6, x3, #1
+    orr x3, x6, #3
+    cmp x4, x3
+    b.gt LOOP
+    stp x3, x0, [x15, #-0x10]!
+    bl CALL
+    add x15, x15, #0x10
+    DONE:
+    mov x0, x22
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    SLOW:
+    {slow}
+    b BACK
+"""
+
+
+def _kept_x0(body="nop", slow="bl SOVF"):
+    """Tier 3 of `_KEPT_X0`, and the first argument of its call to foo."""
+    got = _lift_485(_KEPT_X0.format(body=body, slow=slow))
+    call = [ln for ln in got if "foo(" in ln and "foo(...)" not in ln][-1]
+    return got, call[call.index("foo(") + 4:].split(",")[0]
+
+
+def test_a_register_keeps_its_value_past_a_stub_that_gives_it_back():
+    """The stack overflow, write barrier and type-testing stubs hand no result back
+    and keep x0, and each was counted as a write of it. The slow path of a stack check
+    in a loop was then a write of x0 on the way round, so a value loaded into x0
+    before the loop and pushed after it printed as the bare register, which reads as
+    the value the function was called with: `_grow(x0, t4)` for `_grow(t0, t4)`."""
+    from jadart.expr import _call_forgets
+    for stub in ("StackOverflowSharedWithoutFPURegsStub", "WriteBarrierWrappersStub",
+                 "StackOverflowSharedWithFPURegsStub", "ArrayWriteBarrierStub",
+                 "DefaultTypeTestStub"):
+        gone = _call_forgets("bl", "  ; -> _iso_stub_" + stub)
+        assert "x0" not in gone and {"x16", "x17", "x30"} <= gone, stub
+    assert "x0" in _call_forgets("bl", "  ; -> foo")
+    assert "x0" in _call_forgets("bl", "  ; -> _iso_stub_AllocateDoubleStub")
+    got, first = _kept_x0()
+    assert got[0] == "var t0 = FP.field_0x18;" and first == "t0", got
+    assert not [ln for ln in got if "x0" in ln], got
+
+
+def test_guard_a_register_a_loop_or_its_slow_path_writes_is_not_the_value_before_it():
+    """A guard, which passes without the fix: where the loop's body writes x0, or the
+    slow path is no stack overflow stub's or writes x0 before the stub, x0 past the
+    loop is not what was loaded before it."""
+    for kw in (dict(body="add x0, x0, #8"), dict(body="ldur x0, [x3, #7]"),
+               dict(slow="bl CALL"), dict(slow="mov x0, x22\n    bl SOVF")):
+        got, first = _kept_x0(**kw)
+        assert first != "t0", (kw, got)
+    # the slow path that calls: its result is a way round the loop of its own
+    got, _first = _kept_x0(slow="bl CALL")
+    assert [ln for ln in got if ln.endswith("= foo(...);")], got
+
+
+def test_a_register_the_loop_writes_past_a_stack_check_has_the_loop_s_name():
+    """With the fix, the same four print the name each way round the loop sets, and
+    not the bare register."""
+    for kw in (dict(body="add x0, x0, #8"), dict(body="ldur x0, [x3, #7]"),
+               dict(slow="bl CALL"), dict(slow="mov x0, x22\n    bl SOVF")):
+        got, first = _kept_x0(**kw)
+        assert first not in ("t0", "x0") and first[0] == "t", (kw, got)
+
+
+_IN_LINE = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    {rows}
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+"""
+
+
+def test_a_value_read_past_a_stub_called_in_line_is_live_before_it():
+    """The liveness a block's rows are walked with took every `bl` for a write of the
+    volatile registers. So an argument read off the frame into x0 and cast was not
+    live past the type-testing stub, took no name, and printed as the bare register
+    where it was stored. A stub writes there what the walk forgets at it."""
+    cast = _lift_485(_IN_LINE.format(rows="ldr x0, [x29, #0x10]\n    bl TTS\n"
+                                          "    stur w0, [x1, #7]"))
+    assert cast == ["var t0 = FP.field_0x10;", "x1.field_0x8 = t0;", "return t0;"], cast
+    # x3 is none of the four a type-testing stub keeps
+    lost = _lift_485(_IN_LINE.format(rows="ldr x3, [x29, #0x10]\n    bl TTS\n"
+                                          "    stur w3, [x1, #7]\n    mov x0, x22"))
+    assert lost == ["var x3_unknown;", "x1.field_0x8 = x3_unknown;",
+                    "return NULL;"], lost
+    kept = _lift_485(_IN_LINE.format(rows="ldur w0, [x2, #7]\n    stur w0, [x1, #7]\n"
+                                          "    bl WB\n    stur w0, [x1, #11]"))
+    assert kept[-2:] == ["x1.field_0xc = t0;", "return t0;"], kept
+    # a call's result is the call's, and what x4 held is gone
+    call = _lift_485(_IN_LINE.format(rows="ldr x0, [x29, #0x18]\n    ldr x4, [x29, #0x10]"
+                                          "\n    bl CALL\n    bl WB\n"
+                                          "    stur w0, [x4, #7]"))
+    assert call == ["var x4_unknown;", "var t1 = foo(...);",
+                    "x4_unknown.field_0x8 = t1;", "return t1;"], call
+
+
+def test_the_liveness_of_a_function_keeps_what_a_stub_gives_back():
+    """`_liveness`, which says whether a test's write is still wanted where it would be
+    carried to, took a stub for a write of every volatile register too."""
+    from jadart.expr import _liveness, _reg_mask, tier3_graph
+    rows = _noted_509(_rows_485(_IN_LINE.format(
+        rows="cbz x5, L\n    L:\n    bl SOVF\n    stur w0, [x2, #7]"), 0x1000), 0x1000)
+    blocks = tier3_graph(rows).blocks
+    at = next(b for b in blocks if any(r[1] == "bl" for r in blocks[b].insns))
+    live = _liveness(blocks)[0][at]
+    assert live & _reg_mask(("x0",)) and live & _reg_mask(("x2",)), live
+    assert not live & _reg_mask(("x16",))
