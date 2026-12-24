@@ -2037,6 +2037,7 @@ def _answer(parser, argv, src, color, room):
     server stands a few frames deeper, so the recursion limit moves by the difference
     and the output is the same."""
     from .serve import headroom
+    _JSON[0] = False                  # a line refused here is the client's to refuse
     try:
         asked = parser.parse_args(argv)
     except SystemExit:
@@ -2179,6 +2180,30 @@ def _minutes(text) -> float:
     return value
 
 
+class _Parser(argparse.ArgumentParser):
+    """An ArgumentParser whose refusal of a command line is a JSON document when the
+    line asks for JSON, as every other failure is. The parser of each command is one
+    too: argparse makes them of the class of the parser they are added to."""
+
+    def error(self, message):
+        if not _JSON[0]:
+            super().error(message)
+        _write_json({"ok": False, "error": f"{self.prog}: {message}",
+                     "type": "UsageError", "exit": EXIT_USAGE})
+        self.exit(EXIT_USAGE)
+
+
+def _asks_json(argv) -> bool:
+    """Whether a command line that has not been parsed yet carries `-j` or `--json` as
+    a word of its own, before any `--`."""
+    for a in argv:
+        if a == "--":
+            return False
+        if a in ("-j", "--json"):
+            return True
+    return False
+
+
 def _common() -> argparse.ArgumentParser:
     """Options accepted both before and after the command word.
 
@@ -2226,7 +2251,7 @@ def _add_sigs(p) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     common = _common()
-    ap = argparse.ArgumentParser(
+    ap = _Parser(
         prog="jadart", parents=[common],
         description="Reverse-engineering toolkit for Flutter/Dart AOT snapshots.",
         epilog=_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2510,7 +2535,7 @@ def _legacy_parser() -> argparse.ArgumentParser:
     add_help=False because `-h` is intercepted before this parser runs, and someone asking
     for help should not get the legacy usage line.
     """
-    ap = argparse.ArgumentParser(prog="jadart", add_help=False)
+    ap = _Parser(prog="jadart", add_help=False)
     ap.add_argument("libapp")
     ap.add_argument("--lenient", action="store_true")
     ap.add_argument("--names", action="store_true")
@@ -2582,6 +2607,8 @@ def main(argv=None) -> int:
             pass                      # not a real stream (a StringIO in the tests), fine
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
+    # Before the line is parsed: a line the parser refuses is answered in JSON too.
+    _JSON[0] = _asks_json(argv)
 
     if not argv:
         parser.print_help(sys.stderr)
