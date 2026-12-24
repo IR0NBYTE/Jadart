@@ -5669,7 +5669,8 @@ def _d0_callee(callees):
     return named
 
 
-def _d0_result_reads(blocks, entry, returned, named, roots=()) -> frozenset:
+def _d0_result_reads(blocks, entry, returned, named, roots=(),
+                     indirect=False) -> frozenset:
     """The calls whose result in d0 the code goes on to read, of those `named` says are
     calls to a function that returns d0 (_d0_callee). What such a call leaves in d0
     reaches an instruction that reads it, or a `ret` that hands d0 back (`returned`,
@@ -5678,7 +5679,8 @@ def _d0_result_reads(blocks, entry, returned, named, roots=()) -> frozenset:
     Any other call writes d0. A stub that gives every register back keeps it, and so
     does a slow path's save and restore around one (_rv_push, _rv_pop). arm64 only, as
     _rv_def_use is. `roots` are the proven entries no edge reaches (Lifter.roots), each
-    entered, as the entry is, with no call's result in d0 (#278)."""
+    entered, as the entry is, with no call's result in d0 (#278). `indirect` asks about
+    the calls through a register as well, which `named` cannot tell apart."""
     if not _T.a64:
         return frozenset()
     read_, call_, write_ = range(3)
@@ -5693,7 +5695,7 @@ def _d0_result_reads(blocks, entry, returned, named, roots=()) -> frozenset:
             c = _rv_call(mn, note)
             if c is not False:
                 if c:
-                    direct = mn == "bl" and "_iso_stub_" not in note
+                    direct = "_iso_stub_" not in note and (mn == "bl" or indirect)
                     row.append((a, call_ if direct else write_))
                     insn[a] = (mn, op, note)
                 continue
@@ -7735,6 +7737,9 @@ class Lifter:
         #: which of them have their double read (_d0_result_reads).
         self.callees = None
         self._d0_calls = None
+        self._d0_reads = None
+        #: the call whose d0 `_d0_is_result` said is its result, for `_result`.
+        self._d0_left = None
         #: () -> bool, whether this function hands back two values, x0 and x1, a record of
         #: two fields unboxed (#502); and the answer, once asked. It starts as False, so a
         #: function with no resolver to ask makes no call.
@@ -7748,7 +7753,8 @@ class Lifter:
     #: gains the answer for a block, a row or a callee not asked about before.
     #: `_crossings` is not one, as it holds `slot_more`, which grows from walk to walk.
     _SAME_EACH_WALK = (
-        "_printed", "_plans", "_rank", "_ret_regs", "_d0_calls", "_table_two",
+        "_printed", "_plans", "_rank", "_ret_regs", "_d0_calls", "_d0_reads",
+        "_table_two",
         "_read_ahead", "_read_in", "_xw", "_vw", "_xp", "_us", "_vo", "_idom", "_dnum",
         "_root_of", "_escaped", "_taint", "_wide", "_ended", "_ridom", "_rnum",
         "_spills", "_slot_marks", "_slot_rows", "_slot_after")
@@ -7893,9 +7899,11 @@ class Lifter:
         # the call is a subtype test cache stub, `result` is the register it answers in,
         # R7 (TypeTestABI::kSubtypeTestCacheResultReg), and that is the one left to
         # `_result`. x0 is then no result and is forgotten like any other register the ABI
-        # lets a call write, and d0 is left as it is at every call whose result is in x0
-        # (#490).
-        rets = ({result, _T.ret_fp} if result else {_T.ret_int, _T.ret_fp}) - {None}
+        # lets a call write (#490). d0 is named here like any other register: where the
+        # call's result is the double, `_result` gives d0 that name after this, and where
+        # it is not, a read of d0 past the call is of what the call left there, which a
+        # bare `d0` would spell as the value the function came in with.
+        rets = {result or _T.ret_int}
         if two:
             # x1 is the call's second value, `_result`'s to name as well (#502).
             rets.add(_T.ret_second)
@@ -7906,6 +7914,8 @@ class Lifter:
                      self._live_after & _DEFUSE_CACHE["blr"]["x0"].masks[0])
                  if r not in rets] if self._live_after else ()
         for r in sorted(again):
+            if r == _T.ret_fp and not (result or two) and self._d0_is_result():
+                continue                # `_result` names it, and a name is not spent
             name, decl = self._mint(st)
             if decl:
                 out.append(decl)
@@ -9014,6 +9024,35 @@ class Lifter:
                                     _d0_callee(self.callees), self.blocks)
         return addr in self._d0_calls
 
+    def _d0_is_result(self) -> bool:
+        """Whether the result of the call being lifted is the double in d0, asked where
+        d0 is read past it: x0 is not read, and a row reads d0 before anything writes
+        it. `_d0_left` keeps the call's address for `_result`.
+
+        A function that calls another and boxes its double has no caller that reads d0
+        after it, so no resolver says the callee returns one. The rows say it: nothing
+        but what the call left is in d0 once it returns, and they read it. That holds
+        for a call through a register too. A callee the resolver says returns x0 is
+        left alone, and so is a stub. A `ret` counts as a read only where it is known
+        to hand d0 back, as in `_d0_read`."""
+        if self._live_after & _reg_mask((_T.ret_int,)):
+            return False
+        at, mn, op, _note = self._insns[self._at][:4]
+        if self._d0_read(at) or self._reads_next(_T.ret_fp):
+            return True
+        if self._d0_reads is None:
+            self._d0_reads = _d0_result_reads(
+                self.blocks, self.entry, self._returned(), lambda *_: True,
+                self.blocks, indirect=True)
+        if at not in self._d0_reads:
+            return False
+        res = self.callees
+        if callable(res) and mn == "bl" and op.strip().startswith("#") and (
+                res(_imm(op.strip())) == _T.ret_int):
+            return False
+        self._d0_left = at
+        return True
+
     def _ret_use(self, addr, us: int) -> int:
         """What the `ret` at `addr` reads as the printed body reads it: only the
         register it hands back, where that is decided. Counting both registers would
@@ -9978,9 +10017,10 @@ class Lifter:
                 return [decl]
         if reg is None:
             reg = _T.ret_int
+            at = self._insns[self._at][0]
             if not self._live_after & _reg_mask((reg,)) and (
-                    self._d0_read(self._insns[self._at][0])
-                    or self._reads_next(_T.ret_fp)):
+                    self._d0_read(at) or self._reads_next(_T.ret_fp)
+                    or self._d0_left == at):
                 reg = _T.ret_fp
         if self._live_after & _reg_mask((reg,)):
             name, decl = self._mint(st, expr)

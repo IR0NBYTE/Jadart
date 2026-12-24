@@ -623,13 +623,19 @@ def test_a_double_result_read_past_the_next_instruction_is_named():
     # call's, which is what this test is about.
     assert lift(reload, "d0")[:3] == [
         "var t0 = foo(...);", "var t1 = (FP - 8).field_0x0;", "t1.field_0x8 = t0;"]
+    # Where neither the callers nor the callee's code say, the rows do: d0 is read
+    # past the call and x0 is not. This expected `foo(...);` and a store of a bare
+    # `d0`, which reads as the value the function came in with.
     assert lift(reload, None)[:3] == [
-        "foo(...);", "var t0 = (FP - 8).field_0x0;", "t0.field_0x8 = d0;"]
+        "var t0 = foo(...);", "var t1 = (FP - 8).field_0x0;", "t1.field_0x8 = t0;"]
+    assert lift(reload, "x0")[:4] == [
+        "var d0_unknown;", "foo(...);", "var t1 = (FP - 8).field_0x0;",
+        "t1.field_0x8 = d0_unknown;"]
     # Where the callers say nothing, the callee's own code decides (code_d0).
     assert lift(reload, None, own=True)[:3] == [
         "var t0 = foo(...);", "var t1 = (FP - 8).field_0x0;", "t1.field_0x8 = t0;"]
     assert lift(reload, None, own=False)[:3] == [
-        "foo(...);", "var t0 = (FP - 8).field_0x0;", "t0.field_0x8 = d0;"]
+        "var t0 = foo(...);", "var t1 = (FP - 8).field_0x0;", "t1.field_0x8 = t0;"]
     mixed = [("cbz", "x1, #0x10", ""), ("bl", "#0x100", "  ; -> foo"), ("b", "#0x14", ""),
              ("nop", "", ""), ("fmov", "d0, #1.0", ""), ("ret", "", "")]
     # (the `nop` nothing reaches goes after the body, and its goto names the else arm)
@@ -669,9 +675,11 @@ def test_a_double_result_read_past_the_next_instruction_is_named():
             ("stur", "d0, [x2, #7]", ""), ("ret", "", ""), ("bl", "#0x300", ""),
             ("b", "#0xc", "")]
     body = lift(loop, None)
-    # The phi's number moves with the names the stub's call site declares; `= d0;` is the
-    # point, that this d0 is the loop's and not a result the call left (#176).
-    m = re.search(r"\b(t\d+) = d0;", "\n".join(body))
+    # The phi's number moves with the names the stub's call site declares. The point is
+    # that the call is given no double result (#176). What the loop reads past it is
+    # what the call left in d0, as it is for x3 beside it: this expected a bare `d0`,
+    # which reads as the value the function came in with.
+    m = re.search(r"\b(t\d+) = d0_unknown;", "\n".join(body))
     assert m and f"t0 = {m.group(1)} + {m.group(1)};" in body, body
 
 

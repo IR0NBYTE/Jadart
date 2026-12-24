@@ -1056,15 +1056,15 @@ def test_a_call_whose_double_result_is_read_names_it():
     res = re.fullmatch(r"var (t\d+) = foo\(\.\.\.\);", got[1])
     assert got[0] == "var x2_unknown;" and res, got
     assert got[2] == f"x2_unknown.field_0x8 = {res.group(1)};", got
-    # A stub's result is an object; the double an allocation is for stays d0.
-    # The stub call declares what it left in x2, which the `ret` reads, where a bare x2
-    # read as the value the function came in with (#176). The allocation and its d0 are
-    # the point.
+    # A stub's result is an object, so the double read past it is not the stub's. It
+    # is not the 1.0 from before the call either: the stub destroys d0, and these rows
+    # do not save it as the compiler's slow path does. This expected a bare `d0`, which
+    # reads as the value the function came in with; it is `d0_unknown` now, as x2 is.
     got = lift([("fmov", "d0, #1.0", ""),
                 ("bl", "#0x300", "  ; -> stub _iso_stub_AllocateDoubleStub"),
                 ("stur", "d0, [x0, #7]", ""), ("mov", "x0, x2", "")])
-    assert got == ["var x2_unknown;", "new double().field_0x8 = d0;",
-                   "return x2_unknown;"], got
+    assert got == ["var d0_unknown;", "var x2_unknown;", "var t2 = new double();",
+                   "t2.field_0x8 = d0_unknown;", "return x2_unknown;"], got
 
 
 def test_which_call_results_are_read_costs_the_same_per_instruction_at_any_length():
@@ -1384,6 +1384,38 @@ def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
     finally:
         sys.setprofile(was)
     assert calls[0] <= _CALLS_346 * 1.01, (calls[0], _CALLS_346)
+
+
+def test_d0_read_past_a_call_is_what_the_call_left_there():
+    """A call destroys every V register. d0 read past one printed bare wherever the
+    call's result had not been named in d0, and a bare register is the value the
+    function came in with. The fixture's 0x140e84 boxes what `parseDouble` hands
+    back, after a row has written x0, and printed `parseDouble(...);` and a store
+    of `d0`. A call whose d0 a row reads, and whose x0 none does, hands back that
+    double. Anywhere else d0 is `d0_unknown`, as d1 was."""
+    def lift(rows):
+        return [ln.strip() for ln in _lift_asm(rows).split("\n")]
+    out = lift([("bl", "#0x4000"), ("mov", "x0, x22"), ("stur", "d0, [x2, #7]"),
+                ("ret", "")])
+    assert out[-3:] == ["var t1 = sub_0x4000(...);", "x2_unknown.field_0x8 = t1;",
+                        "return NULL;"], out
+    # x0 is the result that is read, so what d0 holds is not known.
+    out = lift([("ldur", "d0, [x1, #7]"), ("bl", "#0x4000"), ("stur", "d0, [x2, #7]"),
+                ("ret", "")])
+    assert "var d0_unknown;" in out and "x2_unknown.field_0x8 = d0_unknown;" in out, out
+    # A call through a register hands a double back the same way: the fixture's
+    # 0x2c92a8 boxes what a C function the thread names left in d0.
+    out = lift([("ldr", "x16, [x26, #0x748]"), ("blr", "x16"),
+                ("ldur", "x0, [x26, #0x60]"), ("stur", "d0, [x0, #7]"), ("ret", "")])
+    assert out[-2] == "THR.field_0x60.field_0x8 = THR.field_0x748(...);", out
+    # Guard: the call's double, read by the next row that touches a result register.
+    out = lift([("bl", "#0x4000"), ("stur", "d0, [x2, #7]"), ("mov", "x0, x22"),
+                ("ret", "")])
+    assert out[-2:] == ["x2_unknown.field_0x8 = t1;", "return NULL;"], out
+    assert not any("d0" in ln for ln in out), out
+    # Guard: a `ret` is no read of d0 where the function hands back x0.
+    out = lift([("bl", "#0x4000"), ("mov", "x0, x22"), ("ret", "")])
+    assert out == ["sub_0x4000(...);", "return NULL;"], out
 
 
 def test_a_selector_offset_keeps_the_shift_of_its_immediate():
@@ -2509,13 +2541,16 @@ def test_a_double_spilled_in_code_no_edge_reaches_is_the_call_s():
 
 def test_a_call_no_edge_reaches_keeps_no_name_where_its_double_is_not_read():
     """A guard for #575: in the same arm, a double written over before the read is not the
-    call's, and a call to a function nothing says returns d0 is not given one."""
+    call's, and a call to a function the resolver says returns x0 is not given one.
+    Where the resolver says nothing the rows decide: this expected the call unnamed
+    and a bare `d0` stored, which reads as the value the function came in with."""
     _needs_capstone()
     over = _arms_575([("fmov", "d0, #1.0"), ("stur", "d0, [x19, #7]")])
     assert "foo(...);" in over and "x19.field_0x8 = 1.0;" in over, over
-    for said in ("x0", None):
-        body = _arms_575([("stur", "d0, [x19, #7]")], said)
-        assert "foo(...);" in body, body
+    body = _arms_575([("stur", "d0, [x19, #7]")], "x0")
+    assert "foo(...);" in body and "x19.field_0x8 = d0_unknown;" in body, body
+    body = _arms_575([("stur", "d0, [x19, #7]")], None)
+    assert "x19.field_0x8 = foo(...);" in body, body
 
 
 def test_a_call_through_another_slot_of_the_thread_is_no_write_barrier():
