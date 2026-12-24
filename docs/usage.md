@@ -298,7 +298,10 @@ idat -A -S"a.py --exit" libapp.so
 - A script checks the size of the image and the bytes of three functions, and applies
   nothing to a binary it was not made for.
 - Each function gets the start and end the snapshot records. A function with a
-  monomorphic entry gets a second label where calls land.
+  monomorphic entry gets a second label where calls land: the function still starts
+  where its range starts, on the jump to the miss handler, and holds the class check
+  and the body. In radare2 the size of other functions is what its own analysis
+  reaches, which leaves out code no branch of the function leads to.
 - Names are reduced to `[A-Za-z0-9_]` plus the address. The Dart name travels as a
   comment.
 
