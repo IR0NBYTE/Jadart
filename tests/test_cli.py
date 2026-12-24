@@ -377,6 +377,32 @@ def test_copywith_on_the_clean_fixture_untags_its_named_argument_index_signed():
     assert "t2 = ((t0 << 1) + 2).toSigned(32) >> 1;" in out.getvalue(), out.getvalue()
 
 
+def test_xrefs_says_when_a_string_is_in_the_snapshot_and_not_in_the_pool():
+    """`strings -g` lists every string of the snapshot and `xrefs string` reads the
+    pool. For a string of the first kind only, xrefs said "nothing matching", which
+    reads as if the string were not there at all."""
+    import json
+    from helpers import _fresh
+    name = "AbstractClassInstantiationError._create@2408521"
+    assert name in _fresh(["strings", CLEAN, "-p", "-g", name])[1].splitlines()
+    rc, out, err = _fresh(["xrefs", CLEAN, "string", name])
+    assert rc == 1 and out == "" and err == (
+        f"jadart: nothing matching '{name}': no ObjectPool entry holds it. `strings "
+        "-g` lists 1 string of the snapshot that matches, but none is a pool entry, "
+        "so no code loads one by itself: such a string is a name, or part of another "
+        "object such as a constant\n")
+    doc = json.loads(_fresh(["-j", "xrefs", CLEAN, "string", name])[1])
+    assert doc["ok"] is False and doc["in_snapshot"] == 1
+    assert json.loads(_fresh(["-j", "xrefs", CLEAN, "string", name[:8], "--exact"])[1]
+                      ).get("in_snapshot") is None
+    # A string that is nowhere gets the short answer, and one in the pool its users.
+    rc, out, err = _fresh(["xrefs", CLEAN, "string", "zzqqzzqq"])
+    assert rc == 1 and err == ("jadart: nothing matching 'zzqqzzqq': no ObjectPool "
+                               "entry holds it\n")
+    assert "in_snapshot" not in _fresh(["-j", "xrefs", CLEAN, "string", "zzqqzzqq"])[1]
+    assert _fresh(["xrefs", CLEAN, "string", "str_literal_compare"])[0] == 0
+
+
 def test_lift_json_lists_each_callee_with_its_kind_address_and_count():
     """An agent reading `lift -j` had to grep `body` for calls and strings, and could not
     tell a call through a selector from one to an address. Each function now carries
