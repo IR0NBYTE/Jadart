@@ -64,7 +64,7 @@ Every one of these means *the tool declined*, not *the tool failed*:
 | `const[47] @0xb9b0{...}` | a const list, shown truncated | guess the rest; run `constants <path> @0xb9b0` |
 | `goto L_0x1234` | an edge the structurer could not nest | "a loop" without checking |
 | `// reached by no edge ...` | code no branch shown leads to | "it runs after that" |
-| `// TRUNCATED: past the instruction cut` | the function goes on past the 4,000 instructions decoded | "it ends here" |
+| `// TRUNCATED: past the instruction cut` | the function goes on past the 4,000 instructions `export` and `decompile` print; `jadart lift <path> <address>` prints all of it | "it ends here" |
 
 A section under `// reached by no edge ...` lists what it can be, and which one it is was
 not worked out; it says `the monomorphic entry` only where the snapshot flags the code as

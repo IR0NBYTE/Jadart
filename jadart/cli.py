@@ -409,7 +409,7 @@ def cmd_lift(args) -> int:
     from .disasm import (load_instructions, named_ranges, disassemble_range, annotate,
                          build_pool_map, addr_label, va_of, monomorphic_entry)
     from .branches import row_kinds
-    from .disasm import rebaser, cut_end, body_reads
+    from .disasm import rebaser, every_insn, body_reads
     from .signatures import names_with_signatures
     from .expr import lift_function, make_arity_resolver, make_return_resolver
     from .dispatch import recover_selectors
@@ -449,7 +449,8 @@ def cmd_lift(args) -> int:
     out = []
     starts = None
     for nm, cr in ranges:
-        dis = disassemble_range(image, cr)
+        # The one function asked for, so all of it (disasm.every_insn).
+        dis = disassemble_range(image, cr, every_insn(cr))
         if not dis:
             continue
         body = lift_function(annotate(dis, pc_to_name, pool_map,
@@ -459,7 +460,7 @@ def cmd_lift(args) -> int:
                              arch=getattr(image, "arch", None),
                              fields=layout.for_function(cr.owner_ref),
                              allocs=allocs, casts=casts,
-                             show=rebaser(image), cut_end=cut_end(cr, dis),
+                             show=rebaser(image), cut_end=None,
                              returns=returns, mono=monomorphic_entry(image, cr),
                              stack=entry.stack(cr), thread=thread)
         # The names the body reads its arguments by, so that every `a1` in it is declared.
@@ -503,7 +504,7 @@ def cmd_disasm(args) -> int:
     from .branches import row_kinds
     from .disasm import (load_instructions, disassemble_range, named_ranges,
                          annotate, build_pool_map, addr_label, rebase_operand, va_of,
-                         target_va)
+                         target_va, every_insn)
     from .signatures import names_with_signatures
     try:
         image, fr, _hdr = _load(args)
@@ -536,7 +537,7 @@ def cmd_disasm(args) -> int:
         return _disasm_graph(args, image, ranges, pc_to_name, pool_map)
     printed, out = 0, []
     for nm, cr in ranges:
-        dis = disassemble_range(image, cr)
+        dis = disassemble_range(image, cr, every_insn(cr))
         if not dis:
             continue
         ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
@@ -575,7 +576,7 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
     (graph.block_graph), as an edge list, `-j` or DOT."""
     from .branches import row_kinds
     from .disasm import (disassemble_range, annotate, addr_label, va_of,
-                         monomorphic_entry)
+                         monomorphic_entry, every_insn)
     from .expr import TooDeep
     from .graph import block_graph, block_graph_dot, dot_quote
     from .disasm import require_tier
@@ -586,7 +587,7 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
         return _fail(e)
     out = []
     for nm, cr in ranges:
-        dis = disassemble_range(image, cr)
+        dis = disassemble_range(image, cr, every_insn(cr))
         if not dis:
             continue
         ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
@@ -757,6 +758,7 @@ def cmd_decompile(args) -> int:
         # The body is a source listing, so it is sent as lines and `jq '.lines[]'` works.
         return emit({"ok": out is not None, "class": args.klass, "tier": args.tier,
                      "lines": out.splitlines() if out else [],
+                     "cut": _cut_bodies(out or ""),
                      **({} if out is not None
                         else {"error": "no class of that name recovered"})},
                     EXIT_OK if out is not None else EXIT_MISS)
@@ -764,7 +766,20 @@ def cmd_decompile(args) -> int:
         error(f"no class named {args.klass!r} recovered")
         return EXIT_MISS
     print(out)
+    cut = _cut_bodies(out)
+    if cut:
+        print(comment(f"// {len(cut)} bod{'y is' if len(cut) == 1 else 'ies are'} cut "
+                      f"at 4,000 instructions and marked TRUNCATED; `jadart lift "
+                      f"{args.libapp} {cut[0]}` prints one whole"), file=sys.stderr)
     return EXIT_OK
+
+
+def _cut_bodies(text: str) -> list:
+    """The addresses of the bodies a class listing cut, read from the line over each
+    (program.decompile_class). A name cannot spell that line's end."""
+    import re
+    return re.findall(r"\{  // ((?:isolate\+)?0x[0-9a-f]+), \d+ bytes, TRUNCATED: "
+                      r"\d+ of \d+ instructions$", text, re.M)
 
 
 def cmd_functions(args) -> int:

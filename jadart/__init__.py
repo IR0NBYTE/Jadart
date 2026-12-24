@@ -161,7 +161,7 @@ def decompile(path: str, symbol: str) -> list:
                          function_name_by_pc, build_pool_map, monomorphic_entry,
                          body_reads)
     from .branches import row_kinds
-    from .disasm import rebaser, cut_end
+    from .disasm import rebaser, every_insn
     from .expr import lift_function, make_arity_resolver, make_return_resolver
     from .dispatch import recover_selectors
     from .fields import (recover_accessors, recover_allocations, recover_casts,
@@ -187,7 +187,7 @@ def decompile(path: str, symbol: str) -> list:
     out = []
     starts = None
     for nm, cr in ranges:
-        dis = disassemble_range(image, cr)
+        dis = disassemble_range(image, cr, every_insn(cr))
         if not dis:
             continue
         body = lift_function(annotate(dis, pc_to_name, pool_map,
@@ -201,7 +201,7 @@ def decompile(path: str, symbol: str) -> list:
                              arch=getattr(image, "arch", None),
                              fields=layout.for_function(cr.owner_ref),
                              allocs=allocs, casts=casts,
-                             show=rebaser(image), cut_end=cut_end(cr, dis),
+                             show=rebaser(image), cut_end=None,
                              returns=returns, mono=monomorphic_entry(image, cr),
                              stack=entry.stack(cr), thread=thread)
         if starts is None:

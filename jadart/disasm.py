@@ -389,9 +389,17 @@ def load_instructions(path):
                                           ((),) * 6)[5])), fr, hdr
 
 
-# One cap for every path into the disassembler, so that `lift`, `decompile` and `export`
-# give the same function at the same length.
+# The cap where many functions are printed at once: `decompile`, `export`, and the
+# scans that read every function. `lift` and `disasm` print one, whole (every_insn).
 MAX_INSNS = 4000
+
+
+def every_insn(cr: CodeRange) -> int:
+    """A cap that cuts nothing of `cr`: no instruction is shorter than a byte. `lift`
+    and `disasm` print the one function they were asked for with it, however long,
+    as `export` prints a range that nothing else prints. The cap stays where many
+    functions are printed at once."""
+    return (cr.size or 512) + 1
 
 
 def truncated_by(cr: CodeRange, dis, max_insns: int = MAX_INSNS) -> int:

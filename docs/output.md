@@ -36,7 +36,7 @@ can be searched for and counted.
 | `runtime_0x470(...)` | a call into the VM runtime, named by its slot in the thread |
 | `pool_0x9760` | an object pool entry that resolves to no name |
 | `f();  // no code` | a function the snapshot lists with no body in the binary |
-| `TRUNCATED` | a function of more than 4,000 instructions, cut there |
+| `TRUNCATED` | a function of more than 4,000 instructions, cut there by `export` and `decompile`; `lift` and `disasm` print all of it |
 | `padLeft~(...)` | a name matched from a reference build with `--sigs`, not read here |
 | `Widget~`, `child~: a2` | an identifier of an obfuscated build, from `--sigs` |
 

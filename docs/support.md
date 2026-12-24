@@ -180,6 +180,7 @@ stable nor a beta tag. Such a build is refused until someone identifies it.
 - A default release build moves names into the ELF symbol table
   (`dwarf_stack_traces_mode`). Jadart reads them from a library that still has its symbol
   table; a stripped one has lost them.
-- A function of more than 4,000 instructions is cut and marked `TRUNCATED`.
+- `export` and `decompile` cut a function of more than 4,000 instructions and mark it
+  `TRUNCATED`. `lift` and `disasm` print the one function they are asked for whole.
 - Deferred components (split snapshots) are not read.
 - There is no graphical interface.
