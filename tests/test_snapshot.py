@@ -1220,6 +1220,25 @@ def test_parameter_types_is_read_from_the_slot_each_release_keeps_it_in():
     assert seen == {True, False}
 
 
+def test_a_types_vector_is_the_flattened_one_through_dart_3_0():
+    # dart-lang/sdk 7247a1b3b7 made a Type's `arguments` the class's own type
+    # parameters. It is in 3.1.0-63.1.beta, the first 3.1 tag, and not in 3.0.7:
+    # object.cc has Type::GetInstanceTypeArguments from that beta on. By the release
+    # each epoch is, as the test above.
+    from jadart import versions
+    seen = set()
+    for ep in versions._EPOCHS.values():
+        major, minor = (int(x) for x in re.match(r"(\d+)\.(\d+)", ep.dart).groups())
+        assert ep.type_args_flat == ((major, minor) < (3, 1)), (ep.name, ep.dart)
+        seen.add(ep.type_args_flat)
+    assert seen == {True, False}
+    from jadart.disasm import load_instructions
+    _image, fr, _hdr = load_instructions(CLEAN)
+    assert not fr.type_args_flat and len(fr.class_type_args) == len(fr.classes)
+    total = {n for _params, n in fr.class_type_args.values()}
+    assert min(total) >= -1 and max(total) < 16 and len(total) > 3, total
+
+
 def test_a_slot_holding_a_crafted_instance_prints_bounded_and_escaped():
     """Everything here comes out of the binary. An instance that names itself, one that
     holds a long string with control characters in it, and a chain of a thousand
