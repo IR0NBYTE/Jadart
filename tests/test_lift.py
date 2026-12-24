@@ -444,7 +444,7 @@ def test_tier3_shows_the_fixture_forwarder_and_catch_entry():
     assert "// " + UNREACHED in body, body
     catch = body[body.index("// " + UNREACHED) + 1:]
     assert any("while routing a pointer event" in ln for ln in catch), body
-    assert any(ln.startswith("reportError(") for ln in catch), body
+    assert any(ln.startswith("FlutterError.reportError(") for ln in catch), body
     assert not any(re.search(r"\b(this|a\d)\b", ln.split("//")[0]) for ln in catch), catch
     body = jadart.decompile(CLEAN, "0x12aa10")[0]["body"]
     assert body[2] == "return t1.field_0x20(t0);" and body[-1] == "return NULL;", body
@@ -453,7 +453,7 @@ def test_tier3_shows_the_fixture_forwarder_and_catch_entry():
     # the check is a guard over its miss handler, and the body follows it (#278)
     assert body[0] == miss and body[4:6] == [miss, "}"], body
     # the call it forwards to: `-`, a name the vm snapshot holds (#364)
-    assert body[-1] == "return -(t2, t3);", body
+    assert body[-1] == "return Matrix4#-(t2, t3);", body
     from jadart.expr import MONOMORPHIC_ENTRY
     assert body[1] == "// " + MONOMORPHIC_ENTRY, body
 
@@ -1092,18 +1092,20 @@ def test_calls_handed_doubles_on_the_clean_fixture_list_them_in_source_order():
     _needs_capstone()
     body = [ln for fn in jadart.decompile(CLEAN, "solveToInt") for ln in fn["body"]]
     hue = "t0 / 180.0 * 3.141592653589793"
-    assert f"var t2 = _findResultByJ@379253021({hue}, d1, t1);" in body, body
-    assert f"var t3 = _bisectToLimit@379253021(t1, {hue});" in body, body
-    assert "var t1 = yFromLstar(d2);" in body, body
+    assert (f"var t2 = HctSolver._findResultByJ@379253021({hue}, d1, t1);"
+            in body), body
+    assert f"var t3 = HctSolver._bisectToLimit@379253021(t1, {hue});" in body, body
+    assert "var t1 = ColorUtils.yFromLstar(d2);" in body, body
     body = [ln for fn in jadart.decompile(CLEAN, "layout") for ln in fn["body"]]
     assert any("_resizeToFit@44105366(t3, t2, t0)" in ln for ln in body), body
     body = [ln for fn in jadart.decompile(CLEAN, "computeDryLayout") for ln in fn["body"]]
-    assert "var t5 = deflate(...);" in body, body
+    assert "var t5 = BoxConstraints#deflate(...);" in body, body
     # a double one call returns and the next takes as it came: `dragEnd(t0, d0)`
     body = [ln for fn in jadart.decompile(CLEAN, "_handleDragEnd@92053933")
             for ln in fn["body"]]
-    at = body.index("dragEnd(t0, t3);")
-    assert body[at - 1] == "var t3 = _convertToLogical@92053933(this, t1 / t2.field_0x8);"
+    at = body.index("_CupertinoBackGestureController@92053933#dragEnd(t0, t3);")
+    assert body[at - 1] == ("var t3 = _CupertinoBackGestureDetectorState@92053933#"
+                            "_convertToLogical@92053933(this, t1 / t2.field_0x8);")
 
 
 def test_two_tests_that_share_a_way_out_print_as_one_condition():
@@ -1388,7 +1390,8 @@ def test_find_first_focus_on_the_clean_fixture_passes_its_named_argument_on():
     _needs_capstone()
     body = [ln.strip() for ln in jadart.decompile(CLEAN, "findFirstFocus")[0]["body"]]
     assert 'if (x4.field_0x20 == "ignoreCurrentFocus") {' in body, body
-    assert body[-1] == "return _findInitialFocus@86280150(this, x2, t0);", body
+    assert body[-1] == ("return FocusTraversalPolicy#_findInitialFocus@86280150("
+                        "this, x2, t0);"), body
 
 
 def test_evaluate_on_the_clean_fixture_passes_the_double_it_loads():

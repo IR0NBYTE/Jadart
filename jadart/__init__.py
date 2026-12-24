@@ -179,7 +179,7 @@ def decompile(path: str, symbol: str) -> list:
     entry = EntryNames(image, fr, hdr.epoch, arity)
     returns = make_return_resolver(image, fr)
     sels = recover_selectors(image, fr, hdr)
-    layout = recover_fields(fr, getattr(image, "arch", None))
+    layout = recover_fields(fr, getattr(image, "arch", None)).unshare(image, fr)
     layout.add_accessor_names(recover_accessors(image, fr, layout))
     allocs = recover_allocations(image, fr, layout)
     casts = recover_casts(image, fr, layout)
@@ -201,7 +201,7 @@ def decompile(path: str, symbol: str) -> list:
                              arch=getattr(image, "arch", None),
                              fields=layout.for_function(cr.owner_ref),
                              allocs=allocs, casts=casts,
-                             show=rebaser(image), cut_end=None,
+                             show=rebaser(image, fr), cut_end=None,
                              returns=returns, mono=monomorphic_entry(image, cr),
                              stack=entry.stack(cr), thread=thread)
         if starts is None:

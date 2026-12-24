@@ -478,7 +478,8 @@ def test_the_clean_fixture_awaits_and_returns_in_its_async_functions():
     lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
     assert "InitAsync(...);" in lines, body
     assert any(re.fullmatch(r"await Future\.delayed\(.*\);", ln) for ln in lines), body
-    assert re.fullmatch(r"return _interpolate@\d+\(t\d+\);", lines[-1]), body
+    assert re.fullmatch(r"return _StringBase@\d+\._interpolate@\d+\(t\d+\);",
+                        lines[-1]), body
     assert "sub_0x" not in body and "goto" not in body, body
     body = run("lift", CLEAN, "_run")
     mine = body[body.index("benchRunAll"):]
@@ -489,6 +490,7 @@ def test_the_clean_fixture_awaits_and_returns_in_its_async_functions():
 
 
 # -- four kinds of input refused by name (docs/whats-coming.md) ----------------------
+
 
 def _header_463(kind: int, rest: bytes) -> bytes:
     """A snapshot header: magic, length, `kind`, then `rest` at offset 20, padded."""
@@ -633,10 +635,10 @@ def test_a_throw_of_a_value_made_once_prints_the_value():
     inlined."""
     _needs_capstone()
     body = _lift_json("isolate+0x7498c")["body"]
-    at = [i for i, ln in enumerate(body) if ln.strip() == "throw noElement();"]
+    thrown = "throw IterableElementError.noElement();"      # a static function's class
+    at = [i for i, ln in enumerate(body) if ln.strip() == thrown]
     assert at and not [ln for ln in body if re.fullmatch(
-        r"\s*(var )?t\d+ = noElement\(\);", ln)], body
-
+        r"\s*(var )?t\d+ = (IterableElementError\.)?noElement\(\);", ln)], body
 
 
 def test_a_mistyped_command_is_called_that_with_the_nearest_ones(tmp_path, monkeypatch):
@@ -915,3 +917,68 @@ def test_decompile_takes_a_private_class_without_its_key(capsys):
     assert main(["decompile", CLEAN, "_UnspecifiedTextScaler@151282825", "-t", "1"]) == 0
     capsys.readouterr()
     assert main(["decompile", CLEAN, "_NoSuchClass"]) == 1
+
+
+def _stdout_of(*argv):
+    import contextlib
+    import io
+    from jadart import cli
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main([*argv])
+    return rc, out.getvalue()
+
+
+def test_tier_3_calls_a_shared_body_by_no_one_functions_name():
+    """In Flutter's page_transitions_theme.dart `onAnimationStatusChange` sets
+    `controller.allowSnapshotting = useSnapshot` on the way forward and back. The body
+    of `useSnapshot` is also `_RestorationScopeState.restorationId`, which owns the
+    Code, so tier 3 printed `get:restorationId(this)` there."""
+    _needs_capstone()
+    rc, text = _stdout_of("lift", CLEAN, "0x1cec10")
+    assert rc == 0 and "onAnimationStatusChange(" in text.splitlines()[0], text
+    assert re.search(r"var (t\d+) = shared_0x1cecb4\(this\);", text), text
+    assert "restorationId" not in text, text
+    rc, text = _stdout_of("lift", CLEAN, "get:useSnapshot")
+    at = text.index("// shared_0x1cecb4()  0x1cecb4  (40 bytes)\n")
+    head, _, body = text[at:].split("\n\n")[0].partition("\n")[2].partition("\n")
+    assert head == ("// shared by 2 functions: "
+                    "_RestorationScopeState@63384654.get:restorationId, "
+                    "_ZoomExitTransitionState@91490068.get:useSnapshot"), text
+    # Both classes are a State, and `State._widget` is at one offset in both, so the
+    # receiver's field keeps its name.
+    assert "return this._widget@20042623.field_0x10;" in body, text
+    doc = _lift_json("0x1cecb4")
+    assert doc["name"] == "shared_0x1cecb4" and len(doc["shared_by"]) == 2, doc
+
+
+def test_a_body_of_unrelated_classes_names_no_field_of_one():
+    """A guard. Three implicit setters are one body: `FragmentProgram._samplerCount`,
+    `_Closure._context` and `_Future._resultOrListeners`, each at offset 0x18 of an
+    unrelated class. The stored field has no one name, and the header no one class."""
+    _needs_capstone()
+    rc, text = _stdout_of("lift", CLEAN, "set:_resultOrListeners@5048458")
+    lines = text.splitlines()
+    assert rc == 0 and lines[0].startswith("// shared_0x1570fc("), text
+    assert lines[1].startswith("// shared by 3 functions: FragmentProgram.set:"), text
+    body = "\n".join(lines[2:])
+    assert ".field_0x18 = " in body, text
+    for name in ("_samplerCount", "_context", "_resultOrListeners"):
+        assert name not in body, text
+
+
+def test_decompile_keeps_a_shared_body_under_each_of_its_classes():
+    """Inside a class's listing the body is that class's function, so it keeps the
+    name and the field names of the class, and the comment says it is not its alone.
+    The class that does not own the Code printed `useSnapshot();  // no code (inlined,
+    abstract, or no range)`, and none of the three is so: the comment now gives the
+    address of its body."""
+    _needs_capstone()
+    rc, text = _stdout_of("decompile", CLEAN, "_RestorationScopeState@63384654")
+    assert rc == 0, text
+    at = text.index("  restorationId() {  // 0x1cecb4, 40 bytes, the code of 2 functions")
+    assert "this._widget@20042623" in text[at:].split("\n  }")[0], text
+    rc, text = _stdout_of("decompile", CLEAN, "_ZoomExitTransitionState@91490068")
+    assert rc == 0, text
+    assert ("  useSnapshot();  // no code (of its own: the body at 0x1cecb4, with "
+            "other functions)\n" in text), text

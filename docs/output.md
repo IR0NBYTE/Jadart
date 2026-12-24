@@ -29,6 +29,7 @@ can be searched for and counted.
 | `?` | a value that was not recovered |
 | `x1.sel_0xb34(...)` | a virtual call whose selector has no name in the binary |
 | `sub_0x1eebac` | a function with no name, called by its address |
+| `shared_0x1cecb4` | one body that several functions of different names run |
 | `x4`, `d2` | a register whose value the lifter has no expression for |
 | `x4_unknown` | a register read after a call that may have changed it |
 | `csel x2, x16, x2, ls` | an instruction the lifter does not model, printed as it is |
@@ -45,10 +46,18 @@ can be searched for and counted.
 
 ## Names
 
-A function name comes from one of four places. `functions` counts them in its first line
+A function name comes from one of five places. `functions` counts them in its first line
 and `functions -j` gives the `origin` of each:
 
 - `snapshot`: the name is stored in the binary.
+- `shared`: the body belongs to several functions that do not have one name. The
+  compiler keeps one copy of instructions that are the same, so the getter of one class
+  and the getter of another can be one body. It is printed as `shared_0x1cecb4`, and
+  the line under its header, `shared_by` in `-j`, lists the functions. Any of their
+  names finds it. Where the functions have one name the body keeps it. It has a class,
+  a library, a `this` and field names only where all of them agree. Inside `decompile`
+  and `export` a class still lists the body as its own function, with its own field
+  names, and the comment says `the code of 2 functions`.
 - `symtab`: the name is in the ELF symbol table. A build with `dwarf_stack_traces_mode`
   moves names there, so they survive only in a library that was not stripped.
 - `roots`: a VM stub, named by its position in the snapshot's root list.
@@ -85,7 +94,17 @@ under a new name.
 ## Calls
 
 - A direct call prints the callee's name and the arguments read from its argument
-  registers.
+  registers. The name carries the callee's class where the snapshot states it:
+  - `Uri.parse(t3)` is a static function or a constructor, as Dart writes it.
+  - `Encrypter#decrypt(t1, t4)` is an instance function of `Encrypter`, called without
+    dispatch. Its receiver is the first argument, `t1` here. Dart has no spelling for
+    this, and `Encrypter.decrypt(...)` would read as a static call, so it is written
+    with `#`; `--dart` spells it `Encrypter$h$decrypt`.
+  - `jsonEncode(t10)` is a top-level function, which has no class.
+  - `ui.Image#toByteData(...)` has its library in front because two classes are named
+    `Image`. No other class gets one.
+  A closure, a body shared by functions that do not agree, and any callee of a build
+  where the static bit cannot be read keep the bare name.
 - A virtual call prints `receiver.name(...)` when the dispatch table gives the selector a
   name, and `receiver.sel_0x<offset>(...)` when it does not. A name needs two classes that
   agree on it; an offset two different names claim gets none.

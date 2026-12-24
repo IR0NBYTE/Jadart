@@ -314,7 +314,9 @@ def test_signature_precision_on_a_binary_with_ground_truth():
 
     lib = S.build([CLEAN])
     image, fr, _ = load_instructions(CLEAN)
-    names = function_name_by_pc(image, fr)
+    # A library names a body several functions share after the function that owns its
+    # Code, where the listing prints `shared_0x...`, so that is the name to compare.
+    names = function_name_by_pc(image, fr, owned=True)
     matched = S.match(image, fr, lib)
     checkable = [(m, names[pc]) for pc, m in matched.items() if pc in names]
     assert len(checkable) > 1000, f"only {len(checkable)} checkable matches"

@@ -24,6 +24,7 @@ captured context stays unresolved.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
@@ -269,7 +270,7 @@ def build_index(image, fr=None, virtual: bool = True,
     name_to_pc = {}
     if fr is not None:
         from .disasm import function_name_by_pc
-        for pc, nm in function_name_by_pc(image, own).items():
+        for pc, nm in function_name_by_pc(image, own, owned=True).items():
             name_to_pc.setdefault(nm, pc)
 
     want_virtual = virtual and fr is not None
@@ -732,7 +733,7 @@ class Func:
 #: (objstore.py, #234), or by its index in the vm snapshot's root run and the bytes it
 #: shares with the isolate's copy (vmstubs.py, #462). `signature` was matched against a
 #: reference binary and is an inference.
-ORIGINS = ("snapshot", "symtab", "roots", "signature", "anonymous")
+ORIGINS = ("snapshot", "shared", "symtab", "roots", "signature", "anonymous")
 
 
 @kept
@@ -742,7 +743,7 @@ def range_names(image, fr, matched: dict = None) -> dict:
     `matched` is a signature match (pc -> Match), whose names are inferences and carry
     the mark that says so. Shared by `functions` and `xrefs`, so the two call a range by
     the same name."""
-    from .disasm import function_name_by_pc
+    from .disasm import function_name_by_pc, shared_bodies
     from .fill import NAME_CUT, visible
     from .signatures import MARK
 
@@ -757,9 +758,13 @@ def range_names(image, fr, matched: dict = None) -> dict:
     names = function_name_by_pc(image, fr)
     matched = matched or {}
     out = {}
+    shared = shared_bodies(image, fr)
     for pc in set(names) | set(matched):
         nm = names.get(pc, "")
-        if nm and pc in snapshot_names:
+        if nm and pc in shared and pc not in shared.named:
+            # Several functions of different names: the label says so (shared_label).
+            out[pc] = (nm, "shared")
+        elif nm and pc in snapshot_names:
             out[pc] = (nm, "snapshot")
         elif nm and pc in symtab:
             out[pc] = (nm, "symtab")
@@ -814,15 +819,118 @@ def function_script(fr, owner):
 @kept
 def range_classes(image, fr) -> dict:
     """pc -> the name of the class that owns the range's function, where the snapshot
-    records one. A closure, a stub and a top-level function have none."""
+    records one. A closure, a stub and a top-level function have none, and neither has
+    a body that functions of different classes share (disasm.shared_bodies)."""
+    from .disasm import shared_bodies
     cls = {ref: fr.names.get(nr, "") for ref, nr, _cid, _s in fr.classes}
     owner = {ref: ow for ref, _nr, ow, _kt in fr.functions}
+    shared = shared_bodies(image, fr)
     out = {}
     for ref, cr in image.code_ranges.items():
+        if cr.pc_offset in shared and cr.pc_offset not in shared.classed:
+            continue            # functions of several classes run this body
         nm = cls.get(owner_class(fr, owner.get(ref)))
         if nm:
             out[cr.pc_offset] = nm
     return out
+
+
+#: A class name that the printed text also uses for a value: a register, a temporary,
+#: an argument. `a1.f(...)` has to stay the call of a method on the argument.
+_VALUE_WORD = re.compile(r"(?:[A-Za-z]{1,3}\d+|this|FP|SP|PP|THR|NULL|null|true|false)\Z")
+
+
+def _library_prefixes(url: str) -> tuple:
+    """The spellings a library url is told from another by, shortest first: the name of
+    the dart: library or of the package (`ui`, `flutter`), then the whole path with dots
+    (`flutter.src.painting.text_style`)."""
+    path = url.split(":", 1)[-1]
+    path = path[:-len(".dart")] if path.endswith(".dart") else path
+    parts = [p for p in path.split("/") if p]
+    if not parts or not all(re.fullmatch(r"[A-Za-z_]\w*", p) for p in parts):
+        return ()
+    return (parts[0], ".".join(parts))
+
+
+def _class_spellings(fr) -> dict:
+    """class ref -> how a callee names the class: its name, behind a library prefix
+    where another class has the same name and a prefix tells the two apart. A class
+    whose name is not its own even then, or reads as a value, is left out."""
+    by_name = {}
+    for ref, nr, _cid, _s in fr.classes:
+        nm = fr.names.get(nr, "")
+        if nm and nm != "::" and not _VALUE_WORD.match(nm):
+            by_name.setdefault(nm, []).append(ref)
+    out = {}
+    for nm, refs in by_name.items():
+        if len(refs) == 1:
+            out[refs[0]] = nm
+            continue
+        options = [_library_prefixes(fr.library_urls.get(fr.class_library.get(r)) or "")
+                   for r in refs]
+        for k in range(2):
+            pre = [o[k] if len(o) > k else None for o in options]
+            if None not in pre and len(set(pre)) == len(pre):
+                out.update({r: f"{p}.{nm}" for r, p in zip(refs, pre)})
+                break
+    return out
+
+
+def callee_names(image, fr) -> dict:
+    """pc_offset -> how tier 3 prints a direct call to the function there, for the
+    functions the snapshot states a class and a static bit for.
+
+    A bare `decrypt(t1, t4)` names one of every `decrypt` in the program. The Code's
+    owner is one Function, its owner one Class (`owner_class`), and its kind tag says
+    whether it is static (program.static_bit, solved for per snapshot):
+
+    * a static function, a factory included, is `Class.name`, as Dart calls it;
+    * an instance function is `Class#name`, and its receiver stays the first argument.
+      Dart has no word for "this class's `name`, called without dispatch", and
+      `Class.name(...)` would read as a static call. `--dart` spells it `Class$h$name`.
+
+    Left as they are: a top-level function, which has no class; a constructor, whose
+    name already begins with its class; a closure; a body several functions share
+    unless they agree on name, class and static bit (disasm.shared_bodies); and every
+    function where the static bit does not calibrate."""
+    from .disasm import shared_bodies
+    from .program import _CLOSURE_KINDS, static_bit
+    bit = static_bit(fr)
+    if bit is None:
+        return {}
+    spelled = _class_spellings(fr)
+    shared = shared_bodies(image, fr)
+    out = {}
+    for ref, nr, ow, kt in fr.functions:
+        cr = image.code_ranges.get(ref)
+        nm = fr.names.get(nr, "")
+        if cr is None or not nm or (kt & 0x1F) in _CLOSURE_KINDS:
+            continue
+        pc = cr.pc_offset
+        static = bool((kt >> bit) & 1)
+        if pc in shared and not (pc in shared.named and pc in shared.classed
+                                 and shared.static.get(pc) is static):
+            continue
+        cls = spelled.get(owner_class(fr, ow))
+        if not cls:
+            continue
+        own = cls.rsplit(".", 1)[-1]
+        if nm == own or nm.startswith(own + "."):
+            continue                    # a constructor: `Logger.`, `Uri.parse`
+        out[pc] = f"{cls}.{nm}" if static else f"{cls}#{nm}"
+    return out
+
+
+def _unshare_libraries(image, fr, lib_by_pc: dict, lib_by_ref: dict) -> None:
+    """Take out of `lib_by_pc` every body whose functions are not all of one library
+    (disasm.shared_bodies): the library of the one that owns the Code is not the
+    body's."""
+    from .disasm import shared_bodies
+    owner = {ref: ow for ref, _nr, ow, _kt in fr.functions}
+    for pc, refs in shared_bodies(image, fr).items():
+        if pc in lib_by_pc and len({lib_by_ref.get(owner_class(fr, owner.get(r)))
+                                    for r in refs}) > 1:
+            del lib_by_pc[pc]
 
 
 def function_table(image, fr, hdr=None, sigs: str = None, only=None) -> tuple:
@@ -884,6 +992,7 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
                     lib = placed.get(function_script(fr, ow), lib)
                 if cr is not None and lib:
                     lib_by_pc[cr.pc_offset] = lib
+            _unshare_libraries(image, fr, lib_by_pc, lib_by_ref)
         except JadartError as e:
             # Every function then prints with no library, as it would for a snapshot that
             # records none, so the note says why. Anything that is not a JadartError is a

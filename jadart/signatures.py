@@ -278,7 +278,7 @@ def build(paths, window: int = WINDOW, min_score: int = MIN_SCORE,
             witnesses.append(ref)
         # As written in the binary. Whatever prints a name escapes it there (merge, the
         # call graph), so it is never escaped twice.
-        names = function_name_by_pc(image, fr, raw=True)
+        names = function_name_by_pc(image, fr, raw=True, owned=True)
         sigs = signatures(image, fr, window, min_score)
         n = 0
         for cr in image.all_ranges:

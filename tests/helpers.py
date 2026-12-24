@@ -1648,7 +1648,8 @@ _WAYS_425 = ("cmp x5, #1\nb.eq LA\n{b}\ncbz x19, LR\nstur x6, [x20, #0x17]\nb LJ
 
 #: The line over a body in an exported tree: the address, the size, the cut.
 _BODY_LINE = re.compile(r"^(  )?(\S.*)\(.*\) \{  // (?:isolate\+)?0x([0-9a-f]+), "
-                        r"(\d+) bytes(?:, TRUNCATED: (\d+) of (\d+) instructions)?$")
+                        r"(\d+) bytes(?:, TRUNCATED: (\d+) of (\d+) instructions)?"
+                        r"(?:, the code of \d+ functions)?$")
 
 
 def _exported(out) -> tuple:

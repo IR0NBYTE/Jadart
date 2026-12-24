@@ -581,6 +581,7 @@ def test_pool_xrefs_word_scan_drops_a_clobbered_base():
 
 # --- the function table and the call graph -----------------------------------
 
+
 def test_function_table_covers_every_code_range():
     """The list is the whole image, not the subset that kept a name. Ranges whose Code
     object --obfuscate discarded are still real code and still reachable."""
@@ -1528,10 +1529,14 @@ def test_a_function_owned_through_a_patch_class_has_its_class_and_library():
     libs = {k.ref: k.library for k in build_program(fr, hdr).classes}
     names = {ref: fr.names.get(nr, "") for ref, nr, _c, _s in fr.classes}
     behind = 0
+    from jadart.disasm import shared_bodies
+    shared = shared_bodies(image, fr)
     for ref, _nr, ow, _kt in fr.functions:
         cr = image.code_ranges.get(ref)
         if cr is None or ow not in fr.patch_class:
             continue
+        if cr.pc_offset in shared and cr.pc_offset not in shared.classed:
+            continue        # functions of several classes: the body has no one class
         wrapped = fr.patch_class[ow]
         if libs.get(wrapped) and libs[wrapped] != cg.MIXIN_DEDUP:
             behind += 1
@@ -1651,3 +1656,95 @@ def test_disasm_graph_shows_the_blocks_of_the_code_and_no_copy_of_one():
     starts = [b["start"] for b in g["blocks"]]
     assert starts == sorted(set(starts)) and max(starts) == last, g
     assert len([e for e in g["edges"] if e["to"] == last]) == 2, g
+
+
+# -- one body, several functions (disasm.shared_bodies) -------------------------------
+
+#: `_ZoomExitTransitionState.useSnapshot` and `_RestorationScopeState.restorationId`
+#: compile to the same instructions, and the clean fixture keeps one copy. In Flutter's
+#: page_transitions_theme.dart `_ZoomTransitionBase.onAnimationStatusChange` reads
+#: `useSnapshot`, and nothing in that file has a restoration id.
+_SHARED_VA = 0x1cecb4
+_SHARED_BY = ["_RestorationScopeState@63384654.get:restorationId",
+              "_ZoomExitTransitionState@91490068.get:useSnapshot"]
+
+
+def test_a_body_two_functions_share_is_named_after_neither():
+    """The Code has one owner, `get:restorationId`, and every caller of the body was
+    printed as calling that: `onAnimationStatusChange` called `get:restorationId`, where
+    its source reads `useSnapshot`. The owner's class was the body's class too."""
+    _needs_capstone()
+    from jadart.disasm import (function_name_by_pc, load_instructions, named_ranges,
+                               shared_bodies, shared_names)
+    from jadart.callgraph import range_classes, range_names
+    image, fr, _hdr = load_instructions(CLEAN)
+    pc = _SHARED_VA - image.anchor_va
+    shared = shared_bodies(image, fr)
+    assert len(shared[pc]) == 2
+    assert pc not in shared.named and pc not in shared.classed
+    assert shared.static[pc] is False
+    assert shared_names(image, fr, pc) == _SHARED_BY
+    assert function_name_by_pc(image, fr)[pc] == "shared_0x1cecb4"
+    assert range_names(image, fr)[pc] == ("shared_0x1cecb4", "shared")
+    assert pc not in range_classes(image, fr)
+    # What matches ranges by name and prints none still goes by the Code's owner.
+    assert function_name_by_pc(image, fr, owned=True)[pc] == "get:restorationId"
+    # Each function's name finds the body, and so does the label it is printed under.
+    for asked in ("get:restorationId", "get:useSnapshot", "shared_0x1cecb4",
+                  "_ZoomExitTransitionState.get:useSnapshot"):
+        got = [(nm, cr.pc_offset) for nm, cr in named_ranges(image, fr, asked)]
+        assert ("shared_0x1cecb4", pc) in got, (asked, got)
+
+
+def test_functions_that_agree_on_a_name_keep_it_for_their_body():
+    """A guard. `_ByteDataView.buffer` and `_TypedListView.buffer` of dart:typed_data
+    are one body: `get:buffer` is its name whichever is meant, and it has no one
+    class. A body one function has is not in the table at all."""
+    _needs_capstone()
+    from jadart.disasm import (function_name_by_pc, load_instructions, named_ranges,
+                               shared_bodies, shared_names)
+    from jadart.callgraph import range_classes, range_names
+    image, fr, _hdr = load_instructions(CLEAN)
+    pc = 0x2c4548 - image.anchor_va
+    shared = shared_bodies(image, fr)
+    assert pc in shared.named and pc not in shared.classed
+    assert shared_names(image, fr, pc) == ["_ByteDataView@8027147.get:buffer",
+                                           "_TypedListView@8027147.get:buffer"]
+    assert function_name_by_pc(image, fr)[pc] == "get:buffer"
+    assert range_names(image, fr)[pc] == ("get:buffer", "snapshot")
+    assert pc not in range_classes(image, fr)
+    (_nm, cr), = named_ranges(image, fr, "benchWithdraw")
+    assert cr.pc_offset not in shared and shared.owners(cr.pc_offset) == ()
+    assert shared_names(image, fr, cr.pc_offset) == []
+    assert range_classes(image, fr)[cr.pc_offset] == "BenchAccount"
+
+
+def test_xrefs_and_functions_say_whose_a_shared_body_is():
+    """`xrefs` printed `// get:restorationId` over the callers of both functions, and
+    `functions` counted the body as that one function of the snapshot."""
+    _needs_capstone()
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+
+    def run(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main([*argv])
+        return rc, out.getvalue()
+    rc, text = run("xrefs", CLEAN, "function", "get:useSnapshot")
+    assert rc == 0, text
+    at = text.index("// shared_0x1cecb4  0x1cecb4\n")
+    mine = text[at:].split("\n// ")[:2]
+    assert mine[1].startswith("shared by 2 functions: " + ", ".join(_SHARED_BY)), text
+    assert "onAnimationStatusChange" in mine[1], text
+    assert "// get:restorationId" not in text, text
+    rc, text = run("-j", "xrefs", CLEAN, "function", "0x1cecb4")
+    (fn,) = json.loads(text)["functions"]
+    assert rc == 0 and fn["name"] == "shared_0x1cecb4", fn
+    assert fn["shared_by"] == _SHARED_BY and len(fn["called_by"]) == 2, fn
+    rc, text = run("-j", "functions", CLEAN, "-f", "shared_0x1cecb4")
+    (row,) = json.loads(text)["functions"]
+    assert (row["origin"], row["library"]) == ("shared", ""), row
+    assert row["shared_by"] == _SHARED_BY, row

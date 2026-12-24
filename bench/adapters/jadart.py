@@ -4,6 +4,11 @@ import re
 from ir import Dialect, strip_comments
 
 
+#: The class before the `#` of a callee, with a library prefix where it has one.
+_OWNER = re.compile(r"(?<![\w$@#.])(?:[^\W\d][\w$@&]*\.)*[^\W\d][\w$@&]*#"
+                    r"(?=[^\s()]+\()")
+
+
 class Jadart(Dialect):
     name = "jadart"
     callee = {"clone"}
@@ -18,6 +23,9 @@ class Jadart(Dialect):
         for ln in lines:
             s = strip_comments(ln)
             s = re.sub(r"\.\$(\d+)", r".__r\1", s)
+            # `Matrix4#clone(x)` is the direct call of an instance function with its
+            # class in front (Jadart after 1.5.0). The scorer goes by the name.
+            s = _OWNER.sub("", s)
             out.append(s)
         return out
 
