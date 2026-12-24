@@ -34,9 +34,6 @@ ABI_ORDER = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 #: read can take.
 MAX_SNAPSHOT_BYTES = 1_500_000_000
 
-#: An IPA keeps the snapshot here instead.
-_IOS_MEMBER_SUFFIX = "App.framework/App"
-
 #: How much of a container member is inflated before the running total is consulted.
 _CHUNK = 1 << 20
 
@@ -140,9 +137,27 @@ def open_source(path) -> Source:
         # An InputError, so that a typo in a path is caught by the `except
         # jadart.JadartError` the package docstring tells callers to write.
         raise InputError(f"{path}: no such file or directory")
-    if not zipfile.is_zipfile(path):
+    if _starts_as_binary(path) or not zipfile.is_zipfile(path):
         return _read_file(path, origin=path)       # a .so / .dylib / App binary
     return _read_member(path)
+
+
+#: The first four bytes of an ELF file and of a Mach-O one, thin or universal, in either
+#: byte order.
+_BINARY_MAGICS = frozenset((b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+                            b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"))
+
+
+def _starts_as_binary(path: str) -> bool:
+    """Whether the file opens with the magic of a library. Asked before is_zipfile,
+    which looks only for a zip's end record in the last bytes of the file: a library
+    with an archive appended to it is still the library its loader maps, and was
+    refused as "a zip with no Flutter snapshot in it"."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) in _BINARY_MAGICS
+    except OSError:
+        return False               # _read_file says why it cannot be read
 
 
 def _read_file(path: str, origin: str) -> Source:
@@ -164,8 +179,8 @@ def _read_member(path: str) -> Source:
     """The snapshot member of a zip, read in place."""
     try:
         with zipfile.ZipFile(path) as z:
-            pick = _pick_member(path, z.namelist())
-            info = z.getinfo(pick)
+            info = _pick_member(path, z.infolist())
+            pick = info.filename
             if info.file_size > MAX_SNAPSHOT_BYTES:
                 raise InputError(
                     f"{path}: {shown(pick)} claims to be {info.file_size / 1e6:.0f} MB, "
@@ -207,14 +222,63 @@ def _read_member_bytes(fh, declared: int) -> bytes:
     return bytes(out)
 
 
-def _pick_member(path: str, names: list) -> str:
-    """Which member of a container holds the snapshot, or why none of them does."""
-    cands = [n for n in names if n.endswith("libapp.so")]
-    cands.sort(key=lambda n: next((i for i, a in enumerate(ABI_ORDER) if a in n), 99))
-    if not cands:
-        cands = [n for n in names if n.endswith(_IOS_MEMBER_SUFFIX)]
-    if cands:
-        return cands[0]
+def _rank(name: str):
+    """Where `name` stands as the snapshot member, lowest first, or None if it is not
+    one. A tuple of (how sure the place is, ABI by preference).
+
+    The place decides before the ABI does. Android loads `lib/<abi>/libapp.so` from
+    the root of the APK and nothing else, so a file of that name under `assets/` or a
+    second copy one directory down is not the program, whatever its ABI. An app bundle
+    keeps the same path under its module directory."""
+    parts = name.split("/")
+    if parts[-1] == "libapp.so":
+        abi = next((i for i, a in enumerate(ABI_ORDER) if a in parts[:-1]),
+                   len(ABI_ORDER))
+        if parts[-3:-2] == ["lib"] and parts[-2] in ABI_ORDER:
+            if len(parts) == 3:
+                return (0, abi)
+            if len(parts) == 4:
+                return (1, abi)                 # an .aab: base/lib/<abi>/libapp.so
+        return (2, abi)                         # a zip someone made of a lib/ folder
+    if parts[-2:] == ["App.framework", "App"]:
+        return (3, 0)                           # iOS
+    if parts[-4:-2] == ["App.framework", "Versions"] and parts[-1] == "App":
+        return (4, 0)                           # macOS keeps the binary one level down
+    return None
+
+
+def _is_link(info) -> bool:
+    """A symbolic link stored in the archive: its content is a path, not a binary. A
+    zipped macOS bundle has `App.framework/App` as a link to `Versions/Current/App`."""
+    return (info.external_attr >> 16) & 0o170000 == 0o120000
+
+
+def _pick_member(path: str, infos: list):
+    """Which member of a container holds the snapshot, or why none of them does. Returns
+    its ZipInfo and raises InputError.
+
+    Two members that stand equally are refused, and so is a member name that is in the
+    archive twice. Which one is the program is not in the archive: zipfile reads the
+    last entry of a name, most unpackers keep the first, and Android refuses the file
+    (kDuplicateEntry, system/libziparchive/zip_archive.cc)."""
+    names = [i.filename for i in infos]
+    ranked = sorted((r, n, i) for n, i in enumerate(infos)
+                    for r in [_rank(i.filename)] if r is not None and not _is_link(i))
+    if ranked:
+        best = [i for r, _n, i in ranked if r == ranked[0][0]]
+        if len(best) > 1 and len({i.filename for i in best}) == 1:
+            raise InputError(
+                f"{path}: {shown(best[0].filename)} is in this archive {len(best)} "
+                f"times. Which copy is read depends on the tool that reads it, so "
+                f"jadart will not pick one. Unpack the copy you mean and point jadart "
+                f"at the file.")
+        if len(best) > 1:
+            raise InputError(
+                f"{path}: {len(best)} members could each be the snapshot, "
+                f"{', '.join(shown(i.filename) for i in best[:4])}"
+                f"{' and more' if len(best) > 4 else ''}. Unpack the one you mean "
+                f"and point jadart at the file.")
+        return best[0]
 
     # A debug build has no AOT snapshot: the Dart code ships as kernel bytecode that the
     # JIT loads at runtime. The error says so, because "no snapshot found" would read as a
