@@ -2578,7 +2578,7 @@ def _fp_write(a, mn: str, op: str, raw: dict, prev=None):
             return None
         mn, op = got
     sp, fp = _frame_regs()
-    if fp not in _def_use(mn, op)[0]:
+    if fp not in _DEFUSE_CACHE[mn][op][0]:
         return None
     ops = _split_ops(op)
     if mn in _LOADS or mn in _STORES:
@@ -3464,7 +3464,7 @@ def _elem_offsets(blocks, data) -> dict:
                             gen.append(d + _access_width(mn, reg))
                         gen = (base, tuple(x for x in gen if x in data))
             defs = (_call_forgets(mn, note) if mn in ("bl", "blr", "blx")
-                    else _def_use(mn, op)[0])
+                    else _DEFUSE_CACHE[mn][op][0])
             out.append((a, edef, defs, gen))
         rows[b] = out
     # Where no access off a register an add here writes is at a member of `data`, no add
@@ -6805,7 +6805,7 @@ def _frame_accesses(insns, stop=False, meets=frozenset(), moves=frozenset()):
         if _a in moves:
             got = ([], 1, ()) if got is None else (got[0], 1, got[2])
         if got is None:
-            for r in _def_use(mn, op)[0]:
+            for r in _DEFUSE_CACHE[mn][op][0]:
                 fresh.pop(r, None)
             continue
         keys, delta, ops = got
@@ -15403,7 +15403,7 @@ class Lifter:
                 # Not a conditional select either (`csel`, `cset`, ..): it reads the flags
                 # to render, and pinning before it would clear a comparison that names the
                 # register it sets, leaving the select with no flags.
-                pair = _def_use(mn, op)
+                pair = _DEFUSE_CACHE[mn][op]
                 uses, (named, wmask) = pair[1], pair.named
                 plive = self._live_after & ~wmask
                 # A load brings an unrelated value, so the stale expression is pinned

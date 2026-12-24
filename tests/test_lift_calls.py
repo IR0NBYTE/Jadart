@@ -1204,8 +1204,9 @@ def test_a_width_conversion_is_neither_a_call_nor_a_read_of_memory():
 #: adds 56: a shift left by one asks whether it tags a value proved small. 58,312 until
 #: a register's spelling came to be folded to its bit once, 53,744 until what a row
 #: reads and writes came to be kept with its masks, and 52,064 until a text worked out
-#: before came to be looked up without a call (#596).
-_CALLS_346 = 33202
+#: before came to be looked up without a call (#596). 33,202 until four passes that ask
+#: every row what it reads and writes came to read that cache themselves.
+_CALLS_346 = 31819
 
 
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
