@@ -1217,6 +1217,69 @@ _HOLDS = {"eq": lambda n, z, c, v: z, "ne": lambda n, z, c, v: not z,
           "le": lambda n, z, c, v: z or n != v}
 
 
+def test_a_compressed_slot_compared_with_a_smi_constant_prints_the_integer():
+    """`ldur w1, [x0, #0xb]; add x1, x1, x28, lsl #32; cmp w1, #0x190; b.ne` is
+    `statusCode == 200`, and printed `x0.field_0xc == 0x190`: HTTP 400 to a reader. A
+    slot read with LoadCompressed holds a tagged value, and it equals an even word
+    only as the Smi of half of it (`expr._slot_smi` cites the lines). Nothing else is
+    proved: an odd word is no Smi, an ordering reads a pointer as a number, a load
+    with no heap base added may be a raw 32-bit field, and a build without compressed
+    pointers has none of this."""
+    def cond(rows, **kw):
+        body = _lift_415(rows + "mov x0, #1\nret\nL:\nmov x0, #2\nret\n", **kw)
+        return body[0]
+    load = "ldur w1, [x0, #0xb]\nadd x1, x1, x28, lsl #32\n"
+    assert cond(load + "cmp w1, #0x190\nb.ne L\n") == "if (x0.field_0xc == 200) {"
+    assert cond(load + "cmp w1, #0x322\nb.eq L\n") == "if (x0.field_0xc != 0x191) {"
+    assert cond(load + "cmp w1, #20\nb.ne L\n") == "if (x0.field_0xc == 10) {"
+    # Below zero: the word is the low half of the tagged value. A sum tested for
+    # zero is left as the words it adds.
+    assert cond(load + "mov w2, #-2\ncmp w1, w2\nb.ne L\n") == (
+        "if (x0.field_0xc == -1) {")
+    assert cond(load + "cmn w1, #2\nb.ne L\n") == (
+        "if ((x0.field_0xc + 2).toUnsigned(32) == 0) {")
+    # A name given to the value keeps what is known of it.
+    named = _lift_415(load + "stur x2, [x0, #0xb]\ncmp w1, #0x190\nb.ne L\n"
+                      "mov x0, #1\nret\nL:\nmov x0, #2\nret\n")
+    assert named[:3] == ["var t0 = x0.field_0xc;", "x0.field_0xc = x2;",
+                         "if (t0 == 200) {"], named
+    # Refused.
+    assert cond(load + "cmp w1, #0x191\nb.ne L\n") == "if (x0.field_0xc == 0x191) {"
+    assert cond(load + "cmp w1, #0x190\nb.lt L\n") == (
+        "if (x0.field_0xc.toSigned(32) >= 0x190) {")
+    assert cond("ldur w1, [x0, #0xb]\ncmp w1, #0x190\nb.ne L\n") == (
+        "if (x0.field_0xc == 0x190) {")
+    assert cond("ldurh w1, [x0, #0xb]\nadd x1, x1, x28, lsl #32\ncmp w1, #0x190\n"
+                "b.ne L\n") == "if (x0.field2_0xc == 0x190) {"
+    assert cond(load + "cmp w1, #0x190\nb.ne L\n", compressed=False) == (
+        "if (x0.field_0xc == 0x190) {")
+
+
+def test_an_eight_byte_store_into_an_object_is_no_smi_under_compressed_pointers():
+    """`mov x0, #0x20; stur x0, [x2, #0x13]` printed `x2.field_0x14 = 32;   // 16 if
+    Smi`, an AES key length left open between 256 and 128 bits. Under compressed
+    pointers a tagged slot of an instance is four bytes, so eight bytes at a field's
+    offset are an unboxed number (`Lifter._raw_word` cites the lines). The note stays
+    on a four-byte store, on the frame, the thread and the table of statics, whose
+    slots are eight bytes and tagged, and on a build without compressed pointers."""
+    store = lambda rows, **kw: _lift_415("mov x0, #0x20\n" + rows + "ret\n", **kw)[0]
+    assert store("stur x0, [x2, #0x13]\n") == "x2.field_0x14 = 32;"
+    assert store("stur x0, [x2, #7]\n") == "x2.field_0x8 = 32;"
+    note = "   // 16 if Smi"
+    assert store("stur w0, [x2, #0x13]\n") == "x2.field_0x14 = 32;" + note
+    assert store("stur x0, [x2, #0x13]\n", compressed=False) == (
+        "x2.field_0x14 = 32;" + note)
+    assert store("str x0, [x26, #0x40]\n") == "THR.field_0x40 = 32;" + note
+    assert store("ldr x3, [x26, #0x78]\nstr x0, [x3, #0x1888]\n") == (
+        "THR.field_0x78.field_0x1889 = 32;" + note)
+    assert store("ldr x3, [x26, #0x78]\nstur x0, [x3, #0x87]\n") == (
+        "THR.field_0x78.field_0x88 = 32;" + note)
+    # A table of statics a name was given to: its slots are at eight-byte offsets of
+    # an untagged address, which print odd.
+    assert store("mov x3, x1\nstr x0, [x3, #0x1888]\n") == (
+        "x1.field_0x1889 = 32;" + note)
+
+
 def test_a_32_bit_comparison_reads_the_low_half_of_its_operands():
     """`cmp w1, #0; cset x0, lt` over a four-byte load printed `x13.field_0x8 < 0`, all
     64 bits of a value the CPU reads 32 of and never true, and `cbz w5` printed `x5 == 0`
