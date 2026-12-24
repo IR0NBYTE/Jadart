@@ -102,8 +102,12 @@ corpus, which CI does not have.
   value returned. A call is not run: it hands back a seeded value and rewrites fields
   of the objects in play. An element `a[i]` is held to the access of the machine's
   that index i reaches, and sums and tests of doubles are computed as the CPU
-  computes them. A run that reaches a line kept as an instruction is counted
-  undecided, apart from one that disagreed.
+  computes them. A double pushed as an argument, as every one is before Dart 3.4, is
+  scored where the text's value is known to be a double and counted apart where it
+  is not. A literal double handed on as an object, and a const the text prints by
+  what it holds, are held to the slot of the pool that prints them. A run that
+  reaches a line kept as an instruction is counted undecided, apart from one that
+  disagreed.
 - Each oracle is itself tested: a known defect is put back and the oracle must report
   it.
 
