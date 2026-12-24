@@ -1555,3 +1555,168 @@ def test_the_field_bit_tool_reads_both_spellings_of_the_kind_bits():
         "class Script : public Object {"])
     got = g.field_bits(new)
     assert got["StaticBit"] == (1, 1) and got["SharedBit"] == (4, 1), got
+
+
+#: The header word as raw_object.h declares it: an enum to Dart 3.8 (here 3.4.4, :162),
+#: BitFields that chain from 3.9 (here 3.12.2, :182 to :311), and before 3.0 an enum
+#: with another order (2.14.4, :159).
+_HEADER_ENUM = """
+  enum TagBits {
+    kCardRememberedBit = 0,
+    kCanonicalBit = 1,
+    kNotMarkedBit = 2,            // Incremental barrier target.
+    kNewBit = 3,                  // Generational barrier target.
+    kAlwaysSetBit = 4,            // Incremental barrier source.
+    kOldAndNotRememberedBit = 5,  // Generational barrier source.
+    kImmutableBit = 6,
+    kReservedBit = 7,
+
+    kSizeTagPos = kReservedBit + 1,  // = 8
+    kSizeTagSize = 4,
+    kClassIdTagPos = kSizeTagPos + kSizeTagSize,  // = 12
+    kClassIdTagSize = 20,
+    kHashTagPos = kClassIdTagPos + kClassIdTagSize,  // = 32
+    kHashTagSize = 32,
+  };
+  class ClassIdTag : public BitField<uword,
+                                     ClassIdTagType,
+                                     kClassIdTagPos,
+                                     kClassIdTagSize> {};
+"""
+_HEADER_USING = """
+  using CardRememberedBit = BitField<decltype(tags_), bool>;
+  using CanonicalBit =
+      BitField<decltype(tags_), bool, CardRememberedBit::kNextBit>;
+  static constexpr intptr_t kCanonicalBit = CanonicalBit::shift();
+  using NotMarkedBit = BitField<decltype(tags_), bool, CanonicalBit::kNextBit>;
+  using NewOrEvacuationCandidateBit =
+      BitField<decltype(tags_), bool, NotMarkedBit::kNextBit>;
+  using AlwaysSetBit =
+      BitField<decltype(tags_), bool, NewOrEvacuationCandidateBit::kNextBit>;
+  using OldAndNotRememberedBit =
+      BitField<decltype(tags_), bool, AlwaysSetBit::kNextBit>;
+  // Whether the object is shallowly immutable: BitField<decltype(tags_), bool, 9>;
+  using ShallowImmutableBit =
+      BitField<decltype(tags_), bool, OldAndNotRememberedBit::kNextBit>;
+  using DeeplyImmutableBit =
+      BitField<decltype(tags_), bool, ShallowImmutableBit::kNextBit>;
+  using SizeTagBits = BitField<decltype(tags_), intptr_t, kBitsPerInt8, 4>;
+  using ClassIdTag =
+      BitField<decltype(tags_), ClassIdTagType, SizeTagBits::kNextBit, 20>;
+  using HashTag = BitField<decltype(tags_), uint32_t, kBitsPerInt32>;
+  using DartSchemeBit = BitField<decltype(flags_), bool>;
+"""
+_READ_3_3 = """
+DeserializationCluster* Deserializer::ReadCluster() {
+  const uint64_t cid_and_canonical = Read<uint64_t>();
+  const intptr_t cid = (cid_and_canonical >> 1) & kMaxUint32;
+  const bool is_canonical = (cid_and_canonical & 0x1) == 0x1;
+  Zone* Z = zone_;
+}
+"""
+_READ_3_4 = """
+DeserializationCluster* Deserializer::ReadCluster() {
+  const uint32_t tags = Read<uint32_t>();
+  const intptr_t cid = UntaggedObject::ClassIdTag::decode(tags);
+  const bool is_canonical = UntaggedObject::CanonicalBit::decode(tags);
+  const bool is_immutable = UntaggedObject::ImmutableBit::decode(tags);
+  Zone* Z = zone_;
+}
+"""
+_READ_3_12 = """
+DeserializationCluster* Deserializer::ReadCluster() {
+  const uint32_t tags = Read<uint32_t>();
+  const intptr_t cid = UntaggedObject::ClassIdTag::decode(tags);
+  const bool is_canonical = UntaggedObject::CanonicalBit::decode(tags);
+  const bool is_deeply_immutable =
+      UntaggedObject::DeeplyImmutableBit::decode(tags);
+  Zone* Z = zone_;
+}
+"""
+
+
+def _gen_epoch():
+    import importlib.util
+    root = os.path.join(os.path.dirname(__file__), "..", "tools")
+    sys.path.insert(0, root)
+    spec = importlib.util.spec_from_file_location(
+        "gen_epoch_under_test", os.path.join(root, "gen_epoch.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    return gen
+
+
+def test_gen_epoch_reads_the_tag_layout_of_every_way_the_header_declares_it(
+        monkeypatch):
+    """gen_epoch found the tag layout of no release: it looked for constants the header
+    never wrote that way, and from Dart 3.9 the fields are BitFields that chain. It
+    printed canonical_bit=1 and immutable_bit=7 as constants, while the immutable flag
+    is bit 6 from 3.4 to 3.11."""
+    gen = _gen_epoch()
+    old = gen.header_fields(_HEADER_ENUM)
+    assert old["ClassIdTag"] == (12, 20) and old["CanonicalBit"] == (1, 1)
+    assert old["ImmutableBit"] == (6, 1) and old["SizeTag"] == (8, 4)
+    new = gen.header_fields(_HEADER_USING)
+    assert new["ClassIdTag"] == (12, 20) and new["CanonicalBit"] == (1, 1)
+    assert new["ShallowImmutableBit"] == (6, 1) and new["DeeplyImmutableBit"] == (7, 1)
+    assert new["HashTag"] == (32, 32)
+    assert "DartSchemeBit" not in new                # a field of another word
+    # Dart 2.14: the canonical flag is bit 5 and the class id is 16 bits at 16
+    v214 = gen.header_fields(
+        "enum TagBits { kCardRememberedBit = 0, kCanonicalBit = 5, kReservedTagPos = 6,"
+        " kReservedTagSize = 2, kSizeTagPos = kReservedTagPos + kReservedTagSize,"
+        " kSizeTagSize = 8, kClassIdTagPos = kSizeTagPos + kSizeTagSize,"
+        " kClassIdTagSize = 16, };")
+    assert v214["ClassIdTag"] == (16, 16) and v214["CanonicalBit"] == (5, 1)
+    assert gen.header_fields("class UntaggedObject {};") == {}
+
+    assert gen.cluster_tag(_READ_3_3) == ("cid_and_canonical", None)
+    assert gen.cluster_tag(_READ_3_4) == (
+        "objectheader", ("ClassIdTag", "CanonicalBit", "ImmutableBit"))
+    assert gen.cluster_tag(_READ_3_12) == (
+        "objectheader", ("ClassIdTag", "CanonicalBit", "DeeplyImmutableBit"))
+    assert gen.cluster_tag("void f() {}") == (None, None)
+    unknown = _READ_3_4.replace("Read<uint32_t>", "Read<uint16_t>")
+    assert gen.cluster_tag(unknown) == (None, None)
+
+    source = {}
+    monkeypatch.setattr(gen, "snapshot_files",
+                        lambda tag: ["app_snapshot.cc", "raw_object.h"])
+    monkeypatch.setattr(gen, "fetch", lambda tag, name: source[name].encode())
+    for header, reader, want in (
+            (_HEADER_ENUM, _READ_3_3, 'packing="cid_and_canonical"'),
+            (_HEADER_ENUM, _READ_3_4,
+             "cid_shift=12, cid_bits=20, canonical_bit=1, immutable_bit=6"),
+            (_HEADER_USING, _READ_3_12,
+             "cid_shift=12, cid_bits=20, canonical_bit=1, immutable_bit=7"),
+            # a flag the header does not declare is not guessed
+            (_HEADER_USING, _READ_3_4, None),
+            (_HEADER_ENUM, "void f() {}", None)):
+        source.update({"raw_object.h": header, "app_snapshot.cc": reader})
+        assert gen.tag_layout("x") == want
+
+
+def test_gen_epoch_prints_the_layout_it_read_and_says_when_it_read_none(
+        monkeypatch, capsys):
+    gen = _gen_epoch()
+    source = {"raw_object.h": _HEADER_USING, "app_snapshot.cc": _READ_3_12}
+    monkeypatch.setattr(gen, "snapshot_files", lambda tag: ["app_snapshot.cc"])
+    monkeypatch.setattr(gen, "fetch", lambda tag, name: source[name].encode())
+    monkeypatch.setattr(gen, "snapshot_hash", lambda tag: "0" * 32)
+    monkeypatch.setattr(gen, "cid_names_for_tag", lambda tag: {
+        4: "ClassCid", 110: "TypedDataInt8ArrayCid", 170: "ByteDataViewCid"})
+    assert gen.main(["--tag", "3.12.2"]) == 0
+    out = capsys.readouterr().out
+    assert ("        tag=TagLayout(cid_shift=12, cid_bits=20, canonical_bit=1, "
+            "immutable_bit=7),\n") in out
+    assert '        name="objectheader-3.12",\n' in out
+    assert "the tag layout did not parse" not in out
+    source["app_snapshot.cc"] = _READ_3_3
+    assert gen.main(["--tag", "3.3.4"]) == 0
+    out = capsys.readouterr().out
+    assert '        tag=TagLayout(packing="cid_and_canonical"),\n' in out
+    assert '        name="cidcanonical-3.3",\n' in out
+    source["app_snapshot.cc"] = "void f() {}"
+    assert gen.main(["--tag", "3.99.0"]) == 0
+    out = capsys.readouterr().out
+    assert "TagLayout(" not in out and "the tag layout did not parse" in out
