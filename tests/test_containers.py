@@ -330,6 +330,110 @@ def test_a_member_whose_compressed_bytes_are_damaged_is_refused(tmp_path, capsys
     refused(lzma)
 
 
+def test_the_member_read_is_the_one_the_platform_loads(tmp_path):
+    # Any member whose name ended in `libapp.so` was a candidate, ranked by an ABI name
+    # anywhere in its path and then by its place in the directory, so
+    # `lib/arm64-v8a/notlibapp.so` or `assets/arm64-v8a/libapp.so` ahead of the real
+    # library was read in its place. A name that is in the archive twice gave its last
+    # copy, which is zipfile's choice and not Android's.
+    import warnings
+    import zipfile
+    from jadart.errors import InputError
+    from jadart.source import open_source
+
+    real, decoy = b"\x7fELF" + b"real" * 8, b"\x7fELF" + b"decoy" * 8
+    apk = tmp_path / "app.apk"
+
+    def read(*members):
+        with zipfile.ZipFile(apk, "w") as z, warnings.catch_warnings():
+            warnings.simplefilter("ignore")              # zipfile warns of a duplicate
+            for name, data in members:
+                z.writestr(name, data)
+        return open_source(str(apk))
+
+    lib = "lib/arm64-v8a/libapp.so"
+    for other in ("lib/arm64-v8a/notlibapp.so", "assets/arm64-v8a/libapp.so",
+                  "lib/arm64-v8a/x/libapp.so", "arm64-v8a/libapp.so",
+                  "base/lib/arm64-v8a/libapp.so", "lib/arm64-v8a/libapp.so.bak"):
+        for members in ([(other, decoy), (lib, real)], [(lib, real), (other, decoy)]):
+            src = read(*members)
+            assert (src.member, src.data) == (lib, real), other
+    # the ABI still decides between two libraries in the right place
+    src = read(("lib/x86_64/libapp.so", decoy), (lib, real),
+               ("lib/armeabi-v7a/libapp.so", decoy))
+    assert (src.member, src.data) == (lib, real)
+    # an app bundle, a zip of a lib/ folder, an IPA and a zipped macOS bundle
+    for name in ("base/lib/arm64-v8a/libapp.so", "arm64-v8a/libapp.so", "libapp.so",
+                 "Payload/Runner.app/Frameworks/App.framework/App"):
+        assert read(("classes.dex", decoy), (name, real)).member == name
+    link = zipfile.ZipInfo("X.app/Contents/Frameworks/App.framework/App")
+    link.external_attr = 0o120777 << 16
+    binary = "X.app/Contents/Frameworks/App.framework/Versions/A/App"
+    src = read((link, b"Versions/Current/App"), (binary, real))
+    assert (src.member, src.data) == (binary, real)
+
+    def refused(said, *members):
+        with pytest.raises(InputError) as e:
+            read(*members)
+        assert said in str(e.value), e.value
+
+    # Refused, not picked: one name twice, in either order, and two members that stand
+    # equally. A member that only ends in the name is no snapshot at all.
+    refused("is in this archive 2 times", (lib, real), (lib, decoy))
+    refused("is in this archive 2 times", (lib, decoy), (lib, real))
+    refused("2 members could each be the snapshot",
+            ("base/lib/arm64-v8a/libapp.so", real),
+            ("extra/lib/arm64-v8a/libapp.so", decoy))
+    refused("2 members could each be the snapshot", ("a/libapp.so", real),
+            ("b/libapp.so", decoy))
+    refused("no Flutter snapshot", ("lib/arm64-v8a/notlibapp.so", real))
+    refused("no Flutter snapshot", ("xApp.framework/App", real))
+
+
+def test_a_library_with_an_archive_appended_is_read_as_the_library(tmp_path):
+    # is_zipfile looks for a zip's end record at the end of the file and nowhere else,
+    # and open_source asked it first. So the fixture with a small zip after its last
+    # byte, which loads as before, was "a zip with no Flutter snapshot in it. Not a
+    # Flutter app?" to every command.
+    import io
+    import zipfile
+    from jadart.errors import InputError
+    from jadart.source import open_source
+
+    d = open(CLEAN, "rb").read()
+    tail = io.BytesIO()
+    with zipfile.ZipFile(tail, "w") as z:
+        z.writestr("readme.txt", b"hello")
+    lib = tmp_path / "libapp.so"
+    lib.write_bytes(d + tail.getvalue())
+    assert zipfile.is_zipfile(lib)
+    src = open_source(str(lib))
+    assert (src.path, src.member, src.data) == (str(lib), None, d + tail.getvalue())
+    assert list(parse_libapp(str(lib))) == ["vm", "isolate"]
+    # the same for a Mach-O, which is read as one and refused for what it lacks
+    macho = tmp_path / "App"
+    macho.write_bytes(struct.pack("<I", 0xFEEDFACF) + bytes(60) + tail.getvalue())
+    assert open_source(str(macho)).path == str(macho)
+    with pytest.raises(InputError) as e:
+        parse_libapp(str(macho))
+    assert "no Dart snapshot found" in str(e.value)
+
+    # An archive is still an archive: one with bytes in front of it that are no
+    # library's, and one that holds a library.
+    for front in (b"", b"#!/bin/sh\n", b"\x7fEL"):
+        apk = tmp_path / "app.apk"
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as z:
+            z.writestr("lib/arm64-v8a/libapp.so", d)
+        apk.write_bytes(front + inner.getvalue())
+        got = open_source(str(apk))
+        assert (got.path, got.member) == (None, "lib/arm64-v8a/libapp.so"), front
+    with pytest.raises(InputError) as e:
+        lib.write_bytes(b"PK\x03\x04" + tail.getvalue())
+        open_source(str(lib))
+    assert "no Flutter snapshot" in str(e.value)
+
+
 def test_a_header_whose_kind_is_not_the_releases_aot_kind_is_refused(tmp_path):
     """Every registered release is read as one snapshot kind, kFullAOT, and no other.
 
@@ -1726,7 +1830,9 @@ def test_a_members_name_reaches_no_output_with_its_control_characters(tmp_path):
     from jadart import source
     from jadart.errors import InputError
     from helpers import _fresh
-    member = "lib/arm64-v8a/\x1b[2J\x1b]0;x\x07\u202eab\nline libapp.so"
+    # The text is in a folder's name: a member whose own name only ends in `libapp.so`
+    # is not read as the snapshot (test_the_member_read_is_the_one_the_platform_loads).
+    member = "lib/arm64-v8a/\x1b[2J\x1b]0;x\x07\u202eab\nline /libapp.so"
     apk = str(tmp_path / "app.apk")
     with open(CLEAN, "rb") as fh, zipfile.ZipFile(apk, "w") as z:
         z.writestr(member, fh.read())
@@ -1735,13 +1841,16 @@ def test_a_members_name_reaches_no_output_with_its_control_characters(tmp_path):
 
     def clean(text):
         return not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]", text) and \
-            "\nline libapp.so" not in text
+            "\nline /libapp.so" not in text
 
     assert clean(src.label) and "\\u001b[2J" in src.label
     for argv in (["info", apk], ["verify", apk], ["diff", apk, apk]):
         rc, out, err = _fresh(argv)
         assert rc == 0 and clean(out) and clean(err), argv
-        assert "\\u001b[2J" in out + err, argv
+        # A command that names the member prints its last part, which is now always
+        # `libapp.so` or `App`. The whole name is in the label and in the refusal
+        # below.
+        assert "libapp.so from app.apk" in err or argv[0] == "diff", argv
     # The refusal of a member past the size limit names it too.
     old = source.MAX_SNAPSHOT_BYTES
     try:
