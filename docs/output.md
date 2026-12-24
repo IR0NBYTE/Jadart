@@ -111,12 +111,22 @@ A plain field read is eight bytes, or four for a compressed pointer. Other width
 `.field2_0x0` is two bytes, `.field1_0x0` one, `.field16_0x0` sixteen. `x1.tags` is the
 header word of the object `x1` points at.
 
+A constant stored to a field prints as the word the machine stores, and a note gives
+the integer it is if the slot holds a tagged Smi: `x1.field_0xc = 8;   // 4 if Smi`.
+Under compressed pointers a tagged slot of an object is four bytes, so an eight-byte
+store into one is an unboxed number and has no note: `x1.field_0x10 = 32;` is 32.
+
 ## Comparisons
 
 `<`, `<=`, `>` and `>=` are signed, as in Dart. `u<`, `u<=`, `u>` and `u>=` compare the
 same two words as unsigned numbers, which Dart has no operator for. A bounds check is
 where the difference matters: `if (x1 u>= x2) { throw RangeError(); }` also throws for an
 index of -1. A condition whose flags the lifter could not trace prints `?`.
+
+Under compressed pointers a value read from a pointer slot and tested for equality
+with a constant prints the Dart integer, `x0.field_0xc == 200`. The machine compares
+the tagged word, `cmp w1, #0x190`. An ordering, an odd constant, and a build without
+compressed pointers print the word as it is.
 
 ## x86_64
 

@@ -1056,7 +1056,7 @@ _MAY_REF = frozenset({"ref", "u32", "obj"})
 
 
 def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
-            tagged=lambda v: None) -> "str | None":
+            tagged=lambda v: None, slot=lambda v: False) -> "str | None":
     """A 32-bit condition skeleton spelled over the low halves it tests, or None where
     `text` compares no w register and reads as it is. Returns `?` where the condition code
     is not known or the skeleton is not one of the forms below.
@@ -1090,7 +1090,9 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
     object the VM keeps, which an equality with another reference reads whole.
     `tagged(value)` gives the value a register holds as a Smi's word, where a shift
     proved it in the 31-bit range, or None. Such a word that would print a conversion
-    compares as the value it tags (`_untagged`, #418)."""
+    compares as the value it tags (`_untagged`, #418). `slot(value)` says whether a
+    register holds what a compressed pointer slot held, which is equal to an even
+    constant only as the Smi it tags (`_slot_smi`)."""
     if not _W_REG.search(text):
         return None
     neg = text.startswith("!(") and text.endswith(")")
@@ -1106,6 +1108,7 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
             return "?"
         rel = rel[len(_UNSIGNED):]
     tags = {}                                   # id of a word: the value it tags
+    slots = []                                  # the operands `slot` is true of
 
     def operand(tok):
         m = _COND_OPND.fullmatch(tok)
@@ -1115,6 +1118,7 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
         if atom[0] == "w":
             v = read(atom)
             how = known(atom, v)
+            held = slot(v) and not m.group(3)
             v = v.wide if v.wide is not None else v
             if v.smi:
                 v, how = _word(v), ""     # the word: the value, tagged
@@ -1124,6 +1128,8 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
                 how = "obj"                     # what a register, a field or a call holds
             elif tagged(v) is not None:
                 tags[id(v)] = tagged(v)
+            if held:
+                slots.append(v)
         else:
             v, how = replace(_num(int(atom, 0)), text=atom), ""
         if m.group(3):
@@ -1189,6 +1195,10 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
     if a is None or b is None:
         return "?"
     (a, a_how), (b, b_how) = a, b
+    if eq:
+        got = _slot_smi(a, b, lambda x: any(x is y for y in slots))
+        if got is not None:
+            return done(*got)
     out = _cond32_pair(a, a_how, b, b_how, cc, eq, done, low, zero)
     if tags and _converts(out, a, b):
         # A Smi's word that the compare would convert is compared as the value it tags
@@ -1198,6 +1208,36 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
         if got is not None:
             return done(*got)
     return out
+
+
+#: A base spelled off the frame, the thread or the pool; see Lifter._raw_word.
+_ROOTED = re.compile(r"\b(?:FP|SP|THR|PP|pool_\w+)\b")
+
+
+def _slot_smi(a: V, b: V, slot):
+    """The operands of an equality test of a compressed pointer slot's value against a
+    constant, read as Dart reads them, or None where the test is not that.
+
+    `ldur w1, [x0, #0xb]; add x1, x1, x28, lsl #32; cmp w1, #0x190` is `statusCode ==
+    200`. The load and the add of the heap's upper half are LoadCompressed
+    (assembler_arm64.cc:1147 in 3.12.2, and LoadAcquireCompressed,
+    assembler_arm64.h:530, the only two places that add HEAP_BITS), which reads a
+    tagged value: a Smi, or a pointer with the low bit set. CompareObject compares one
+    with a Smi constant as `CompareImmediate(reg, ToRawSmi(object), kObjectBytes)`
+    (assembler_arm64.cc:703), the value shifted left by one in four bytes. A slot's
+    word equals an even constant exactly when the slot holds that Smi, so the constant
+    prints as the integer. An odd one is no Smi and stays the word it is, and so does
+    an ordering, which reads a pointer as a number. x86_64 emits the same two shapes
+    (assembler_x64.cc:1650 and :1579), and its rows spell them as arm64's."""
+    for x, k, flip in ((a, b, False), (b, a, True)):
+        if not slot(x) or not _INT_LITERAL.match(k.text):
+            continue
+        n = int(k.text, 0) & 0xffffffff
+        n = n - (1 << 32) if n >> 31 else n
+        if n & 1:
+            return None
+        return (_num(n >> 1), x) if flip else (x, _num(n >> 1))
+    return None
 
 
 def _converts(out: str, a: V, b: V) -> bool:
@@ -7183,6 +7223,9 @@ class Lifter:
         #: {id: (word, value)} of a register a shift left by one left holding `value`
         #: tagged as a Smi's word, where `value` is under 2**30; see _fitted (#418).
         self._tagged: dict = {}
+        #: {id: value} of what a four-byte load read and the next row added the heap's
+        #: upper half to: the value of a compressed pointer slot; see _slot_smi.
+        self._slot32: dict = {}
         #: Names `_phi` and `_render_loop` bind at a join or loop header (#169).
         self.phi_names: set = set()
         self.loop_names: set = set()     # the ones of those a loop carries
@@ -9872,7 +9915,7 @@ class Lifter:
             return None
         low = _cond32(text, cc,
                       lambda r: self._fitted(vals.get(canon(r), V(canon(r), P_ATOM))),
-                      self._known32, self._tag_value)
+                      self._known32, self._tag_value, self._is_slot32)
         if low is not None:
             return None if low == "?" else low
 
@@ -9974,6 +10017,8 @@ class Lifter:
         name = _named(tmp, v)
         if self._low32.get(id(v)) is v:
             self._low32[id(name)] = name
+        if self._slot32.get(id(v)) is v:
+            self._slot32[id(name)] = name
         got = self._bound32(v)
         if got is not None:
             self._fit[id(name)] = (name, *got)
@@ -10060,6 +10105,29 @@ class Lifter:
                 if mn in _CALLS or any(m == "x" + n for m in _REG_RE.findall(o)):
                     return None
         return max(got[0], 32), max(got[1], 33)
+
+    def _raw_word(self, bv: V, off: int, w: int, hdr: bool) -> bool:
+        """Whether a store of `w` bytes to offset `off` of `bv` is proved to write no
+        tagged value, so that a constant it stores is the integer it prints and takes
+        no `// N if Smi` (`_smi_note`).
+
+        Under compressed pointers a tagged slot of a Dart instance is four bytes:
+        every instance holds compressed pointers (UntaggedInstance, raw_object.h:2873
+        in 3.12.2), and StoreField writes a constant to such a slot in kObjectBytes
+        (il.cc:8213), which is four there (assembler_base.h:197). So eight bytes into
+        an object at a field's offset is an unboxed int or double, the raw number.
+
+        Eight-byte tagged slots do exist, in what is no instance: the frame, the
+        thread, the pool, and the table of static fields the thread points at. None is
+        reached through a tagged pointer at an offset that is a multiple of four, and
+        a base spelled off one of them is refused as well. Without compressed
+        pointers every slot is eight bytes and nothing is proved."""
+        return bool(self.compressed and w == 8 and hdr and off >= 8 and not off % 4
+                    and not _ROOTED.search(bv.text))
+
+    def _is_slot32(self, v: V) -> bool:
+        """Whether `v` is the value of a compressed pointer slot (`_slot32`)."""
+        return self._slot32.get(id(v)) is v
 
     def _tag_value(self, v: V) -> "V | None":
         """The value `v` is the Smi word of (`_tagged`), or None (#418)."""
@@ -13178,6 +13246,7 @@ class Lifter:
                 base, index, scale, st, pair[1]) is not None)
             newobj = header = False
             for k, (d, reg, v) in enumerate(words):
+                raw = False
                 if k:
                     v = g(pair[0])
                 elem = (self._elem_access(base, index, scale, st, d)
@@ -13236,6 +13305,7 @@ class Lifter:
                         else:
                             also, only = also + only, ()
                     tgt = self._field(bv, off, w, cast, hdr)
+                    raw = self._raw_word(bv, off, w, hdr)
                     fresh = _fresh_v(held)
                     anywhere = not fresh and self._at_computed(base, held, bv)
                     # The bytes end here: an element read that can be below it is named
@@ -13281,7 +13351,7 @@ class Lifter:
                     if line is not None:
                         out.append(line)
                         continue
-                out.append(self._assign(tgt, v, not header))
+                out.append(self._assign(tgt, v, not header and not raw))
             self._last_mem = ("store", base, disp, src0)
             return out + self._bump(st, base, delta)
 
@@ -13671,7 +13741,13 @@ class Lifter:
                     src, b, imm, here, ops))
                 return []
             if _T.roles.get(canon(c)) == "HEAP":               # compressed-pointer decompress
-                st.set(dst, g(b))
+                got = g(b)
+                if (self.compressed and canon(b) == dst and len(ops) >= 4
+                        and _shift_amount(ops[3]) == 32
+                        and self._low32.get(id(got)) is got and id(got) not in self._fit):
+                    # LoadCompressed: four bytes, then the heap's upper half.
+                    self._slot32[id(got)] = got
+                st.set(dst, got)
                 return []
             # base + index(*scale): remember as an element address. An extending form
             # carries the shift too: `add xD, x29, w2, sxtw #2` scales by four as `lsl #2`
@@ -15663,7 +15739,8 @@ class Lifter:
             r = canon(r)
             v = vals.get(r)
             return self._fitted(v if v is not None else self._leaf(r, st))
-        low = _cond32(cond, cc, read, self._known32, self._tag_value)
+        low = _cond32(cond, cc, read, self._known32, self._tag_value,
+                      self._is_slot32)
         if low is not None:
             return low
 
