@@ -301,7 +301,10 @@ class EntryNames:
             by: dict = {}
             for ref, ci in fr.func_code_index.items():
                 by.setdefault(ci, []).append(ref)
-            self._on = {pc: tuple(by.get(i, ())) for i, pc in enumerate(image.pcs, 1)}
+            # Two entries can be at one address (Epoch.code_text_inline).
+            self._on = {}
+            for i, pc in enumerate(image.pcs, 1):
+                self._on[pc] = self._on.get(pc, ()) + tuple(by.get(i, ()))
             self._starts = sorted(cr.pc_offset for cr in image.all_ranges)
             self._whole = not any(cr.owner_ref == -1 or cr.owner_ref in fr.smi_values
                                   for cr in image.all_ranges)
@@ -607,10 +610,7 @@ def recover_program(path) -> Program:
     hdr = parse_blob(blob, "isolate", strict=True)
     if hdr.epoch is None:
         raise UnknownEpoch(f"unknown epoch for {src.label}")
-    st = ReadStream(blob, 52)
-    st.read_cstring()
-    for _ in range(5):
-        st.read_unsigned()
+    st = ReadStream.at_clusters(hdr.epoch, blob)
     clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects, hdr.num_clusters,
                           epoch=hdr.epoch, is_root_unit=True, arch=hdr.arch)
     fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch,

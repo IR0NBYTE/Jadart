@@ -1,4 +1,4 @@
-// Dart 2.19 language level on purpose: every registered release compiles it.
+// Dart 2.19 language level on purpose: every release from 2.19 on compiles it.
 // @dart = 2.19
 import 'dart:math' as math;
 import 'dart:ui';

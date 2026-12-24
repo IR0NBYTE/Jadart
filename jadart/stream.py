@@ -146,6 +146,29 @@ class ReadStream:
             f"{self.pos - REF_ID_MAX_BYTES}: the stream is desynced. The VM encodes ref "
             f"ids in at most {REF_ID_MAX_BYTES} bytes / 28 bits)")
 
+    def plain_refs(self) -> "ReadStream":
+        """This stream, reading a ref as Dart 2.17 and earlier wrote one: an unsigned
+        like any other (Deserializer::ReadRef, app_snapshot.h:676 at 2.17.7)."""
+        self.read_ref_id = self.read_unsigned
+        return self
+
+    @classmethod
+    def of(cls, epoch, data: bytes, pos: int = 0) -> "ReadStream":
+        """A stream over a snapshot of `epoch`, reading a ref as that release wrote
+        it."""
+        st = cls(data, pos)
+        return st if getattr(epoch, "ref_ids", True) else st.plain_refs()
+
+    @classmethod
+    def at_clusters(cls, epoch, blob: bytes) -> "ReadStream":
+        """A stream over a snapshot of `epoch` at its first cluster: past the header,
+        the features and the counts (Epoch.header_counts)."""
+        st = cls.of(epoch, blob, 52)
+        st.read_cstring()
+        for _ in range(epoch.header_counts):
+            st.read_unsigned()
+        return st
+
     def read_cstring(self) -> str:
         end = self.data.find(b"\x00", self.pos)
         if end < 0:

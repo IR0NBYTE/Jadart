@@ -66,6 +66,7 @@ which is not committed (about 400 MB). Tests that need it skip when it is absent
 ## The programs
 
 `programs/` holds three small Dart programs, `classic.dart`, `natives.dart` and
-`ui.dart`, written at language level 2.19 so that every registered Dart release compiles
-them. `tools/engine_corpus.py` builds them with the compilers of one Flutter release and
-runs the gates on the result. No build of them is committed.
+`ui.dart`, written at language level 2.19 so that every Dart release from 2.19 on
+compiles them. An older Dart is given a copy that states level 2.12 and is the same text
+otherwise. `tools/engine_corpus.py` builds them with the compilers of one Flutter
+release and runs the gates on the result. No build of them is committed.

@@ -121,8 +121,8 @@ def _string_header_size(word: int, slot: int) -> int:
 
 
 def parse_instructions_table(data: bytes, header_length: int, itro: int,
-                            arch=None, symbol: str = "the data symbol"
-                            ) -> tuple[list[int], int]:
+                            arch=None, symbol: str = "the data symbol",
+                            align: int = 64) -> tuple[list[int], int]:
     """Return (pc_offsets, first_entry_with_code). pc_offsets[i] is the offset into the
     instructions image for table entry i. Raises TruncatedSnapshot when the table does not
     fit in the symbol.
@@ -140,7 +140,7 @@ def parse_instructions_table(data: bytes, header_length: int, itro: int,
     word = arch.word_size if arch else 8
     slot = arch.compressed_word_size if arch else 8
     str_header = _string_header_size(word, slot)
-    di_start = _round_up(header_length, 64)          # data image alignment (>= 2.19)
+    di_start = _round_up(header_length, align)       # Epoch.data_image_align
     at = di_start + itro
     payload = at + str_header
     if payload + 16 > len(data):
@@ -301,18 +301,19 @@ def load_instructions(path):
     # whenever stored % 64 is 0 or 61..63.
     header_length = struct.unpack_from("<q", data, 4)[0] + SNAPSHOT_MAGIC_SIZE
 
-    st = ReadStream(data, 52)
-    st.read_cstring()
-    for _ in range(5):
-        st.read_unsigned()
+    st = ReadStream.at_clusters(hdr.epoch, data)
     clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects, hdr.num_clusters,
                           epoch=hdr.epoch, is_root_unit=True, arch=hdr.arch)
     base = base_objects(elf, hdr, raw)
     fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch, base=base)
 
-    pcs, first_code = parse_instructions_table(data, header_length,
-                                               hdr.instr_table_rodata_offset, hdr.arch,
-                                               symbol=names.data)
+    if fr.code_offsets is not None:
+        # Each Code said where its instructions start (Epoch.code_text_inline).
+        pcs, first_code = fr.code_offsets, 0
+    else:
+        pcs, first_code = parse_instructions_table(
+            data, header_length, hdr.instr_table_rodata_offset, hdr.arch,
+            symbol=names.data, align=hdr.epoch.data_image_align)
     check_image_size(text, pcs, hdr.arch, names.instructions)
 
     # A range's size is the gap to the next table entry, across all entries. Measured to
@@ -340,14 +341,19 @@ def load_instructions(path):
     # slots that still own a Code object. On obfuscated builds the leading entries [0,
     # first_code) are the discarded functions: their names are gone, their instructions
     # remain, and they hold most of the image.
-    all_ranges = []
+    #
+    # Through 2.15 two Code objects whose instructions were merged
+    # (dedup_instructions) are two entries at one address (Epoch.code_text_inline).
+    # They are one range here, owned by the first of them that has an owner.
+    by_start = {}
     for slot in range(len(pcs)):
         pc = pcs[slot]
         size = next_boundary(pc) - pc
-        if size > 0:
-            all_ranges.append(CodeRange(pc_offset=pc, size=size,
-                                        owner_ref=owner_by_slot.get(slot, -1)))
-    all_ranges.sort(key=lambda cr: cr.pc_offset)
+        owner = owner_by_slot.get(slot, -1)
+        if size > 0 and (pc not in by_start or
+                         (by_start[pc].owner_ref == -1 and owner != -1)):
+            by_start[pc] = CodeRange(pc_offset=pc, size=size, owner_ref=owner)
+    all_ranges = sorted(by_start.values(), key=lambda cr: cr.pc_offset)
 
     # Names from the ELF symbol table, where there is one (dwarf_stack_traces_mode).
     from .symbols import pc_name_map

@@ -424,16 +424,18 @@ class Side:
                 raise JadartError("diff: a root table longer than the file")
             return tuple(st.read_ref_id() for _ in range(n))
         try:
-            st = ReadStream(data, end)
+            st = ReadStream.of(epoch, data, end)
             for _ in range(layout.count):
                 st.read_ref_id()
-            initial = refs(st)
+            # Through 2.17 the values are in the Field cluster, which is not read for
+            # them, and the dispatch table follows the roots.
+            initial = refs(st) if epoch.statics_in_roots else None
         except JadartError:
             return None, None
         at = st.pos
         tables = []
         for shared in (False, True):
-            st = ReadStream(data, at)
+            st = ReadStream.of(epoch, data, at)
             try:
                 if shared:
                     refs(st)

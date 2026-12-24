@@ -21,9 +21,11 @@ darwin gen_snapshot runs on macOS only. The Dart SDK's own
 ELF or as a Mach-O dylib (`--snapshot_kind=app-aot-macho-dylib`), from Dart 3.13 on.
 
 The programs are tests/fixtures/programs/*.dart. They are written at language level
-2.19 so that every registered release compiles them, and each is built plain, and
-with --obfuscate when `--obfuscate` names it. They are Dart programs, not Flutter apps:
-a widget tree, package:flutter and deferred components are not in them.
+2.19 so that every release from 2.19 on compiles them, and an older Dart is given a
+copy that states level 2.12 (source_for). Each is built plain, with --obfuscate
+when `--obfuscate` names it, and with --dwarf-stack-traces when `--dwarf` does: that
+is what `flutter build --split-debug-info` passes. They are Dart programs, not Flutter
+apps: a widget tree, package:flutter and deferred components are not in them.
 
     python3 tools/engine_corpus.py 3.50.4                  # build, verify, compare
     python3 tools/engine_corpus.py 3.50.4 3.47.9 --out DIR --keep
@@ -103,10 +105,13 @@ def kernel_command(sdk: str, platform: str, source: str, dill: str) -> list:
 
 
 def snapshot_command(gen_snapshot: str, target: str, dill: str, out: str,
-                     obfuscate: bool) -> list:
+                     obfuscate: bool, dwarf: bool = False) -> list:
+    """`dwarf` is what `flutter build --split-debug-info` adds: the compiler then
+    leaves out the Code object of every function nothing needs one for."""
     return ([gen_snapshot, "--deterministic", "--snapshot_kind=app-aot-elf",
              "--elf=" + out, "--strip"] + TARGETS[target]
-            + (["--obfuscate"] if obfuscate else []) + [dill])
+            + (["--obfuscate"] if obfuscate else [])
+            + (["--dwarf-stack-traces"] if dwarf else []) + [dill])
 
 
 def _get(url: str, dest: str) -> str:
@@ -127,8 +132,65 @@ def _unzip(archive: str, dest: str) -> str:
     return dest
 
 
+#: The language level the programs state, and the one a Dart from before it is given:
+#: 2.12 is the first with null safety, which the programs need, so every release from
+#: 2.12 to 2.18 compiles them at it.
+LEVEL, OLD_LEVEL = "2.19", "2.12"
+
+
+#: What a program loses for a Dart from before the release named, whose dart:ui has no
+#: such member: (release, the source line, the string literal that goes with it).
+#: PlatformDispatcher.onError came with Flutter 3.3, and the compilers of 3.0 refuse it.
+DROPPED = {
+    "ui": [("2.18", "  PlatformDispatcher.instance.onError = (e, st) "
+                    "{ print('err $e'); return true; };\n", "err ")],
+}
+
+#: What a program says another way for a Dart from before the release named:
+#: (release, the text, what stands for it). An enum value has `name` from 2.15 on, and
+#: before that only the `toString` every release from before 2.19 keeps (BEFORE_2_19).
+REWORDED = {
+    "classic": [("2.15", "c.name: c.index", "'$c': c.index")],
+}
+
+
+def _order(dart: str) -> tuple:
+    return tuple(int(n) for n in re.findall(r"\d+", dart)[:2])
+
+
+def source_for(dart: str, source: str, work: str) -> str:
+    """The file `dart` compiles for the program in `source`: the program itself, or
+    for a Dart from before the level it states a copy that states OLD_LEVEL, lacks the
+    lines DROPPED names for that Dart, says what REWORDED names its way, and is
+    otherwise the same text. The copy keeps
+    the file's name, which is how a reading finds its library."""
+    if _order(dart) >= _order(LEVEL):
+        return source
+    marker = f"// @dart = {LEVEL}\n"
+    with open(source, encoding="utf-8") as fh:
+        text = fh.read()
+    if text.count(marker) != 1:
+        raise ValueError(f"{source}: no `{marker.strip()}` line to lower")
+    for since, line, _literal in DROPPED.get(os.path.basename(source)[:-5], ()):
+        if _order(dart) < _order(since):
+            if text.count(line) != 1:
+                raise ValueError(f"{source}: the line to drop is not in it once")
+            text = text.replace(line, "")
+    for since, old, new in REWORDED.get(os.path.basename(source)[:-5], ()):
+        if _order(dart) < _order(since):
+            if text.count(old) != 1:
+                raise ValueError(f"{source}: the text to reword is not in it once")
+            text = text.replace(old, new)
+    folder = os.path.join(work, "level-" + OLD_LEVEL)
+    os.makedirs(folder, exist_ok=True)
+    lowered = os.path.join(folder, os.path.basename(source))
+    with open(lowered, "w", encoding="utf-8") as fh:
+        fh.write(text.replace(marker, f"// @dart = {OLD_LEVEL}\n"))
+    return lowered
+
+
 def build(flutter: str, releases: list, out: str, work: str, obfuscate=(),
-          keep: bool = False) -> list:
+          keep: bool = False, dwarf=()) -> list:
     """Build every program for every target with `flutter`'s compilers.
     Returns [(file or program, "ok" or the failure)]."""
     row = next((r for r in releases if r["version"] == flutter), None)
@@ -162,18 +224,20 @@ def build(flutter: str, releases: list, out: str, work: str, obfuscate=(),
                 continue
             prog = source[:-5]
             dill = os.path.join(w, prog + ".dill")
-            r = subprocess.run(kernel_command(sdk, platform,
-                                              os.path.join(PROGRAMS, source), dill),
-                               capture_output=True, text=True)
+            r = subprocess.run(kernel_command(
+                sdk, platform, source_for(dart, os.path.join(PROGRAMS, source), w),
+                dill), capture_output=True, text=True)
             if r.returncode or not os.path.exists(dill):
                 results.append((prog, "kernel: " + (r.stdout + r.stderr)[-300:]))
                 continue
-            for obf in [False] + ([True] if prog in obfuscate else []):
+            kinds = ([""] + (["-obf"] if prog in obfuscate else [])
+                     + (["-dwarf"] if prog in dwarf else []))
+            for kind in kinds:
                 for target in TARGETS:
-                    path = os.path.join(out, f"{dart}_{flutter}_{prog}"
-                                             f"{'-obf' if obf else ''}_{target}.so")
+                    path = os.path.join(out, f"{dart}_{flutter}_{prog}{kind}_{target}.so")
                     r = subprocess.run(snapshot_command(gen[target], target, dill,
-                                                        path, obf),
+                                                        path, kind == "-obf",
+                                                        kind == "-dwarf"),
                                        capture_output=True, text=True)
                     results.append((path, "ok" if os.path.exists(path) else
                                     "gen_snapshot: " + (r.stdout + r.stderr)[-300:]))
@@ -318,10 +382,7 @@ def reading(path: str, source: str) -> dict:
     container = open_container(src.data)
     blob = container.symbol_bytes(images(container, src.label).data)
     hdr = parse_blob(blob, "isolate", strict=True)
-    st = ReadStream(blob, 52)
-    st.read_cstring()
-    for _ in range(5):
-        st.read_unsigned()
+    st = ReadStream.at_clusters(hdr.epoch, blob)
     clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects, hdr.num_clusters,
                           epoch=hdr.epoch, is_root_unit=True, arch=hdr.arch)
     fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch,
@@ -330,7 +391,8 @@ def reading(path: str, source: str) -> dict:
     names, kinds = fr.strings, versions.FUNCTION_KINDS
     mine = {}
     out = {"static_bit": prog.static_bit(fr), "classes": {}, "functions": {},
-           "strings": {names.get(v) for k, v in fr.pool if k == "ref"}}
+           "strings": {names.get(v) for k, v in fr.pool if k == "ref"},
+           "dart": hdr.epoch.dart}
     for ref, name_ref, cid, _super in fr.classes:
         url = fr.library_urls.get(fr.class_library.get(ref, -1), "")
         if url.endswith("/" + source):
@@ -373,11 +435,63 @@ def reading(path: str, source: str) -> dict:
     return out
 
 
+#: What a front end from before Dart 2.19 writes that the source does not spell out,
+#: by program: a `toString` for each enum, which returns "Tone." and the value's name
+#: (seen in the code of every 2.18 build). 2.19 moved that into _Enum.
+BEFORE_2_19 = {
+    "classic": {("Tone", "toString"): [_f(_R)]},
+}
+
+
+#: And what one from before Dart 2.18 writes for a function that suspends: the body of
+#: an async or async* function as a closure `:async_op` of the result and the stack
+#: trace, and that of a sync* one as `:sync_op` of the iterator, the exception and the
+#: stack trace, made by `:sync_op_gen` (kernel's continuation transformer). 2.18 keeps
+#: the body in the function and suspends it with a SuspendState.
+_CLOSURE = "ClosureFunction"
+BEFORE_2_18 = {
+    "classic": {("", ":async_op"): [_f(_CLOSURE, True, "", 2)],
+                ("Ledger", ":sync_op"): [_f(_CLOSURE, False, "", 3)],
+                ("Ledger", ":sync_op_gen"): [_f(_CLOSURE, False, "", 0)]},
+    "natives": {("", ":async_op"): [_f(_CLOSURE, True, "", 2)],
+                ("Node", ":sync_op"): [_f(_CLOSURE, False, "", 3)],
+                ("Node", ":sync_op_gen"): [_f(_CLOSURE, False, "", 0)]},
+}
+
+
+#: Before 2.17 `:async_op` takes the result, the exception and the stack trace as
+#: three optional parameters: one fixed, the closure, in the 14 bits from bit 2 with
+#: bit 0 set for it, and 3 in the 14 bits from bit 16.
+_ASYNC_OP_2_16 = _f(_CLOSURE, True, "", ("optional or generic", 3 << 16 | 1 << 2 | 1, 0))
+
+
+#: And what a build from before Dart 2.15 keeps, seen in each 2.14 build: the getter
+#: of the `index` field every enum class then declared for itself (2.15 moved the
+#: field into _Enum), and the initializer of a static field that starts as a
+#: constant, which is two instructions returning the constant.
+BEFORE_2_15 = {
+    "classic": {("Tone", "get:index"): [_f("ImplicitGetter", False, "", None)],
+                ("Ledger", "init:opened"): [_f("FieldInitializer", True, "", 0)]},
+}
+
+
 def disagreements(read: dict, program: str) -> list:
     """Where a reading is not what the source of `program` declares. Empty when every
     class, function, closure and string that is there reads as declared, and each
     thing under "kept" was seen at least once."""
     want, out, seen = EXPECT[program], [], set()
+    dart = read.get("dart") or LEVEL
+    if _order(dart) < _order(LEVEL):
+        gone = {literal for since, _line, literal in DROPPED.get(program, ())
+                if _order(dart) < _order(since)}
+        older = dict(BEFORE_2_18.get(program, {}) if _order(dart) < (2, 18) else {})
+        if ("", ":async_op") in older and _order(dart) < (2, 17):
+            older["", ":async_op"] = [_ASYNC_OP_2_16]
+        if _order(dart) < (2, 15):
+            older.update(BEFORE_2_15.get(program, {}))
+        want = dict(want, functions={**want["functions"],
+                                     **BEFORE_2_19.get(program, {}), **older},
+                    strings=[s for s in want["strings"] if s not in gone])
     if read["static_bit"] is None:
         out.append("no one bit of kind_tag separates static functions from instance "
                    "ones")
@@ -431,6 +545,8 @@ def main(argv=None) -> int:
     ap.add_argument("--keep", action="store_true", help="keep the compilers")
     ap.add_argument("--obfuscate", nargs="*", default=["classic", "ui"],
                     help="programs to build a second time with --obfuscate")
+    ap.add_argument("--dwarf", nargs="*", default=["classic"],
+                    help="programs to build once more with --dwarf-stack-traces")
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument("--check", nargs=2, metavar=("FILE", "PROGRAM"),
                     help="hold a build made earlier to the source of PROGRAM")
@@ -467,7 +583,8 @@ def main(argv=None) -> int:
     try:
         for flutter in wanted:
             try:
-                results = build(flutter, releases, out, work, args.obfuscate, args.keep)
+                results = build(flutter, releases, out, work, args.obfuscate, args.keep,
+                                args.dwarf)
             except Exception as e:      # one release must not hide the rest
                 results = [(flutter, f"{type(e).__name__}: {e}")]
             for path, status in results:

@@ -442,6 +442,13 @@ def require_liftable(arch):
             f"Tier 3 expression lifting models the register roles of "
             f"{' and '.join(sorted(LIFTABLE_ARCHS))}, and this snapshot is {name}. "
             f"Tier 1 (`disasm`) does decode it, and the snapshot layer is unaffected.")
+    why = getattr(arch, "not_lifted", "")
+    if why:
+        from .disasm import UnsupportedArch
+        raise UnsupportedArch(
+            f"Tier 3 expression lifting is not built for this release: {why}. Tier 1 "
+            f"and tier 2 (`disasm`, `decompile -t 2`) read it, and the snapshot layer "
+            f"is unaffected.")
     return name
 
 
@@ -21096,9 +21103,7 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
     `arch` is the resolved target. One whose roles are not modelled is refused; see
     LIFTABLE_ARCHS. Without it arm64 is assumed.
     """
-    name = getattr(arch, "name", arch)
-    if name is not None and name not in LIFTABLE_ARCHS:
-        require_liftable(arch)
+    name = require_liftable(arch)
     if name == "x64" and not isinstance(ann, x64lift.Rows):
         with use_target(X64):
             return x64lift.lift(

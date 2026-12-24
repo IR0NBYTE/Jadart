@@ -451,10 +451,12 @@ def test_a_header_whose_kind_is_not_the_releases_aot_kind_is_refused(tmp_path):
     from jadart.snapshot import DART_MAGIC, KIND, KIND_MERGED
 
     def header(version_hash, kind, base):
-        # magic, length, kind, the hash, an arm64 features string and five counts, the
-        # cluster count 0 so nothing past the header is read
+        # magic, length, kind, the hash, an arm64 features string and the counts the
+        # release states, the cluster count 0 so nothing past the header is read
+        known = versions._EPOCHS.get(version_hash)
+        counts = known.header_counts if known else 5
         body = (version_hash.encode() + b"product arm64 android compressed-pointers\x00"
-                + _wu(base) + _wu(0) * 4)
+                + _wu(base) + _wu(0) * (counts - 1))
         return struct.pack("<Iqq", DART_MAGIC, 16 + len(body), kind) + body
 
     first_merged = versions._release_order("3.13.0")
@@ -1952,7 +1954,8 @@ def test_the_vm_snapshots_stub_code_is_read_whole_or_not_at_all(monkeypatch):
     assert with_text(missing) == ()
     assert with_text(lambda: text[:len(text) // 2]) == ()
     # The arguments of the real call, one of them changed at a time.
-    container, blob, end, vm, codes, refs = seen[0]
+    container, blob, end, vm, codes, refs, offsets = seen[0]
+    assert offsets is None, "3.12 has an instructions table, and it is read"
     read = vmstubs.read_stub_code
     assert read(container, blob, end, vm, codes, refs) == whole.stub_code
     refs = list(refs)

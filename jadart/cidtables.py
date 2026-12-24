@@ -56,6 +56,222 @@ class CidTable:
         return self.by_name.get(name, default)
 
 
+# Dart 2.18.0 to 2.18.7, from class_id.h at 2.18.6 (tools/gen_cids.py --tag 2.18.6
+# --emit); the file is the same at 2.18.0. Against 2.19: no RecordType and no Record,
+# no unmodifiable typed data views, so the typed data classes come three to an element
+# type and not four, and the hash map and set classes carry their old names.
+_NAMES_218_AS_WRITTEN: dict[int, str] = {
+    0: 'IllegalCid',
+    1: 'NativePointer',
+    2: 'FreeListElement',
+    3: 'ForwardingCorpse',
+    4: 'ObjectCid',
+    5: 'ClassCid',
+    6: 'PatchClassCid',
+    7: 'FunctionCid',
+    8: 'TypeParametersCid',
+    9: 'ClosureDataCid',
+    10: 'FfiTrampolineDataCid',
+    11: 'FieldCid',
+    12: 'ScriptCid',
+    13: 'LibraryCid',
+    14: 'NamespaceCid',
+    15: 'KernelProgramInfoCid',
+    16: 'WeakSerializationReferenceCid',
+    17: 'CodeCid',
+    18: 'InstructionsCid',
+    19: 'InstructionsSectionCid',
+    20: 'InstructionsTableCid',
+    21: 'ObjectPoolCid',
+    22: 'PcDescriptorsCid',
+    23: 'CodeSourceMapCid',
+    24: 'CompressedStackMapsCid',
+    25: 'LocalVarDescriptorsCid',
+    26: 'ExceptionHandlersCid',
+    27: 'ContextCid',
+    28: 'ContextScopeCid',
+    29: 'SentinelCid',
+    30: 'SingleTargetCacheCid',
+    31: 'UnlinkedCallCid',
+    32: 'MonomorphicSmiableCallCid',
+    33: 'CallSiteDataCid',
+    34: 'ICDataCid',
+    35: 'MegamorphicCacheCid',
+    36: 'SubtypeTestCacheCid',
+    37: 'LoadingUnitCid',
+    38: 'ErrorCid',
+    39: 'ApiErrorCid',
+    40: 'LanguageErrorCid',
+    41: 'UnhandledExceptionCid',
+    42: 'UnwindErrorCid',
+    43: 'InstanceCid',
+    44: 'LibraryPrefixCid',
+    45: 'TypeArgumentsCid',
+    46: 'AbstractTypeCid',
+    47: 'TypeCid',
+    48: 'FinalizerBaseCid',
+    49: 'FinalizerCid',
+    50: 'NativeFinalizerCid',
+    51: 'FinalizerEntryCid',
+    52: 'FunctionTypeCid',
+    53: 'TypeRefCid',
+    54: 'TypeParameterCid',
+    55: 'ClosureCid',
+    56: 'NumberCid',
+    57: 'IntegerCid',
+    58: 'SmiCid',
+    59: 'MintCid',
+    60: 'DoubleCid',
+    61: 'BoolCid',
+    62: 'Float32x4Cid',
+    63: 'Int32x4Cid',
+    64: 'Float64x2Cid',
+    65: 'TypedDataBaseCid',
+    66: 'TypedDataCid',
+    67: 'ExternalTypedDataCid',
+    68: 'TypedDataViewCid',
+    69: 'PointerCid',
+    70: 'DynamicLibraryCid',
+    71: 'CapabilityCid',
+    72: 'ReceivePortCid',
+    73: 'SendPortCid',
+    74: 'StackTraceCid',
+    75: 'SuspendStateCid',
+    76: 'RegExpCid',
+    77: 'WeakPropertyCid',
+    78: 'WeakReferenceCid',
+    79: 'MirrorReferenceCid',
+    80: 'FutureOrCid',
+    81: 'UserTagCid',
+    82: 'TransferableTypedDataCid',
+    83: 'LinkedHashMapCid',
+    84: 'ImmutableLinkedHashMapCid',
+    85: 'LinkedHashSetCid',
+    86: 'ImmutableLinkedHashSetCid',
+    87: 'ArrayCid',
+    88: 'ImmutableArrayCid',
+    89: 'GrowableObjectArrayCid',
+    90: 'StringCid',
+    91: 'OneByteStringCid',
+    92: 'TwoByteStringCid',
+    93: 'ExternalOneByteStringCid',
+    94: 'ExternalTwoByteStringCid',
+    95: 'FfiNativeFunctionCid',
+    96: 'FfiInt8Cid',
+    97: 'FfiInt16Cid',
+    98: 'FfiInt32Cid',
+    99: 'FfiInt64Cid',
+    100: 'FfiUint8Cid',
+    101: 'FfiUint16Cid',
+    102: 'FfiUint32Cid',
+    103: 'FfiUint64Cid',
+    104: 'FfiFloatCid',
+    105: 'FfiDoubleCid',
+    106: 'FfiVoidCid',
+    107: 'FfiHandleCid',
+    108: 'FfiBoolCid',
+    109: 'FfiNativeTypeCid',
+    110: 'FfiStructCid',
+    111: 'TypedDataInt8ArrayCid',
+    112: 'TypedDataInt8ArrayViewCid',
+    113: 'ExternalTypedDataInt8ArrayCid',
+    114: 'TypedDataUint8ArrayCid',
+    115: 'TypedDataUint8ArrayViewCid',
+    116: 'ExternalTypedDataUint8ArrayCid',
+    117: 'TypedDataUint8ClampedArrayCid',
+    118: 'TypedDataUint8ClampedArrayViewCid',
+    119: 'ExternalTypedDataUint8ClampedArrayCid',
+    120: 'TypedDataInt16ArrayCid',
+    121: 'TypedDataInt16ArrayViewCid',
+    122: 'ExternalTypedDataInt16ArrayCid',
+    123: 'TypedDataUint16ArrayCid',
+    124: 'TypedDataUint16ArrayViewCid',
+    125: 'ExternalTypedDataUint16ArrayCid',
+    126: 'TypedDataInt32ArrayCid',
+    127: 'TypedDataInt32ArrayViewCid',
+    128: 'ExternalTypedDataInt32ArrayCid',
+    129: 'TypedDataUint32ArrayCid',
+    130: 'TypedDataUint32ArrayViewCid',
+    131: 'ExternalTypedDataUint32ArrayCid',
+    132: 'TypedDataInt64ArrayCid',
+    133: 'TypedDataInt64ArrayViewCid',
+    134: 'ExternalTypedDataInt64ArrayCid',
+    135: 'TypedDataUint64ArrayCid',
+    136: 'TypedDataUint64ArrayViewCid',
+    137: 'ExternalTypedDataUint64ArrayCid',
+    138: 'TypedDataFloat32ArrayCid',
+    139: 'TypedDataFloat32ArrayViewCid',
+    140: 'ExternalTypedDataFloat32ArrayCid',
+    141: 'TypedDataFloat64ArrayCid',
+    142: 'TypedDataFloat64ArrayViewCid',
+    143: 'ExternalTypedDataFloat64ArrayCid',
+    144: 'TypedDataFloat32x4ArrayCid',
+    145: 'TypedDataFloat32x4ArrayViewCid',
+    146: 'ExternalTypedDataFloat32x4ArrayCid',
+    147: 'TypedDataInt32x4ArrayCid',
+    148: 'TypedDataInt32x4ArrayViewCid',
+    149: 'ExternalTypedDataInt32x4ArrayCid',
+    150: 'TypedDataFloat64x2ArrayCid',
+    151: 'TypedDataFloat64x2ArrayViewCid',
+    152: 'ExternalTypedDataFloat64x2ArrayCid',
+    153: 'ByteDataViewCid',
+    154: 'ByteBufferCid',
+    155: 'NullCid',
+    156: 'DynamicCid',
+    157: 'VoidCid',
+    158: 'NeverCid',
+}
+#: 2.19 renamed these four and changed nothing else about them (class_id.h:116-122 at
+#: 2.19.6 against :110-116 at 2.18.6; MapDeserializationCluster is
+#: LinkedHashMapDeserializationCluster with the class renamed, app_snapshot.cc). The
+#: readers are keyed on the new names, so the table gives them those.
+_RENAMED_AT_2_19 = {
+    "LinkedHashMapCid": "MapCid", "ImmutableLinkedHashMapCid": "ConstMapCid",
+    "LinkedHashSetCid": "SetCid", "ImmutableLinkedHashSetCid": "ConstSetCid"}
+_NAMES_218 = {cid: _RENAMED_AT_2_19.get(name, name)
+              for cid, name in _NAMES_218_AS_WRITTEN.items()}
+#: 2.18 added SuspendState, at 75, and nothing else: class_id.h at 2.17.7 is the file
+#: at 2.18.6 without line 98. The table is the same as `tools/gen_cids.py --tag 2.17.7
+#: --emit` writes, which was compared.
+_NAMES_217 = {cid - (cid > 75): name for cid, name in _NAMES_218.items()
+              if name != "SuspendStateCid"}
+
+
+def _without(names: dict, gone, added=()) -> dict:
+    """`names` in order and numbered again from 0, with the classes in `gone` left out
+    and each (class, the one it follows) of `added` put in."""
+    order = [n for _cid, n in sorted(names.items()) if n not in gone]
+    for name, before in added:
+        order.insert(order.index(before) + 1, name)
+    return dict(enumerate(order))
+
+
+#: 2.17 added the four Finalizer classes and WeakReference, and took IntPtr out of the
+#: FFI classes with a class id (class_id.h:71-74, :100 and :155-161 at 2.17.7 against
+#: 2.16.2). The same as `tools/gen_cids.py --tag 2.16.2 --emit` writes, compared.
+_NAMES_216 = _without(
+    _NAMES_217, {"FinalizerBaseCid", "FinalizerCid", "NativeFinalizerCid",
+                 "FinalizerEntryCid", "WeakReferenceCid"},
+    [("FfiIntPtrCid", "FfiDoubleCid")])
+
+#: 2.16 moved IntPtr to the end of the FFI numeric classes (class_id.h:143-157 at
+#: 2.16.2 against :143-154 at 2.15.1). The same as `tools/gen_cids.py --tag 2.15.1
+#: --emit` writes, compared.
+_NAMES_215 = _without(_NAMES_216, {"FfiIntPtrCid"},
+                      [("FfiIntPtrCid", "FfiUint64Cid")])
+
+#: 2.15 added NativePointer, the two constant collection classes and the FFI Bool
+#: class, and moved GrowableObjectArray from after Bool to after ImmutableArray
+#: (class_id.h:20-106 at 2.15.1 against :20-99 at 2.14.4). It took FfiPointer and
+#: FfiDynamicLibrary out of the FFI classes with a class id (:147, :151 at 2.14.4).
+#: The same as `tools/gen_cids.py --tag 2.14.4 --emit` writes, compared.
+_NAMES_214 = _without(
+    _NAMES_215, {"NativePointer", "ConstMapCid", "ConstSetCid", "FfiBoolCid",
+                 "GrowableObjectArrayCid"},
+    [("GrowableObjectArrayCid", "BoolCid"),
+     ("FfiPointerCid", "ExternalTwoByteStringCid"),
+     ("FfiDynamicLibraryCid", "FfiNativeTypeCid")])
+
 _NAMES_219: dict[int, str] = {
     0: 'IllegalCid',
     1: 'NativePointer',
@@ -1490,6 +1706,11 @@ _NAMES_314: dict[int, str] = {
 }
 
 
+ERA_2_16 = CidTable(_NAMES_216, 154)   # Dart 2.16
+ERA_2_15 = CidTable(_NAMES_215, 154)   # Dart 2.15
+ERA_2_14 = CidTable(_NAMES_214, 152)   # Dart 2.14
+ERA_2_17 = CidTable(_NAMES_217, 158)   # Dart 2.17
+ERA_2_18 = CidTable(_NAMES_218, 159)   # Dart 2.18
 ERA_2_19 = CidTable(_NAMES_219, 176)   # Dart 2.19
 ERA_3_0 = CidTable(_NAMES_30, 177)    # Dart 3.0
 ERA_3_1 = CidTable(_NAMES_31, 176)    # Dart 3.1 - 3.3

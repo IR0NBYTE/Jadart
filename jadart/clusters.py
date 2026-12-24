@@ -119,7 +119,9 @@ class _Routing:
             "StringCid", "OneByteStringCid", "TwoByteStringCid"))
         self.instance_cid = table.cid("InstanceCid")
         self.closure_cid = table.cid("ClosureCid")
-        self.csl_cids = frozenset(table.cid(n) for n in _CSL_NAMES)
+        # 2.18 has no RecordType, the one of these a release lacks.
+        self.csl_cids = frozenset(table.cid(n) for n in _CSL_NAMES
+                                  if n != "RecordTypeCid" or table.get(n) >= 0)
 
 
 def routing(epoch) -> _Routing:
@@ -348,8 +350,10 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
             # Code here has the full fill. DiscardedBit must not be read out of these
             # words: it is never set, and 3.14 put CanBeDeoptimizedBit ahead of it, so bit
             # 3 became AliveBit (#449).
-            for _ in range(count):
-                st.read_int()
+            bits = [st.read_int() for _ in range(count)]
+            if epoch.code_text_inline:
+                # Through 2.15 a discarded Code is here, and its fill is shorter.
+                lengths = [bool(b >> 3 & 1) for b in bits]
             deferred = st.read_unsigned()
             for _ in range(deferred):
                 st.read_int()

@@ -69,14 +69,17 @@ _ROOTED = re.compile(r"_iso_stub_(\w+)Stub")
 VM_INSTRUCTIONS = "_kDartVmSnapshotInstructions"
 
 
-def read_stub_code(container, blob: bytes, end: int, vm, codes, stub_refs) -> tuple:
+def read_stub_code(container, blob: bytes, end: int, vm, codes, stub_refs,
+                   offsets=None) -> tuple:
     """The instructions of each stub of the vm snapshot, in the order its roots list them,
     or () where they are not what the release's list says.
 
     `blob` is the vm snapshot's data and `end` where its stream ends, `codes` its Code
     objects as the fill read them, (ref, owner, code index), and `stub_refs` the refs
-    its roots end with. Nothing here is fatal: with no stub code, the isolate's stubs
-    keep only the names the roots give them."""
+    its roots end with. `offsets` is where each Code's instructions start, for a
+    release that writes that with the Code and has no table of it
+    (Epoch.code_text_inline). Nothing here is fatal: with no stub code, the isolate's
+    stubs keep only the names the roots give them."""
     from .disasm import parse_instructions_table
     from .snapshot import VM_DATA
 
@@ -85,8 +88,12 @@ def read_stub_code(container, blob: bytes, end: int, vm, codes, stub_refs) -> tu
         return ()
     try:
         text = container.symbol_bytes(VM_INSTRUCTIONS)
-        pcs, first = parse_instructions_table(blob, end, vm.instr_table_rodata_offset,
-                                              vm.arch, symbol=VM_DATA)
+        if offsets is not None:
+            pcs, first = offsets, 0
+        else:
+            pcs, first = parse_instructions_table(
+                blob, end, vm.instr_table_rodata_offset, vm.arch, symbol=VM_DATA,
+                align=vm.epoch.data_image_align)
     except JadartError:
         return ()
     index = {ref: ci for ref, _owner, ci in codes}
@@ -834,8 +841,227 @@ InitSyncStar SuspendSyncStarAtStart SuspendSyncStarAtYield AsyncExceptionHandler
 CloneSuspendState UnknownDartCode
 """.split())
 
+#: Dart 2.18.6 and 2.18.0. 151 stubs.
+_VM_2_18_6 = tuple("""
+GetCStackPointer JumpToFrame RunExceptionHandler DeoptForRewind WriteBarrier
+WriteBarrierWrappers ArrayWriteBarrier AllocateArray AllocateMint AllocateDouble
+AllocateFloat32x4 AllocateFloat64x2 AllocateInt32x4 AllocateInt8Array AllocateUint8Array
+AllocateUint8ClampedArray AllocateInt16Array AllocateUint16Array AllocateInt32Array
+AllocateUint32Array AllocateInt64Array AllocateUint64Array AllocateFloat32Array
+AllocateFloat64Array AllocateFloat32x4Array AllocateInt32x4Array AllocateFloat64x2Array
+AllocateMintSharedWithFPURegs AllocateMintSharedWithoutFPURegs AllocateClosure
+AllocateContext AllocateGrowableArray AllocateObject AllocateObjectParameterized
+AllocateObjectSlow AllocateUnhandledException BoxDouble CloneContext CallToRuntime
+LazyCompile CallBootstrapNative CallNoScopeNative CallAutoScopeNative FixCallersTarget
+CallStaticFunction OptimizeFunction InvokeDartCode DebugStepCheck SwitchableCallMiss
+MonomorphicSmiableCheck SingleTargetCall ICCallThroughCode MegamorphicCall
+FixAllocationStubTarget FixParameterizedAllocationStubTarget Deoptimize
+DeoptimizeLazyFromReturn DeoptimizeLazyFromThrow UnoptimizedIdenticalWithNumberCheck
+OptimizedIdenticalWithNumberCheck ICCallBreakpoint UnoptStaticCallBreakpoint
+RuntimeCallBreakpoint OneArgCheckInlineCache TwoArgsCheckInlineCache SmiAddInlineCache
+SmiLessInlineCache SmiEqualInlineCache OneArgOptimizedCheckInlineCache
+TwoArgsOptimizedCheckInlineCache ZeroArgsUnoptimizedStaticCall
+OneArgUnoptimizedStaticCall TwoArgsUnoptimizedStaticCall AssertSubtype AssertAssignable
+TypeIsTopTypeForSubtyping TypeIsTopTypeForSubtypingNullSafe NullIsAssignableToType
+NullIsAssignableToTypeNullSafe Subtype1TestCache Subtype3TestCache Subtype5TestCache
+Subtype7TestCache DefaultTypeTest DefaultNullableTypeTest TopTypeTypeTest
+UnreachableTypeTest TypeParameterTypeTest NullableTypeParameterTypeTest SlowTypeTest
+LazySpecializeTypeTest LazySpecializeNullableTypeTest CallClosureNoSuchMethod
+FrameAwaitingMaterialization AsynchronousGapMarker NotLoaded DispatchTableNullError
+LateInitializationErrorSharedWithFPURegs LateInitializationErrorSharedWithoutFPURegs
+NullErrorSharedWithFPURegs NullErrorSharedWithoutFPURegs NullArgErrorSharedWithFPURegs
+NullArgErrorSharedWithoutFPURegs NullCastErrorSharedWithFPURegs
+NullCastErrorSharedWithoutFPURegs RangeErrorSharedWithFPURegs
+RangeErrorSharedWithoutFPURegs StackOverflowSharedWithFPURegs
+StackOverflowSharedWithoutFPURegs DoubleToInteger
+OneArgCheckInlineCacheWithExactnessCheck
+OneArgOptimizedCheckInlineCacheWithExactnessCheck EnterSafepoint ExitSafepoint
+ExitSafepointIgnoreUnwindInProgress CallNativeThroughSafepoint InitStaticField
+InitLateStaticField InitLateFinalStaticField InitInstanceField InitLateInstanceField
+InitLateFinalInstanceField Throw ReThrow AssertBoolean InstanceOf InstantiateType
+InstantiateTypeNonNullableClassTypeParameter InstantiateTypeNullableClassTypeParameter
+InstantiateTypeLegacyClassTypeParameter InstantiateTypeNonNullableFunctionTypeParameter
+InstantiateTypeNullableFunctionTypeParameter InstantiateTypeLegacyFunctionTypeParameter
+InstantiateTypeArguments InstantiateTypeArgumentsMayShareInstantiatorTA
+InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher Await InitAsync Resume
+ReturnAsync ReturnAsyncNotFuture InitAsyncStar YieldAsyncStar ReturnAsyncStar
+InitSyncStar YieldSyncStar ReturnSyncStar AsyncExceptionHandler CloneSuspendState
+UnknownDartCode
+""".split())
+
+#: Dart 2.17.6. 131 stubs.
+_VM_2_17_6 = tuple("""
+GetCStackPointer JumpToFrame RunExceptionHandler DeoptForRewind WriteBarrier
+WriteBarrierWrappers ArrayWriteBarrier AllocateArray AllocateMint AllocateDouble
+AllocateFloat32x4 AllocateFloat64x2 AllocateInt32x4 AllocateInt8Array AllocateUint8Array
+AllocateUint8ClampedArray AllocateInt16Array AllocateUint16Array AllocateInt32Array
+AllocateUint32Array AllocateInt64Array AllocateUint64Array AllocateFloat32Array
+AllocateFloat64Array AllocateFloat32x4Array AllocateInt32x4Array AllocateFloat64x2Array
+AllocateMintSharedWithFPURegs AllocateMintSharedWithoutFPURegs AllocateClosure
+AllocateContext AllocateGrowableArray AllocateObject AllocateObjectParameterized
+AllocateObjectSlow AllocateUnhandledException BoxDouble CloneContext CallToRuntime
+LazyCompile CallBootstrapNative CallNoScopeNative CallAutoScopeNative FixCallersTarget
+CallStaticFunction OptimizeFunction InvokeDartCode DebugStepCheck SwitchableCallMiss
+MonomorphicSmiableCheck SingleTargetCall ICCallThroughCode MegamorphicCall
+FixAllocationStubTarget Deoptimize DeoptimizeLazyFromReturn DeoptimizeLazyFromThrow
+UnoptimizedIdenticalWithNumberCheck OptimizedIdenticalWithNumberCheck ICCallBreakpoint
+UnoptStaticCallBreakpoint RuntimeCallBreakpoint OneArgCheckInlineCache
+TwoArgsCheckInlineCache SmiAddInlineCache SmiLessInlineCache SmiEqualInlineCache
+OneArgOptimizedCheckInlineCache TwoArgsOptimizedCheckInlineCache
+ZeroArgsUnoptimizedStaticCall OneArgUnoptimizedStaticCall TwoArgsUnoptimizedStaticCall
+AssertSubtype AssertAssignable TypeIsTopTypeForSubtyping
+TypeIsTopTypeForSubtypingNullSafe NullIsAssignableToType NullIsAssignableToTypeNullSafe
+Subtype1TestCache Subtype3TestCache Subtype5TestCache Subtype7TestCache DefaultTypeTest
+DefaultNullableTypeTest TopTypeTypeTest UnreachableTypeTest TypeParameterTypeTest
+NullableTypeParameterTypeTest SlowTypeTest LazySpecializeTypeTest
+LazySpecializeNullableTypeTest CallClosureNoSuchMethod FrameAwaitingMaterialization
+AsynchronousGapMarker NotLoaded DispatchTableNullError
+LateInitializationErrorSharedWithFPURegs LateInitializationErrorSharedWithoutFPURegs
+NullErrorSharedWithFPURegs NullErrorSharedWithoutFPURegs NullArgErrorSharedWithFPURegs
+NullArgErrorSharedWithoutFPURegs NullCastErrorSharedWithFPURegs
+NullCastErrorSharedWithoutFPURegs RangeErrorSharedWithFPURegs
+RangeErrorSharedWithoutFPURegs StackOverflowSharedWithFPURegs
+StackOverflowSharedWithoutFPURegs DoubleToInteger
+OneArgCheckInlineCacheWithExactnessCheck
+OneArgOptimizedCheckInlineCacheWithExactnessCheck EnterSafepoint ExitSafepoint
+ExitSafepointIgnoreUnwindInProgress CallNativeThroughSafepoint InitStaticField
+InitLateStaticField InitLateFinalStaticField InitInstanceField InitLateInstanceField
+InitLateFinalInstanceField Throw ReThrow AssertBoolean InstanceOf InstantiateType
+InstantiateTypeArguments InstantiateTypeArgumentsMayShareInstantiatorTA
+InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher UnknownDartCode
+""".split())
+
+#: Dart 2.16.2. 129 stubs.
+_VM_2_16_2 = tuple("""
+GetCStackPointer JumpToFrame RunExceptionHandler DeoptForRewind WriteBarrier
+WriteBarrierWrappers ArrayWriteBarrier AllocateArray AllocateMint AllocateDouble
+AllocateFloat32x4 AllocateFloat64x2 AllocateInt32x4 AllocateInt8Array AllocateUint8Array
+AllocateUint8ClampedArray AllocateInt16Array AllocateUint16Array AllocateInt32Array
+AllocateUint32Array AllocateInt64Array AllocateUint64Array AllocateFloat32Array
+AllocateFloat64Array AllocateFloat32x4Array AllocateInt32x4Array AllocateFloat64x2Array
+AllocateMintSharedWithFPURegs AllocateMintSharedWithoutFPURegs AllocateClosure
+AllocateContext AllocateObject AllocateObjectParameterized AllocateObjectSlow
+AllocateUnhandledException BoxDouble CloneContext CallToRuntime LazyCompile
+CallBootstrapNative CallNoScopeNative CallAutoScopeNative FixCallersTarget
+CallStaticFunction OptimizeFunction InvokeDartCode DebugStepCheck SwitchableCallMiss
+MonomorphicSmiableCheck SingleTargetCall ICCallThroughCode MegamorphicCall
+FixAllocationStubTarget Deoptimize DeoptimizeLazyFromReturn DeoptimizeLazyFromThrow
+UnoptimizedIdenticalWithNumberCheck OptimizedIdenticalWithNumberCheck ICCallBreakpoint
+UnoptStaticCallBreakpoint RuntimeCallBreakpoint OneArgCheckInlineCache
+TwoArgsCheckInlineCache SmiAddInlineCache SmiLessInlineCache SmiEqualInlineCache
+OneArgOptimizedCheckInlineCache TwoArgsOptimizedCheckInlineCache
+ZeroArgsUnoptimizedStaticCall OneArgUnoptimizedStaticCall TwoArgsUnoptimizedStaticCall
+AssertSubtype AssertAssignable TypeIsTopTypeForSubtyping
+TypeIsTopTypeForSubtypingNullSafe NullIsAssignableToType NullIsAssignableToTypeNullSafe
+Subtype1TestCache Subtype3TestCache Subtype5TestCache Subtype7TestCache DefaultTypeTest
+DefaultNullableTypeTest TopTypeTypeTest UnreachableTypeTest TypeParameterTypeTest
+NullableTypeParameterTypeTest SlowTypeTest LazySpecializeTypeTest
+LazySpecializeNullableTypeTest CallClosureNoSuchMethod FrameAwaitingMaterialization
+AsynchronousGapMarker NotLoaded DispatchTableNullError
+LateInitializationErrorSharedWithFPURegs LateInitializationErrorSharedWithoutFPURegs
+NullErrorSharedWithFPURegs NullErrorSharedWithoutFPURegs NullArgErrorSharedWithFPURegs
+NullArgErrorSharedWithoutFPURegs NullCastErrorSharedWithFPURegs
+NullCastErrorSharedWithoutFPURegs RangeErrorSharedWithFPURegs
+RangeErrorSharedWithoutFPURegs StackOverflowSharedWithFPURegs
+StackOverflowSharedWithoutFPURegs DoubleToInteger
+OneArgCheckInlineCacheWithExactnessCheck
+OneArgOptimizedCheckInlineCacheWithExactnessCheck EnterSafepoint ExitSafepoint
+CallNativeThroughSafepoint InitStaticField InitLateStaticField InitLateFinalStaticField
+InitInstanceField InitLateInstanceField InitLateFinalInstanceField Throw ReThrow
+AssertBoolean InstanceOf InstantiateType InstantiateTypeArguments
+InstantiateTypeArgumentsMayShareInstantiatorTA
+InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher UnknownDartCode
+""".split())
+
+#: Dart 2.15.1. 127 stubs.
+_VM_2_15_1 = tuple("""
+GetCStackPointer JumpToFrame RunExceptionHandler DeoptForRewind WriteBarrier
+WriteBarrierWrappers ArrayWriteBarrier AllocateArray AllocateMint AllocateDouble
+AllocateFloat32x4 AllocateFloat64x2 AllocateInt32x4 AllocateInt8Array AllocateUint8Array
+AllocateUint8ClampedArray AllocateInt16Array AllocateUint16Array AllocateInt32Array
+AllocateUint32Array AllocateInt64Array AllocateUint64Array AllocateFloat32Array
+AllocateFloat64Array AllocateFloat32x4Array AllocateInt32x4Array AllocateFloat64x2Array
+AllocateMintSharedWithFPURegs AllocateMintSharedWithoutFPURegs AllocateClosure
+AllocateContext AllocateObject AllocateObjectParameterized AllocateObjectSlow
+AllocateUnhandledException BoxDouble CloneContext CallToRuntime LazyCompile
+CallBootstrapNative CallNoScopeNative CallAutoScopeNative FixCallersTarget
+CallStaticFunction OptimizeFunction InvokeDartCode DebugStepCheck SwitchableCallMiss
+MonomorphicSmiableCheck SingleTargetCall ICCallThroughCode MegamorphicCall
+FixAllocationStubTarget Deoptimize DeoptimizeLazyFromReturn DeoptimizeLazyFromThrow
+UnoptimizedIdenticalWithNumberCheck OptimizedIdenticalWithNumberCheck ICCallBreakpoint
+UnoptStaticCallBreakpoint RuntimeCallBreakpoint OneArgCheckInlineCache
+TwoArgsCheckInlineCache SmiAddInlineCache SmiLessInlineCache SmiEqualInlineCache
+OneArgOptimizedCheckInlineCache TwoArgsOptimizedCheckInlineCache
+ZeroArgsUnoptimizedStaticCall OneArgUnoptimizedStaticCall TwoArgsUnoptimizedStaticCall
+AssertSubtype AssertAssignable TypeIsTopTypeForSubtyping
+TypeIsTopTypeForSubtypingNullSafe NullIsAssignableToType NullIsAssignableToTypeNullSafe
+Subtype1TestCache Subtype3TestCache Subtype5TestCache Subtype7TestCache DefaultTypeTest
+DefaultNullableTypeTest TopTypeTypeTest UnreachableTypeTest TypeParameterTypeTest
+NullableTypeParameterTypeTest SlowTypeTest LazySpecializeTypeTest
+LazySpecializeNullableTypeTest CallClosureNoSuchMethod FrameAwaitingMaterialization
+AsynchronousGapMarker NotLoaded DispatchTableNullError
+LateInitializationErrorSharedWithFPURegs LateInitializationErrorSharedWithoutFPURegs
+NullErrorSharedWithFPURegs NullErrorSharedWithoutFPURegs NullArgErrorSharedWithFPURegs
+NullArgErrorSharedWithoutFPURegs NullCastErrorSharedWithFPURegs
+NullCastErrorSharedWithoutFPURegs RangeErrorSharedWithFPURegs
+RangeErrorSharedWithoutFPURegs StackOverflowSharedWithFPURegs
+StackOverflowSharedWithoutFPURegs DoubleToInteger
+OneArgCheckInlineCacheWithExactnessCheck
+OneArgOptimizedCheckInlineCacheWithExactnessCheck EnterSafepoint ExitSafepoint
+CallNativeThroughSafepoint InitStaticField InitInstanceField InitLateInstanceField
+InitLateFinalInstanceField Throw ReThrow AssertBoolean InstanceOf InstantiateType
+InstantiateTypeArguments InstantiateTypeArgumentsMayShareInstantiatorTA
+InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher UnknownDartCode
+""".split())
+
+#: Dart 2.14.4. 125 stubs.
+_VM_2_14_4 = tuple("""
+GetCStackPointer JumpToFrame RunExceptionHandler DeoptForRewind WriteBarrier
+WriteBarrierWrappers ArrayWriteBarrier AllocateArray AllocateMint AllocateDouble
+AllocateFloat32x4 AllocateFloat64x2 AllocateInt32x4 AllocateInt8Array AllocateUint8Array
+AllocateUint8ClampedArray AllocateInt16Array AllocateUint16Array AllocateInt32Array
+AllocateUint32Array AllocateInt64Array AllocateUint64Array AllocateFloat32Array
+AllocateFloat64Array AllocateFloat32x4Array AllocateInt32x4Array AllocateFloat64x2Array
+AllocateMintSharedWithFPURegs AllocateMintSharedWithoutFPURegs AllocateClosure
+AllocateContext AllocateObject AllocateObjectParameterized AllocateObjectSlow
+AllocateUnhandledException CloneContext CallToRuntime LazyCompile CallBootstrapNative
+CallNoScopeNative CallAutoScopeNative FixCallersTarget CallStaticFunction
+OptimizeFunction InvokeDartCode DebugStepCheck SwitchableCallMiss
+MonomorphicSmiableCheck SingleTargetCall ICCallThroughCode MegamorphicCall
+FixAllocationStubTarget Deoptimize DeoptimizeLazyFromReturn DeoptimizeLazyFromThrow
+UnoptimizedIdenticalWithNumberCheck OptimizedIdenticalWithNumberCheck ICCallBreakpoint
+UnoptStaticCallBreakpoint RuntimeCallBreakpoint OneArgCheckInlineCache
+TwoArgsCheckInlineCache SmiAddInlineCache SmiLessInlineCache SmiEqualInlineCache
+OneArgOptimizedCheckInlineCache TwoArgsOptimizedCheckInlineCache
+ZeroArgsUnoptimizedStaticCall OneArgUnoptimizedStaticCall TwoArgsUnoptimizedStaticCall
+AssertSubtype AssertAssignable TypeIsTopTypeForSubtyping
+TypeIsTopTypeForSubtypingNullSafe NullIsAssignableToType NullIsAssignableToTypeNullSafe
+Subtype1TestCache Subtype3TestCache Subtype5TestCache Subtype7TestCache DefaultTypeTest
+DefaultNullableTypeTest TopTypeTypeTest UnreachableTypeTest TypeParameterTypeTest
+NullableTypeParameterTypeTest SlowTypeTest LazySpecializeTypeTest
+LazySpecializeNullableTypeTest CallClosureNoSuchMethod FrameAwaitingMaterialization
+AsynchronousGapMarker NotLoaded DispatchTableNullError
+LateInitializationErrorSharedWithFPURegs LateInitializationErrorSharedWithoutFPURegs
+NullErrorSharedWithFPURegs NullErrorSharedWithoutFPURegs NullArgErrorSharedWithFPURegs
+NullArgErrorSharedWithoutFPURegs NullCastErrorSharedWithFPURegs
+NullCastErrorSharedWithoutFPURegs RangeErrorSharedWithFPURegs
+RangeErrorSharedWithoutFPURegs StackOverflowSharedWithFPURegs
+StackOverflowSharedWithoutFPURegs OneArgCheckInlineCacheWithExactnessCheck
+OneArgOptimizedCheckInlineCacheWithExactnessCheck EnterSafepoint ExitSafepoint
+CallNativeThroughSafepoint InitStaticField InitInstanceField InitLateInstanceField
+InitLateFinalInstanceField Throw ReThrow AssertBoolean InstanceOf InstantiateType
+InstantiateTypeArguments InstantiateTypeArgumentsMayShareInstantiatorTA
+InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher UnknownDartCode
+""".split())
+
 #: SDK release -> its VM_STUB_CODE_LIST, in order.
 VM_STUBS: dict[str, tuple] = {
+    '2.14.4': _VM_2_14_4,
+    '2.15.1': _VM_2_15_1,
+    '2.16.2': _VM_2_16_2,
+    '2.17.6': _VM_2_17_6,
+    '2.18.0': _VM_2_18_6,
+    '2.18.6': _VM_2_18_6,
     '2.19.6': _VM_2_19_6,
     '3.0.6': _VM_3_0_6,
     '3.1.5': _VM_3_1_5,
@@ -879,6 +1105,12 @@ THREAD_JUMP_STUBS = (
 #: The compressed column was checked against arm64 binaries from 2.19.6 to 3.13.0. The
 #: uncompressed one comes from the SDK alone.
 THREAD_JUMPS: dict[str, tuple] = {
+    '2.14.4': ((0x278, 0x258, 0x228, 0x238), (0x278, 0x258, 0x228, 0x238)),
+    '2.15.1': ((0x278, 0x258, 0x228, 0x238), (0x278, 0x258, 0x228, 0x238)),
+    '2.16.2': ((0x280, 0x258, 0x228, 0x238), (0x280, 0x258, 0x228, 0x238)),
+    '2.17.6': ((0x278, 0x250, 0x220, 0x230), (0x278, 0x250, 0x220, 0x230)),
+    '2.18.0': ((0x2b0, 0x288, 0x258, 0x268), (0x2b0, 0x288, 0x258, 0x268)),
+    '2.18.6': ((0x2b0, 0x288, 0x258, 0x268), (0x2b0, 0x288, 0x258, 0x268)),
     '2.19.0-444.2.beta': ((0x2c8, 0x2a0, 0x270, 0x280), (0x2c8, 0x2a0, 0x270, 0x280)),
     '2.19.6': ((0x2c8, 0x2a0, 0x270, 0x280), (0x2c8, 0x2a0, 0x270, 0x280)),
     '3.0.1': ((0x268, 0x240, 0x210, 0x220), (0x260, 0x238, 0x208, 0x218)),
@@ -955,6 +1187,24 @@ def thread_jumps(image) -> dict | None:
 THREAD_SLOTS: dict[str, tuple] = {
     # (so_nofpu, so_fpu, stack_limit, top, end, field_table,
     #  objects, objects_end, call_to_runtime)
+    '2.14.4':
+        ((0x240, 0x248, 0x40, 0x68, 0x70, 0x88, 0xc8, 0x200, 0x210),
+         (0x240, 0x248, 0x40, 0x68, 0x70, 0x88, 0xc8, 0x200, 0x210)),
+    '2.15.1':
+        ((0x240, 0x248, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x200, 0x210),
+         (0x240, 0x248, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x200, 0x210)),
+    '2.16.2':
+        ((0x240, 0x248, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x200, 0x210),
+         (0x240, 0x248, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x200, 0x210)),
+    '2.17.6':
+        ((0x238, 0x240, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x1f8, 0x208),
+         (0x238, 0x240, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x1f8, 0x208)),
+    '2.18.0':
+        ((0x270, 0x278, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x230, 0x240),
+         (0x270, 0x278, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x230, 0x240)),
+    '2.18.6':
+        ((0x270, 0x278, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x230, 0x240),
+         (0x270, 0x278, 0x38, 0x60, 0x68, 0x80, 0xc8, 0x230, 0x240)),
     '2.19.0-444.2.beta':
         ((0x288, 0x290, 0x38, 0x60, 0x68, 0x88, 0xd0, 0x248, 0x258),
          (0x288, 0x290, 0x38, 0x60, 0x68, 0x88, 0xd0, 0x248, 0x258)),
@@ -1083,6 +1333,24 @@ def thread_slots(image) -> ThreadSlots | None:
 X64_THREAD: dict[str, tuple] = {
     # (null, true, false, heap_base, dispatch_table, barrier_mask,
     #  double_negate, double_abs)
+    '2.14.4':
+        ((0xc8, 0xd0, 0xd8, 0x50, 0x60, 0x48, 0x2a8, 0x2b0),
+         (0xc8, 0xd0, 0xd8, 0x50, 0x60, 0x48, 0x2a8, 0x2b0)),
+    '2.15.1':
+        ((0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2a8, 0x2b0),
+         (0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2a8, 0x2b0)),
+    '2.16.2':
+        ((0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2b0, 0x2b8),
+         (0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2b0, 0x2b8)),
+    '2.17.6':
+        ((0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2a8, 0x2b0),
+         (0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2a8, 0x2b0)),
+    '2.18.0':
+        ((0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2e0, 0x2e8),
+         (0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2e0, 0x2e8)),
+    '2.18.6':
+        ((0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2e0, 0x2e8),
+         (0xc8, 0xd0, 0xd8, 0x48, 0x58, 0x40, 0x2e0, 0x2e8)),
     '2.19.0-444.2.beta':
         ((0xd0, 0xd8, 0xe0, 0x48, 0x58, 0x40, 0x2f8, 0x300),
          (0xd0, 0xd8, 0xe0, 0x48, 0x58, 0x40, 0x2f8, 0x300)),
