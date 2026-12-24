@@ -598,9 +598,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 seen_f.setdefault(m.name, m)
         fields = sorted(seen_f.values(), key=lambda m: (m.offset < 0, m.offset, m.name))
         for m in fields:
-            where = (f"   // @0x{m.offset:x}" + (" unboxed" if m.unboxed else "")
-                     if m.offset >= 0 else "")
-            out.append(f"  {m.name};{where}")
+            out.append(f"  {m.name};{m.where()}")
         if fields:
             out.append("")
         return out

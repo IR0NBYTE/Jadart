@@ -129,7 +129,8 @@ class BenchAccount {
 ```
 
 - `classes -f STR` filters by name and `-l URL` by library. A field whose name survived
-  is listed with its offset, `distance;   // @0x58 unboxed`.
+  is listed with its offset, `distance;   // @0x58 unboxed`, and a static with its word
+  of the static field table, `_current@5048458;   // static @0x6a0`.
 - `libraries` lists the libraries the app was built from. `--app` leaves the framework
   out, which is the quickest way to see what the app itself contains.
 - `strings -g PATTERN` searches identifiers and literals. `-p` prints them bare.
@@ -189,6 +190,8 @@ jadart xrefs libapp.so string sourdough --exact
 jadart xrefs libapp.so pool 0xb618                 # code that loads a pool entry
 jadart xrefs libapp.so function Licence.check      # call sites of a function
 jadart xrefs libapp.so function 0x1a2b40
+jadart xrefs libapp.so field Zone._current         # who reads and writes a static field
+jadart xrefs libapp.so field 0x6a0                 # the same, by its word of the table
 ```
 
 ```
@@ -205,6 +208,28 @@ there; eighteen means the receiver's class decides at run time.
 A string can match and have no load the scan sees, when a closure or a value built at
 run time reaches it. The output ends with how many there are and `-j` lists them under
 `unloaded`.
+
+For a static field the functions that read it and the ones that write it are listed
+apart, under the word of the static table a class listing gives it:
+
+```
+$ jadart xrefs libapp.so field Zone._current
+// static @0x6a0  Zone._current@5048458
+//   read by
+    0x1398b4       184 bytes  _RootZone@5048458.run
+    0x13996c       196 bytes  ::._rootRun@5048458
+//   written by
+    0x13996c       196 bytes  ::._rootRun@5048458
+```
+
+The name is `Class.field` or the field alone, with or without the library key. Every
+static that goes by it is listed, so two classes of one name are two entries with two
+words. A read or a write is the pair of instructions the compiler emits for one, on
+arm64 and x86_64. A load of the table followed by anything else is counted in the last
+line and given to no field: in the Flutter builds read so far those are the two stubs
+that initialize a late static. A shared static is named and not searched, since its
+word is in the isolate group's table. `-j` gives `read_by` and `written_by` per entry,
+`shared`, `table` and `unattributed_loads`.
 
 `--graph` prints the call graph around a function: `--depth N` levels (1 to 6),
 `--direction callers|callees|both`, `--dot` for Graphviz, `-j` for nodes and edges. It

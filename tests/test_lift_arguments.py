@@ -1976,3 +1976,96 @@ def test_a_spill_among_a_switchable_calls_pushes_is_kept_and_is_no_argument():
     # A store of half the slot is none of the list either, and the slot reads raw.
     got = _spilled_579([one, ("stur", "w9, [x29, #-8]"), two] + _SWITCH_RUN_581)
     assert got[0] == "pool_0x18(x1, x2);" and "return x9;" not in got, got
+
+
+def _dynamic_lift(rows, names, ar=None):
+    """Tier 3 of `rows` and a `ret`, with an UnlinkedCall of that name in each of those
+    pool slots."""
+    from jadart.expr import lift_function
+    from jadart.fields import AllocLayout
+    allocs = AllocLayout()
+    allocs.dynamic_slots = dict(names)
+    return [ln.strip() for ln in lift_function(
+        [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows + [("ret", "")])],
+        _pool_358(*_POOL_358), arity=ar or _callee_358(None), allocs=allocs)]
+
+
+def test_a_switchable_call_prints_the_name_its_unlinked_call_looks_up():
+    """A dynamic call is a switchable call, printed as its entry's pool slot,
+    `pool_0x48(t0)`. The slot beside the entry holds an UnlinkedCall with the name of
+    the method (UnlinkedCall::target_name), and the first word pushed is the receiver
+    the run loads back, so it reads as a call on it."""
+    stack = _callee_358(None, convention="stack")
+    one = "var t0 = FP.field_0x10;"
+    # Before 3.4 the data is the first of the pair, and the entry the second.
+    assert _dynamic_lift(_SWITCH_427, {0x40: "dyn:toJson"}, stack) == [
+        one, "return t0.dyn:toJson();"]
+    assert _dynamic_lift(_FAR_427, {0x1dc0: "toMap"}, stack) == [
+        one, "return t0.toMap();"]
+    # From 3.4 the entry comes first, and here the receiver is x0 with one argument.
+    assert _dynamic_lift(_NEW_427, {0x1dd0: "dyn:[]"}) == [
+        one, "return x0.dyn:[](t0);"]
+    # A generic call's type-argument vector heads the list, and the receiver is not
+    # split off behind it.
+    tav = [("ldr", "x17, [x29, #0x18]"), ("str", "x17, [x15, #-8]!")]
+    assert _dynamic_lift(tav + _SWITCH_427, {0x40: "dyn:cast"}, stack)[-2:] == [
+        "var t2 = dyn:cast(t0, t1);   // dynamic call", "return t2;"]
+
+
+def test_a_switchable_call_is_named_only_by_the_slot_beside_its_entry():
+    stack = _callee_358(None, convention="stack")
+    plain = ["var t0 = FP.field_0x10;", "return pool_0x48(t0);"]
+    # No UnlinkedCall in the data slot: the call has run and been patched, or it is
+    # another kind of call site data.
+    assert _dynamic_lift(_SWITCH_427, {}, stack) == plain
+    assert _dynamic_lift(_SWITCH_427, {0x50: "dyn:a", 0x38: "dyn:b"}, stack) == plain
+    # The entry's own slot is no data slot, whatever it is said to hold.
+    assert _dynamic_lift(_SWITCH_427, {0x48: "dyn:a"}, stack) == plain
+    # A call that is not a switchable call's run is not named: x4 is a count here.
+    rows = [(mn, "x4, #1") if op == "x4, #0" else (mn, op) for mn, op in _SWITCH_427]
+    assert not any("dyn:" in ln for ln in _dynamic_lift(rows, {0x40: "dyn:a"}, stack))
+    # Nor a dispatch call, whose selector says what it is.
+    assert not any("dyn:" in ln for ln in _dynamic_lift(
+        _DISPATCH_358, {0x40: "dyn:a", 0x48: "dyn:a"}))
+
+
+def test_the_data_slot_of_a_switchable_call_is_read_beside_its_entry():
+    from jadart.disasm import pool_byte_offset
+    from jadart.fields import dynamic_slots
+    from jadart.fillwalk import FillResult
+    fr = FillResult(strings={7: "dyn:toJson", 8: "toMap", 9: ""}, functions=[],
+                    fields=[], classes=[], types={}, codes=[], end_pos=0, first_ref=10,
+                    pool=[("empty", 0), ("ref", 50), ("imm", 1), ("ref", 51),
+                          ("empty", 0), ("ref", 50), ("ref", 52), ("ref", 60),
+                          ("empty", 0), ("ref", 53)])
+    fr.unlinked_calls = {50: (7, 30), 51: (8, 30), 52: (7, 30), 53: (9, 30)}
+    image = types.SimpleNamespace(arch=None)
+    at = pool_byte_offset
+    # After its entry, and before it as 2.19 has the two. One with no slot the loader
+    # fills beside it is not at a call site, and one with no name names nothing.
+    assert dynamic_slots(image, fr) == {at(1): "dyn:toJson", at(3): "toMap",
+                                        at(5): "dyn:toJson"}
+
+
+def test_the_dynamic_calls_of_the_fixture_read_as_their_source():
+    # packages/flutter/lib/src/animation/tween.dart, Tween.lerp:
+    #     return (begin as dynamic) + ((end as dynamic) - (begin as dynamic)) * t as T;
+    # and sdk/lib/convert/json.dart: `dynamic _defaultToEncodable(dynamic object) =>
+    # object.toJson();`.
+    _needs_capstone()
+    from helpers import _lift_json
+    fn = _lift_json("0x25d838")
+    text = "\n".join(fn["body"])
+    assert fn["name"] == "lerp"
+    m = re.search(r"var (t\d+) = this\.begin;\n\s*var (t\d+) = this\.end\.dyn:-\(\1\);",
+                  text)
+    assert m, text
+    begin, diff = m.groups()
+    m = re.search(rf"var (t\d+) = {diff}\.dyn:\*\((t\d+)\);\n\s*"
+                  rf"var (t\d+) = {begin}\.dyn:\+\(\1\);", text)
+    assert m and f"return {m.group(3)};" in text, text
+    assert [c["name"] for c in fn["calls"] if c["kind"] == "virtual"] == [
+        "dyn:-", "dyn:*", "dyn:+"], fn["calls"]
+    fn = _lift_json("0x205d6c")
+    assert fn["name"] == "_defaultToEncodable@12003594"
+    assert [ln.strip() for ln in fn["body"]] == ["return a0.dyn:toJson();"], fn["body"]

@@ -1905,3 +1905,34 @@ def test_dart_3_15_beta_is_registered_with_its_function_kinds():
         0b1011 << 5 | 15, 0b1011 << 5 | 14, 12, 16, 0b1 << 5]
     # A release with the usual list is recorded as written.
     assert kind_tags(e14, [above | 14, 16]) == [above | 14, 16]
+
+
+def test_a_code_of_the_vm_snapshot_is_named_only_once_its_list_is_proved():
+    """A stub called through its Code in the pool is the vm snapshot's own object,
+    whose ref is one of those the vm roots end with, in the order of the release's
+    list. The ref is named under the proof a stub named by its bytes has, and by
+    nothing less: a list one entry out would name every such call wrongly."""
+    from jadart.vmstubs import MIN_ANCHORS, VM_STUBS, vm_stub_refs
+    names = VM_STUBS[_VM_RELEASE]
+    refs = tuple(range(2000, 2000 + len(names)))
+    image, rooted, _at, _put = _stub_image()
+    image.vm_stub_refs = refs
+    got = vm_stub_refs(image, rooted)
+    assert got == dict(zip(refs, names)) and got[2000 + names.index("InstanceOf")]
+    # As many refs as the list has names, or none of them is named.
+    image.vm_stub_refs = refs[:-1]
+    assert vm_stub_refs(image, rooted) == {}
+    image.vm_stub_refs = ()
+    assert vm_stub_refs(image, rooted) == {}
+    # Too few anchors, an anchor whose bytes differ, a release with no list.
+    image, rooted, _at, _put = _stub_image(anchors=MIN_ANCHORS - 1)
+    image.vm_stub_refs = refs
+    assert vm_stub_refs(image, rooted) == {}
+    image, rooted, _at, _put = _stub_image()
+    image.vm_stub_refs = refs
+    pc = sorted(rooted)[3]
+    image.text[pc + 4:pc + 8] = b"\x1f\x20\x03\xd5"
+    assert vm_stub_refs(image, rooted) == {}
+    image, rooted, _at, _put = _stub_image()
+    image.vm_stub_refs, image.epoch.dart = refs, "3.8.1"
+    assert vm_stub_refs(image, rooted) == {}

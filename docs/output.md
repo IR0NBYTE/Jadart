@@ -89,10 +89,22 @@ under a new name.
 - A virtual call prints `receiver.name(...)` when the dispatch table gives the selector a
   name, and `receiver.sel_0x<offset>(...)` when it does not. A name needs two classes that
   agree on it; an offset two different names claim gets none.
+- A dynamic call prints the name it looks up, as the snapshot holds it beside the call:
+  `this.end.dyn:-(t0)`, `a0.dyn:toJson()`. The receiver is the first word the call
+  pushes. Where the list is not known, or begins with a type-argument vector, the name
+  stands in front of it, `dyn:cast(t0, t1);   // dynamic call`. A call site with no such
+  name keeps the pool slot of its entry, `pool_0x1dc8(t5, t6)`.
 - A runtime stub prints as the operation it performs: `throw`, `new List()`,
   `throw NullCastError()`.
 - A call the compiler put a trap right after never returns: its callee's result type
   is `Never`. It prints as `throw fail(...)`, so the line ends its path as a throw does.
+- A stub that is called through its `Code` object in the pool prints by its name too,
+  `DoubleToInteger(...)`. A slot whose stub the snapshot does not name keeps
+  `pool_0x3c38.field_0x8(...)`, the entry point of the object in that slot.
+- The stub that runs a late field's initializer prints the field it was handed:
+  `InitLateStaticField(Zone._current@5048458)`, and for an instance field the
+  instance first, `InitLateFinalInstanceField(t3, _State@15._paintOrder@15)`. `...`
+  stands for the half the code does not show.
 - A function that returns a record of two fields returns them in two registers. The call
   reads as one name with two fields, `t0.$1` and `t0.$2`, and the function prints
   `return (a, b);`.
@@ -109,6 +121,17 @@ nothing in the binary says what `x3` is.
 
 The frame and the thread are not heap objects, so their offsets carry no tag:
 `FP.field_0x10` is offset 0x10 exactly, and so is `THR.field_0x68`.
+
+A static field prints as `Class.field`, and a field of a library as its bare name, where
+the snapshot kept its `Field` object: `Zone._current@5048458 = t2;`. The code reads a
+static as a word of a table the thread points at, and a word whose `Field` the compiler
+dropped keeps that spelling, `THR.field_0x78.field_0x6a1`: the slot of the thread, then
+the word's offset plus one. So does a static whose id two fields claim, one whose
+name would read as a temporary or an argument, and one whose `Class.field` another
+static spells too (two classes of one name in two libraries). On arm64 the offset of
+the table is checked against the code of the binary itself, and a binary that reads
+its statics elsewhere has none named. A class listing gives the word of each static
+whose id it knows, `_current@5048458;   // static @0x6a0`.
 
 A plain field read is eight bytes, or four for a compressed pointer. Other widths say so:
 `.field2_0x0` is two bytes, `.field1_0x0` one, `.field16_0x0` sixteen. `x1.tags` is the

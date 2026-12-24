@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import bisect
 import re
+import struct
 from dataclasses import dataclass, field as _dcfield
 
 from .keep import kept
@@ -52,6 +53,31 @@ from .keep import kept
 #: be read as instance fields, and their ids are dense small integers that would fail that
 #: check.
 _STATIC_BIT = 1
+
+#: SDK release -> Field::SharedBit, or None where the release has no such bit. A static
+#: field with it lives in the isolate group's table, which the code reaches through
+#: another Thread slot and numbers on its own (LoadStaticFieldInstr::EmitNativeCode,
+#: il.cc:4548-4553 at 3.12.2), so its id names nothing in the isolate's table.
+#:
+#: `SharedBit = HasInitializerBit::kNextBit` (object.h:4978-4980 at 3.12.2), counted
+#: from ConstBit at 0 in each release's object.h by tools/gen_field_bits.py. A release
+#: with no row names no static (`recover_statics`).
+SHARED_BIT: dict = {
+    '2.14.4': None, '2.15.1': None, '2.16.2': None, '2.17.6': None, '2.18.0': None,
+    '2.18.6': None,
+    '2.19.0-444.2.beta': None, '2.19.6': None, '3.0.1': None, '3.0.6': None,
+    '3.1.5': None, '3.2.6': None, '3.3.0-174.2.beta': None, '3.3.4': None,
+    '3.4.4': None, '3.5.4': 15, '3.6.2': 15, '3.7.2': 15, '3.8.1': 15, '3.9.2': 15,
+    '3.10.9': 15, '3.11.5': 15, '3.12.0': 15, '3.12.2': 15, '3.13.0': 15,
+    '3.14.0-315.3.beta': 15, '3.15.0-118.1.beta': 15, '3.15.0-235.1.beta': 15,
+}
+#: A first part of a name that the lifter prints for something of its own: a temporary,
+#: an argument, a register, a role. A static whose printed name would begin with one
+#: keeps its slot.
+_OWN_SPELLING = re.compile(
+    r"(?:[a-z]{1,3}\d+\w*|this|NULL|null|true|false|THR|PP|FP|SP|LR|var|new|const"
+    r"|await|return|throw|if|else|while|break|continue|rethrow|goto|asm|verbatim"
+    r"|pool_0x\w+|sub_0x\w+|sel_\w+|field\d*_0x\w+)\Z")
 
 
 @dataclass(frozen=True)
@@ -349,12 +375,360 @@ class AllocLayout:
     #: (`closure_functions`). It does not depend on the stubs, so a refused stub map keeps
     #: it.
     closures: dict = _dcfield(default_factory=dict)
+    #: pool byte offset -> `Class.field` of the Field in that slot (`field_slots`): what
+    #: a stub that initializes a late field was handed.
+    field_slots: dict = _dcfield(default_factory=dict)
+    #: pool byte offset -> the name of the VM stub whose Code is in that slot
+    #: (`stub_slots`): what a call through the entry point of that Code runs.
+    stub_slots: dict = _dcfield(default_factory=dict)
+    #: pool byte offset -> the target name of the UnlinkedCall in that slot
+    #: (`dynamic_slots`): the method a switchable call there looks up.
+    dynamic_slots: dict = _dcfield(default_factory=dict)
+    #: The StaticLayout of the same snapshot (`recover_statics`), which the lifter names
+    #: a read of a static field by. It rides here because every caller that lifts with
+    #: names already passes this object. None names nothing.
+    statics: object = None
     #: The release's class id table (cidtables.py). It names a class the VM predefines
     #: from the class id in a header word the code builds itself: an object allocated in
     #: line has no stub to name it (expr.Lifter._inline_new, #360). Kept when the stub map
     #: is refused, as `closures` is.
     cid_table: object = None
 
+
+@dataclass
+class StaticLayout:
+    """The static fields a read off the isolate's field table can be named by, plus why
+    any was left out.
+
+    `table` is the offset in the Thread of the pointer to the table's values, the
+    release's `field_table`. `names` maps a field id to `Class.field`, and `ids` a
+    Field ref to its id. Both hold only a field that is alone at its id, and `names`
+    only a spelling that no other id has."""
+    table: int | None = None
+    names: dict = _dcfield(default_factory=dict)    # field id -> "Class.field"
+    ids: dict = _dcfield(default_factory=dict)      # Field ref -> field id
+    declared: int = 0          # static Field objects with an id
+    shared: int = 0            # ...in the isolate group's table, which is not this one
+    clashed: int = 0           # ...at an id another one has too
+    unnamed: int = 0           # ...with no name, or one the lifter prints for its own
+    same_name: int = 0         # ...whose `Class.field` another id spells too
+    #: field id -> `Class.field` for every Field alone at its id, whatever the lifter
+    #: makes of the spelling, and the spellings of the shared ones: what `xrefs` is
+    #: asked by.
+    labels: dict = _dcfield(default_factory=dict)
+    shared_labels: list = _dcfield(default_factory=list)
+    #: arm64: the late statics whose own code reads the word their Field states off
+    #: `table`, just above the call that initializes them (`_table_votes`).
+    proved: int = 0
+    refused: str = ""          # non-empty when nothing is named, and why
+
+    def slot(self, field_ref) -> int | None:
+        """The byte offset in the table of the static `field_ref`, where it is known."""
+        fid = self.ids.get(field_ref)
+        return None if fid is None else fid * 8
+
+
+def _field_text(cls: str, name: str) -> str:
+    """`Class.field` for a field of the class named `cls`, its bare name for one of a
+    library, as `xrefs` prints an owner (behavior.qualified). Empty where the class or
+    the field has no name, or the text would begin as one of the lifter's own does
+    (`_OWN_SPELLING`)."""
+    from .behavior import qualified
+    text = qualified(cls, name) if cls else ""
+    if not text or _OWN_SPELLING.match(re.split(r"[.@]", text, maxsplit=1)[0]):
+        return ""
+    return text
+
+
+def field_slots(image, fr) -> dict:
+    """pool byte offset -> `Class.field` for each pool slot that holds a Field with a
+    name to print (`_field_text`).
+
+    The stub that runs a late field's initializer takes the Field in a register, which
+    compiled code loads from the object pool (InitStaticFieldABI and
+    InitInstanceFieldABI, constants_arm64.h:282-298 at 3.12.2). So the slot says which
+    field the call initializes. The key is the offset a load off PP carries, as in
+    `closure_functions`."""
+    from .disasm import pool_byte_offset
+    S = fr.names
+    cls_name = {ref: S.get(name_ref, "") for ref, name_ref, _c, _s in fr.classes}
+    named = {}
+    for ref, name_ref, owner in fr.fields:
+        if owner not in cls_name:
+            owner = fr.patch_class.get(owner)
+        text = _field_text(cls_name.get(owner, ""), S.get(name_ref, ""))
+        if text:
+            named[ref] = text
+    arch = getattr(image, "arch", None)
+    return {pool_byte_offset(idx, arch): named[val]
+            for idx, (kind, val) in enumerate(fr.pool)
+            if kind == "ref" and val in named}
+
+
+def stub_slots(image, fr) -> dict:
+    """pool byte offset -> the name of the VM stub whose Code that pool slot holds.
+
+    Generated code calls some stubs through their Code object, loaded from the pool,
+    and not by a `bl`: the type tests, the instantiations and the conversions among
+    them. Through 3.12 that Code is the vm snapshot's, which the release's stub list
+    names in the order of that snapshot's roots, once the list is proved against the
+    stubs both snapshots have (vmstubs.vm_stub_refs). A Code of the program's own that
+    its roots name as a stub (objstore.stub_names) is named the same way, which is
+    every stub from 3.13 on. Any other slot has no entry."""
+    from .disasm import pool_byte_offset
+    from .objstore import stub_names
+    from .vmstubs import _ROOTED, vm_stub_refs
+    rooted = stub_names(image, fr, getattr(image, "epoch", None))
+    by_ref = dict(vm_stub_refs(image, rooted))
+    pcs, first = getattr(image, "pcs", None) or (), getattr(image, "first_code", 0)
+    for ref, _owner, ci in fr.codes:
+        m = (_ROOTED.fullmatch(rooted.get(pcs[first + ci], ""))
+             if 0 <= first + ci < len(pcs) else None)
+        if m is not None:
+            by_ref[ref] = m.group(1)
+    arch = getattr(image, "arch", None)
+    return {pool_byte_offset(idx, arch): by_ref[val]
+            for idx, (kind, val) in enumerate(fr.pool)
+            if kind == "ref" and val in by_ref}
+
+
+def dynamic_slots(image, fr) -> dict:
+    """pool byte offset -> the target name of the UnlinkedCall in that pool slot.
+
+    A call the compiler could bind to no dispatch table entry, a dynamic call for the
+    most part, is a switchable call: two pool slots, the entry it goes through and its
+    data, which the snapshot writes as an UnlinkedCall holding the name of the method to
+    look up (FlowGraphCompiler::EmitInstanceCallAOT; UnlinkedCall::set_target_name).
+    The name is the VM's own, `dyn:` first for a dynamic call: `dyn:toJson`, `dyn:[]`.
+
+    The data slot is taken only beside a slot the snapshot leaves for the loader to
+    fill, as the entry is: after it from 3.0 on and before it in 2.19."""
+    from .disasm import pool_byte_offset
+    S, calls, pool = fr.names, fr.unlinked_calls, fr.pool
+    arch = getattr(image, "arch", None)
+    out = {}
+    for idx, (kind, val) in enumerate(pool):
+        if kind != "ref" or val not in calls:
+            continue
+        name = S.get(calls[val][0], "")
+        beside = [pool[j][0] for j in (idx - 1, idx + 1) if 0 <= j < len(pool)]
+        if name and "empty" in beside:
+            out[pool_byte_offset(idx, arch)] = name
+    return out
+
+
+def recover_statics(image, fr) -> StaticLayout:
+    """The names of the static fields whose Field object the snapshot kept.
+
+    A static's Field holds its id (the module's head), and compiled code reads it as
+    word `id` of the table the Thread points at: `FieldTable::OffsetOf` is the id times
+    the word size (runtime_api.cc:1001-1004 at 3.12.2), off
+    `Thread::field_table_values_offset()` (il.cc:4548-4553). The Thread offset is the
+    release's, read from its headers (vmstubs.THREAD_SLOTS), and on arm64 the binary's
+    own code has to agree with it (`_table_votes`): one late static read off another
+    slot names nothing at all. Without an offset `table` is None and the lifter names
+    nothing: `image` may be the snapshot's header alone, which is enough for the ids a
+    class listing prints.
+
+    The precompiler drops a Field nothing refers to and leaves its slot in the table, so
+    many ids have no Field and stay unnamed. Two Fields at one id means the ids were not
+    read as the VM wrote them: both are left out, and so is a shared field, whose id
+    counts in another table. A name is `Class.field` as `xrefs` prints an owner
+    (behavior.qualified), and a field of a library is its bare name. Where two ids
+    come to one spelling neither is named: the listing still gives each its word."""
+    from .vmstubs import thread_slots
+    out = StaticLayout()
+    release = getattr(getattr(image, "epoch", None), "dart", None)
+    if release not in SHARED_BIT:
+        out.refused = "no Field bits for this release"
+        return out
+    if not getattr(image.epoch, "statics_in_roots", True):
+        # Through 2.17 a static Field writes its first value where 2.18 writes its id
+        # (fillwalk.STATIC_ID), and a value that is a small integer would pass for one.
+        out.refused = "this release writes a static field's value, not its place"
+        return out
+    if not fr.field_meta:
+        out.refused = "no Field cluster in this snapshot"
+        return out
+    shared_bit = SHARED_BIT[release]
+    S = fr.names
+    cls_name = {ref: S.get(name_ref, "") for ref, name_ref, _c, _s in fr.classes}
+    named = {ref: (S.get(name_ref, ""), ow) for ref, name_ref, ow in fr.fields}
+    at: dict = {}
+
+    def _owner(fref):
+        name, owner = named.get(fref, ("", -1))
+        if owner not in cls_name:
+            owner = fr.patch_class.get(owner)
+        return cls_name.get(owner, ""), name
+
+    def _label(fref):
+        from .behavior import qualified
+        cls, name = _owner(fref)
+        return qualified(cls, name) if cls else ""
+
+    for fref, (kind_bits, value_ref) in fr.field_meta.items():
+        if not (kind_bits >> _STATIC_BIT) & 1:
+            continue
+        fid = fr.smi_values.get(value_ref)
+        if fid is None or fid < 0:
+            continue
+        out.declared += 1
+        if shared_bit is not None and (kind_bits >> shared_bit) & 1:
+            out.shared += 1
+            out.shared_labels.append(_label(fref))
+            continue
+        at.setdefault(fid, []).append(fref)
+    for fid, frefs in at.items():
+        if len(frefs) != 1:
+            out.clashed += len(frefs)
+            continue
+        out.ids[frefs[0]] = fid
+        if _label(frefs[0]):
+            out.labels[fid] = _label(frefs[0])
+        text = _field_text(*_owner(frefs[0]))
+        if not text:
+            out.unnamed += 1
+            continue
+        out.names[fid] = text
+    # Two classes of one name, in two libraries, may each have a static of one name.
+    # The text would then read as one variable where the code has two.
+    used: dict = {}
+    for fid, text in out.names.items():
+        used.setdefault(text, []).append(fid)
+    for fids in used.values():
+        if len(fids) > 1:
+            out.same_name += len(fids)
+            for fid in fids:
+                del out.names[fid]
+    slots = thread_slots(image) if hasattr(image, "text") else None
+    out.table = getattr(slots, "field_table", None)
+    if out.table is not None:
+        votes = _table_votes(image, fr, out.ids)
+        out.proved = votes.pop(out.table, 0)
+        if votes:
+            # The code of this binary reads its statics off another slot than the
+            # release's headers give: one of the two was not read as the VM wrote it.
+            return StaticLayout(declared=out.declared, shared=out.shared, refused=(
+                "the code reads a static off another Thread slot than the release's"))
+    return out
+
+
+_X64_TABLE_WORD = re.compile(
+    r"(?:(\w+), )?qword ptr \[(\w+)(?: \+ (0x[0-9a-f]+|\d+))?\](?:, (\w+))?")
+
+
+def static_xrefs(image, table: int) -> tuple:
+    """({byte offset in the static table: ({readers}, {writers})}, unread loads): which
+    functions read and write each word of the table at Thread offset `table`, as sets
+    of indexes into `image.all_ranges`.
+
+    A static is read as `ldr xA, [x26, #table]` and `ldr xB, [xA, #word]`, and written
+    with `str` for the second (LoadStaticFieldInstr and StoreStaticFieldInstr emit the
+    pair with nothing between, il_arm64.cc:2414-2420 and :2795-2815 at 3.12.2); on
+    x86_64 the same two as `mov`s off r14. A load of the table that is followed by
+    anything else is counted in the second value and attributed to no word: an offset
+    too far for one instruction, or a stub that walks the table."""
+    from .disasm import UnsupportedArch, disassemble_range
+    arch = getattr(getattr(image, "arch", None), "name", "arm64")
+    if arch not in ("arm64", "x64"):
+        raise UnsupportedArch(
+            f"finding the reads of a static is implemented for arm64 and x64, and this "
+            f"snapshot is {arch}")
+    ranges = image.all_ranges
+    hits: dict = {}
+    unread = 0
+
+    def note(off, i, write):
+        hits.setdefault(off, (set(), set()))[write].add(i)
+
+    if arch == "x64":
+        want = f"qword ptr [r14 + {table:#x}]"
+        for i, cr in enumerate(ranges):
+            base = None
+            for _a, mn, op in disassemble_range(image, cr):
+                if base is not None:
+                    m = _X64_TABLE_WORD.fullmatch(op) if mn == "mov" else None
+                    if m and m.group(2) == base and bool(m.group(1)) != bool(m.group(4)):
+                        note(int(m.group(3) or "0", 0), i, bool(m.group(4)))
+                    else:
+                        unread += 1
+                    base = None
+                if mn == "mov" and op.endswith(want):
+                    base = op.split(",", 1)[0]
+                elif want in op:
+                    unread += 1
+            unread += base is not None
+        return hits, unread
+    text = image.text
+    starts = [cr.pc_offset for cr in ranges]
+    word = struct.Struct("<I").unpack_from
+    lead = 0xF9400340 | (table // 8) << 10              # ldr x0, [x26, #table]
+    find = re.compile(b"[\x40-\x5f]" + re.escape(lead.to_bytes(4, "little")[1:]))
+    for m in find.finditer(text):
+        pos = m.start()
+        if pos & 3:
+            continue
+        i = bisect.bisect_right(starts, pos) - 1
+        if i < 0 or pos >= starts[i] + ranges[i].size:
+            continue
+        # The second instruction has to be the same function's.
+        nxt = word(text, pos + 4)[0] if pos + 8 <= starts[i] + ranges[i].size else 0
+        reg = text[pos] & 31
+        if (nxt >> 5) & 31 == reg and (nxt & 0xFF800000) == 0xF9000000:
+            note(((nxt >> 10) & 0xFFF) << 3, i, not nxt & 0x00400000)
+        else:
+            unread += 1
+    return hits, unread
+
+
+#: How many instructions above the load of a late static's Field its read is looked for.
+_VOTE_BACK = 8
+
+
+def _table_votes(image, fr, ids: dict) -> dict:
+    """Thread offset -> how many late statics the code reads off the table at it.
+
+    A function that reads a late static tests its word for the sentinel and, where it
+    is, loads the Field from the pool for the stub that initializes it. So the two
+    instructions that read the word, `ldr xA, [x26, #T]` and `ldr xB, [xA, #id * 8]`,
+    sit just above a `ldr xN, [x27, #slot]` whose slot holds the Field that states
+    `id` (jadart diff reads the same shape, diff.Side.find_static_table). The id is
+    the snapshot's and T the code's, written by different parts of the compiler. Only
+    arm64 is read, and only a slot the near load reaches; elsewhere there is no vote."""
+    from .disasm import _PP_WORD, pool_byte_offset
+    arch = getattr(image, "arch", None)
+    text = getattr(image, "text", None)
+    if getattr(arch, "name", None) != "arm64" or not text or not ids:
+        return {}
+    slots = {pool_byte_offset(idx, arch): ids[val]
+             for idx, (kind, val) in enumerate(fr.pool) if kind == "ref" and val in ids}
+    if not slots:
+        return {}
+    word = struct.Struct("<I").unpack_from
+    votes: dict = {}
+    for m in _PP_WORD.finditer(text):
+        pos = m.start()
+        if pos & 3 or pos + 4 > len(text):
+            continue
+        w = word(text, pos)[0]
+        if (w & 0xFFC003E0) != 0xF9400360:                  # ldr xN, [x27, #off]
+            continue
+        fid = slots.get(((w >> 10) & 0xFFF) << 3)
+        if fid is None:
+            continue
+        for back in range(1, _VOTE_BACK):
+            at = pos - 4 * (back + 1)
+            if at < 0:
+                break
+            a, c = word(text, at)[0], word(text, at + 4)[0]
+            if ((a & 0xFFC003E0) == 0xF9400340 and (c & 0xFFC00000) == 0xF9400000
+                    and (c >> 5) & 31 == a & 31):
+                if (c >> 10) & 0xFFF == fid:
+                    t = ((a >> 10) & 0xFFF) << 3
+                    votes[t] = votes.get(t, 0) + 1
+                break
+    return votes
 
 def _tags_immediate(words) -> int | None:
     """The value a run of MOVZ/MOVK builds in `_TAGS_REG`, or None.
@@ -475,6 +849,10 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
         out.refused = "the allocation-stub reader decodes A64 and x86_64 only"
         return out
     out.closures = closure_functions(image, fr)
+    out.statics = recover_statics(image, fr)
+    out.field_slots = field_slots(image, fr)
+    out.stub_slots = stub_slots(image, fr)
+    out.dynamic_slots = dynamic_slots(image, fr)
     cws = arch.compressed_word_size
     align = arch.word_size * 2          # kObjectAlignment, 2 * kWordSize
     cls_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}

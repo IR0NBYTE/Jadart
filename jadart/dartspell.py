@@ -586,9 +586,9 @@ _NO_CODE = re.compile(r"^(\s*)(\S.*)\(\);(  // no code .*)$")
 _DART_NO_CODE = re.compile(
     r"^(\s*)external ([A-Za-z_$][A-Za-z0-9_$]*)\(\);(  // no code .*)$")
 _CLASS = re.compile(r"^class (.+?)(?: extends (.+))? \{$")
-_FIELD = re.compile(r"^(  )((?!//)\S.*?);((?:   // @0x[0-9a-f]+.*)?)$")
+_FIELD = re.compile(r"^(  )((?!//)\S.*?);((?:   // (?:@0x[0-9a-f]+|static\b).*)?)$")
 _DART_FIELD = re.compile(
-    r"^(  )var ([A-Za-z_$][A-Za-z0-9_$]*);((?:   // @0x[0-9a-f]+.*)?)$")
+    r"^(  )var ([A-Za-z_$][A-Za-z0-9_$]*);((?:   // (?:@0x[0-9a-f]+|static\b).*)?)$")
 _GOTO = re.compile(r"^(\s*)goto (\S.*);$")
 _DART_GOTO = re.compile(r"^(\s*)goto\((#?)(\S.*)\);$")
 _ASM = re.compile(r'^(\s*)(asm|verbatim)\("((?:[^"\\]|\\.)*)"\);$')

@@ -167,6 +167,10 @@ class FillResult:
     #: (raw_object.h UntaggedClosureData, parent_function). Null in most of an obfuscated
     #: build.
     closure_parent: dict = field(default_factory=dict)
+    #: UnlinkedCall ref -> (its target name's ref, its arguments descriptor's ref), the
+    #: two refs of UntaggedCallSiteData (raw_object.h:2719-2726 at 3.12.2). The pool
+    #: slot beside a switchable call's entry holds one until the call first runs.
+    unlinked_calls: dict = field(default_factory=dict)
     #: Function ref -> its `signature` ref, and FunctionType ref -> its `parameter_types`
     #: Array ref. An instance function's first parameter type is its receiver's. Another
     #: cluster than the function's owner writes it, so fields.py can check a PatchClass
@@ -326,7 +330,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     libraries: list = []
     meta = {"field": {}, "patch": {}, "fdata": {}, "fsig": {}, "ftparams": {},
             "fcount": {}, "pscript": {}, "script": {}, "cscript": {}, "cparent": {},
-            "epoch": epoch}
+            "ucall": {}, "epoch": epoch}
     code_stub_refs: list = []
     sized_lengths: dict = {}
     instr_index = [0]      # running instructions-table index across Code clusters
@@ -536,6 +540,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                                    for r, u in meta["script"].items()},
                       code_payload_info=code_payload_info,
                       func_data=meta["fdata"], closure_parent=meta["cparent"],
+                      unlinked_calls=meta["ucall"],
                       func_signature=meta["fsig"], ftype_params=meta["ftparams"],
                       ftype_counts=meta["fcount"],
                       arrays=arrays, doubles=doubles, simd128=simd128,
@@ -728,6 +733,8 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
                 meta["field"][cl.start_ref + i] = (kind_bits, value_ref)
         elif cl.name == "ClosureDataCid" and meta is not None:
             meta["cparent"][cl.start_ref + i] = first_ref
+        elif cl.name == "UnlinkedCallCid" and meta is not None:
+            meta["ucall"][cl.start_ref + i] = (first_ref, second_ref)
         elif is_patch and meta is not None:
             # Field.owner is a Class or a PatchClass (object.h Field::owner), and a
             # PatchClass's first ref is the class it wraps (raw_object.h:1348). Without

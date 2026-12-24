@@ -6,8 +6,8 @@ import jadart
 
 from helpers import (
     CLEAN, OBF, _RETURN_ASYNC, _WAYS_425, _ann, _async_lift, _capstone_available,
-    _double_408, _lift_358, _lift_485, _lift_noted, _needs_capstone, _noted_509,
-    _rows_485, _skip, _thread_365, _without_vm_snapshot,
+    _double_408, _lift_358, _lift_485, _lift_json, _lift_noted, _needs_capstone,
+    _noted_509, _rows_485, _skip, _thread_365, _without_vm_snapshot,
 )
 
 
@@ -379,20 +379,6 @@ def _cast_loop(n):
     return rows + [("ret", "")]
 
 
-def _cast_loop(n):
-    """`x0 as Box` in a loop n times over: each turn casts again, reads a field off the
-    value and branches back to the top, so the top is a join of n paths and each brings
-    a proof from a cast of its own. The shape that once made each update re-meet every
-    path with every cast's provenance, cubic in n."""
-    stub = ("bl", "#0x400", "-> _iso_stub_DefaultTypeTestStub")
-    rows = [("ldr", "x8, [x27, #0x10]"), stub]
-    for _ in range(n):
-        rows += [("ldr", "x8, [x27, #0x10]"), stub,
-                 ("ldur", "x1, [x0, #0x13]"), ("stur", "x1, [x6, #7]"),
-                 ("cbnz", "x3, #0x8")]
-    return rows + [("ret", "")]
-
-
 def test_the_cast_analysis_costs_a_fixed_multiple_of_the_body():
     # Measured against the same body lifted with no cast layout, so the number is the
     # analysis's own share and not the machine's speed. Before the walk swept in reverse
@@ -723,6 +709,7 @@ def test_one_contradicted_accessor_refuses_the_whole_channel():
 
 
 # -- #240: the class `this` is, for a method whose owner is a PatchClass --
+
 
 def _patch_owned(fr, lay):
     """(ref, name, wrapped class ref, kind_tag) of every Function a PatchClass owns."""
@@ -1844,3 +1831,567 @@ def test_a_header_no_birth_is_known_for_prints_its_whole_word():
         expr._addr_facts = real
     line = next(ln for ln in body if ".tags = " in ln)
     assert line.endswith(" << 4 : 0) | 0x7401c;") and " u<= 0xf0 ? " in line, body
+
+
+def _static_lift(rows, names, table=0x78):
+    """Tier 3 of `rows` and a `ret`, with those statics named off the Thread's slot."""
+    from jadart.expr import lift_function
+    from jadart.fields import AllocLayout, StaticLayout
+    allocs = AllocLayout()
+    allocs.statics = StaticLayout(table=table, names=dict(names))
+    ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows + [("ret", "")])]
+    return [ln.strip() for ln in lift_function(ann, allocs=allocs)]
+
+
+def test_a_static_field_is_read_and_written_by_its_name():
+    # `THR.field_0x78.field_0x6a1` named nothing a reader could look up, and the class
+    # listed the field with no id. The word is `id * 8` off the table the Thread points
+    # at (FieldTable::OffsetOf, runtime_api.cc:1001), and 0x6a0 is id 212.
+    names = {212: "Zone._current@5", 3: "_seed"}
+    load = [("ldr", "x0, [x26, #0x78]"), ("ldr", "x0, [x0, #0x6a0]")]
+    assert _static_lift(load, names) == ["return Zone._current@5;"]
+    # A field of a library has no class to print.
+    assert _static_lift([("ldr", "x0, [x26, #0x78]"), ("ldr", "x0, [x0, #0x18]")],
+                        names) == ["return _seed;"]
+    assert _static_lift([("ldr", "x2, [x26, #0x78]"), ("str", "x1, [x2, #0x6a0]"),
+                         ("mov", "x0, x22")], names) == [
+        "Zone._current@5 = x1;", "return NULL;"]
+    # A field of the value keeps its offset after the name.
+    assert _static_lift(load + [("ldur", "w0, [x0, #0xf]")], names) == [
+        "return Zone._current@5.field_0x10;"]
+
+
+def test_a_static_is_named_only_at_its_own_word_of_its_own_table():
+    names = {212: "Zone._current@5"}
+    slot = "THR.field_0x78.field_0x6a1"
+    load = [("ldr", "x0, [x26, #0x78]"), ("ldr", "x0, [x0, #0x6a0]")]
+    # No Field kept for the id: the precompiler drops one and leaves its word.
+    assert _static_lift(load, {7: "A.b"}) == [f"return {slot};"]
+    # Another slot of the Thread, as the table of shared fields is, counts its own ids.
+    assert _static_lift([("ldr", "x0, [x26, #0x80]"), ("ldr", "x0, [x0, #0x6a0]")],
+                        names) == ["return THR.field_0x80.field_0x6a1;"]
+    assert _static_lift(load, names, table=0x68) == [f"return {slot};"]
+    # Not at a word of the table, and not a word wide.
+    assert _static_lift([("ldr", "x0, [x26, #0x78]"), ("ldr", "x0, [x0, #0x6a4]")],
+                        names) == ["return THR.field_0x78.field_0x6a5;"]
+    assert "Zone" not in " ".join(_static_lift(
+        [("ldr", "x0, [x26, #0x78]"), ("ldrb", "w0, [x0, #0x6a0]")], names))
+    # No table for the release: nothing is named.
+    assert _static_lift(load, names, table=None) == [f"return {slot};"]
+
+
+def test_a_string_that_spells_a_static_slot_is_left_alone():
+    from jadart.expr import _name_statics
+    from jadart.fields import StaticLayout
+    st = StaticLayout(table=0x78, names={1: "A.b"})
+    line = '  f("THR.field_0x78.field_0x9", THR.field_0x78.field_0x9);'
+    assert _name_statics([line], st) == ['  f("THR.field_0x78.field_0x9", A.b);']
+    assert _name_statics(["  t0 = THR.field_0x78.field_0x91;"], st) == [
+        "  t0 = THR.field_0x78.field_0x91;"]
+
+
+def _statics_fr(fields, classes=((20, "Zone"), (21, "::")), patch=None):
+    """A fill of static Fields, each (ref, name, owner, id, kind bits)."""
+    from jadart.fillwalk import FillResult
+    strings = {100 + ref: name for ref, name in classes}
+    strings.update({200 + f[0]: f[1] for f in fields})
+    fr = FillResult(strings=strings, functions=[],
+                    fields=[(f[0], 200 + f[0], f[2]) for f in fields],
+                    classes=[(ref, 100 + ref, 5 + ref, 0) for ref, _n in classes],
+                    types={}, codes=[], pool=[], end_pos=0, first_ref=10)
+    fr.field_meta = {f[0]: (f[4], 300 + f[0]) for f in fields}
+    fr.smi_values = {300 + f[0]: f[3] for f in fields}
+    fr.patch_class = dict(patch or {})
+    return fr
+
+
+def _hdr(dart="3.12.2"):
+    return types.SimpleNamespace(epoch=types.SimpleNamespace(dart=dart))
+
+
+def test_a_static_is_named_only_where_one_field_holds_its_id():
+    from jadart.fields import recover_statics
+    static, shared, instance = 0b10, 0b10 | 1 << 15, 0
+    got = recover_statics(_hdr(), _statics_fr([
+        (40, "_current@5", 20, 212, static), (41, "_seed", 21, 3, static),
+        # Two at one id: the ids were not read as the VM wrote them.
+        (42, "a", 20, 9, static), (43, "b", 20, 9, static),
+        # A shared field's id counts in the isolate group's table (il.cc:4548).
+        (44, "_shared", 20, 0, shared),
+        # An instance field's number is an offset. A field of a PatchClass is its
+        # class's, and one whose owner is unknown has no name to print.
+        (45, "x", 20, 2, instance), (46, "_p", 30, 4, static), (47, "q", 31, 5, static),
+    ], patch={30: 20}))
+    assert got.names == {212: "Zone._current@5", 3: "_seed", 4: "Zone._p"}
+    assert (got.declared, got.shared, got.clashed, got.unnamed) == (7, 1, 2, 1)
+    assert got.slot(40) == 212 * 8 and got.slot(44) is None and got.slot(42) is None
+    # A header alone gives the ids and no table, so a lift names nothing by it.
+    assert got.table is None and got.refused == ""
+    # Before 3.5 there is no shared bit, and bit 15 is another's.
+    old = recover_statics(_hdr("3.4.4"), _statics_fr([(44, "_s", 20, 0, shared)]))
+    assert old.names == {0: "Zone._s"}
+    # A release whose Field bits were not read names nothing.
+    new = recover_statics(_hdr("9.9.9"), _statics_fr([(40, "c", 20, 1, static)]))
+    assert new.names == {} and new.ids == {} and new.refused
+
+
+def test_a_static_whose_name_reads_as_the_lifters_own_keeps_its_slot():
+    from jadart.fields import recover_statics
+    got = recover_statics(_hdr(), _statics_fr(
+        [(40, "x", 20, 1, 2), (41, "t0", 21, 2, 2), (42, "ok", 21, 3, 2),
+         (43, "y", 22, 4, 2), (44, "this", 21, 5, 2), (45, "z", 23, 6, 2)],
+        classes=((20, "a1"), (21, "::"), (22, "t3"), (23, "")),
+    ))
+    # `a1.x` would read as a field of the first argument, and `t0` as a temporary.
+    assert got.names == {3: "ok"} and got.unnamed == 5
+
+
+def test_two_statics_of_one_spelling_keep_their_slots():
+    # Two plugins each generate a class PigeonInstanceManager with a static
+    # `instance` (org.digiagriapp has the pair at words 0x1be8 and 0x2818). One
+    # name for both would read as one variable.
+    from jadart.fields import recover_statics
+    fr = _statics_fr(
+        [(40, "instance", 20, 3, 2), (41, "instance", 22, 9, 2), (42, "other", 22, 4, 2)],
+        classes=((20, "Pigeon"), (21, "::"), (22, "Pigeon")))
+    st = recover_statics(_hdr(), fr)
+    assert st.names == {4: "Pigeon.other"} and st.same_name == 2
+    # The listing joins on the id, which each still has.
+    assert (st.slot(40), st.slot(41)) == (3 * 8, 9 * 8)
+
+
+def test_a_release_that_writes_a_statics_value_names_none():
+    # Through 2.17 the ref after a static Field's scalars is its first value, and the
+    # static `retries = 3` would have been called the field at word 3.
+    from jadart import versions
+    from jadart.fields import recover_statics
+    rows = [(40, "retries", 20, 3, 2)]
+    assert recover_statics(_hdr("2.18.6"), _statics_fr(rows)).names
+    old = {e.dart: e for e in versions.known_epochs() if not e.statics_in_roots}
+    assert sorted(old) == ["2.14.4", "2.15.1", "2.16.2", "2.17.6"]
+    for epoch in old.values():
+        got = recover_statics(types.SimpleNamespace(epoch=epoch), _statics_fr(rows))
+        assert not got.names and not got.ids and got.refused
+
+
+def _static_code(rows, sizes, table=0x78):
+    """An arm64 image of functions of `sizes` instructions, from `rows`: a
+    ("read" | "write" | "walk", register, word) pair of instructions, or "nop"."""
+    import struct
+    words = []
+    for row in rows:
+        if row == "nop":
+            words.append(0xD503201F)
+            continue
+        what, reg, word = row
+        words.append(0xF9400340 | (table // 8) << 10 | reg)   # ldr xR, [x26, #table]
+        words.append({"read": 0xF9400000 | (word // 8) << 10 | reg << 5 | 1,
+                      "write": 0xF9000000 | (word // 8) << 10 | reg << 5 | 1,
+                      "walk": 0x8B040863}[what])              # add x3, x3, x4, lsl #2
+    ranges, at = [], 0
+    for n in sizes:
+        ranges.append(types.SimpleNamespace(pc_offset=at, size=4 * n))
+        at += 4 * n
+    from jadart.versions import Arch
+    return types.SimpleNamespace(
+        text=struct.pack(f"<{len(words)}I", *words), all_ranges=ranges,
+        arch=Arch(name="arm64", word_size=8, compressed=True))
+
+
+def test_the_readers_and_the_writers_of_a_static_are_told_apart():
+    from jadart.fields import static_xrefs
+    image = _static_code(
+        [("read", 0, 0x6a0), "nop", ("write", 16, 0x6a0),      # function 0: both
+         ("read", 1, 0x6a0), ("read", 2, 0x10),                # function 1: two reads
+         ("write", 16, 0x10), "nop", "nop"],                   # function 2: a write
+        sizes=(5, 4, 4))
+    hits, unread = static_xrefs(image, 0x78)
+    assert hits == {0x6a0: ({0, 1}, {0}), 0x10: ({1}, {2})} and unread == 0
+    # Another slot of the Thread is another table: none of these is a read of it.
+    assert static_xrefs(image, 0x80) == ({}, 0)
+
+
+def test_a_load_of_the_static_table_that_reads_no_word_is_counted_not_guessed():
+    # The stub that initializes a late static indexes the table by a register. A
+    # load whose second instruction is in the next function is no pair either, and
+    # neither is one whose second instruction goes through another register.
+    from jadart.fields import static_xrefs
+    image = _static_code([("walk", 3, 0), "nop", ("read", 0, 0x20)], sizes=(3, 1, 1))
+    assert static_xrefs(image, 0x78) == ({}, 2)
+    image = _static_code([("read", 0, 0x20)], sizes=(2,))
+    import struct
+    other = bytearray(image.text)
+    struct.pack_into("<I", other, 4, 0xF9401021)              # ldr x1, [x1, #0x20]
+    image.text = bytes(other)
+    assert static_xrefs(image, 0x78) == ({}, 1)
+    image.arch = types.SimpleNamespace(name="arm")
+    from jadart.disasm import UnsupportedArch
+    try:
+        static_xrefs(image, 0x78)
+    except UnsupportedArch as e:
+        assert "arm64 and x64" in str(e)
+    else:
+        raise AssertionError("arm32 was scanned as arm64")
+
+
+def test_a_static_is_asked_for_by_name_by_field_or_by_word():
+    from jadart.cli import _static_matches
+    from jadart.fields import recover_statics
+    fr = _statics_fr(
+        [(40, "_current@5048458", 20, 212, 2), (41, "instance", 22, 3, 2),
+         (42, "instance", 23, 9, 2), (43, "_cache@7", 20, 5, 2 | 1 << 15),
+         (44, "t0", 20, 6, 2)],
+        classes=((20, "Zone"), (21, "::"), (22, "Pigeon"), (23, "Pigeon")))
+    st = recover_statics(_hdr(), fr)
+    for needle in ("Zone._current@5048458", "Zone._current", "_current",
+                   "_current@5048458", "0x6a0", "1696"):
+        assert _static_matches(st, needle) == ([(0x6a0, "Zone._current@5048458")], [])
+    # Two statics of one spelling are two words, and both are listed.
+    assert _static_matches(st, "Pigeon.instance") == (
+        [(0x18, "Pigeon.instance"), (0x48, "Pigeon.instance")], [])
+    # The lifter keeps the slot of a static named like a temporary; it is found here.
+    assert _static_matches(st, "Zone.t0") == ([(0x30, "Zone.t0")], [])
+    # A shared static is named and has no word of this table.
+    assert _static_matches(st, "_cache") == ([], ["Zone._cache@7"])
+    assert _static_matches(st, "Zone") == ([], []) == _static_matches(st, "current")
+    # A word with no Field is still a word.
+    assert _static_matches(st, "0x100") == ([(0x100, "")], [])
+    for bad in ("0x6a4", "-8"):
+        try:
+            _static_matches(st, bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def _xrefs_field(path, *argv):
+    import contextlib
+    import io
+    import json
+    from jadart import cli
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(["xrefs", path, "field", *argv])
+    text = out.getvalue()
+    return rc, (json.loads(text) if "-j" in argv else text), err.getvalue()
+
+
+def test_xrefs_lists_who_reads_and_who_writes_a_static_of_the_fixture():
+    # sdk/lib/async/zone.dart at 3.12.2: only `Zone._enter` and `Zone._leave` store
+    # `Zone._current`, and both are inlined. Their callers are `_rootRun`,
+    # `_rootRunUnary` and `_rootRunBinary` there and `_propagateToListeners` in
+    # future_impl.dart. `_RootZone.run` only compares it with the root zone.
+    _needs_capstone()
+    rc, doc, _err = _xrefs_field(CLEAN, "Zone._current", "-j")
+    assert rc == 0 and doc["ok"] and doc["kind"] == "field" and doc["count"] == 1
+    assert doc["table"] == 0x78 and doc["shared"] == []
+    (entry,) = doc["entries"]
+    assert entry["field"] == "Zone._current@5048458" and entry["word"] == 0x6a0
+    writers = sorted(r["name"] for r in entry["written_by"])
+    assert writers == ["_propagateToListeners@5048458", "_rootRun@5048458",
+                       "_rootRunBinary@5048458", "_rootRunUnary@5048458"], writers
+    readers = {(r["class"], r["name"]) for r in entry["read_by"]}
+    assert ("_RootZone@5048458", "run") in readers and set(writers) <= {
+        n for _c, n in readers}
+    assert ("_RootZone@5048458", "run") not in {
+        (r["class"], r["name"]) for r in entry["written_by"]}
+    # The two the scan cannot attribute are the two stubs that walk the table.
+    assert doc["unattributed_loads"] == 2
+    # What the text of a reader says is what the list says.
+    body = "\n".join(jadart.decompile(CLEAN, "_rootRun@5048458")[0]["body"])
+    assert "Zone._current@5048458 = " in body
+    rc, text, _err = _xrefs_field(CLEAN, "0x6a0")
+    assert rc == 0 and text.startswith("// static @0x6a0  Zone._current@5048458\n")
+    assert "//   read by\n" in text and "//   written by\n" in text
+    assert text.index("read by") < text.index("written by")
+
+
+def test_xrefs_field_refuses_what_it_cannot_list():
+    _needs_capstone()
+    # A shared static counts in the isolate group's table: named, and not searched.
+    rc, doc, _err = _xrefs_field(CLEAN, "_cacheThreadLocal", "-j")
+    assert rc == 0 and doc["entries"] == [] and doc["shared"] == [
+        "_Double@0150898._cacheThreadLocal@0150898"]
+    rc, text, _err = _xrefs_field(CLEAN, "_cacheThreadLocal")
+    assert "is a shared static" in text and "read by" not in text
+    rc, doc, _err = _xrefs_field(CLEAN, "noSuchField", "-j")
+    assert rc == 1 and not doc["ok"] and doc["count"] == 0
+    rc, _text, err = _xrefs_field(CLEAN, "0x6a4")
+    assert rc == 2 and "multiple of 8" in err
+    rc, _text, err = _xrefs_field(CLEAN, "Zone._current", "--class", "Zone")
+    assert rc == 2 and "--class is not supported for field xrefs" in err
+    # A word whose Field the compiler dropped is listed without a name.
+    rc, text, _err = _xrefs_field(CLEAN, "0x8")
+    assert rc == 0 and "(its Field was not kept)" in text
+
+
+def test_xrefs_field_reads_x86_64_as_it_reads_arm64():
+    _needs_capstone()
+    from helpers import CLEAN_X64
+    rc, doc, _err = _xrefs_field(CLEAN_X64, "Zone._current", "-j")
+    assert rc == 0 and doc["count"] == 1
+    (entry,) = doc["entries"]
+    assert sorted(r["name"] for r in entry["written_by"]) == [
+        "_propagateToListeners@5048458", "_rootRun@5048458", "_rootRunBinary@5048458",
+        "_rootRunUnary@5048458"]
+    assert ("_RootZone@5048458", "run") in {
+        (r["class"], r["name"]) for r in entry["read_by"]}
+    assert doc["unattributed_loads"] == 2
+
+
+def test_every_registered_release_has_its_shared_bit():
+    # A release with no row names no static, silently, so a release that is
+    # registered without one has to fail here and not in someone's output.
+    from jadart import versions
+    from jadart.fields import SHARED_BIT
+    from jadart.vmstubs import THREAD_SLOTS
+    missing = sorted({e.dart for e in versions.known_epochs()} - set(SHARED_BIT))
+    assert not missing, f"run tools/gen_field_bits.py for {missing}"
+    assert set(SHARED_BIT) == set(THREAD_SLOTS)
+    # The bit came with 3.5 and has not moved.
+    assert {SHARED_BIT[r] for r in SHARED_BIT if r.startswith(("2.", "3.0", "3.1.",
+            "3.2", "3.3", "3.4"))} == {None}
+    assert SHARED_BIT["3.5.4"] == SHARED_BIT["3.15.0-235.1.beta"] == 15
+
+
+def _votes_image(pairs, release="3.12.2"):
+    """An arm64 image whose code reads a static at each (Thread offset, table word) of
+    `pairs` and then loads pool slot 0x20, which holds Field 40 with id 212."""
+    import struct
+    words = []
+    for thr, word in pairs:
+        words += [0xF9400340 | (thr // 8) << 10,              # ldr x0, [x26, #thr]
+                  0xF9400000 | (word // 8) << 10,             # ldr x0, [x0, #word]
+                  0xEB10001F,                                 # cmp x0, x16
+                  0xF9400362 | (0x20 // 8) << 10,             # ldr x2, [x27, #0x20]
+                  0xD503201F]                                 # nop
+    from jadart.versions import Arch
+    return types.SimpleNamespace(
+        text=struct.pack(f"<{len(words)}I", *words),
+        arch=Arch(name="arm64", word_size=8, compressed=True),
+        epoch=types.SimpleNamespace(dart=release, tag=None, cid_table=None))
+
+
+def test_the_code_of_the_binary_has_to_read_statics_off_the_releases_slot():
+    # The Thread offset of the table is the release's. Where a function hands a late
+    # static's Field to the stub that initializes it, the read of that static sits just
+    # above, and its Thread offset is the binary's own word on the matter.
+    from jadart.disasm import pool_byte_offset
+    from jadart.fields import recover_statics
+    assert pool_byte_offset(2) == 0x20
+
+    def got(pairs):
+        fr = _statics_fr([(40, "_current@5", 20, 212, 2), (41, "_seed", 21, 3, 2)])
+        fr.pool = [("imm", 0), ("imm", 0), ("ref", 40)]
+        return recover_statics(_votes_image(pairs), fr)
+    st = got([(0x78, 0x6a0), (0x78, 0x6a0)])
+    assert (st.table, st.proved, st.refused) == (0x78, 2, "") and len(st.names) == 2
+    # No site at all proves nothing and refuses nothing: the release's offset stands.
+    st = got([])
+    assert (st.table, st.proved) == (0x78, 0) and len(st.names) == 2
+    # Another word of the table above the load is another field's read: no vote.
+    st = got([(0x80, 0x18)])
+    assert (st.table, st.proved) == (0x78, 0) and len(st.names) == 2
+    # This field's own word read off another slot: the release's table is not this
+    # binary's, and no static is named.
+    for pairs in ([(0x80, 0x6a0)], [(0x78, 0x6a0), (0x68, 0x6a0)]):
+        st = got(pairs)
+        assert st.names == {} and st.ids == {} and st.table is None and st.refused
+
+
+def test_the_statics_of_the_fixture_read_as_the_sdk_declares_them(clean_loaded):
+    # sdk/lib/async/zone.dart at 3.12.2: `static _Zone _current = _rootZone;` in Zone,
+    # and `_rootRun` is
+    #     if (identical(Zone._current, zone)) return f();
+    #     _Zone old = Zone._enter(zone);
+    #     try { return f(); } finally { Zone._leave(old); }
+    # where `_enter` reads `_current`, stores the zone there and returns the old one,
+    # and `_leave` stores it back.
+    _needs_capstone()
+    from jadart.fields import recover_statics
+    image, fr, _hdr = clean_loaded
+    st = recover_statics(image, fr)
+    assert st.refused == "" and st.clashed == 0 and st.table == 0x78
+    assert st.proved == 409, st.proved
+    assert st.names[0x6a0 // 8] == "Zone._current@5048458"
+    assert st.shared == 15 and len(st.names) == 160, (st.shared, len(st.names))
+    body = _lift_json("_rootRun@5048458")["body"]
+    text = "\n".join(body)
+    cur = "Zone._current@5048458"
+    assert f"t1 = {cur};" in text
+    call = r"t\d+ = t\d+\.field_0x20\(t\d+\);"
+    assert re.search(rf"{re.escape(cur)} = t2;\n(?:.*\n)*?.*{call}\n\s*"
+                     rf"{re.escape(cur)} = t1;", text), text
+    assert "THR.field_0x78." not in text
+
+
+def test_a_class_lists_a_static_with_its_word_of_the_table(capsys):
+    # The listing gave a static no place at all, so a read below tier 3,
+    # `ldr x0, [x0, #0x6a0]` off the table, could not be joined to it by hand.
+    from jadart import cli
+    assert cli.main(["classes", CLEAN, "-f", "Zone"]) == 0
+    out = capsys.readouterr().out
+    assert "  _current@5048458;   // static @0x6a0\n" in out
+    # A shared static is in another table, whose word is not known here.
+    assert "  _printClosure@10040228;   // static\n" in out
+    from jadart.dartspell import spell, unspell
+    lines = ["class Zone {", "  _current@5048458;   // static @0x6a0", "  s;   // static",
+             "}"]
+    dart = spell(lines)
+    assert dart[1] == "  var _current$5048458;   // static @0x6a0", dart
+    assert unspell(dart) == lines
+
+
+def _init_lift(rows, stub, slots=None, arch=None):
+    """Tier 3 of `rows`, a `bl` to the stub `stub` and a `ret`, with those pool slots
+    holding a Field."""
+    from jadart.expr import lift_function
+    from jadart.fields import AllocLayout
+    allocs = AllocLayout()
+    allocs.field_slots = dict({0x20: "Zone._current@5", 0x9758: "_seed", 0x30: "A._b"}
+                              if slots is None else slots)
+    rows = [(*r, "")[:3] for r in rows] + [
+        ("bl", "#0x200", f"  ; -> _iso_stub_{stub}Stub"), ("ret", "", "")]
+    ann = [(i * 4, mn, op, note) for i, (mn, op, note) in enumerate(rows)]
+    return [ln.strip() for ln in lift_function(ann, allocs=allocs, arch=arch)]
+
+
+def test_a_late_field_stub_prints_the_field_it_initializes():
+    # `InitLateStaticField(...)` did not say which field. The stub takes the Field in
+    # x2, loaded from the pool (InitStaticFieldABI::kFieldReg, constants_arm64.h:283).
+    near = [("ldr", "x2, [x27, #0x20]")]
+    assert _init_lift(near, "InitLateStaticField") == [
+        "return InitLateStaticField(Zone._current@5);"]
+    far = [("add", "x2, x27, #9, lsl #12"), ("ldr", "x2, [x2, #0x758]")]
+    for stub in ("InitLateFinalStaticField", "InitSharedLateStaticField",
+                 "InitSharedLateFinalStaticField", "InitStaticField"):
+        assert _init_lift(far, stub) == [f"return {stub}(_seed);"], stub
+    # One for an instance field takes the instance in x1 as well. It prints where it is
+    # a value, and `...` where it is only a register.
+    field = [("ldr", "x2, [x27, #0x30]")]
+    assert _init_lift([("ldur", "w1, [x5, #0xf]")] + field, "InitLateInstanceField") == [
+        "return InitLateInstanceField(x5.field_0x10, A._b);"]
+    assert _init_lift([("mov", "x1, x22")] + field, "InitLateFinalInstanceField") == [
+        "return InitLateFinalInstanceField(NULL, A._b);"]
+    for obj in ([], [("mov", "x1, x5")], [("ldr", "x1, [x29, #0x10]")]):
+        assert _init_lift(obj + field, "InitLateInstanceField") == [
+            "return InitLateInstanceField(..., A._b);"], obj
+
+
+def test_a_late_field_stub_prints_no_field_the_rows_do_not_prove():
+    near = [("ldr", "x2, [x27, #0x20]")]
+    unknown = ["return InitLateStaticField(...);"]
+    # A slot that holds no Field with a name, and a register nothing here loaded.
+    assert _init_lift([("ldr", "x2, [x27, #0x28]")], "InitLateStaticField") == unknown
+    assert _init_lift([], "InitLateStaticField") == unknown
+    assert _init_lift(near, "InitLateStaticField", slots={}) == unknown
+    # The register was written again after the load, or loaded from an object.
+    assert _init_lift(near + [("mov", "x2, x3")], "InitLateStaticField") == unknown
+    assert _init_lift([("ldr", "x2, [x5, #0x20]")], "InitLateStaticField") == unknown
+    # The field of another register's load is not this call's.
+    assert _init_lift([("ldr", "x3, [x27, #0x20]")], "InitLateStaticField") == unknown
+    # A stub with another ABI keeps its dots, whatever x2 holds.
+    assert _init_lift(near, "InitAsync") == ["return InitAsync(...);"]
+    assert _init_lift(near, "CloneContext") == ["return CloneContext(...);"]
+
+
+def test_a_late_field_stub_reads_the_field_from_rdx_on_x86_64():
+    # InitStaticFieldABI::kFieldReg is RDX there (constants_x64.h:249). The fixture's
+    # `Zone.current` getter reads `static _Zone _current = _rootZone;`
+    # (sdk/lib/async/zone.dart), whose initializer runs the first time.
+    _needs_capstone()
+    from helpers import CLEAN_X64
+    from jadart import cli
+    import contextlib
+    import io
+    want = "InitLateStaticField(Zone._current@5048458)"
+    assert want in "\n".join(_lift_json("runGuarded")["body"])
+    if not _capstone_available():
+        return _skip("  SKIP the x86_64 half (no capstone)")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli.main(["lift", CLEAN_X64, "runGuarded"]) == 0
+    assert want in buf.getvalue()
+
+
+def test_the_field_a_pool_slot_holds_is_named_as_a_static_is():
+    from jadart.disasm import pool_byte_offset
+    from jadart.fields import field_slots
+    fr = _statics_fr([(40, "_current@5", 20, 212, 2), (41, "_seed", 21, 3, 2),
+                      (42, "_b", 20, 2, 0), (43, "x", 22, 1, 2)],
+                     classes=((20, "Zone"), (21, "::"), (22, "t0")))
+    fr.pool = [("ref", 40), ("imm", 41), ("ref", 41), ("ref", 42), ("ref", 43),
+               ("ref", 999)]
+    image = types.SimpleNamespace(arch=None)
+    assert field_slots(image, fr) == {
+        pool_byte_offset(0): "Zone._current@5", pool_byte_offset(2): "_seed",
+        pool_byte_offset(3): "Zone._b"}
+
+
+def _pool_call(rows, slots=None, pool=None):
+    """Tier 3 of `rows`, a `blr x30` and a `ret`, with those pool slots holding the
+    Code of a stub."""
+    from jadart.expr import lift_function
+    from jadart.fields import AllocLayout
+    allocs = AllocLayout()
+    allocs.stub_slots = dict({0x20: "InstanceOf", 0x9758: "DoubleToInteger"}
+                             if slots is None else slots)
+    rows = list(rows) + [("blr", "x30"), ("ret", "")]
+    ann = [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)]
+    return [ln.strip() for ln in lift_function(ann, pool, allocs=allocs)]
+
+
+def test_a_stub_called_through_its_code_in_the_pool_prints_its_name():
+    # `pool_0x2650.field_0x8(...)` was a stub the snapshot names: the pool slot holds
+    # its Code and the call goes through the word at 7, the entry point.
+    near = [("ldr", "x30, [x27, #0x20]"), ("ldur", "x30, [x30, #7]")]
+    assert _pool_call(near) == ["return InstanceOf(...);"]
+    far = [("add", "x17, x27, #9, lsl #12"), ("ldr", "x30, [x17, #0x758]"),
+           ("ldur", "x30, [x30, #7]")]
+    assert _pool_call(far) == ["return DoubleToInteger(...);"]
+    # The Code in one register and its entry point in another.
+    assert _pool_call([("ldr", "x24, [x27, #0x20]"), ("ldur", "x30, [x24, #7]")]) == [
+        "return InstanceOf(...);"]
+    # Under the label a pool map gives the slot, which is the same slot.
+    assert _pool_call(near, pool={0x20: "&stub"}) == ["return InstanceOf(...);"]
+
+
+def test_a_call_through_the_pool_is_named_only_as_a_stubs_entry_point():
+    near = [("ldr", "x30, [x27, #0x20]"), ("ldur", "x30, [x30, #7]")]
+    # A slot that holds no stub's Code, and no table at all.
+    assert _pool_call([("ldr", "x30, [x27, #0x28]"), ("ldur", "x30, [x30, #7]")]) == [
+        "return pool_0x28.field_0x8(...);"]
+    assert _pool_call(near, slots={}) == ["return pool_0x20.field_0x8(...);"]
+    # Another word of the Code is another entry, or no entry.
+    assert _pool_call([("ldr", "x30, [x27, #0x20]"), ("ldur", "x30, [x30, #0xf]")]) == [
+        "return pool_0x20.field_0x10(...);"]
+    # The Code came out of an object, and not from the pool.
+    assert _pool_call([("ldr", "x30, [x5, #0x20]"), ("ldur", "x30, [x30, #7]")]) == [
+        "return x5.field_0x21.field_0x8(...);"]
+    # The register that held the Code was written again before the entry was read.
+    got = _pool_call([("ldr", "x24, [x27, #0x20]"), ("mov", "x24, x3"),
+                      ("ldur", "x30, [x24, #7]")])
+    assert got == ["return x3.field_0x8(...);"], got
+
+
+def test_the_stubs_the_fixture_calls_through_the_pool_are_named():
+    # double.round is `roundToDouble().toInt()` (sdk/lib/_internal/vm/lib/double.dart),
+    # and the conversion's slow path calls the DoubleToInteger stub through the pool
+    # (DoubleToIntegerInstr, il_arm64.cc).
+    _needs_capstone()
+    from helpers import CLEAN_X64
+    from jadart.disasm import load_instructions
+    from jadart.fields import stub_slots
+    image, fr, _hdr = load_instructions(CLEAN)
+    slots = stub_slots(image, fr)
+    assert slots[0x2650] == "DoubleToInteger" and slots[0x268] == "InstanceOf"
+    assert len(slots) == 18, sorted(slots.values())
+    fn = _lift_json("0x2cc314")
+    assert fn["name"] == "round", fn["name"]
+    assert any("= DoubleToInteger(...);" in ln for ln in fn["body"]), fn["body"]
+    assert {"name": "DoubleToInteger", "kind": "stub"} in fn["calls"], fn["calls"]
+    assert not any(".field_0x8(" in ln for ln in fn["body"])
+    if not _capstone_available():
+        return _skip("  SKIP the x86_64 half (no capstone)")
+    image, fr, _hdr = load_instructions(CLEAN_X64)
+    assert sorted(stub_slots(image, fr).values()) == sorted(slots.values())

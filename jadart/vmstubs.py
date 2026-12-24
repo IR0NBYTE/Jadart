@@ -130,30 +130,18 @@ def _pool_blind(code: bytes) -> bytes:
     return struct.pack(f"<{n}I", *words) + code[n * 4:]
 
 
-def vm_stub_names(image, rooted: dict) -> dict:
-    """pc_offset -> `_iso_stub_<Name>Stub` for the isolate's stubs that `rooted`, the
-    names its own roots give (objstore.stub_names), leaves out. Empty when the release,
-    the list or the anchors fail the conditions in the module docstring."""
+def _anchored(image, rooted: dict):
+    """(the release's stub names, the vm snapshot's code for each, the names both the
+    isolate's roots and the list have) where the list is proved to be the vm snapshot's
+    order, or None: the conditions of the module docstring up to MIN_ANCHORS."""
     code = getattr(image, "vm_stubs", None) or ()
     epoch = getattr(image, "epoch", None)
     names = VM_STUBS.get(getattr(epoch, "dart", None)) if code and rooted else None
     if names is None or len(names) != len(code):
-        return {}
+        return None
     text = image.text
-    arch = getattr(getattr(image, "arch", None), "name", None)
-    blinder = _pool_blind if arch == "arm64" else None
-    floor = MIN_SIZE_X64 if arch == "x64" else MIN_SIZE
-
-    def same(a: bytes, b: bytes) -> bool:
-        return a == b or (blinder is not None and len(a) == len(b) <= MAX_SIZE
-                          and blinder(a) == blinder(b))
-
-    size, free = {}, []
-    for cr in image.all_ranges:
-        if cr.pc_offset in rooted:
-            size[cr.pc_offset] = cr.size
-        elif cr.owner_ref == NULL_REF and floor <= cr.size <= MAX_SIZE:
-            free.append(cr)
+    blinder = _blinder(image)
+    size = {cr.pc_offset: cr.size for cr in image.all_ranges if cr.pc_offset in rooted}
     at = {name: i for i, name in enumerate(names)}
     anchored = set()
     for pc, label in rooted.items():
@@ -164,11 +152,52 @@ def vm_stub_names(image, rooted: dict) -> dict:
         # The length is compared first, so what is copied is never longer than the vm
         # snapshot's own stub, whatever size the table gives the range.
         n = size.get(pc, 0)
-        if n != len(code[i]) or not same(bytes(text[pc:pc + n]), code[i]):
-            return {}
+        own = bytes(text[pc:pc + n])
+        if n != len(code[i]) or not (own == code[i] or (
+                blinder is not None and n <= MAX_SIZE
+                and blinder(own) == blinder(code[i]))):
+            return None
         anchored.add(m.group(1))
     if len(anchored) < MIN_ANCHORS:
+        return None
+    return names, code, anchored
+
+
+def _blinder(image):
+    arch = getattr(getattr(image, "arch", None), "name", None)
+    return _pool_blind if arch == "arm64" else None
+
+
+def vm_stub_refs(image, rooted: dict) -> dict:
+    """ref -> the stub's name for each Code of the vm snapshot, where the release's list
+    is proved to be in the order of its roots (`_anchored`), else empty.
+
+    The vm snapshot's roots end with one ref for each stub in the list's order
+    (the module docstring), and `image.vm_stub_refs` is those refs. Generated code calls
+    some stubs through the vm isolate's own Code, held in the object pool, and this
+    says which stub such a slot is."""
+    got = _anchored(image, rooted)
+    refs = getattr(image, "vm_stub_refs", None) or ()
+    if got is None or len(refs) != len(got[0]):
         return {}
+    return dict(zip(refs, got[0]))
+
+
+def vm_stub_names(image, rooted: dict) -> dict:
+    """pc_offset -> `_iso_stub_<Name>Stub` for the isolate's stubs that `rooted`, the
+    names its own roots give (objstore.stub_names), leaves out. Empty when the release,
+    the list or the anchors fail the conditions in the module docstring."""
+    got = _anchored(image, rooted)
+    if got is None:
+        return {}
+    names, code, anchored = got
+    text = image.text
+    blinder = _blinder(image)
+    arch = getattr(getattr(image, "arch", None), "name", None)
+    floor = MIN_SIZE_X64 if arch == "x64" else MIN_SIZE
+    free = [cr for cr in image.all_ranges
+            if cr.pc_offset not in rooted and cr.owner_ref == NULL_REF
+            and floor <= cr.size <= MAX_SIZE]
     exact, blind = {}, {}
     for name, c in zip(names, code):
         if name in anchored or not floor <= len(c) <= MAX_SIZE:

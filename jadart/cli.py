@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import errno
 import os
+import re
 import sys
 
 from . import console
@@ -1952,12 +1953,96 @@ def _xrefs_entries(matches, refs, image, fr=None, sigs=None, held=None):
     ]
 
 
+_LIBRARY_KEY = re.compile(r"@\d+")
+
+
+def _static_matches(statics, needle: str) -> tuple:
+    """(words, shared): the words of the static table `needle` asks about, as (byte
+    offset, `Class.field` or ""), and the shared statics it names, which are in another
+    table. A number is a word of the table; a name is `Class.field` or the field alone,
+    with or without the library keys (`_current` for `Zone._current@5048458`)."""
+    try:
+        off = int(needle, 0)
+    except ValueError:
+        off = None
+    if off is not None:
+        if off < 0 or off % 8:
+            raise ValueError(f"a word of the static table is a multiple of 8: {needle!r}")
+        return [(off, statics.labels.get(off // 8, ""))], []
+
+    def named(label):
+        return needle in {label, _LIBRARY_KEY.sub("", label), label.rsplit(".", 1)[-1],
+                          _LIBRARY_KEY.sub("", label.rsplit(".", 1)[-1])}
+    return (sorted((fid * 8, label) for fid, label in statics.labels.items()
+                   if named(label)),
+            sorted(label for label in statics.shared_labels if label and named(label)))
+
+
+def _xrefs_to_static(args, image, fr, needle) -> int:
+    """`xrefs FILE field NAME`: the functions that read and that write a static field.
+
+    Every static that goes by the name is listed with its word, so two classes of one
+    name in two libraries stay two entries. A shared static is named and not searched:
+    its id counts in the isolate group's table, which this scan does not read."""
+    from .disasm import UnsupportedArch, va_of
+    from .fields import recover_statics, static_xrefs
+    statics = recover_statics(image, fr)
+    if statics.table is None:
+        why = statics.refused or "no Thread layout for its release"
+        return _xrefs_miss(args, needle, "field",
+                           f"the statics of this binary are not read: {why}")
+    try:
+        words, shared = _static_matches(statics, needle)
+    except ValueError as e:
+        return _xrefs_usage(args, str(e))
+    if not words and not shared:
+        return _xrefs_miss(args, needle, "field",
+                           f"nothing matching {needle!r}: no static field goes by that "
+                           "name")
+    try:
+        hits, unread = static_xrefs(image, statics.table)
+    except UnsupportedArch as e:
+        return _fail(e)
+    who = _ref_namer(image, fr)
+    ranges = image.all_ranges
+
+    def refs(idx):
+        return [{"pc_offset": cr.pc_offset, "va": va_of(image, cr.pc_offset),
+                 "size": cr.size, **who(cr.pc_offset)}
+                for cr in (ranges[i] for i in sorted(idx))]
+    entries = [{"field": label or None, "word": off,
+                "read_by": refs(hits.get(off, ((), ()))[0]),
+                "written_by": refs(hits.get(off, ((), ()))[1])}
+               for off, label in words]
+    if getattr(args, "json", False):
+        return emit({"ok": True, "pattern": needle, "kind": "field",
+                     "count": len(entries), "entries": entries, "shared": shared,
+                     "table": statics.table, "unattributed_loads": unread})
+    for e in entries:
+        print(comment(f"// static @0x{e['word']:x}  "
+                      f"{e['field'] or '(its Field was not kept)'}"))
+        for what, key in (("read by", "read_by"), ("written by", "written_by")):
+            if e[key]:
+                print(comment(f"//   {what}"))
+            for ref in e[key]:
+                print(_ref_line(image, ref))
+        if not e["read_by"] and not e["written_by"]:
+            print(comment("//   no function reads or writes this word directly"))
+    for label in shared:
+        print(comment(f"// {label} is a shared static, in the isolate group's table: "
+                      "its reads are not listed"))
+    if unread:
+        print(comment(f"// {unread} load{'' if unread == 1 else 's'} of the table in "
+                      "this binary went to no word this scan could read"))
+    return EXIT_OK
+
+
 def cmd_xrefs(args) -> int:
-    """Which functions load a string/pool entry, or call a function."""
+    """Which functions load a string/pool entry, call a function, or read a static."""
     from .disasm import (load_instructions, build_pool_map, pool_xrefs, addr_label,
                          va_of)
 
-    kinds = ("string", "pool", "function")
+    kinds = ("string", "pool", "function", "field")
     exact = getattr(args, "exact", False)
     class_name = getattr(args, "class_name", None)
 
@@ -1987,21 +2072,25 @@ def cmd_xrefs(args) -> int:
         if kind not in kinds:
             return _xrefs_usage(
                 args,
-                f"invalid xrefs kind {kind!r}; choose string, pool, or function",
+                f"invalid xrefs kind {kind!r}; choose string, pool, function, "
+                "or field",
             )
         if exact and kind != "string":
             return _xrefs_usage(
                 args, "--exact is only valid with xrefs kind string"
             )
-        if class_name and kind == "function":
+        if class_name and kind in ("function", "field"):
             return _xrefs_usage(
-                args, "--class is not supported for function xrefs"
+                args, f"--class is not supported for {kind} xrefs"
             )
 
     try:
         image, fr, hdr = _load(args)
     except JadartError as e:
         return _fail(e)
+
+    if kind == "field":
+        return _xrefs_to_static(args, image, fr, needle)
 
     if kind == "function":
         rc = _xrefs_to_function(args, image, fr, needle)
@@ -2618,17 +2707,19 @@ def build_parser() -> argparse.ArgumentParser:
                         "so each string stays on one line and shows what it holds")
     p.set_defaults(func=cmd_strings)
 
-    p = _add(sub, common, "xrefs", "what references a string, a pool entry or a function")
+    p = _add(sub, common, "xrefs",
+             "what references a string, a pool entry, a function or a static field")
     p.add_argument(
         "kind_or_pattern",
         metavar="KIND",
-        help="string, pool, or function",
+        help="string, pool, function, or field",
     )
     p.add_argument(
         "pattern",
         nargs="?",
         metavar="PATTERN",
-        help="string, pool offset, or function name/address",
+        help="string, pool offset, function name/address, or static field "
+             "(Class.field, or its word of the static table)",
     )
     p.add_argument(
         "--exact",
