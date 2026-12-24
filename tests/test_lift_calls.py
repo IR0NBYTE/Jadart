@@ -1209,6 +1209,151 @@ def test_a_width_conversion_is_neither_a_call_nor_a_read_of_memory():
 _CALLS_346 = 31819
 
 
+def _handler_table(*handlers, listed=True, start=0x1000):
+    from jadart.fields import AllocLayout
+    from jadart.handlers import CodeHandlers, Handler, HandlerTable
+    allocs = AllocLayout()
+    allocs.handlers = HandlerTable(codes={start: CodeHandlers(
+        tuple(Handler(*h) for h in handlers), False, listed)})
+    return allocs
+
+
+#: A call inside a try, a return, and the catch entry at 0x1010: it resets SP and
+#: hands x0, x1 and x19 to a call. The body copied x1 into x19 before its call.
+_TRY_ROWS = [("mov", "x19, x1"), ("bl", "#0x2000"), ("mov", "x0, x19"), ("ret", ""),
+             ("sub", "x15, x29, #0x10"), ("mov", "x2, x1"), ("mov", "x1, x0"),
+             ("mov", "x3, x19"), ("bl", "#0x3000"), ("ret", "")]
+_CATCH_0 = (0, 16, -1, True, True, False, (8,))      # try 0, handler at +16
+
+
+def test_a_catch_entry_is_printed_as_one_and_reads_only_what_the_vm_sets():
+    # The handler printed under "reached by no edge", with the exception as `x0` and
+    # the stack trace as `x1`, the names the body's own x0 and x1 have. The VM enters
+    # it with those two set (GenerateRunExceptionHandler) and nothing else known: x19
+    # is whatever the call that threw left, and must not read as the body's x1.
+    from helpers import _lift_noted
+    ar = _callee_358(3, ("x1", "x2", "x3"))
+    was = _lift_noted(_TRY_ROWS, arity=ar)
+    assert was[2].startswith("// reached by no edge in this graph: a catch entry")
+    assert was[3:] == ["L_0x1010:", "return sub_0x3000(x0, x1, x19);"]
+    got = _lift_noted(_TRY_ROWS, arity=ar, allocs=_handler_table(_CATCH_0))
+    assert got[:2] == was[:2]
+    assert got[2] == ("// catch entry of try 0; catches every exception; covers the "
+                      "return address 0x1008; the exception is e0 and its stack trace "
+                      "st0")
+    assert got[3:] == ["L_0x1010:", "return sub_0x3000(e0, st0, x19);"]
+
+
+def test_a_catch_entry_says_what_its_flags_and_its_tables_say():
+    from helpers import _lift_noted
+    ar = _callee_358(3, ("x1", "x2", "x3"))
+
+    def note(*handlers, **kw):
+        out = _lift_noted(_TRY_ROWS, arity=ar, allocs=_handler_table(*handlers, **kw))
+        return next(ln for ln in out if ln.startswith("// catch entry"))
+    # Made by the compiler (a `finally`, async plumbing), not every exception, and no
+    # stack trace asked for: x1 is then a trace only if the exception came with one.
+    assert note((0, 16, -1, False, False, True, (8,))) == (
+        "// catch entry of try 0; made by the compiler; covers the return address "
+        "0x1008; the exception is e0, and st0 is a stack trace only if one was "
+        "already made")
+    # Try 1 is the one at 0x1010 and is inside try 0, whose handler is not in the
+    # rows: a call of try 1 is try 0's too, and is listed once, under try 1.
+    inner = note((0, 36, -1, True, True, True, (40,)), (1, 16, 0, True, True, False,
+                                                       (8, 12)))
+    assert inner.startswith("// catch entry of try 1, inside try 0; catches every "
+                            "exception; covers the 2 return addresses 0x1008, "
+                            "0x100c; the exception is e1 and its stack trace st1")
+    outer = note((0, 16, -1, True, True, True, (40,)), (1, 36, 0, True, True, False,
+                                                       (8, 12)))
+    assert "covers the return address 0x1028 and those of try 1;" in outer
+    # More calls than a line holds are counted, not dropped.
+    many = note((0, 16, -1, True, True, False, tuple(range(4, 4 + 4 * 11, 4))))
+    assert "covers the 11 return addresses 0x1004, " in many
+    assert many.count("0x10") == 8 and "0x1020 and 3 more; " in many
+    # No descriptors for the Code: the entry is still the handlers table's.
+    assert "; the snapshot does not list what it covers; " in note(
+        (0, 16, -1, True, True, False, ()), listed=False)
+    assert "; covers no return address of its own; " in note(
+        (0, 16, -1, True, True, False, ()))
+
+
+def test_a_handler_an_edge_leads_into_is_not_printed_as_a_catch_entry():
+    # Lifted from the edge, x1 at 0x1010 is the body's x0. An exception arrives with
+    # another x0, so the block gets no names and the function says why.
+    from helpers import _lift_noted
+    ar = _callee_358(1, ("x1",))
+    rows = [("bl", "#0x2000"), ("cbz", "x0, #0x1010"), ("mov", "x0, x22"), ("ret", ""),
+            ("sub", "x15, x29, #0x10"), ("mov", "x1, x0"), ("bl", "#0x3000"),
+            ("ret", "")]
+    was = _lift_noted(rows, arity=ar)
+    got = _lift_noted(rows, arity=ar, allocs=_handler_table((0, 16, -1, True, True,
+                                                             False, (4,))))
+    assert got[0] == ("// the catch entry of try 0 at 0x1010 is not printed as one: "
+                      "its lines do not name the exception, and may be lifted from an "
+                      "edge this graph draws into it, not from what an exception "
+                      "arrives with")
+    assert got[1:] == was and "e0" not in " ".join(got[1:])
+    # A function with no handlers, one whose handlers were refused and a try with no
+    # handler of its own print as before.
+    for allocs in (_handler_table(_CATCH_0, start=0x2000),
+                   _handler_table((0, 0, -1, False, False, True, ()))):
+        assert _lift_noted(_TRY_ROWS, arity=ar, allocs=allocs) == _lift_noted(
+            _TRY_ROWS, arity=ar)
+
+
+def test_the_catch_entries_of_the_fixture_read_as_the_sdk_declares_them():
+    # sdk/lib/async/zone.dart at 3.12.2, _RootZone:
+    #     void runGuarded(void f()) {
+    #       try {
+    #         if (identical(_rootZone, Zone._current)) { f(); return; }
+    #         _rootRun(null, null, this, f);
+    #       } catch (e, s) { handleUncaughtError(e, s); }
+    #     }
+    # Three calls are in the try: the initializer of `Zone._current`, `f()` and
+    # `_rootRun`. `handleUncaughtError` is inlined to `_rootHandleError(e, s)`.
+    from helpers import _lift_json
+    _needs_capstone()
+    body = _lift_json("runGuarded")["body"]
+    at = next(i for i, ln in enumerate(body) if ln.startswith("// catch entry"))
+    assert body[at] == (
+        "// catch entry of try 0; catches every exception; covers the 3 return "
+        "addresses 0x139e40, 0x139e64, 0x139e90; the exception is e0 and its stack "
+        "trace st0")
+    assert body[at + 2:] == ["_rootHandleError@5048458(e0, st0);", "return NULL;"]
+    assert not any("reached by no edge" in ln for ln in body)
+    # packages/flutter/lib/src/services/binding.dart, the handler of a platform
+    # message: `try { response = await handler(data); } catch (exception, stack) {
+    # FlutterError.reportError(FlutterErrorDetails(exception: exception, stack:
+    # stack, ...)); } finally { callback(response); }`. The catch is try 1, inside
+    # the try the compiler makes for the finally, which runs the callback and
+    # rethrows.
+    import jadart
+    body = jadart.decompile(CLEAN, "0x2d9728")[0]["body"]
+    inner = next(i for i, ln in enumerate(body)
+                 if ln.startswith("// catch entry of try 1, inside try 0; catches"))
+    outer = next(i for i, ln in enumerate(body) if ln.startswith(
+        "// catch entry of try 0; made by the compiler; catches every exception;"))
+    assert inner < outer and body[outer].count("and those of try 1;") == 1
+    caught = body[inner:outer]
+    assert "t4.field_0x8 = e1;" in caught and "t4.field_0xc = st1;" in caught
+    assert "FlutterError.reportError(t4);" in caught
+    assert "rethrow;" in body[outer:] and "rethrow;" not in caught
+
+
+def test_a_catch_entry_is_named_on_x86_64_from_rax_and_rdx():
+    # kExceptionObjectReg and kStackTraceObjectReg are RAX and RDX there
+    # (constants_x64.h:135-136).
+    from helpers import CLEAN_X64, _capstone_available, _skip
+    if not _capstone_available():
+        return _skip("  SKIP the x86_64 catch entry (no capstone)")
+    import jadart
+    body = jadart.decompile(CLEAN_X64, "runGuarded")[0]["body"]
+    at = next(i for i, ln in enumerate(body) if ln.startswith("// catch entry of try 0;"))
+    assert "covers the 3 return addresses " in body[at]
+    assert body[at + 2:] == ["_rootHandleError@5048458(e0, st0);", "return NULL;"]
+
+
 def test_ordinary_code_lifts_in_the_python_calls_it_was_recorded_at():
     """Tier 3 came to lift ordinary code 7% slower over eight fixes, none of which
     showed up in a test: each added a little to every row. This counts the work, not

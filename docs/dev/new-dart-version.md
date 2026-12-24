@@ -80,7 +80,8 @@ on each binary, and fix the readers until every Tier A gate passes. Then run
 `tools/semdiff.py` for tier 3.
 
 **5. Add the rest.** The generated tables (`tools/gen_objstore.py`,
-`tools/gen_thread_slots.py`, `tools/gen_field_bits.py`), a test that pins the release,
+`tools/gen_thread_slots.py`, `tools/gen_field_bits.py`,
+`tools/gen_descriptor_bits.py`), a test that pins the release,
 the row in
 [../support.md](../support.md), and a changelog line.
 

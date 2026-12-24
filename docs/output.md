@@ -147,6 +147,42 @@ under a new name.
   reads as one name with two fields, `t0.$1` and `t0.$2`, and the function prints
   `return (a, b);`.
 
+## Catch entries
+
+A `try` leaves two tables in the snapshot: where each handler starts, and which
+places that can throw each try covers. Tier 3 prints the code of a handler as a
+section under a line that says what the tables say:
+
+```
+  // catch entry of try 0; catches every exception; covers the 3 return addresses 0x139e40, 0x139e64, 0x139e90; the exception is e0 and its stack trace st0
+  L_0x3414:
+  _rootHandleError@5048458(e0, st0);
+  return NULL;
+```
+
+- `e0` and `st0` are the exception and the stack trace of try 0, the two values the VM
+  hands a handler. Every other register reads as itself there, `x19`, since it holds
+  whatever the call that threw left in it. A local the handler uses is read from the
+  frame, `(FP - 64).field_0x0`.
+- `inside try 1` names the try around this one, whose handler runs if this one
+  rethrows. The line of an outer try ends `and those of try 0`, the try directly
+  inside it: it covers what that one covers too and does not list it again.
+- `made by the compiler` is a handler with no `catch` in the source, a `finally` or
+  the plumbing of an `async` function. It mostly ends in `rethrow;`.
+- What a try covers is listed as the tables hold it, by return address: the address
+  after a call in `disasm`, or the address a call into the VM's C code stores in its
+  frame as one. An `await` is the call of a stub and is listed as that call, once.
+  On x86_64 the address it resumes at, after the `ret` that follows the call, is
+  listed too. The tables do not give the first and last instruction of the `try`,
+  so no braces are drawn.
+- Where the stack trace is not asked for, `st0` holds one only if the exception
+  already had one.
+
+A handler is printed this way only where the two tables agree with each other and
+with the function, and no edge of the function's own code leads into it. Otherwise
+the section keeps the line `reached by no edge in this graph`, or the function opens
+with a line that says which catch entry was not printed as one.
+
 ## Fields and memory
 
 `x1.field_0x8` is the field at offset 8 of the object `x1` points at. Heap pointers are

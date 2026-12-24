@@ -1031,6 +1031,219 @@ def test_code_target_arm64_forms():
     assert rebase_operand(image, 0x40, "x1, #0x41") == "x1, 0x136ac1"
 
 
+def _sleb(n):
+    out = bytearray()
+    while True:
+        byte, n = n & 0x7F, n >> 7
+        if (n == 0 and not byte & 0x40) or (n == -1 and byte & 0x40):
+            return bytes(out + bytes([byte]))
+        out.append(byte | 0x80)
+
+
+def _descriptors(*entries):
+    """PcDescriptors bytes for (pc, try index, yield index) entries of kind Other."""
+    out, prev = b"", 0
+    for pc, try_index, yield_index in entries:
+        packed = 7 | (try_index + 1) << 3 | (yield_index + 1) << 13
+        out += _sleb(packed) + _sleb(pc - prev)
+        prev = pc
+    return out
+
+
+def _handlers_of(rows, data=b"", release="3.12.2", size=64, arch="arm64"):
+    """recover_handlers over one Code at 0x1000 with those handler rows."""
+    import types
+    from jadart.handlers import recover_handlers
+    NS = types.SimpleNamespace
+    image = NS(pcs=[0x1000], first_code=0, arch=NS(name=arch), epoch=NS(dart=release),
+               all_ranges=[NS(pc_offset=0x1000, size=size)])
+    fr = NS(codes=[(50, 0, 0)], code_tables={50: (60, 70)},
+            handlers={60: (False, tuple(rows))},
+            descriptors={} if data is None else {70: data})
+    return recover_handlers(image, fr)
+
+
+def test_pc_descriptors_decode_as_the_precompiler_writes_them():
+    # Two SLEB128 numbers an entry: the kind's shift with the try index plus one and
+    # the yield index plus one above it, and the pc as a difference
+    # (code_descriptors.cc:53-58, raw_object.h:2281-2309 at 3.12.2).
+    from jadart.handlers import DescriptorError, decode_descriptors
+    data = _descriptors((8, 0, -1), (300, 1, -1), (304, -1, 2), (4096, 1022, 5))
+    assert decode_descriptors(data, 3, 10) == [
+        (8, 128, 0, -1), (300, 128, 1, -1), (304, 128, -1, 2), (4096, 128, 1022, 5)]
+    assert decode_descriptors(b"", 3, 10) == []
+    for cut in (data[:-1], data + b"\x80", b"\x07"):
+        with pytest.raises(DescriptorError):
+            decode_descriptors(cut, 3, 10)
+
+
+def test_every_registered_release_has_its_descriptor_bits():
+    # A release with no row has no covered calls, silently.
+    from jadart import versions
+    from jadart.handlers import DESCRIPTOR_BITS
+    missing = sorted({e.dart for e in versions.known_epochs()} - set(DESCRIPTOR_BITS))
+    assert not missing, f"run tools/gen_descriptor_bits.py for {missing}"
+    assert set(DESCRIPTOR_BITS.values()) == {(3, 10)}
+
+
+def test_the_handlers_of_a_code_are_believed_only_where_its_tables_agree():
+    ok = _handlers_of([(40, -1, 1, 1, 0), (20, 0, 0, 0, 1)],
+                      _descriptors((8, 1, -1), (12, 0, -1), (16, 1, -1), (60, -1, 3)))
+    assert (ok.read, ok.proved, ok.refused_handlers, ok.refused) == (2, 2, 0, {})
+    code = ok.codes[0x1000]
+    outer, inner = code.handlers
+    assert (outer.pc, outer.outer, outer.calls, outer.generated) == (40, -1, (12,), False)
+    assert (inner.pc, inner.outer, inner.calls, inner.generated) == (20, 0, (8, 16), True)
+    assert inner.needs_stacktrace is False and outer.catch_all is True
+    # A call of the inner try is the outer one's too.
+    assert code.covering(1) == (1, 0) and code.covering(0) == (0,) and code.listed
+
+    def why(rows, data=b"", **kw):
+        got = _handlers_of(rows, data, **kw)
+        assert got.codes == {} and got.proved == 0, got
+        assert got.refused_handlers == got.read == sum(1 for r in rows if r[0])
+        return got.refused[0x1000]
+    assert "outside the function" in why([(64, -1, 1, 1, 0)])
+    assert "outside the function" in why([(22, -1, 1, 1, 0)])       # not an instruction
+    assert "two tries have their handler" in why([(20, -1, 1, 1, 0), (20, -1, 1, 1, 0)])
+    assert "and there are 1" in why([(20, 3, 1, 1, 0)])
+    assert "in a circle" in why([(20, 1, 1, 1, 0), (24, 0, 1, 1, 0)])
+    assert "names try 2, and there are 1" in why([(20, -1, 1, 1, 0)],
+                                                 _descriptors((8, 2, -1)))
+    assert "a descriptor is at 0x44" in why([(20, -1, 1, 1, 0)],
+                                            _descriptors((68, 0, -1)))
+    assert "do not decode" in why([(20, -1, 1, 1, 0)], b"\x87")
+    # x86_64 has no instruction size to hold a pc to.
+    assert _handlers_of([(21, -1, 1, 1, 0)], arch="x64").proved == 1
+
+
+def test_a_suspend_point_is_not_a_return_address_of_its_try():
+    # An await writes two entries: one with a yield index at the `bl` of the suspend
+    # stub, before the call is emitted, and the call's own at its return address
+    # (SuspendInstr::EmitNativeCode, il.cc:8925-8927 at 3.12.2). Counting both names
+    # one call twice, and the first is no return address.
+    got = _handlers_of([(40, -1, 1, 1, 0)],
+                       _descriptors((8, 0, -1), (16, 0, 32), (20, 0, -1), (28, -1, 7)))
+    h = got.codes[0x1000].handlers[0]
+    assert h.calls == (8, 20) and h.yields == (16,)
+
+
+def test_a_code_cannot_state_more_tries_than_a_descriptor_can_number():
+    # The try index is stored plus one in ten bits, so 1023 is the most a Code of
+    # these releases can have. A damaged file that states more is refused before any
+    # walk, and the walk outward is linear: 1023 tries each inside the one before.
+    import time
+    deep = [(4 * (k + 1), k - 1, 1, 1, 0) for k in range(1023)]
+    t0 = time.process_time()
+    got = _handlers_of(deep, _descriptors((4, 1022, -1)), size=4096)
+    code = got.codes[0x1000]
+    assert got.proved == 1023 and len(code.covering(1022)) == 1023
+    assert code.inner[5] == [6] and 1022 not in code.inner
+    more = _handlers_of(deep + [(4092, 1022, 1, 1, 0)], size=4096)
+    assert more.proved == 0 and more.refused[0x1000] == (
+        "it states 1024 tries, and a descriptor can number 1023")
+    ring = [(4 * (k + 1), (k + 1) % 1023, 1, 1, 0) for k in range(1023)]
+    assert "in a circle" in _handlers_of(ring, size=4096).refused[0x1000]
+    assert time.process_time() - t0 < 1.0
+
+
+def _covered_kinds(path):
+    """What stands before each address in `Handler.calls` of the binary at `path`."""
+    import collections
+    from jadart.disasm import disassemble_range, load_instructions
+    from jadart.handlers import recover_handlers
+    image, fr, _hdr = load_instructions(path)
+    table = recover_handlers(image, fr)
+    by = {cr.pc_offset: cr for cr in image.all_ranges}
+    kinds = collections.Counter()
+    for start, code in table.codes.items():
+        rows = [(r[0], r[1], r[2]) for r in disassemble_range(image, by[start])]
+        at = {a: n for n, (a, _m, _o) in enumerate(rows)}
+        shift = rows[0][0] - start
+        for h in code.handlers:
+            for pc in h.calls:
+                n = at.get(start + pc + shift)
+                if n is None:
+                    assert pc == by[start].size, (hex(start), hex(pc))
+                    kinds["the end of the function"] += 1
+                    continue
+                mn, ops = rows[n - 1][1], rows[n - 1][2]
+                if mn in ("bl", "blr", "call"):
+                    kinds["after a call"] += 1
+                elif mn in ("adr", "lea") and (f"{rows[n][0]:#x}" in ops or "rip" in ops):
+                    kinds["stored as a return address"] += 1
+                elif mn == "ret" and rows[n - 2][1] in ("pop", "leave"):
+                    kinds["after the epilogue of a suspend"] += 1
+                else:
+                    kinds[f"after {mn}"] += 1
+            kinds["suspend points"] += len(h.yields)
+            for pc in h.yields:
+                assert rows[at[start + pc + shift]][1] in ("bl", "call"), hex(start + pc)
+    return dict(kinds)
+
+
+def test_every_covered_address_of_the_fixtures_is_a_return_address():
+    # A call returns to it, a call into C code stores it in the frame as one (`adr
+    # x10` or `lea` of the next instruction), it is the end of the function after a
+    # call that does not return, or, on x86_64, it follows the `ret` of the epilogue
+    # a suspend point has after its call (il.cc:8950-8962 at 3.12.2). Nine of the 465
+    # entries of the arm64 fixture are suspend points, each at its own `bl`.
+    _needs_capstone()
+    assert _covered_kinds(CLEAN) == {
+        "after a call": 384, "stored as a return address": 58,
+        "the end of the function": 14, "suspend points": 9}
+    from helpers import CLEAN_X64
+    got = _covered_kinds(CLEAN_X64)
+    assert set(got) == {"after a call", "stored as a return address",
+                        "after the epilogue of a suspend", "the end of the function",
+                        "suspend points"}, got
+    assert got["suspend points"] == got["after the epilogue of a suspend"] == 11
+
+
+def test_a_try_with_no_handler_is_the_compilers_placeholder_or_refused():
+    # ExceptionHandlerList::AddPlaceHolder (code_descriptors.h:87-95 at 3.12.2): pc 0,
+    # no try around it, made by the compiler. org.tutorlanguage.app has one as try 3
+    # of five.
+    place = (0, -1, 0, 0, 1)
+    got = _handlers_of([(40, -1, 1, 1, 0), place], _descriptors((8, 0, -1)))
+    assert (got.read, got.proved, got.refused) == (1, 1, {})
+    assert [h.pc for h in got.codes[0x1000].handlers] == [40, 0]
+    for rows, data in (([(40, -1, 1, 1, 0), (0, 0, 0, 0, 1)], b""),
+                       ([(40, -1, 1, 1, 0), (0, -1, 1, 0, 1)], b""),
+                       ([(40, 1, 1, 1, 0), place], b""),
+                       ([(40, -1, 1, 1, 0), place], _descriptors((8, 1, -1)))):
+        got = _handlers_of(rows, data)
+        assert got.proved == 0 and "no handler" in got.refused[0x1000], got
+
+
+def test_handlers_without_descriptors_are_kept_and_say_so():
+    # A Code whose descriptors the snapshot does not hold, and a release whose
+    # descriptors are not read: the catch entries are the handlers table's all the
+    # same, and what they cover is stated as not listed, not as nothing.
+    rows = [(40, -1, 1, 1, 0)]
+    got = _handlers_of(rows, None)
+    assert got.no_descriptors == "the snapshot holds no descriptors"
+    assert (got.proved, got.unlisted) == (1, 1)
+    assert got.codes[0x1000].listed is False and got.codes[0x1000].handlers[0].calls == ()
+    got = _handlers_of(rows, _descriptors((8, 0, -1)), release="9.9.9")
+    assert got.no_descriptors == "no descriptor layout for this release"
+    assert got.codes[0x1000].listed is False and got.unlisted == 1
+
+
+def test_the_handlers_of_the_fixtures_are_all_read_and_proved():
+    from jadart.disasm import load_instructions
+    from jadart.handlers import recover_handlers
+    image, fr, _hdr = load_instructions(CLEAN)
+    got = recover_handlers(image, fr)
+    assert (got.read, got.proved, got.refused_handlers, got.unlisted) == (172, 172, 0, 0)
+    assert len(got.codes) == 160 and got.no_descriptors == ""
+    hs = [h for code in got.codes.values() for h in code.handlers]
+    assert sum(h.generated for h in hs) == 81 and sum(h.outer >= 0 for h in hs) == 4
+    assert sum(bool(c.asynchronous) for c in got.codes.values()) == 11
+    # Every covered call is a return address in its function, and no try is empty.
+    assert all(h.calls for h in hs)
+
+
 def test_a_branch_to_pc_offset_0_to_9_is_rebased_and_labelled():
     """capstone prints a target below 10 in decimal (`bl #8`, `b.ne #4`) and the rest in
     hex, and the check against the word read only `#0x` numbers, so a branch, call or

@@ -315,6 +315,13 @@ class Target:
     #: x86_64, in each header from 2.19.0-444.2.beta to 3.14.0-315.3.beta.
     late_field: str = "x2"
     late_instance: str = "x1"
+    #: Where a catch entry finds the exception and its stack trace: the stub that
+    #: resumes at a handler loads kExceptionObjectReg and kStackTraceObjectReg from the
+    #: Thread (GenerateRunExceptionHandler, stub_code_compiler_arm64.cc:3428-3456 at
+    #: 3.12.2). R0 and R1 on arm64 and arm (constants_arm64.h:161-162,
+    #: constants_arm.h:328-329), RAX and RDX on x86_64 (constants_x64.h:135-136).
+    exception: str = "x0"
+    stacktrace: str = "x1"
     stc_cache: str = "x3"
     alloc_tags: str = "x2"
     alloc_targs: str = "x1"
@@ -425,7 +432,7 @@ X64 = replace(
     arg_regs=("x1", "x2", "x3", "x5", "x6", "x7"),
     fpu_args=("d1", "d2", "d3", "d4", "d5", "d6"),
     stc_result="x6", ret_second="x3", stc_cache="x7", box_temp="x5", closure_fn="x5",
-    late_field="x3", late_instance="x5",
+    late_field="x3", late_instance="x5", exception="x0", stacktrace="x3",
     closure_ctx=("x3", "x8"), alloc_tags="x6", alloc_targs="x3",
     c_homes=frozenset(x64lift._SAVED.values()),
     scratch=frozenset(("x16", "d15", x64lift._ADDR, *x64lift._TEMPS, *x64lift._FTEMPS)),
@@ -7137,6 +7144,9 @@ class Lifter:
         # Block addresses a goto refers to; the renderer defines each exactly once.
         self.labels: set = set()
         self._labelled: set = set()
+        #: Block address -> (name of the exception, name of the stack trace) for each
+        #: catch entry of this function that no edge leads into (`_catch_entries`).
+        self.catches: dict = {}
         #: `joinable` is the labels that some path from the entry leads to, and None takes
         #: every label. `orphans` is the sections no edge leads into, which `structure`
         #: places after the body (#266).
@@ -16108,6 +16118,12 @@ class Lifter:
             # the box-or-tag strip cuts off, the register being boxed is one the body has
             # since rewritten (#255).
             st.reg = {r: V(r, P_ATOM) for r in sorted(self.alias)}
+            caught = self.catches.get(addr)
+            if caught is not None:
+                # The two registers the VM sets on the way in. Every other one holds
+                # whatever the call that threw left in it, which nothing here knows.
+                st.reg[_T.exception] = V(caught[0], P_ATOM)
+                st.reg[_T.stacktrace] = V(caught[1], P_ATOM)
             st.slot = _Slots()
             st.dropped = {}
             st.slot_by_reg = {}
@@ -20839,8 +20855,9 @@ def _own_words():
     names the targets' roles and aliases use), the temporaries (`_TMP_RE`), the
     parameters EntryNames gives (`a0`), a register whose value is not known
     (`_name_unknown`), the roles and constants of every target, the receiver, what it
-    mints by offset, and a class it knows by its class id only, `cid62`
-    (`Lifter._cid_class`)."""
+    mints by offset, a class it knows by its class id only, `cid62`
+    (`Lifter._cid_class`), and the exception and stack trace of a catch entry, `e0` and
+    `st0` (`_catch_entries`)."""
     words = {_RECEIVER, *_NORETURN, *_BODY_WORDS}
     letters = set()
     for t in (ARM64, ARM32):
@@ -20851,7 +20868,7 @@ def _own_words():
         words.update(t.aliases)
         letters.update(re.match(r"[a-z]*", r).group() for r in t.roles)
     pats = [_ANY_REG.pattern.replace(r"\b", ""), _TMP_RE.pattern.replace(r"\b", ""),
-            r"a\d+", r"cid\d+", r"[a-z]+\d+_unknown\w*",
+            r"a\d+", r"cid\d+", r"[a-z]+\d+_unknown\w*", r"(?:e|st)\d+",
             rf"(?:{'|'.join(sorted(x for x in letters if x))})\d+",
             _FIELD_ANY.pattern[2:] + r"\w*",
             *(re.escape(p) + r"\w*" for p in _MINTED_PREFIXES),
@@ -22256,6 +22273,102 @@ def _asks(blocks, stmts) -> tuple:
     return tuple(out)
 
 
+#: How many of the calls a try covers its catch entry lists by address.
+_CATCH_CALLS = 8
+
+
+def catch_note(code, h, address) -> str:
+    """The line over the catch entry of try `h` of `code` (handlers.CodeHandlers), the
+    addresses written by `address`.
+
+    It says what the two tables say and no more: which try, the try around it, the
+    three flags where they are set, and what the try covers. That is a list of the
+    return addresses PcDescriptors holds for the try: the address after a call, and
+    the one a call into C code stores in its frame in place of one (`adr x10` and a
+    store, 58 of 456 in the clean fixture). The entries a suspend point writes at its
+    own call are not among them (`handlers.Handler.yields`). A try around others
+    covers theirs too: the tries directly inside are named and not listed again."""
+    parts = [f"catch entry of try {h.index}"]
+    if h.outer >= 0:
+        parts[0] += f", inside try {h.outer}"
+    if h.generated:
+        parts.append("made by the compiler")
+    if h.catch_all:
+        parts.append("catches every exception")
+    if not code.listed:
+        parts.append("the snapshot does not list what it covers")
+    else:
+        inner = code.inner.get(h.index, ())
+        shown = ", ".join(address(pc) for pc in h.calls[:_CATCH_CALLS])
+        if len(h.calls) > _CATCH_CALLS:
+            shown += f" and {len(h.calls) - _CATCH_CALLS} more"
+        n = len(h.calls)
+        what = (f"covers the return address {shown}" if n == 1
+                else f"covers the {n} return addresses {shown}" if n
+                else "covers no return address of its own")
+        if inner:
+            what += " and those of try " + ", ".join(map(str, inner))
+        parts.append(what)
+    return "; ".join(parts)
+
+
+def _catch_entries(stmts, blocks, ann, allocs, show) -> tuple:
+    """Name the catch entries among the sections of `stmts` that no edge leads into:
+    the note over each becomes its `catch_note`. Returns the map from its block to the
+    names of the exception and of the stack trace there, `e0` and `st0` for try 0, and
+    a line for each handler that is in the code and was not given one: one an edge
+    leads into, or one in a section `_rest_sections` placed.
+
+    Only a section under the note is taken, since that is where `structure` found no
+    way in from the function's own code: the state there starts from nothing
+    (`Lifter._reenter`) and only the two registers the VM sets are named. A handler an
+    edge of this graph also leads into is left as it was, with no names. Its block is
+    lifted from that edge, which says nothing of what an exception arrives with, and
+    the line says so: the compiler gives a catch block one predecessor, the graph's
+    entry (CatchBlockEntryInstr::PredecessorCount, il.h:2433-2435 at 3.12.2, and
+    GraphEntryInstr's catch_entries_), so the edge is one this graph should not
+    have."""
+    table = getattr(allocs, "handlers", None)
+    if table is None or not ann:
+        return {}, []
+    # The rows of x86_64 have addresses of their own (x64lift.Rows).
+    back = getattr(ann, "back", None) or (lambda a: a)
+    forth = getattr(ann, "forth", None) or (lambda a: a)
+    start = back(ann[0][0])
+    code = table.codes.get(start)
+    if code is None:
+        return {}, []
+    by_block = {forth(start + h.pc): h for h in code.handlers if h.pc}
+    address = getattr(show, "address", None) or (lambda pc: f"0x{pc:x}")
+    out = {}
+    for i in range(len(stmts) - 1):
+        if stmts[i] != ("note", UNREACHED) or stmts[i + 1][0] != "label":
+            continue
+        h = by_block.get(stmts[i + 1][1])
+        if h is None:
+            continue
+        names = (f"e{h.index}", f"st{h.index}")
+        tail = f"; the exception is {names[0]}"
+        tail += (f" and its stack trace {names[1]}" if h.needs_stacktrace
+                 else f", and {names[1]} is a stack trace only if one was already made")
+        stmts[i] = ("note", catch_note(code, h, lambda pc: address(start + pc)) + tail)
+        out[stmts[i + 1][1]] = names
+    rows = {r[0] for r in ann}
+    missed = [
+        f"the catch entry of try {h.index} at {address(start + h.pc)} is not printed "
+        "as one: its lines do not name the exception, and may be lifted from an edge "
+        "this graph draws into it, not from what an exception arrives with"
+        for at, h in sorted(by_block.items())
+        if at not in out and at in rows and not _stripped_away(at, blocks)]
+    return out, missed
+
+
+def _stripped_away(at, blocks) -> bool:
+    """Whether the row at `at` is in no block of the graph: the strip took it out, with
+    the code around it, and nothing is printed for it."""
+    return not any(at == i[0] for b in blocks.values() for i in b.insns)
+
+
 def _rest_sections(blocks, left, ann, cut, mono) -> tuple:
     """The blocks `structure` left when a section no edge reaches was nested too deeply
     for it (#284), as the sections it would have placed them in: ((note or None, ((block,
@@ -22846,6 +22959,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     for i in range(len(stmts) - 1):
         if stmts[i] == ("note", UNREACHED) and stmts[i + 1] == ("label", mono):
             stmts[i] = ("note", MONOMORPHIC_ENTRY)
+    catches, uncaught = _catch_entries(stmts, blocks, ann, allocs, show)
     labels = label_targets(stmts)
     # The body a proven entry has comes first among the sections (#278), and a goto in
     # it is one of its own ways in, as one in the body is. A goto into it from a section
@@ -23133,6 +23247,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
             if getattr(returns, "pair", None) is not None:
                 lifter.pair, lifter._pair = pairs, None
         lifter.labels = labels
+        lifter.catches = catches
         lifter.joinable, lifter.orphans, lifter.rejoined = joinable, orphans, rejoined
         lifter.dead = unled
         lifter.roots, lifter.placed, lifter.second = g.roots, frozenset(placed), second
@@ -23444,6 +23559,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         out = [f"{pad}var {n};" for n in sorted(missing, key=lambda n: int(n[1:]))] + out
     out = _name_unknown(out, lifter.left_in)
     out = label_breaks(_name_statics(out, getattr(allocs, "statics", None)))
+    if uncaught:
+        out = [f"{indent * depth}// {line}" for line in uncaught] + out
     if rec is not None:
         rec["lifter"] = lifter
     return out

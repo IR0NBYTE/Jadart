@@ -422,6 +422,8 @@ class AllocLayout:
     #: a read of a static field by. It rides here because every caller that lifts with
     #: names already passes this object. None names nothing.
     statics: object = None
+    #: handlers.HandlerTable: where each Code's catch entries are and what they cover.
+    handlers: object = None
     #: The release's class id table (cidtables.py). It names a class the VM predefines
     #: from the class id in a header word the code builds itself: an object allocated in
     #: line has no stub to name it (expr.Lifter._inline_new, #360). Kept when the stub map
@@ -884,6 +886,8 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
         return out
     out.closures = closure_functions(image, fr)
     out.statics = recover_statics(image, fr)
+    from .handlers import recover_handlers
+    out.handlers = recover_handlers(image, fr)
     out.field_slots = field_slots(image, fr)
     out.stub_slots = stub_slots(image, fr)
     out.dynamic_slots = dynamic_slots(image, fr)

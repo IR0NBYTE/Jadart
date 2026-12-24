@@ -439,10 +439,10 @@ def test_tier3_shows_the_fixture_forwarder_and_catch_entry():
     if not os.path.exists(CLEAN):
         _skip("  SKIP test_tier3_shows_the_fixture_forwarder_and_catch_entry "
               "(no fixture)")
-    from jadart.cfg import UNREACHED
     body = jadart.decompile(CLEAN, "0x7ac3c")[0]["body"]
-    assert "// " + UNREACHED in body, body
-    catch = body[body.index("// " + UNREACHED) + 1:]
+    at = [i for i, ln in enumerate(body) if ln.startswith("// catch entry of try 0; ")]
+    assert len(at) == 1, body
+    catch = body[at[0] + 1:]
     assert any("while routing a pointer event" in ln for ln in catch), body
     assert any(ln.startswith("FlutterError.reportError(") for ln in catch), body
     assert not any(re.search(r"\b(this|a\d)\b", ln.split("//")[0]) for ln in catch), catch
