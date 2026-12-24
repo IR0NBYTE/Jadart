@@ -26,7 +26,7 @@ an asset.
 from __future__ import annotations
 
 from .errors import ContainerError, InputError, JadartError
-from .fill import visible
+from .fill import shown_path, visible
 
 import contextlib
 import gzip
@@ -297,6 +297,7 @@ def unpack(container: str, outdir: str) -> dict:
     archive that cannot be read or is past the size limits, and InputError where the
     output cannot be written.
     """
+    said = shown_path(container)
     stats = {"assets": 0, "assets_bytes": 0, "notable": [], "abis": [], "packages": 0,
              "declared_assets": 0, "members": 0, "bytes": 0, "groups": {}, "renamed": []}
     if not os.path.isfile(container) or not zipfile.is_zipfile(container):
@@ -314,7 +315,7 @@ def unpack(container: str, outdir: str) -> dict:
         raise
     except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError,
             OSError, EOFError) as exc:
-        raise ContainerError(f"{container}: cannot read this archive: {exc}") from exc
+        raise ContainerError(f"{said}: cannot read this archive: {exc}") from exc
 
 
 def _members(container, outer, opened):
@@ -342,6 +343,7 @@ def _members(container, outer, opened):
 
 
 def _unpack_members(container, outdir, stats, total, inventory, groups):
+    said = shown_path(container)
     from .export import _fold, _safe_relpath, needed_dirs, unique_each
     adir = os.path.join(outdir, "assets")
     with contextlib.ExitStack() as opened:
@@ -372,7 +374,7 @@ def _unpack_members(container, outdir, stats, total, inventory, groups):
             total += info.file_size
             if total > MAX_TOTAL:
                 raise ContainerError(
-                    f"{container}: total extracted size passed "
+                    f"{said}: total extracted size passed "
                     f"{MAX_TOTAL / 1e9:.1f} GB; refusing to continue.")
             wanted.append(((z, info), rel, _safe_relpath(rel, fallback="unnamed")))
 
@@ -454,13 +456,14 @@ def _copy_out(container: str, outdir: str, z, info, dest: str) -> bytes:
     """Write one member to `dest` and return its first 64 bytes, for sniff(). A failure
     reading it is the archive's and a failure writing it is the output's, so the two
     are told apart here."""
+    said = shown_path(container)
     head = b""
     with z.open(info) as src, _writing(outdir, dest, "wb") as out:
         while True:
             try:
                 chunk = src.read(1 << 20)
             except OSError as exc:
-                raise ContainerError(f"{container}: cannot read this archive: {exc}") \
+                raise ContainerError(f"{said}: cannot read this archive: {exc}") \
                     from exc
             if not chunk:
                 break

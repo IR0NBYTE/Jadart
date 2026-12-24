@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 
+from .disasm import bare_hex
 from .errors import InputError
 from .interop import binary_info, visible, _shown, _shown_name, _checks
 
@@ -89,8 +90,12 @@ def check_target(image, hdr) -> None:
 _PRIVATE_KEY = re.compile(r"@\d+")
 
 
-def select(syms: list, targets: list, all_matches: bool = False):
+def select(syms: list, targets: list, all_matches: bool = False, notes=None):
     """Resolve names, `Owner.name` or 0x addresses to ranges. Returns (chosen, problems).
+
+    Hex digits without `0x` are a name first. Where no function has that name they are
+    read as an address, as `lift` and `disasm` read them, and a line saying so is
+    added to `notes` when a list is given.
 
     An address has to be a range start or its entry, since anything else is in the middle
     of a function. A name that matches several ranges is a problem that lists them, unless
@@ -105,15 +110,19 @@ def select(syms: list, targets: list, all_matches: bool = False):
         # label is accepted as that address.
         a = t[len("sub_"):] if t[:6].lower() == "sub_0x" else t
         a = a[len("shared_"):] if a[:9].lower() == "shared_0x" else a
-        if re.fullmatch(r"0x[0-9a-fA-F]+", a):
-            addr = int(a, 16)
+        def at(addr, said):
             hit = [s for s in syms if addr in (s.va, s.entry_va)]
             if not hit:
                 inside = next((s for s in syms if s.va <= addr < s.va + s.size), None)
                 where = (f"; it is inside "
                          f"{_shown_name(inside) or 'an anonymous range'} "
                          f"at 0x{inside.va:x} (+0x{addr - inside.va:x})" if inside else "")
-                problems.append(f"{t} is not the start or the entry of a code range{where}")
+                problems.append(f"{said} is not the start or the entry of a code "
+                                f"range{where}")
+            return hit
+
+        if re.fullmatch(r"0x[0-9a-fA-F]+", a):
+            hit = at(int(a, 16), t)
         else:
             # A private name carries its library key (_State@1234.build), which is
             # optional in the target. A name is matched as written and as it is printed,
@@ -129,7 +138,15 @@ def select(syms: list, targets: list, all_matches: bool = False):
 
             hit = [s for s in syms if s.name and (t in spelled(s) or
                    bare in {_PRIVATE_KEY.sub("", n) for n in spelled(s)})]
-            if not hit:
+            number = bare_hex(t) if not hit else None
+            if number is not None:
+                # A pasted address often lacks its 0x. No function has this name, so
+                # it is the number, and what was done with it is said.
+                read = f"no function is named {t.strip()!r}: read as 0x{number:x}"
+                hit = at(number, f"{read}, which")
+                if hit and notes is not None:
+                    notes.append(read)
+            elif not hit:
                 problems.append(f"no function named {_shown(t)}")
             elif len(hit) > 1 and not all_matches:
                 lines = [f"  0x{s.va:x}  {_shown_name(s)}  "

@@ -23,6 +23,7 @@ import sys
 from . import console
 from .errors import InputError, JadartError
 from .console import bold, comment, dim, error, heading
+from .fill import shown_path
 from .snapshot import parse_libapp, walk_isolate
 
 EXIT_OK = 0
@@ -898,7 +899,8 @@ def cmd_decompile(args) -> int:
     if cut:
         print(comment(f"// {len(cut)} bod{'y is' if len(cut) == 1 else 'ies are'} cut "
                       f"at 4,000 instructions and marked TRUNCATED; `jadart lift "
-                      f"{args.libapp} {cut[0]}` prints one whole"), file=sys.stderr)
+                      f"{shown_path(args.libapp)} {cut[0]}` prints one whole"),
+              file=sys.stderr)
     return EXIT_OK
 
 
@@ -1223,7 +1225,7 @@ def cmd_diff(args) -> int:
                 f"{v['left_out']} of {v['of']} {k}" for k, v in left_out.items())
             + ". The counts below are of every function"))
     for which, side in (("old", old), ("new", new)):
-        print(comment(f"// {which}  {side.src.label}  Dart {side.dart}  "
+        print(comment(f"// {which}  {shown_path(side.src.label)}  Dart {side.dart}  "
                       f"{side.n} functions"))
     by = counts["matched_by"]
     alike = counts["lookalike"]
@@ -1432,7 +1434,8 @@ def cmd_hook(args) -> int:
         image, fr, hdr = _load(args)
         hooks.check_target(image, hdr)
         syms = interop.code_symbols(image, fr, hdr, sigs=getattr(args, "sigs", None))
-        chosen, problems = hooks.select(syms, args.targets, args.all)
+        notes = []
+        chosen, problems = hooks.select(syms, args.targets, args.all, notes)
         if problems:
             if getattr(args, "json", False):
                 return emit({"ok": False, "error": "\n".join(problems),
@@ -1452,7 +1455,9 @@ def cmd_hook(args) -> int:
                      "hooks": [{k: h[k] for k in ("name", "va", "entry_va", "size", "kind",
                                                   "convention", "static", "library")}
                                for h in planned],
-                     "script": script})
+                     "script": script, **({"notes": notes} if notes else {})})
+    for note in notes:
+        error(note)
     sys.stdout.write(script)
     return EXIT_OK
 
@@ -1465,7 +1470,8 @@ def cmd_signatures(args) -> int:
         sig.check_out(args.out, args.refs)
         lib = sig.build(args.refs,
                         progress=None if quiet else
-                        (lambda p: print(comment(f"// reading {p}"), file=sys.stderr)))
+                        (lambda p: print(comment(f"// reading {shown_path(p)}"),
+                                         file=sys.stderr)))
         sig.save(lib, args.out)
     except JadartError as e:
         return _fail(e)
@@ -1477,9 +1483,10 @@ def cmd_signatures(args) -> int:
                      "identifier_builds": [
                          {"version": r.version, "flutter": r.flutter or None,
                           "functions": len(r.records)} for r in lib.identifiers]})
-    print(comment(f"// wrote {len(lib)} shapes to {args.out}"))
+    print(comment(f"// wrote {len(lib)} shapes to {shown_path(args.out)}"))
     for r in refs:
-        print(f"  {r['named']:6d} named functions   dart {r['dart']:<9} {r['path']}")
+        print(f"  {r['named']:6d} named functions   dart {r['dart']:<9} "
+              f"{shown_path(r['path'])}")
     # Not a warning: a shape that references disagree about names nothing, and dropping it
     # is why several references are passed.
     print(comment(f"// {lib.dropped} shapes dropped: more than one function has them, so "
@@ -1577,16 +1584,18 @@ def cmd_strings(args) -> int:
         # quote in it too where it is shown as a literal (#83).
         return not args.grep or args.grep in s or args.grep in printable(s) or (
             '"' in s and args.grep in quoted(s)[1:-1])
+    # A search that finds nothing is a miss, as with every other command and with grep.
+    found = EXIT_OK if not args.grep or any(wanted(s) for s in strings) else EXIT_MISS
     if getattr(args, "json", False):
         vals = [v for v in sorted(set(strings)) if wanted(v)]
         return emit({"ok": True, "epoch": h.epoch.name if h.epoch else None,
-                     "count": len(vals), "strings": vals})
+                     "count": len(vals), "strings": vals}, found)
     if args.plain:
         # One string per line and nothing else, for grep, sort and wc.
         for s in sorted(set(strings)):
             if wanted(s):
                 print(printable(s))
-        return EXIT_OK
+        return found
     print(f"epoch {h.epoch.name} (dart {h.epoch.dart}); {h.num_clusters} clusters, "
           f"{h.num_objects} objects; {len(strings)} interned strings recovered")
     if not args.grep:
@@ -1611,7 +1620,7 @@ def cmd_strings(args) -> int:
             # The count above is of all of them, so say that the list is not.
             print(dim(f"  ... {len(hits) - 40} more (-p prints every one, and nothing "
                       f"else)"))
-    return EXIT_OK
+    return found
 
 
 def _ref_namer(image, fr, matched=None):
@@ -3262,13 +3271,13 @@ def _ask_server(args, argv, src):
         try:
             wait = _seconds(os.environ.get("JADART_SERVER_WAIT") or ANSWER_SECONDS)
         except argparse.ArgumentTypeError as e:
-            error(f"server at {path} not used, JADART_SERVER_WAIT {e}; "
+            error(f"server at {shown_path(path)} not used, JADART_SERVER_WAIT {e}; "
                   f"answering without it")
             return None
     code, out = ask(path, argv, src, (console.enabled(), console.enabled(True)),
                     headroom(), wait, (_terminal(sys.stdout), _terminal(sys.stderr)))
     if code is None:
-        error(f"server at {path} not used, {out}; answering without it")
+        error(f"server at {shown_path(path)} not used, {out}; answering without it")
         return None
     for fd, text in out:
         (sys.stdout if fd == 1 else sys.stderr).write(text)

@@ -284,6 +284,50 @@ def test_hook_target_selection_and_ambiguity():
     assert len(chosen) > 1 and not problems
 
 
+def test_hook_takes_an_address_pasted_without_0x():
+    """`hook F 1ee830` said "no function named 1ee830", though `lift` and `disasm` read
+    the same digits as the address they are. Hex digits without `0x` are a name first:
+    `add` is one. Where no function has that name they are the number, and a line
+    says so, since `1ee830` could have been meant as a name."""
+    import contextlib
+    import io
+    import json
+    from jadart.disasm import load_instructions
+    from jadart import cli, interop, hooks
+    image, fr, hdr = load_instructions(CLEAN)
+    syms = interop.code_symbols(image, fr, hdr)
+    bw = next(s for s in syms if s.name == "benchWithdraw")
+    for typed in (f"{bw.va:x}", f"{bw.va:X}", f"{bw.entry_va:x}"):
+        notes = []
+        chosen, problems = hooks.select(syms, [typed], notes=notes)
+        assert not problems and [s.pc_offset for s in chosen] == [bw.pc_offset], typed
+        assert notes == [f"no function is named {typed!r}: read as 0x{bw.va:x}"] or (
+            typed == f"{bw.entry_va:x}" and len(notes) == 1), notes
+    # Inside a function: the same refusal an address with 0x gets, and how it was read.
+    chosen, (problem,) = hooks.select(syms, [f"{bw.va + 4:x}"])
+    assert not chosen and problem.startswith(
+        f"no function is named '{bw.va + 4:x}': read as 0x{bw.va + 4:x}, which is not "
+        f"the start or the entry of a code range; it is inside "), problem
+    assert "benchWithdraw" in problem and "(+0x4)" in problem, problem
+    # A name made of hex digits stays a name, and digits alone are not hex.
+    chosen, problems = hooks.select(syms, ["add"], all_matches=True)
+    assert chosen and not problems and {s.name for s in chosen} == {"add"}
+    assert hooks.select(syms, ["1234"]) == ([], ["no function named 1234"])
+    assert hooks.select(syms, ["zzz"]) == ([], ["no function named zzz"])
+
+    def run(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["hook", CLEAN, *argv])
+        return rc, out.getvalue(), err.getvalue()
+    rc, out, err = run(f"{bw.va + 4:x}")
+    assert rc == 1 and out == "" and err.count("\n") == 1, (rc, out, err)
+    assert f"read as 0x{bw.va + 4:x}, which is not the start" in err, err
+    rc, out, err = run(f"{bw.va + 4:x}", "-j")
+    doc = json.loads(out)
+    assert rc == 1 and doc["ok"] is False and "read as 0x" in doc["error"], doc
+
+
 def test_hook_problem_text_cannot_fabricate_lines():
     """A name or library url from the binary cannot add a line to a refusal.
 

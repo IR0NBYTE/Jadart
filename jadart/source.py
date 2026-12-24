@@ -31,6 +31,7 @@ import os
 import zipfile
 
 from .errors import InputError
+from .fill import shown_path
 
 # Preferred first: arm64 is what jadart lifts, and what nearly every shipped app carries.
 ABI_ORDER = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
@@ -140,17 +141,18 @@ def open_source(path) -> Source:
     InputError where the path does not exist, cannot be read or holds no snapshot."""
     if isinstance(path, Source):
         return path
+    said = shown_path(path)
 
     if os.path.isdir(path):                        # an extracted lib/ tree or .framework
         cand = binary_path(path)
         if cand is None:
-            raise InputError(f"{path}: no libapp.so or App binary under this directory")
+            raise InputError(f"{said}: no libapp.so or App binary under this directory")
         return _read_file(cand, origin=path)
 
     if not os.path.exists(path):
         # An InputError, so that a typo in a path is caught by the `except
         # jadart.JadartError` the package docstring tells callers to write.
-        raise InputError(f"{path}: no such file or directory")
+        raise InputError(f"{said}: no such file or directory")
     if _starts_as_binary(path) or not zipfile.is_zipfile(path):
         return _read_file(path, origin=path)       # a .so / .dylib / App binary
     return _read_member(path)
@@ -180,11 +182,12 @@ def _read_file(path: str, origin: str) -> Source:
     Either way the bytes have a file behind them, so `path` is set and `label` is that
     file. For a directory `member` records which file was found, so the output can say
     which ABI was read."""
+    said = shown_path(path)
     try:
         with open(path, "rb") as fh:
             data = fh.read()
     except OSError as exc:
-        raise InputError(f"{path}: cannot read this file: {exc.strerror}") from exc
+        raise InputError(f"{said}: cannot read this file: {exc.strerror}") from exc
     member = os.path.relpath(path, origin) if origin != path else None
     return Source(data=data, origin=origin, path=path, member=member)
 
@@ -192,6 +195,7 @@ def _read_file(path: str, origin: str) -> Source:
 def _read_member(path: str) -> Source:
     """The snapshot member of a zip, read in place. Where the zip has none and holds
     APKs, it is a split bundle and the member is read out of one of those."""
+    said = shown_path(path)
     inner = None
     try:
         with zipfile.ZipFile(path) as z:
@@ -206,7 +210,7 @@ def _read_member(path: str) -> Source:
                     _no_snapshot(path, [i.filename for i in infos])
                 inner, apk, info = found
                 with apk:
-                    data = _read_whole(f"{path}!{shown(inner)}", apk, info, room)
+                    data = _read_whole(f"{said}!{shown(inner)}", apk, info, room)
     except InputError:
         raise
     except (zipfile.BadZipFile, OSError, EOFError, NotImplementedError, RuntimeError,
@@ -217,7 +221,7 @@ def _read_member(path: str) -> Source:
         # RuntimeError for an encrypted member, and a decoder's own error for a member
         # whose compressed bytes are damaged (zlib.error) or are not what the method
         # says (lzma.LZMAError).
-        raise InputError(f"{path}: cannot read this archive: {exc}") from exc
+        raise InputError(f"{said}: cannot read this archive: {exc}") from exc
     return Source(data=data, origin=path, member=info.filename, inner=inner)
 
 
@@ -232,11 +236,11 @@ class Room:
     def take(self, where: str, name: str, size: int) -> None:
         if size > self.left:
             raise InputError(
-                f"{where}: {shown(name)} claims to be {size / 1e6:.0f} MB, over the "
-                f"{MAX_SNAPSHOT_BYTES / 1e6:.0f} MB limit for a snapshot"
+                f"{shown_path(where)}: {shown(name)} claims to be {size / 1e6:.0f} MB, "
+                f"over the {MAX_SNAPSHOT_BYTES / 1e6:.0f} MB limit for a snapshot"
                 + ("" if self.left == MAX_SNAPSHOT_BYTES else
                    f" with the {(MAX_SNAPSHOT_BYTES - self.left) / 1e6:.0f} MB "
-                   f"already unpacked from {self.path}")
+                   f"already unpacked from {shown_path(self.path)}")
                 + ". Unpack it yourself and point jadart at the file if that is "
                   "genuinely its size.")
         self.left -= size
@@ -279,14 +283,15 @@ def _pick_in_splits(path: str, z, splits: list, room: Room):
 
     Only the outer archive's own members are opened: an APK inside an inner APK is
     not looked into, so a crafted file cannot make the search deeper than one level."""
+    said = shown_path(path)
     found = []
     for info in splits:
         try:
             apk = open_inner(path, z, info, room)
         except zipfile.BadZipFile as exc:
-            raise InputError(f"{path}: cannot read {shown(info.filename)}, an APK "
+            raise InputError(f"{said}: cannot read {shown(info.filename)}, an APK "
                              f"inside this bundle: {exc}") from exc
-        pick = _pick_member(f"{path}!{shown(info.filename)}", apk.infolist())
+        pick = _pick_member(f"{said}!{shown(info.filename)}", apk.infolist())
         if pick is None:
             apk.close()
             continue
@@ -300,7 +305,7 @@ def _pick_in_splits(path: str, z, splits: list, room: Room):
     if len(best) > 1:
         found[0][3].close()
         raise InputError(
-            f"{path}: {len(best)} of the APKs in this bundle hold a snapshot of equal "
+            f"{said}: {len(best)} of the APKs in this bundle hold a snapshot of equal "
             f"standing, {', '.join(shown(f[2]) for f in best[:4])}"
             f"{' and more' if len(best) > 4 else ''}. Unpack the one you mean and "
             f"point jadart at it.")
@@ -365,19 +370,20 @@ def _pick_member(path: str, infos: list):
     archive twice. Which one is the program is not in the archive: zipfile reads the
     last entry of a name, most unpackers keep the first, and Android refuses the file
     (kDuplicateEntry, system/libziparchive/zip_archive.cc)."""
+    said = shown_path(path)
     ranked = sorted((r, n, i) for n, i in enumerate(infos)
                     for r in [_rank(i.filename)] if r is not None and not _is_link(i))
     if ranked:
         best = [i for r, _n, i in ranked if r == ranked[0][0]]
         if len(best) > 1 and len({i.filename for i in best}) == 1:
             raise InputError(
-                f"{path}: {shown(best[0].filename)} is in this archive {len(best)} "
+                f"{said}: {shown(best[0].filename)} is in this archive {len(best)} "
                 f"times. Which copy is read depends on the tool that reads it, so "
                 f"jadart will not pick one. Unpack the copy you mean and point jadart "
                 f"at the file.")
         if len(best) > 1:
             raise InputError(
-                f"{path}: {len(best)} members could each be the snapshot, "
+                f"{said}: {len(best)} members could each be the snapshot, "
                 f"{', '.join(shown(i.filename) for i in best[:4])}"
                 f"{' and more' if len(best) > 4 else ''}. Unpack the one you mean "
                 f"and point jadart at the file.")
@@ -389,12 +395,13 @@ def _no_snapshot(path: str, names: list):
     """Raise the InputError for an archive none of whose members is a snapshot, with
     the reason where the names give one. For a split bundle `names` are those of the
     bundle and of every APK in it."""
+    said = shown_path(path)
     # A debug build has no AOT snapshot: the Dart code ships as kernel bytecode that the
     # JIT loads at runtime. The error says so, because "no snapshot found" would read as a
     # limit of jadart.
     if any(n.endswith("flutter_assets/kernel_blob.bin") for n in names):
         raise InputError(
-            f"{path}: a debug/JIT build. Its Dart code is kernel bytecode in "
+            f"{said}: a debug/JIT build. Its Dart code is kernel bytecode in "
             f"assets/flutter_assets/kernel_blob.bin, not an AOT snapshot, so there "
             f"is nothing here for jadart to parse.\n"
             f"  You are better off than with a release build, though: a debug "
@@ -403,13 +410,13 @@ def _no_snapshot(path: str, names: list):
             f"verbatim, names, comments and literals included.")
     if any("libflutter.so" in n for n in names):
         raise InputError(
-            f"{path}: carries libflutter.so but no libapp.so. That is a Flutter "
+            f"{said}: carries libflutter.so but no libapp.so. That is a Flutter "
             f"app whose Dart code is not AOT-compiled into the APK, a debug "
             f"build, or one that loads its code some other way.")
     if any(n.lower().endswith(".apk") for n in names):
         raise InputError(
-            f"{path}: a bundle of APKs, and none of them holds a Flutter snapshot "
+            f"{said}: a bundle of APKs, and none of them holds a Flutter snapshot "
             f"(looked for lib/<abi>/libapp.so in each). Not a Flutter app?")
     raise InputError(
-        f"{path}: a zip with no Flutter snapshot in it (looked for libapp.so and "
+        f"{said}: a zip with no Flutter snapshot in it (looked for libapp.so and "
         f"App.framework/App). Not a Flutter app?")

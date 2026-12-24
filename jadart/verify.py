@@ -23,6 +23,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from .fill import shown_path
+
 
 @dataclass
 class GateResult:
@@ -64,7 +66,8 @@ class VerifyReport:
         """
         ran = [g for g in self.tier_a if not g.skipped]
         bad = [g for g in ran if not g.passed]
-        head = f"{os.path.basename(self.path)}  {self.epoch}  {self.arch}"
+        name = shown_path(os.path.basename(self.path))
+        head = f"{name}  {self.epoch}  {self.arch}"
 
         if not verbose and not bad:
             b_ran = [g for g in self.gates if g.tier == "B" and not g.skipped]

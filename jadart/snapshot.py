@@ -19,6 +19,7 @@ import struct
 from dataclasses import dataclass
 
 from . import versions
+from .fill import shown_path
 from .keep import kept
 from .macho import open_container, raise_arm64e
 
@@ -128,12 +129,13 @@ def _layout(container, label: str):
 
     No toolchain writes both. The engine that loads the file looks up one family or the
     other, so which snapshot is the program would be a guess."""
+    said = shown_path(label)
     syms = container.symbols
     separate = [n for n in (VM_DATA, ISOLATE_DATA, ISOLATE_INSTRUCTIONS) if n in syms]
     merged = [n for n in (MERGED_DATA, MERGED_INSTRUCTIONS) if n in syms]
     if separate and merged:
         raise ContainerError(
-            f"{label}: exports both snapshot layouts, {separate[0]} (Dart through 3.12) "
+            f"{said}: exports both snapshot layouts, {separate[0]} (Dart through 3.12) "
             f"and {merged[0]} (3.13 and later). A library carries one of them, so "
             f"jadart will not guess which snapshot is the program.")
     return _SEPARATE if separate else _MERGED if merged else None
@@ -145,6 +147,7 @@ def images(container, label: str = "this file") -> Images:
 
     Every command that reads past the header starts here and not from the isolate
     symbol by name: a Dart 3.13 library exports the merged pair instead (#253)."""
+    said = shown_path(label)
     found = _layout(container, label)
     if found is not None:
         return found
@@ -152,12 +155,12 @@ def images(container, label: str = "this file") -> Images:
     at = container.find_snapshot_magic(limit=1)
     if at:
         raise MissingSymbol(
-            f"{label}: a Dart snapshot starts at file offset 0x{at[0]:x}, but the "
+            f"{said}: a Dart snapshot starts at file offset 0x{at[0]:x}, but the "
             f"file exports neither {wanted}, so nothing says where its data and "
             f"instructions images are. `jadart info` reads the header from the magic "
             f"alone; every other command needs the symbols.")
     raise MissingSymbol(
-        f"{label}: no Dart snapshot here. The file exports neither {wanted} and the "
+        f"{said}: no Dart snapshot here. The file exports neither {wanted} and the "
         f"snapshot magic is nowhere in it. In a Flutter app the snapshot is in "
         f"libapp.so (Android) or the App binary (iOS), not in the engine or a plugin "
         f"library.")
@@ -335,11 +338,12 @@ def walk_isolate(path, *, full: bool = False) -> dict:
 
     from .source import read_binary
     src = read_binary(path)
+    said = shown_path(src.label)
     elf = open_container(src.data)
     blob = elf.symbol_bytes(images(elf, src.label).data)
     hdr = parse_blob(blob, "isolate", strict=True)
     if hdr.epoch is None:
-        raise UnknownEpoch(f"unknown epoch for {src.label}")
+        raise UnknownEpoch(f"unknown epoch for {said}")
 
     st = ReadStream.at_clusters(hdr.epoch, blob)
     clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects,
@@ -391,6 +395,7 @@ def parse_libapp_with_anchor(path, *, strict: bool = True):
     hold the file in memory twice."""
     from .source import read_binary
     src = read_binary(path)
+    said = shown_path(src.label)
     data = src.data
     elf = open_container(data)
     layout = _layout(elf, src.label)
@@ -414,7 +419,7 @@ def parse_libapp_with_anchor(path, *, strict: bool = True):
         found = elf.find_snapshot_magic(limit=_SNAPSHOTS + 1)
         if len(found) > _SNAPSHOTS:
             raise InputError(
-                f"{src.label}: no _kDart*SnapshotData symbols, and the snapshot magic is "
+                f"{said}: no _kDart*SnapshotData symbols, and the snapshot magic is "
                 f"at {len(found)} or more file offsets "
                 f"({', '.join(hex(o) for o in found)}). A Flutter library holds at most "
                 f"{_SNAPSHOTS} snapshots, the vm and the isolate one, so jadart will not "
@@ -423,7 +428,7 @@ def parse_libapp_with_anchor(path, *, strict: bool = True):
             out[f"blob{i}"] = parse_blob(data[off:], f"blob{i}", strict=strict)
     if not out:
         raise InputError(
-            f"{src.label}: no Dart snapshot found (missing _kDart*SnapshotData symbols and "
+            f"{said}: no Dart snapshot found (missing _kDart*SnapshotData symbols and "
             f"no snapshot magic). Not a Flutter/Dart AOT library?")
     return out, anchor
 

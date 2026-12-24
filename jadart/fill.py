@@ -160,6 +160,14 @@ def _hides(ch: str) -> bool:
             or ch in _BLANKS)
 
 
+def shown_path(path) -> str:
+    """A path the user gave, as a message or a file shows it: a character that would
+    break the line, or hide or reorder text, is written as \\uXXXX (`visible`). A name
+    on disk can hold a newline or an escape code. A backslash stays one, so that a
+    Windows path reads as it was typed, and escaping twice changes nothing."""
+    return visible(str(path), backslash=False)
+
+
 def visible(text: str, backslash: bool = True, limit: int = 0) -> str:
     """`text` with every character that renders as nothing, or changes how its neighbours
     render (`_hides`), written as a backslash escape, `u` and four hex digits or `U` and
