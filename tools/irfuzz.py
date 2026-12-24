@@ -231,6 +231,8 @@ def main() -> int:
                     help="fuzz N generated control-flow graphs and nothing else")
     ap.add_argument("--mem", type=int, metavar="N",
                     help="fuzz N generated load/store runs and nothing else")
+    ap.add_argument("--index", type=int, metavar="N",
+                    help="fuzz N generated element accesses: is `a[i]` element i?")
     ap.add_argument("--fp", metavar="BINARY",
                     help="fuzz the scalar-double runs of this binary and nothing else")
     ap.add_argument("--cfgmem", type=int, metavar="N",
@@ -266,6 +268,8 @@ def main() -> int:
                        flags=a.flags, args=a.args)
     if a.mem is not None:
         return run_mem(a.mem, max(a.trials // 4, 25), a.seed, a.verbose)
+    if a.index is not None:
+        return run_index(a.index, max(a.trials // 4, 25), a.seed, a.verbose)
     if a.cfgmem is not None:
         return run_cfgmem(a.cfgmem, max(a.trials // 4, 25), a.seed, a.verbose,
                           seed_outs=a.seed_outputs, nested=a.nested, args=a.args)
@@ -1262,6 +1266,296 @@ def _mem_report(what, ann, lines, slots, env, want_v, got):
     print("  in  " + " ".join(f"x{i}={env[f'x{i}']:#x}" for i in _FUZZ_IN))
     print("      " + " ".join(f"{_mem_name(d)}={v:#x}" for d, v in slots.items()))
     print(f"  cpu {want_v:#018x}  txt {got:#018x}")
+
+
+# ---------------------------------------------------------------------------
+# The INDEX of an element access
+# ---------------------------------------------------------------------------
+#
+# `--mem` reaches memory through one object's fields, a fixed name for each address. An
+# element is the other way the text names memory, `x20[i]`, and what it claims is which
+# element: the one `i` strides of the access's own width past the data's start. The
+# machine has the index in other units, a tagged Smi that steps by half an element or a
+# byte offset, so the claim can be wrong where every register is right.
+#
+# One access per program, so that the width of the array is known to this file and the
+# text is read with it: `x20[i]` is the W bytes at DATA + i * W. The index is evaluated
+# exactly. `x8 / 2` is a fraction where x8 is odd, and the address it names is still a
+# whole number of bytes or the text is wrong.
+#
+# A register indexed through `sxtw` is given an even word with rubbish above bit 31,
+# which is what the VM's code holds there (expr._smi_index says why). Every other
+# index is any small number, odd ones too.
+
+_IDX_DATA = SCRATCH + 0x800          # element 0, in the middle of the mapped page
+_IDX_OBJ, _IDX_PTR, _IDX_ADDR = 20, 19, 16
+_IDX_VAL = 12
+_IDX_SIZE = {1: 0, 2: 1, 4: 2, 8: 3}
+#: Data offsets less the tag that expr._data_offsets claims under compressed pointers.
+_IDX_DISPS = (0xf, 0x17)
+
+
+def _enc_add_lsl(d, n, m, s):
+    return 0x8B000000 | (m << 16) | (s << 10) | (n << 5) | d
+
+
+def _enc_add_sxtw(d, n, m, s):
+    return 0x8B20C000 | (m << 16) | (s << 10) | (n << 5) | d
+
+
+def _enc_lsl_imm(d, n, k):
+    return 0xD3400000 | (((64 - k) % 64) << 16) | ((63 - k) << 10) | (n << 5) | d
+
+
+def _enc_smi_tag(d, n):
+    return 0x93400000 | (63 << 16) | (30 << 10) | (n << 5) | d
+
+
+def _enc_unscaled(width, load, t, n, disp):
+    return ((_IDX_SIZE[width] << 30) | 0x38000000 | (0x400000 if load else 0)
+            | ((disp & 0x1FF) << 12) | (n << 5) | t)
+
+
+def _enc_regoff(width, load, t, n, m, sxtw, scaled):
+    return ((_IDX_SIZE[width] << 30) | 0x38200800 | (0x400000 if load else 0)
+            | (m << 16) | ((6 if sxtw else 3) << 13) | (0x1000 if scaled else 0)
+            | (n << 5) | t)
+
+
+def _idx_text(width, load, t, mem):
+    reg = f"{'x' if width == 8 else 'w'}{t}"
+    mn = ("ldr" if load else "str") + {1: "b", 2: "h"}.get(width, "")
+    return f"{mn} {reg}, {mem}"
+
+
+def _gen_index(rng):
+    """One program: (rows as (text, word), width, load, element 0's register and the
+    distance from it to the data, whether the index register is a tagged word)."""
+    width, load = rng.choice((1, 2, 4, 8)), rng.random() < 0.6
+    i, t = rng.choice((8, 9, 10, 11)), 0 if load else _IDX_VAL
+    rows, tagged = [], False
+    pre = rng.random()
+    if pre < 0.2:
+        k = rng.randint(1, 3)
+        rows.append((f"lsl x1, x{i}, #{k}", _enc_lsl_imm(1, i, k)))
+        i = 1
+    elif pre < 0.35:
+        rows.append((f"sbfiz x1, x{i}, #1, #0x1f", _enc_smi_tag(1, i)))
+        i = 1
+    if rng.random() < 0.6:
+        s, sx = rng.randint(0, 3), rng.random() < 0.5
+        tagged = sx
+        disp = rng.choice(_IDX_DISPS)
+        step = rng.choice((0, 0, 0, 1, 2)) * rng.choice((width, 1 << s))
+        if sx:
+            mod = f"sxtw #{s}" if s else "sxtw"
+            rows.append((f"add x16, x{_IDX_OBJ}, w{i}, {mod}",
+                         _enc_add_sxtw(_IDX_ADDR, _IDX_OBJ, i, s)))
+        else:
+            mod = f", lsl #{s}" if s else ""
+            rows.append((f"add x16, x{_IDX_OBJ}, x{i}{mod}",
+                         _enc_add_lsl(_IDX_ADDR, _IDX_OBJ, i, s)))
+        mn = ("ldur" if load else "stur") + {1: "b", 2: "h"}.get(width, "")
+        reg = f"{'x' if width == 8 else 'w'}{t}"
+        if disp + step in _IDX_DISPS:
+            step = 0
+        if step:
+            # A read of element 0 first. The lifter takes the one data offset an
+            # address is read at for where its data starts, and alone this access
+            # would be read as element 0 of another layout.
+            first = "ldur" + {1: "b", 2: "h"}.get(width, "")
+            rows.append((f"{first} {reg[0]}2, [x16, #{disp:#x}]",
+                         _enc_unscaled(width, True, 2, _IDX_ADDR, disp)))
+        rows.append((f"{mn} {reg}, [x16, #{disp + step:#x}]",
+                     _enc_unscaled(width, load, t, _IDX_ADDR, disp + step)))
+        base, at = _IDX_OBJ, disp
+    else:
+        sx, scaled = rng.random() < 0.5, rng.random() < 0.5 and width > 1
+        tagged = sx
+        amount = f" #{_IDX_SIZE[width]}" if scaled else ""
+        mem = (f"[x{_IDX_PTR}, w{i}, sxtw{amount}]" if sx else
+               f"[x{_IDX_PTR}, x{i}{', lsl' + amount if scaled else ''}]")
+        rows.append((_idx_text(width, load, t, mem),
+                     _enc_regoff(width, load, t, _IDX_PTR, i, sx, scaled)))
+        base, at = _IDX_PTR, 0
+    rows.append(("ret", _RET_WORD))
+    return rows, width, load, base, at, tagged
+
+
+def _ev_index(node, env):
+    """`_ev`, and `/` as the exact quotient it is in an index."""
+    import ast
+    from fractions import Fraction
+    if isinstance(node, ast.Expression):
+        return _ev_index(node.body, env)
+    if isinstance(node, ast.BinOp) and isinstance(
+            node.op, (ast.Div, ast.Add, ast.Sub, ast.Mult)):
+        a, b = _ev_index(node.left, env), _ev_index(node.right, env)
+        if isinstance(node.op, ast.Div):
+            if not b:
+                raise _Undecidable("division by zero")
+            return Fraction(a, b)
+        return a + b if isinstance(node.op, ast.Add) else (
+            a - b if isinstance(node.op, ast.Sub) else a * b)
+    return _ev_signed(node, env)
+
+
+def _ev_signed(node, env):
+    """`_ev` over signed values: an index below zero is a number here, and `>>` of
+    one is the arithmetic shift Dart's is."""
+    import ast
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.RShift):
+        a, b = _ev_signed(node.left, env), _ev_signed(node.right, env)
+        if not 0 <= b < 64:
+            raise _Undecidable("shift amount")
+        return a >> b
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.LShift):
+        a, b = _ev_signed(node.left, env), _ev_signed(node.right, env)
+        if not 0 <= b < 64:
+            raise _Undecidable("shift amount")
+        return _sx64(a << b)
+    if isinstance(node, ast.Call):
+        fn = node.func
+        import ast as _a
+        if (isinstance(fn, _a.Attribute) and fn.attr in ("toUnsigned", "toSigned")
+                and len(node.args) == 1):
+            v, w = _ev_signed(fn.value, env), _ev_signed(node.args[0], env)
+            m = (1 << w) - 1
+            return v & m if fn.attr == "toUnsigned" else (
+                ((v & m) ^ (1 << (w - 1))) - (1 << (w - 1)))
+    if isinstance(node, (ast.Name, ast.Constant)):
+        return _ev(node, env)
+    if isinstance(node, ast.BinOp) and isinstance(
+            node.op, (ast.Add, ast.Sub, ast.Mult)):
+        return _ev_index(node, env)
+    raise _Undecidable("unsupported syntax in an index")
+
+
+def _sx64(v: int) -> int:
+    v &= _U64
+    return v - (1 << 64) if v >> 63 else v
+
+
+_IDX_LOAD_RE = re.compile(r"^return (x(?:19|20))\[(.+)\];$")
+_IDX_STORE_RE = re.compile(r"^(x(?:19|20))\[(.+)\] = x12;$")
+
+
+def verify_index_encodings() -> list:
+    from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
+    md = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
+    bad, rng = [], random.Random(0)
+    for _ in range(400):
+        for want, word in _gen_index(rng)[0]:
+            got = [f"{i.mnemonic} {i.op_str}".strip()
+                   for i in md.disasm(struct.pack("<I", word), BASE)]
+            if got != [want]:
+                bad.append((want, got[0] if got else "<undecodable>"))
+    return bad
+
+
+def run_index(count: int, trials: int, seed: int, verbose: bool) -> int:
+    uc_mod = _unicorn()
+    if uc_mod is None:
+        print("SKIP: unicorn is not installed")
+        return 0
+    unicorn, Uc, ARCH, MODE, a64 = uc_mod
+    bad = verify_index_encodings()
+    if bad:
+        for want, actual in bad[:10]:
+            print(f"BAD ENCODING: claimed {want!r}, decodes to {actual!r}")
+        return 1
+    import ast
+    from types import SimpleNamespace
+    from capstone import Cs, CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN
+    from jadart.expr import lift_function
+
+    md = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
+    regs = {i: getattr(a64, f"UC_ARM64_REG_X{i}") for i in range(31)}
+    arch = SimpleNamespace(name="arm64", compressed=True)
+    rng = random.Random(seed)
+    failures = checked = skipped = declined = 0
+    kinds = {}
+
+    for case in range(count):
+        rows, width, load, base, at, tagged = _gen_index(rng)
+        code = b"".join(struct.pack("<I", w) for _t, w in rows)
+        ann = [(i.address, i.mnemonic, i.op_str, "") for i in md.disasm(code, BASE)]
+        lines = [ln.strip() for ln in lift_function(ann, {}, arch=arch, mono=None)]
+        hit = None
+        for ln in lines:
+            hit = hit or (_IDX_LOAD_RE if load else _IDX_STORE_RE).match(ln)
+        if hit is None or hit.group(1) != f"x{base}":
+            # No element is claimed: the access prints as the address it is.
+            declined += 1
+            continue
+        try:
+            tree = ast.parse(_texpr(hit.group(2)), mode="eval")
+        except SyntaxError:
+            skipped += 1
+            continue
+        wrong = None
+        trial_rng = random.Random(seed * 1_000_003 + case)
+        for _ in range(trials):
+            env = {}
+            for i in range(31):
+                v = trial_rng.randrange(-40, 64)
+                if tagged:
+                    v = ((v * 2) & 0xffffffff) | (trial_rng.getrandbits(32) << 32)
+                env[f"x{i}"] = v & _U64
+            mem = trial_rng.randbytes(0x1000)
+            mu = Uc(ARCH, MODE)
+            mu.mem_map(BASE, 0x1000)
+            mu.mem_map(SCRATCH, 0x1000)
+            mu.mem_write(BASE, code)
+            mu.mem_write(SCRATCH, mem)
+            wrote = []
+            mu.hook_add(unicorn.UC_HOOK_MEM_WRITE,
+                        lambda _u, _a, addr, size, _v, _d: wrote.append((addr, size)))
+            env[f"x{base}"] = _IDX_DATA - at
+            for i in range(31):
+                mu.reg_write(regs[i], env[f"x{i}"])
+            try:
+                mu.emu_start(BASE, BASE + len(code) - 4)
+            except Exception:
+                skipped += 1
+                continue
+            try:
+                idx = _ev_index(tree, {k: _sx64(v) for k, v in env.items()})
+            except _Undecidable:
+                skipped += 1
+                break
+            addr = _IDX_DATA + idx * width
+            checked += 1
+            if load:
+                lo = int(addr) - SCRATCH
+                got = (int.from_bytes(mem[lo:lo + width], "little")
+                       if addr == int(addr) else None)
+                want_v = mu.reg_read(regs[0])
+                if got != want_v:
+                    wrong = (f"element {idx} reads {got!r}, the machine read "
+                             f"{want_v:#x}")
+            elif wrote != [(addr, width)]:
+                wrong = f"element {idx} is at {addr!r}, the machine wrote {wrote}"
+            if wrong:
+                break
+        if wrong:
+            failures += 1
+            if failures <= 5:
+                print(f"MISMATCH index, {wrong}")
+                for a, m, o, _n in ann:
+                    print(f"    {a - BASE:#06x}  {m} {o}")
+                for ln in lines:
+                    print(f"      {ln}")
+        else:
+            key = (width, "load" if load else "store")
+            kinds[key] = kinds.get(key, 0) + 1
+        if verbose and not wrong:
+            print(f"  ok  {rows[-2][0]:<34} {hit.group(0)}")
+
+    print(f"\n{count} generated element accesses, {checked} printed indexes evaluated "
+          f"in {sum(kinds.values())} programs, {declined} printed as an address, "
+          f"{skipped} undecidable, {failures} mismatches")
+    return 1 if failures else 0
 
 
 # ---------------------------------------------------------------------------

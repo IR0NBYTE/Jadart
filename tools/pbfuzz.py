@@ -129,6 +129,44 @@ def enc_ldr_post(t, n, imm):
     return 0xF8400400 | ((imm & 0x1FF) << 12) | (n << 5) | t
 
 
+#: `--index`: element accesses, which name memory by an index and not an offset. An
+#: object's elements are read through an address a row computes, `add x16, x9, x17, lsl
+#: #3; ldur x1, [x16, #0x17]`, and a data pointer's by a register offset, `ldr x1, [x11,
+#: x17, lsl #3]`. Each kind has its own bases so that the text says which it is: `x9[i]`
+#: is the eight bytes at x9 + ELEM_AT + 8 * i, and `x11[i]` those at x11 + 8 * i.
+ELEM_OBJ = (9, 10)
+ELEM_PTR = (11, 12)
+ELEM_AT = 0x17                  # TypedData's data offset less the tag
+ELEM_ADDR = 16
+#: Index registers, which no other row reads or writes: x17 is any small number, and x18
+#: an even one, as a tagged Smi is (`env_for`).
+ELEM_INDEX = (17, 18)
+
+
+def enc_add_lsl(d, n, m, s):
+    return 0x8B000000 | (m << 16) | (s << 10) | (n << 5) | d
+
+
+def enc_regoff(load, t, n, m, scaled):
+    return (0xF8206800 | (0x400000 if load else 0) | (m << 16)
+            | (0x1000 if scaled else 0) | (n << 5) | t)
+
+
+def _elem_rows(rng):
+    """The rows of one element access, a load or a store of a value register."""
+    d, i, load = rng.choice(VALUES), rng.choice(ELEM_INDEX), rng.random() < 0.5
+    mn = "ldr" if load else "str"
+    if rng.random() < 0.6:
+        b, s = rng.choice(ELEM_OBJ), rng.choice((3, 3, 2, 1, 0))
+        mod = f", lsl #{s}" if s else ""
+        return [(f"add x{ELEM_ADDR}, x{b}, x{i}{mod}", enc_add_lsl(ELEM_ADDR, b, i, s)),
+                (f"{'ldur' if load else 'stur'} x{d}, [x{ELEM_ADDR}, #{ELEM_AT:#x}]",
+                 (enc_ldur if load else enc_stur)(d, ELEM_ADDR, ELEM_AT))]
+    b, scaled = rng.choice(ELEM_PTR), rng.random() < 0.6
+    return [(f"{mn} x{d}, [x{b}, x{i}{', lsl #3' if scaled else ''}]",
+             enc_regoff(load, d, b, i, scaled))]
+
+
 def enc_mov(d, m):
     return 0xAA0003E0 | (m << 16) | d
 
@@ -187,6 +225,12 @@ def verify_encodings() -> list:
             got = decode(word)
             if got != want:
                 bad.append((want, got))
+    rng = random.Random(0)
+    for _ in range(200):
+        for want, word in _elem_rows(rng):
+            got = decode(word)
+            if got != want:
+                bad.append((want, got))
     for want, word in ((f"ldr x3, [x9], #0x10", enc_ldr_post(3, 9, 16)),
                        ("mov x3, x5", enc_mov(3, 5)),
                        ("ret", RET_WORD)):
@@ -196,7 +240,7 @@ def verify_encodings() -> list:
     return bad
 
 
-def gen(rng, preload: bool):
+def gen(rng, preload: bool, index: bool = False):
     """A run as (text, word) pairs.
 
     It opens by filling every frame slot it may later reload. Without that a reload reads
@@ -216,7 +260,12 @@ def gen(rng, preload: bool):
         d = VALUES[k % len(VALUES)]
         rows.append((f"stur x{d}, [x{FPR}, #-{-off:#x}]", enc_stur(d, FPR, off)))
     for _ in range(rng.randint(5, 13)):
-        rows.append(_row(rng))
+        # A run of its own under `--index`, so that every (seed, case) of the default
+        # sweep stays the program it was.
+        if index and rng.random() < 0.3:
+            rows.extend(_elem_rows(rng))
+        else:
+            rows.append(_row(rng))
     for _ in range(rng.randint(1, 3)):
         d, off = rng.choice(VALUES), rng.choice(OBS_DISPS)
         rows.append((f"stur x{d}, [x{OBS}, #{off:#x}]", enc_stur(d, OBS, off)))
@@ -310,6 +359,7 @@ class Declined(Undecidable):
 DECL = re.compile(r"^\s*var (t\d+) = (.+);$")
 BARE = re.compile(r"^\s*var (t\d+|\w+_unknown\w*);$")
 REGA = re.compile(r"^\s*(x(?:3[01]|[12]\d|\d)) ([-+*&|^]?)= (.+);$")
+ELMA = re.compile(r"^\s*(x(?:9|1[012]))\[(.+)\] ([-+*&|^]?)= (.+);$")
 FLDA = re.compile(r"^\s*(.+)\.field_(-?0x[0-9a-fA-F]+) ([-+*&|^]?)= (.+);$")
 RETL = re.compile(r"^\s*return (.+);$")
 #: `_verbatim`'s note, `// x1 holds x1 + 8, x3 holds t0`.
@@ -371,7 +421,7 @@ class Body:
             raise Undecidable("store outside the mapped window")
         struct.pack_into("<Q", self.mem, addr - MEM, val & MASK)
 
-    def ev(self, text):
+    def ev(self, text, addr=False):
         try:
             tree = ast.parse(text.replace("~/", "//").replace(">>>", ">>"), mode="eval")
         except SyntaxError:
@@ -403,6 +453,8 @@ class Body:
                 if not n.attr.startswith("field_"):
                     raise Undecidable(f"unknown attribute {n.attr}")
                 return self.load(go(n.value) + int(n.attr[6:], 16) - _bias(n.value))
+            if isinstance(n, ast.Subscript):
+                return self.load(self.elem(n.value, n.slice, go))
             if isinstance(n, ast.UnaryOp):
                 v = go(n.operand)
                 if isinstance(n.op, ast.USub):
@@ -429,7 +481,34 @@ class Body:
                     return (a & MASK) // (b & MASK)
                 raise Undecidable("unmodelled binary operator")
             raise Undecidable(f"unmodelled node {type(n).__name__}")
+        if addr:                         # where an element is, for a store to it
+            return self.elem(tree.body.value, tree.body.slice, go)
         return go(tree) & MASK
+
+    def elem(self, base, index, go):
+        """The address `base[index]` names: `index` eight-byte elements past the data
+        of `base`, which starts ELEM_AT on from an object and at a data pointer itself.
+        `/` in an index is the exact quotient. An index that is no whole number of
+        bytes names no address, and the next byte up is taken so that it disagrees."""
+        from fractions import Fraction
+        if not (isinstance(base, ast.Name) and base.id[1:].isdigit()
+                and int(base.id[1:]) in ELEM_OBJ + ELEM_PTR):
+            raise Undecidable("an element of something this harness has no layout for")
+
+        def exact(n):
+            if isinstance(n, ast.BinOp) and isinstance(
+                    n.op, (ast.Div, ast.Add, ast.Sub, ast.Mult)):
+                a, b = exact(n.left), exact(n.right)
+                if isinstance(n.op, ast.Div):
+                    if not b:
+                        raise Undecidable("division by zero")
+                    return Fraction(a, b)
+                return (a + b if isinstance(n.op, ast.Add) else
+                        a - b if isinstance(n.op, ast.Sub) else a * b)
+            return go(n)
+        at = ELEM_AT if int(base.id[1:]) in ELEM_OBJ else 0
+        addr = go(base) + at + exact(index) * 8
+        return int(addr) + (addr != int(addr))
 
     def raw(self, line, word, held, defs, uses):
         """A line printed raw, executed on the CPU against the body's own state.
@@ -511,6 +590,17 @@ class Body:
                 self.bound.add(m.group(1))
                 self.mark(m.group(1), self.rested)
                 continue
+            m = ELMA.match(s)
+            if m:
+                addr = self.ev(f"{m.group(1)}[{m.group(2)}]", addr=True)
+                val = self.ev(m.group(4))
+                if m.group(3):
+                    val = COMPOUND[m.group(3)](self.load(addr), val) & MASK
+                self.store(addr, val)
+                risky = set(REGTOK.findall(m.group(2) + " " + m.group(4)))
+                unbound = (risky & self.written) - self.bound
+                self.writes[addr & MASK] = not unbound and not self.rested
+                continue
             m = FLDA.match(s)
             if m:
                 addr = self.ev(m.group(1)) + int(m.group(2), 16) - _bias(
@@ -566,6 +656,11 @@ def env_for(rng, bind_values: bool, spills=()):
         else:
             cpu[f"x{i}"] = (MEM + 0x1000 + i * 0x600
                             + 16 * rng.randrange(0, 0x20)) & ~0xF
+    # The index registers of `--index`, from the draws already made: small, and x18
+    # even. Nothing else reads them.
+    for i in ELEM_INDEX:
+        n = ((cpu[f"x{i}"] - MEM - 0x1000 - i * 0x600) >> 4) & 0x1f
+        cpu[f"x{i}"] = n if i == ELEM_INDEX[0] else 2 * n
     mem = bytearray(rng.randbytes(MEMSZ))
     for off, reg in (spills.items() if spills else ()):
         at = cpu[f"x{FPR}"] + off - MEM
@@ -684,7 +779,7 @@ class Oracle:
         return clean, wrong, declined, undec, lines
 
 
-def run(cases, trials, seed, preload, verbose) -> dict:
+def run(cases, trials, seed, preload, verbose, index=False) -> dict:
     """The sweep, as totals per outcome class.
 
     A caller that wants the exit code reads `wrong`, which is the only class that is a
@@ -706,7 +801,7 @@ def run(cases, trials, seed, preload, verbose) -> dict:
     envs = [0, 0, 0, 0]                      # agreed, disagreed, declined, undecidable
     worst = []
     for case in range(cases):
-        rows = gen(rng, preload)
+        rows = gen(rng, preload, index)
         try:
             ok, no, dec, und, lines = oracle.score(rows, trials, seed * 10007 + case,
                                                    not preload)
@@ -755,6 +850,8 @@ def main() -> int:
     ap.add_argument("--cases", type=int, default=400)
     ap.add_argument("--trials", type=int, default=12)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--index", action="store_true",
+                    help="draw element accesses too, and score the index they print")
     ap.add_argument("--no-args", dest="preload", action="store_true",
                     help="preload the value registers from memory instead of reading "
                          "them as arguments, so every bare register is a decline")
@@ -781,7 +878,7 @@ def main() -> int:
     if a.cases < 1 or a.trials < 1:
         ap.error("--cases and --trials must be positive")
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    tot = run(a.cases, a.trials, a.seed, a.preload, a.verbose)
+    tot = run(a.cases, a.trials, a.seed, a.preload, a.verbose, a.index)
     if tot.get("encoder"):
         return 2
     return 1 if tot.get("wrong") else 0

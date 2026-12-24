@@ -10,7 +10,8 @@ its slow path) is stripped.
 
 Rules that hold across the module:
 - The output is best-effort display. Smi tag/untag, pointer decompression and 32-bit
-  masks are shown; element addressing collapses `base + index*scale` to `base[index]`.
+  masks are shown; element addressing prints `base[index]`, the index counting
+  elements of the width the access moves (`Lifter._elem_index`).
 - An instruction the lifter does not model is emitted verbatim as the machine's own
   line, so no information is lost and nothing is fabricated.
 - Call arguments are reconstructed where that is safe, by resolving the callee's
@@ -723,13 +724,26 @@ def _mem_uncached(operand: str):
             disp = _imm(ps[1]) or 0
         else:
             index = canon(ps[1])
-            if len(ps) >= 3 and "lsl" in ps[2]:
-                scale = _imm(ps[2].split("lsl")[-1]) or 0
+            if len(ps) >= 3:
+                # `lsl #3`, and an extend that shifts as well: `sxtw #2` (#369).
+                scale = _shift_amount(ps[2])
     return base, disp, index, scale, wb
 
 
+def _index_extend(ops) -> str:
+    """The extend a load or store applies to its index register, `sxtw` in `[x0, w1,
+    sxtw]`, or "" where it has none or no index."""
+    for o in ops:
+        if "[" in o:
+            ps = o[o.find("[") + 1: o.rfind("]")].split(",")
+            word = ps[2].split()[0].lower() if len(ps) >= 3 and ps[2].strip() else ""
+            return word if word in _EXTENDS else ""
+    return ""
+
+
 #: `_mem(operand)` parses a memory operand `[base(, #disp | , index(, lsl #s))](!)` ->
-#: (base, disp, index, scale, writeback) or None.
+#: (base, disp, index, scale, writeback) or None. An extend of the index, `sxtw #s`,
+#: gives its shift as `lsl` does, and `_index_extend` says which extend it is.
 _MEM_CACHE = _Memo(_mem_uncached)
 _mem = _MEM_CACHE.__getitem__
 
@@ -1549,6 +1563,37 @@ def _neg_index(idx: V, scale: int):
         return None
     n = (int(idx.text, 0) << scale) & 0xffffffffffffffff
     return n - (1 << 64) if n >> 63 else None
+
+
+#: A value's text that ends in a shift left by a constant, `t4 << 2`.
+_SHL_TAIL = re.compile(r" << (\d+)\Z")
+
+
+def _pool_width(base_v: "V", width: int) -> int:
+    """The element width `_elem_index` counts an access off `base_v` in: `width`, and
+    none off the pool or a far base of it, whose entries this output names by their
+    byte offset, `pool_0x10` and so `PP[0x12340 + 8]`."""
+    return 0 if base_v.text == "PP" or base_v.text.startswith("pool_base_") else width
+
+
+def _smi_index(ext: str, shift: int, compressed) -> bool:
+    """Whether an index register extended with `ext` and shifted left by `shift` is
+    proved to hold a tagged Smi. `shift` is -1 for the register-offset form of a load or
+    store, `[xB, wI, sxtw]`, and the shift of an `add` otherwise.
+
+    Under compressed pointers the VM extends an index with SXTW exactly where the index
+    is not unboxed, since the upper half of a compressed Smi is garbage:
+    `index_is_32bit = !index_unboxed` (assembler_arm64.cc:2224 and :2267 in 3.12.2),
+    then `add(temp, array, Operand(index, SXTW, shift))` (:2244, :2285) and
+    `Address(array, index, SXTW, Address::Unscaled)` (:2230). The same holds for the
+    arguments read off the frame (il_arm64.cc:108, :119, :137), MemoryCopy
+    (il_arm64.cc:363) and the two string intrinsics (asm_intrinsifier_arm64.cc:1626,
+    :1882). The one SXTW of an untagged register is an `add` with no shift after
+    `AsrImmediate` (assembler_arm64.cc:2238), which the tagged index of a two-byte
+    element shares (:2271), so an `add` that does not shift proves nothing.
+
+    Without compressed pointers none of these forms is emitted, and nothing is proved."""
+    return bool(compressed) and ext == "sxtw" and shift != 0
 
 
 def _num(n: int) -> V:
@@ -11211,7 +11256,9 @@ class Lifter:
                     self.raw_names.add(tmp)
                     v = self._name_of(tmp, v)
                 got.append(v)
-            st.elem[key] = (got[0], got[1], *_r)
+            # The index has a name now, and the register it was read from (the last
+            # field) does not: the index is printed from the name alone.
+            st.elem[key] = (got[0], got[1], *_r[:-1], None) if ri else (got[0], i, *_r)
         return out
 
     def _pin_ask(self, slots: _Slots, loc: str, also, texts, dotted, indexed, at, maybe,
@@ -13159,6 +13206,10 @@ class Lifter:
             if addr is None or addr[1] is _BAD_POST:
                 return self._raw_write(st, mn, op, at) + self._verbatim(st, mn, op, op)
             (base, disp, index, scale, wb), post = addr
+            if index is not None:
+                at = self._const_offset(st, base, index, scale, _index_extend(ops))
+                if at is not None:
+                    disp, index, scale = at, None, 0
             val = g(src)
             delta = disp if wb else post     # how far the base register moves, if at all
             if post:
@@ -13254,8 +13305,8 @@ class Lifter:
                     and not index):
                 self._last_mem = None
                 return self._bump(st, base, delta)
-            # An element access carries no width: the index is already scaled by the
-            # element size, so a 16-byte element is `t3[t4]` either way (#209). Where
+            # An element access carries no width in its spelling. The index counts
+            # elements of the width it moves, so a 16-byte one is `t3[t4]` (#209). Where
             # `_elem_access` declines, it is the store to the address it computes (#308).
             # Each word of an `stp` is its own store, the second one register's width on
             # (#316). The second word uses `ops[1]` and not `pair[0]`, which `canon` has
@@ -13269,14 +13320,17 @@ class Lifter:
             # after (#372).
             words = [(disp, ops[0], val)] + ([(pair[1], ops[1], pair[2])] if pair else [])
             out, cast = list(basedecl), self.cast_at.get((at, base))
+            ext = _index_extend(ops) if index is not None else ""
             second_elem = (pair is not None and base in st.elem and self._elem_access(
-                base, index, scale, st, pair[1]) is not None)
+                base, index, scale, st, pair[1], _access_width(mn, ops[1]),
+                ext) is not None)
             newobj = header = False
             for k, (d, reg, v) in enumerate(words):
                 raw = False
                 if k:
                     v = g(pair[0])
-                elem = (self._elem_access(base, index, scale, st, d)
+                elem = (self._elem_access(base, index, scale, st, d,
+                                          _access_width(mn, reg), ext)
                         if index is not None or base in st.elem else None)
                 if elem is not None:                          # element store
                     # Every element read is named, through any base (#343), and every
@@ -13490,6 +13544,10 @@ class Lifter:
             if addr is None or addr[1] is _BAD_POST:
                 return self._verbatim(st, mn, op, op, dst)
             (base, disp, index, scale, wb), post = addr
+            if index is not None:
+                at = self._const_offset(st, base, index, scale, _index_extend(ops))
+                if at is not None:
+                    disp, index, scale = at, None, 0
             delta = disp if wb else post
             # Two shapes are CONSTRAINED UNPREDICTABLE in the ARM ARM, so no one outcome
             # is the machine's and the row stays raw: a writeback into a loaded register,
@@ -13590,7 +13648,9 @@ class Lifter:
                 st.set(dst, replace(boxed, smi=0))
                 return []
             if index is not None or (base in st.elem and not second):   # element load
-                elem = self._elem_access(base, index, scale, st, disp)
+                elem = self._elem_access(base, index, scale, st, disp,
+                                         _access_width(mn, ops[0]),
+                                         _index_extend(ops) if index is not None else "")
                 if elem is not None:
                     elem = _signed_load(self._elem_read(elem), mn, ops[0])
                     if mn in ("ldrb", "ldurb", "ldrh", "ldurh"):
@@ -13630,8 +13690,9 @@ class Lifter:
             for k, (r, d) in enumerate(words):
                 # A word of an `ldp` off an element address is an element where
                 # `_elem_access` shows it is one, and otherwise the read at its address.
-                v = (self._elem_access(base, None, scale, st, d) if base in st.elem
-                     else None)
+                v = (self._elem_access(base, None, scale, st, d,
+                                       _access_width(mn, ops[k]))
+                     if base in st.elem else None)
                 if v is not None:
                     v = _signed_load(self._elem_read(v), mn, ops[k])
                 else:
@@ -13827,6 +13888,9 @@ class Lifter:
             # stays, and what it may reach is any field (#435).
             whose = (not swap and not scale and sh not in ("asr", "lsr")
                      and self._object_index(idx_v, st))
+            # The register as the walk holds it where the extend proves it a tagged Smi
+            # (`_smi_index`), for `_elem_access` to print the value it tags.
+            tag = idx_v if _smi_index(sh, scale, self.compressed) and not swap else None
             if sh in _EXTENDS:
                 # The index is what the extend reads of the register (#369).
                 idx_v = _extend(idx_v, sh, ops[0].strip()[:1] == "w", self._ubits(idx_v))
@@ -13870,7 +13934,7 @@ class Lifter:
                          None if base_v.at is None else base_v.at[3])
             st.set(dst, total)
             if not numeric or swap:
-                st.elem[dst] = (base_v, idx_v, scale, offs, loose)
+                st.elem[dst] = (base_v, idx_v, scale, offs, loose, tag)
             return []
         if mn == "sub" and len(ops) >= 3:
             b = g(ops[1])
@@ -14072,7 +14136,8 @@ class Lifter:
         shown = self.show(addr, op) if self.show is not None else op
         return self._verbatim(st, mn, op, shown, dst)
 
-    def _elem_access(self, base_reg, index_reg, scale, st: State, disp: int = 0):
+    def _elem_access(self, base_reg, index_reg, scale, st: State, disp: int = 0,
+                     width: int = 0, ext: str = ""):
         """`base[index]` for a computed address, or None where the lifter cannot show that
         the access is an element. The caller then reads it as the address it is.
 
@@ -14080,20 +14145,27 @@ class Lifter:
         xD, xArr, xIdx, lsl #1; ldur wR, [xD, #0xf]` reaches element zero of an Array. The
         data offset depends on the class, which is not known. `_elem_offsets` gives the
         data offsets the address's accesses are made at, and only where there is exactly
-        one is it taken as the element's. The access there is `base[index]` and one k
-        strides on is `base[index + k]`. Every other one, and every one off an address
+        one is it taken as the element's. The access there is `base[index]` and one
+        further on is `base[index + 1]`. Every other one, and every one off an address
         with none or two, returns None (#308).
 
         A frame address has no header to absorb, so its offset is 0. The
-        register-offset form, `[xB, xI]`, has no displacement."""
+        register-offset form, `[xB, xI]`, has no displacement.
+
+        The index printed counts elements of `width` bytes, the bytes the access moves
+        (`_elem_index`). `ext` is the extend of a register-offset form, `sxtw`."""
         if base_reg in st.elem:
             if index_reg is not None:
                 # `[xD, xJ]` off an element address: the address plus a second index,
                 # which the entry's own index does not say.
                 self._elem_lo = 0
-                return V(f"{_wrap(self._leaf(base_reg, st), P_POST)}"
-                         f"[{self._leaf(index_reg, st).text}]", P_POST)
-            base_v, idx_v, s, offs, loose = st.elem[base_reg]
+                base_v = self._leaf(base_reg, st)
+                idx = self._elem_index(self._leaf(index_reg, st), scale,
+                                       _pool_width(base_v, width), 0, None, True)
+                if idx is None:
+                    return None
+                return V(f"{_wrap(base_v, P_POST)}[{idx}]", P_POST)
+            base_v, idx_v, s, offs, loose, tag = st.elem[base_reg]
             claim, reach = self.data_offsets
             if offs is None:
                 at = 0
@@ -14106,8 +14178,9 @@ class Lifter:
             k, rem = divmod(disp - at, 1 << s)
             if rem:
                 return None
-            idx = (idx_v.text if k == 0 else _bin(idx_v, "+", _num(k), P_ADD).text
-                   if k > 0 else _bin(idx_v, "-", _num(-k), P_ADD).text)
+            idx = self._elem_index(idx_v, s, _pool_width(base_v, width), disp - at, tag)
+            if idx is None:
+                return None
             # The lowest field offset the access reaches with an index of zero or more:
             # the data offset with the tag bias, less the strides below the index. 0 where
             # no header was shown, which says nothing about where it is.
@@ -14128,8 +14201,105 @@ class Lifter:
             return V(f"{_wrap(base_v, P_POST)}[{idx}]", P_POST)
         self._elem_lo = 0
         base_v = self._leaf(base_reg, st)
-        idx_v = self._leaf(index_reg, st) if index_reg else V("0", P_ATOM)
-        return V(f"{_wrap(base_v, P_POST)}[{idx_v.text}]", P_POST)
+        held = self._leaf(index_reg, st) if index_reg else V("0", P_ATOM)
+        # `[xB, wI, sxtw]`: the index is what the extend reads of the register, and
+        # with no shift it is a tagged Smi (`_smi_index`).
+        tag = (held if index_reg and not scale and _smi_index(ext, -1, self.compressed)
+               else None)
+        idx_v = (_extend(held, ext, False, self._ubits(held))
+                 if index_reg and ext in _EXTENDS else held)
+        idx = self._elem_index(idx_v, scale, _pool_width(base_v, width), 0, tag, True)
+        if idx is None:
+            return None
+        return V(f"{_wrap(base_v, P_POST)}[{idx}]", P_POST)
+
+    def _const_offset(self, st: State, base: str, index: str, scale: int, ext: str):
+        """The displacement of `[base, index, ext #scale]` where the index register
+        holds a constant, or None. `mov x17, #0x103; str w1, [x0, x17]` is how the VM
+        reaches a field too far for an immediate, and it is `stur w1, [x0, #0x103]`:
+        the field at 0x104 and no element. Not off an element address, which has an
+        index of its own, nor off the pool, whose far entries have their own
+        spelling."""
+        if base in st.elem or base in st.poolbase or _T.roles.get(base) == "PP":
+            return None
+        v = _word(self._leaf(index, st))
+        if not _INT_LITERAL.match(v.text):
+            return None
+        n = int(v.text, 0) & 0xffffffffffffffff
+        if ext in ("sxtw", "uxtw"):
+            n &= 0xffffffff
+            if ext == "sxtw" and n >> 31:
+                n -= 1 << 32
+        elif ext not in ("", "uxtx", "sxtx"):
+            return None
+        n = _to_s64((n << scale) & 0xffffffffffffffff)
+        return n if -(1 << 31) <= n < 1 << 31 else None
+
+    def _elem_index(self, idx_v: V, s: int, width: int, off: int, tag, frac=False):
+        """The text of the index of an element access: which element of `width` bytes is
+        `off` bytes past the address `idx_v << s` adds to the data's start, or None where
+        no index says it.
+
+        `a[i]` reads as element i, so the index counts the bytes the access moves and
+        not the machine's steps. A register that holds a tagged Smi steps by half an
+        element, and prints the value it tags: where the walk saw it tagged (`V.smi`),
+        where its text is a shift left, and where the extend proves it (`tag`, the
+        register as the walk held it; `_smi_index`). A step that is still not the
+        width is divided or multiplied out. `x1[x2 / 4]` is exact for every x2, an
+        element where the quotient is whole and between two where it is not, which is
+        what the machine reads. Rounding it would name an element it may not read.
+
+        With no `width`, a caller that does not know it, the index is the machine's."""
+        if not width:
+            k = off >> s
+            return (idx_v.text if k == 0 else _bin(idx_v, "+", _num(k), P_ADD).text
+                    if k > 0 else _bin(idx_v, "-", _num(-k), P_ADD).text)
+        step = 1 << s
+        word = None
+        if tag is not None and not tag.smi and _INT_LITERAL.match(tag.text):
+            # A constant: the Smi it is, or no Smi where it is odd.
+            word = int(tag.text, 0) & 0xffffffff
+            word = word - (1 << 32) if word >> 31 else word
+            tag = None if word & 1 else tag
+        if tag is not None and step << 1 == width:
+            val = _smi_untag(tag) if word is None else _num(word >> 1)
+            step = width
+        elif idx_v.smi:
+            val, step = _smi_value(idx_v), step << 1
+        else:
+            val = idx_v
+            m = _SHL_TAIL.search(val.text) if val.prec == P_SHIFT else None
+            tops = _top_level_ops(val.text) - {"<<"} if m else ()
+            if step < width and m and int(m.group(1)) < 6 and (
+                    val.text.count(" << ") == 1
+                    and all(_BINOP_PREC[o] > P_SHIFT for o in tops)):
+                # `t4 << 2`, `t8 + 1 << 1`: the rows scaled the index themselves, and
+                # the shift is the last thing the text does.
+                inner = val.text[:m.start()]
+                val = V(inner, min((_BINOP_PREC[o] for o in _top_level_ops(inner)),
+                                   default=P_POST), calc=True)
+                step <<= int(m.group(1))
+        if _INT_LITERAL.match(val.text):
+            n, rem = divmod(int(val.text, 0) * step + off, width)
+            if rem and frac:
+                # Exact, as below: a caller with a register offset (`frac`) has no
+                # other spelling for the access.
+                return _bin(_num(int(val.text, 0) * step), "/", _num(width), P_MUL).text
+            return None if rem else _num(n).text
+        if step > width:
+            val, step = _bin(val, "*", _num(step // width), P_MUL), width
+        if step < width:
+            # Bytes past a whole step have no place in the quotient.
+            if off % step:
+                return None
+            if off:
+                val = _bin(val, "+" if off > 0 else "-", _num(abs(off) // step), P_ADD)
+            return _bin(val, "/", _num(width // step), P_MUL).text
+        k, rem = divmod(off, width)
+        if rem:
+            return None
+        return (val.text if k == 0 else _bin(val, "+", _num(k), P_ADD).text
+                if k > 0 else _bin(val, "-", _num(-k), P_ADD).text)
 
     def _assign(self, lhs: V, rhs: V, note: bool = True) -> str:
         """`lhs = rhs;`, with the Smi note on a constant unless `note` is False, for a

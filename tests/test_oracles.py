@@ -437,6 +437,34 @@ def test_the_memory_oracle_catches_a_stale_field_expression():
         expr.Lifter._pin_mem = pin
 
 
+def test_the_index_oracles_catch_an_index_in_the_machines_unit():
+    """`irfuzz --index` and `pbfuzz --index` read `a[i]` as the bytes of element i and
+    compare them with what the CPU read or wrote. With the index printed in the
+    machine's unit again, a tagged register or a byte offset as it stands, both have
+    to disagree, or they score nothing."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_the_index_oracles_catch_an_index_in_the_machines_unit")
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz
+    import pbfuzz
+    from jadart import expr
+
+    assert irfuzz.verify_index_encodings() == []
+    assert irfuzz.run_index(count=80, trials=12, seed=3, verbose=False) == 0
+    got = pbfuzz.run(60, 6, 3, False, False, index=True)
+    assert got["wrong"] == 0 and got["clean"] > 30, got
+
+    real = expr.Lifter._elem_index
+    try:
+        expr.Lifter._elem_index = (
+            lambda self, idx_v, s, width, off, tag, frac=False:
+            real(self, idx_v, s, 0, off, None))
+        assert irfuzz.run_index(count=80, trials=12, seed=3, verbose=False) != 0
+        assert pbfuzz.run(60, 6, 3, False, False, index=True)["wrong"] > 0
+    finally:
+        expr.Lifter._elem_index = real
+
+
 def test_the_control_flow_memory_oracle_catches_every_defect_it_found():
     """Teeth for `--cfgmem`, the only instrument that reads the printed program AS A
     PROGRAM: statements in order, on the path the CPU took.

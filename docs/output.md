@@ -162,6 +162,28 @@ r8 and r9, so `a1` is what arrived in rsi. Three spellings are more common there
 - a 32-bit value prints `& 0xffffffff` or `.toUnsigned(32)` where a write cleared the
   upper half.
 
+## Elements
+
+`x1[x2]` is element `x2` of the data `x1` holds: the access is `x2` strides past the
+first element, and a stride is the number of bytes the access moves. The index counts
+elements whatever unit the machine register counts in. A register that holds a tagged
+Smi prints the value it tags, `t0[t1.toSigned(32) >> 1]`. One that the code shifted
+prints what it shifted.
+
+Where the register's unit is not the element's, the index says so with exact
+arithmetic and does not round. `x1[x2 / 8]` is an eight-byte access `x2` bytes into
+the data, so it is element `x2 / 8` only where that is whole. Without compressed
+pointers a tagged index prints this way, `x1[x2 / 2]`. `x1[x2 * 4]` is a one-byte
+access at four times `x2`.
+
+Under compressed pointers the compiler sign-extends an index register from 32 bits
+exactly where it holds a tagged Smi, and the lifter takes that as proof of the tag.
+
+The base is where element 0 is counted from. For an object it is the object, and the
+header before the data is left out. A base in parentheses, `(t1 + 15)[t0]`, is an
+address the code computed, and element 0 is at that address. The width of an element
+is not printed.
+
 ## Addresses
 
 Every address Jadart prints is a virtual address: the value of the exported symbol
