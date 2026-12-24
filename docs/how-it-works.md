@@ -30,6 +30,12 @@ writes the objects the VM needs at startup, not a description of the program.
 Through Dart 3.12 there are two of each, one pair for the VM and one for the app. From
 3.13 there is one pair.
 
+Jadart finds the images by what the loader uses once the library is mapped: the
+symbols of the dynamic table and the addresses of the loadable segments. It does not
+follow the section headers to them, since a section header can point at bytes the
+program never uses. Where the file leaves open which table or symbol a loader would
+take, it is refused.
+
 ## What survives
 
 | in the binary | not in the binary |
