@@ -500,6 +500,66 @@ def test_a_lone_surrogate_in_a_string_is_kept_and_printed_as_an_escape(tmp_path,
     assert _rodata_string(blob, 0, 16, 8, "<Q", Table) == want
 
 
+def test_the_root_of_an_app_with_deferred_components_is_filled_to_its_end(capsys):
+    # An app with deferred components (Play feature delivery) has loading units: the
+    # root libapp.so and a libapp.so-N.part.so for each. The root's Code cluster holds
+    # the Code of every unit, and its fill has the deferred ones after the root's own
+    # (CodeDeserializationCluster::ReadFill, app_snapshot.cc:2995-3064 at 3.14.5).
+    # The walk read the root's own only, so every such app ended "the stream is
+    # desynced". tests/fixtures/deferred is one, built as the README there says.
+    from jadart import cli
+    from jadart.clusters import Cluster
+    from jadart.disasm import load_instructions
+    from jadart.fillwalk import _fill_code
+    from jadart.stream import ReadStream
+    from helpers import _capstone_available
+    root = os.path.join(ROOT, "tests/fixtures/deferred/lib/arm64-v8a/libapp.so")
+
+    prog = recover_program(root)
+    names = {c.name for c in prog.classes}
+    assert {"RootAccount", "Vault", "Ledger"} <= names
+    # A unit's own constants are in its own file, with its code.
+    texts = set(prog.strings.values())
+    assert "root account " in texts and "deferred: short by " not in texts
+    _image, fr, _hdr = load_instructions(root)
+    by_ref = {ref: fr.strings.get(name) for ref, name, _owner, _kind in fr.functions}
+    deferred = {by_ref.get(ref) for ref in fr.deferred_owners}
+    assert {"withdrawDeferred", "describeDeferred", "deferredNames", "moreGreeting",
+            "total"} <= deferred, sorted(map(str, deferred))
+    owners = {owner for _ref, owner, _index in fr.codes}
+    assert "rootDescribe" in {by_ref.get(ref) for ref in owners}
+    assert "rootDescribe" not in deferred and not owners & fr.deferred_owners
+
+    # The gates hold on it, and a method of a deferred unit says where its code is.
+    if _capstone_available():
+        assert cli.main(["verify", root]) == 0
+        assert "Tier A 13/13" in capsys.readouterr().out
+        assert cli.main(["decompile", root, "Vault"]) == 0
+        out = capsys.readouterr().out
+        assert ("  withdrawDeferred();  // its code is in a deferred unit, not in "
+                "this file\n") in out
+        assert cli.main(["decompile", root, "RootAccount"]) == 0
+        assert '"root account "' in capsys.readouterr().out
+
+    # The fill alone, on a cluster of one Code of the root unit and two deferred: a
+    # payload_info for the first only, and six refs for each.
+    cl = Cluster(index=0, cid=0, canonical=False, immutable=False, pattern="code",
+                 name="CodeCid", count=1, start_ref=50, stop_ref=53, alloc_start=0,
+                 alloc_end=0, main_count=1)
+    one = bytes([0x80 + n for n in range(1, 7)])
+    st = ReadStream(bytes([0x80 + 9]) + one * 3 + b"\xff")
+    codes, later = [], []
+    _fill_code(st, cl, codes, [0], {}, False, later)
+    assert st.pos == 1 + 18, "the fill of the two deferred Code was not read"
+    assert codes == [(50, 1, 0)] and later == [1, 1]
+
+    # A unit's own file is refused as what it is.
+    assert cli.main(["info", root + "-2.part.so"]) == 2
+    said = capsys.readouterr().err
+    assert "this reads as a deferred loading unit of an app" in said
+    assert "13599 base objects, which are the root unit's" in said
+
+
 def test_routing_follows_the_epoch_not_the_bundled_table():
     # Routing rules are written against class NAMES; the cid map they produce must be
     # rebuilt per epoch, or an older binary gets 3.12's numbering applied to it.

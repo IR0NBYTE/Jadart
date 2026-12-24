@@ -774,14 +774,15 @@ def decompile_class(path, class_name: str, max_methods: int = None,
 
 def _elsewhere(image, fr, ref) -> str:
     """What to print for a function with no Code of its own whose `code_index` names a
-    body another function owns (disasm.shared_bodies): where that body is. "" for any
-    other function."""
+    body another function owns (disasm.shared_bodies), or whose Code is in a deferred
+    unit's own file: where it is. "" for any other function."""
     from .disasm import addr_label, shared_bodies
-    for pc, refs in shared_bodies(image, fr).items():
-        if ref in refs:
-            return (f"no code (of its own: the body at {addr_label(image, pc)}, "
-                    f"with other functions)")
-    return ""
+    if ref in fr.deferred_owners:
+        return "its code is in a deferred unit, not in this file"
+    pc = shared_bodies(image, fr).body.get(ref)
+    return "" if pc is None else (
+        f"no code (of its own: the body at {addr_label(image, pc)}, "
+        "with other functions)")
 
 
 def emit_tier0(prog: Program, name_filter: str | None = None) -> str:

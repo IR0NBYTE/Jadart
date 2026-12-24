@@ -253,7 +253,8 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
              "failing."] + versions.place_unknown(version_hash)))
 
     if epoch is not None:
-        _check_header(which, kind, num_base_objects, epoch)
+        _check_header(which, kind, num_base_objects, epoch,
+                      (num_objects, num_clusters))
 
     first_cid = None
     if num_clusters > 0 and epoch is not None:
@@ -269,7 +270,7 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
         first_cluster_cid=first_cid, epoch=epoch, arch=arch)
 
 
-def _check_header(which: str, kind: int, base_objects: int, epoch):
+def _check_header(which: str, kind: int, base_objects: int, epoch, after=(0, 0)):
     """Refuse a header the VM would not load as an app's AOT snapshot. Raises InputError.
 
     The checks are on the header alone, so `info` refuses as well, lenient or not. The
@@ -290,6 +291,19 @@ def _check_header(which: str, kind: int, base_objects: int, epoch):
     # Deserializer::Deserialize FATALs when the count differs from what AddBaseObjects
     # provided (app_snapshot.cc:9983 at 3.13.0). Every ref would be off by the difference.
     if base_objects != epoch.base_objects:
+        # A deferred loading unit writes the hash of its program ahead of the counts
+        # (FullSnapshotWriter::WriteUnitSnapshot, app_snapshot.cc:10199-10215 at
+        # 3.14.5), so its counts are read one place late: `after` holds its base
+        # objects, which are all the objects of the root unit, and its own total.
+        if epoch.base_objects < after[0] <= after[1]:
+            raise InputError(
+                f"{which}: this reads as a deferred loading unit of an app, a "
+                f"libapp.so-N.part.so of a deferred component. Where a program "
+                f"snapshot counts its {epoch.base_objects} base objects it has its "
+                f"program's hash, and then {after[0]} base objects, which are the "
+                f"root unit's. jadart reads the app's libapp.so, which holds the "
+                f"classes and function names of every unit. A unit's own code and "
+                f"constants are not read.")
         raise InputError(
             f"{which}: header declares {base_objects} base objects, and a Dart "
             f"{epoch.dart} program snapshot has exactly {epoch.base_objects} (null, "

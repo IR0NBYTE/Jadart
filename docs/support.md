@@ -182,5 +182,9 @@ stable nor a beta tag. Such a build is refused until someone identifies it.
   table; a stripped one has lost them.
 - `export` and `decompile` cut a function of more than 4,000 instructions and mark it
   `TRUNCATED`. `lift` and `disasm` print the one function they are asked for whole.
-- Deferred components (split snapshots) are not read.
+- Of an app with deferred components the root `libapp.so` is read: every class and
+  function name, and the code of the root unit. A function of a deferred unit is
+  listed with a note that its code is elsewhere. The unit files themselves
+  (`libapp.so-2.part.so`) are refused by name, so their code and constants are not
+  read.
 - There is no graphical interface.

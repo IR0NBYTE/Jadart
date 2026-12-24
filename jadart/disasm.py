@@ -816,8 +816,8 @@ def _shared_ranges(image: InstrImage, fr) -> dict:
     """Function ref -> the CodeRange of its body, for the Functions of a shared body
     (shared_bodies). `image.code_ranges` has it under the Code's owner alone."""
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
-    return {ref: by_pc[pc] for pc, refs in shared_bodies(image, fr).items()
-            if pc in by_pc for ref in refs}
+    return {ref: by_pc[pc] for ref, pc in shared_bodies(image, fr).body.items()
+            if pc in by_pc}
 
 
 def _printed_name(image: InstrImage, fr, name: str, cr) -> str:
@@ -1063,6 +1063,7 @@ class Shared(dict):
     named: frozenset = frozenset()
     classed: frozenset = frozenset()
     static: dict = {}
+    body: dict = {}         # Function ref -> the pc of its body, the other way round
     spelled: dict = {}      # what shared_names has answered
 
     def owners(self, pc) -> tuple:
@@ -1114,6 +1115,7 @@ def shared_bodies(image: InstrImage, fr) -> Shared:
         if len(bits) == 1 and None not in bits:
             static[pc] = bits.pop()
     out.named, out.classed, out.static = frozenset(named), frozenset(classed), static
+    out.body = {ref: pc for pc, refs in out.items() for ref in refs}
     out.spelled = {}
     try:
         image._shared = (fr, out)
@@ -1150,7 +1152,7 @@ def shared_names(image: InstrImage, fr, pc_offset: int, raw: bool = False) -> li
     if raw not in shared.spelled:
         S = fr.strings if raw else fr.names
         cls = {ref: S.get(nr, "") for ref, nr, _cid, _s in fr.classes}
-        body = {ref: pc for pc, refs in shared.items() for ref in refs}
+        body = shared.body
         got = {pc: [] for pc in shared}
         for ref, nr, ow, _kt in fr.functions:
             if ref in body:

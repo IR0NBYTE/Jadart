@@ -70,3 +70,26 @@ which is not committed (about 400 MB). Tests that need it skip when it is absent
 compiles them. An older Dart is given a copy that states level 2.12 and is the same text
 otherwise. `tools/engine_corpus.py` builds them with the compilers of one Flutter
 release and runs the gates on the result. No build of them is committed.
+
+## The deferred app
+
+`deferred/` is a program with two deferred imports, built for Android arm64 with the
+compilers of Flutter 3.50.4 (Dart 3.14.4). `lib/arm64-v8a/libapp.so` is its root loading
+unit and `libapp.so-2.part.so` beside it the unit of `vault.dart`, under the names an
+APK gives them. The source is in `deferred/app/lib/`. It is a plain Dart program
+compiled against Flutter's platform file, not a Flutter app.
+
+The front end is the Dart SDK's. The platform file and `gen_snapshot` are the engine
+artifacts `tools/engine_corpus.py` fetches (`flutter_patched_sdk_product.zip` and
+`android-arm64-release/linux-x64.zip`). From `tests/fixtures/deferred/app`:
+
+```bash
+dart-sdk/bin/dartaotruntime dart-sdk/bin/snapshots/gen_kernel_aot.dart.snapshot \
+    --target=flutter --platform flutter_patched_sdk_product/platform_strong.dill \
+    --aot --tfa -Ddart.vm.product=true --packages package_config.json \
+    -o app.dill package:deferred/main.dart
+gen_snapshot --deterministic --snapshot_kind=app-aot-elf --elf=libapp.so --strip \
+    --loading_unit_manifest=manifest.json app.dill
+```
+
+The third file it writes, `libapp.so-3.part.so`, is not committed.
