@@ -13330,9 +13330,29 @@ class Lifter:
             # instruction is kept.
             return self._verbatim(st, mn, op, op, dst)
         if mn in ("scvtf", "ucvtf") and len(ops) >= 2 and "." not in ops[1]:
-            st.set(canon(ops[0]), V(f"{_wrap(g(canon(ops[1])), P_POST)}.toDouble()", P_POST))
+            # `.toDouble()` converts a signed 64-bit integer, which is `scvtf dN, xM`.
+            # A w source is read as 32 bits, signed or unsigned, and says so unless the
+            # value proves it. An unsigned 64-bit source has no spelling, and a single
+            # precision result is rounded again, so both stay raw.
+            src = g(canon(ops[1]))
+            if src.smi:
+                src = _word(src)
+            if ops[1].strip()[:1] == "w":
+                fits = self._ubits(src)
+                if mn == "scvtf":
+                    src = src if fits <= 31 else _signed32(src)
+                else:
+                    src = src if fits <= 32 else _narrow(src)
+            elif mn == "ucvtf" and not (self._ubits(src) <= 63 or _fits(src, 63)):
+                src = None
+            if src is None or ops[0].strip()[:1] != "d":
+                return self._verbatim(st, mn, op, op, canon(ops[0]))
+            st.set(canon(ops[0]), V(f"{_wrap(src, P_POST)}.toDouble()", P_POST))
             return []
-        if mn.startswith("fcvtz") and len(ops) >= 2 and "." not in ops[1]:
+        if mn == "fcvtzs" and len(ops) >= 2 and "." not in ops[1] and (
+                ops[0].strip()[:1] == "x"):
+            # `.toInt()` truncates to a signed 64-bit integer. `fcvtzs wN` stops at 32
+            # bits and `fcvtzu` at zero, which it does not say: those stay raw.
             st.set(canon(ops[0]), V(f"{_wrap(g(canon(ops[1])), P_POST)}.toInt()", P_POST))
             return []
         if mn == "fcvt" and len(ops) >= 2 and _scalar_fp_ops(ops):

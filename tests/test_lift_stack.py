@@ -272,6 +272,38 @@ def test_fp_scalar_arithmetic_lifts():
     assert "d1 / (d3 - d4)" in body, body
 
 
+def test_a_conversion_says_the_width_and_the_sign_it_reads():
+    """`.toDouble()` converts a signed 64-bit integer and `.toInt()` makes one. The other
+    forms read 32 bits, or read the integer unsigned, or stop at 32 bits, and each used
+    to print as if it were one of those two."""
+    def last(*rows):
+        return [ln.strip() for ln in _lift_asm(list(rows) + [("ret", "")]).splitlines()]
+
+    # A w source is its low 32 bits, signed for `scvtf` and unsigned for `ucvtf`.
+    assert last(("scvtf", "d0, w1")) == ["return x1.toSigned(32).toDouble();"]
+    assert last(("ucvtf", "d0, w1")) == ["return x1.toUnsigned(32).toDouble();"]
+    # An unsigned 64-bit integer, a result rounded to single precision, a conversion
+    # that saturates at 32 bits and one that saturates at zero have no spelling.
+    for row in (("ucvtf", "d0, x1"), ("scvtf", "s0, x1")):
+        assert last(row) == [" ".join(row), "return d0;"], row
+    for row in (("fcvtzs", "w0, d0"), ("fcvtzu", "x0, d0"), ("fcvtzu", "w0, d0")):
+        assert last(row) == [" ".join(row), "return x0;"], row
+    # Guards. What the value proves is not said again: the Smi untag compiled code
+    # converts, a byte, a sign-extended load, and a masked unsigned 64-bit source.
+    assert last(("scvtf", "d0, x1")) == ["return x1.toDouble();"]
+    assert last(("fcvtzs", "x0, d0")) == ["return d0.toInt();"]
+    assert last(("ldur", "w1, [x2, #7]"), ("sbfx", "x1, x1, #1, #0x1f"),
+                ("scvtf", "d0, w1")) == [
+        "return (x2.field_0x8.toSigned(32) >> 1).toDouble();"]
+    for mn in ("scvtf", "ucvtf"):
+        assert last(("ldurb", "w1, [x2, #7]"), (mn, "d0, w1")) == [
+            "return x2.field1_0x8.toDouble();"], mn
+    assert last(("ldursw", "x1, [x2, #7]"), ("scvtf", "d0, w1")) == [
+        "return (x2.field_0x8 << 32 >> 32).toDouble();"]
+    assert last(("and", "x1, x1, #0xffff"), ("ucvtf", "d0, x1")) == [
+        "return (x1 & 0xffff).toDouble();"]
+
+
 def test_fmov_between_int_and_fp_is_not_a_move():
     # `fmov x0, d0` reinterprets the bits; modelling it as a move would invent a numeric
     # equality between an integer and a double.
