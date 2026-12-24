@@ -6,7 +6,7 @@ Where arguments are on the stack, [x15+0] is the last one.
 
 What the hook claims is what the snapshot proves:
 - The entry. A Code object with a monomorphic entry opens on the miss handler. Calls
-  land AOT_ENTRY_OFFSET bytes in, and the hook goes there (disasm.load_instructions).
+  land disasm.aot_entry_offset bytes in, and the hook goes there.
 - The convention, in part. Before 3.4 everything is on the stack, and so it is in every
   version for the kinds in STACK_KINDS. For every other function 3.4 passes fixed
   parameters in registers unless the function is generic or the global type flow

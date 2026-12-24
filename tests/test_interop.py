@@ -28,6 +28,22 @@ def test_interop_addresses_follow_the_anchor():
     assert image.text[bw.pc_offset:bw.pc_offset + 4] == bytes.fromhex("237040f8")  # ldur x3,[x1,7]
 
 
+def test_the_entry_is_an_instruction_earlier_through_dart_2_18():
+    """Through 2.18 one load reads the class id, so the class check ahead of the normal
+    entry is an instruction shorter on arm64 and arm (object.h:5482-5503 at 2.18.6). A
+    hook put at +24 there lands after the first instruction of the prologue."""
+    from jadart import disasm, versions
+    seen = set()
+    for e in versions.known_epochs():
+        old = tuple(int(x) for x in e.dart.split(".")[:2]) < (2, 19)
+        seen.add(old)
+        assert disasm.aot_entry_offset(e, "arm64") == (20 if old else 24), e.dart
+        assert disasm.aot_entry_offset(e, "arm") == (12 if old else 16), e.dart
+        assert disasm.aot_entry_offset(e, "x64") == 22, e.dart
+        assert disasm.aot_entry_offset(e, "ia32") is None
+    assert seen == {True, False}
+
+
 def test_interop_entry_offset_only_on_monomorphic_ranges():
     """A monomorphic-entry Code enters AOT_ENTRY_OFFSET in; every such range on the clean
     fixture has `br x16` at +4, the switchable-call miss handler, and no other range does."""
