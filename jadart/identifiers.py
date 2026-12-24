@@ -85,8 +85,12 @@ class Reference:
 class Shapes:
     """One build's functions, digested for pairing across programs."""
 
-    def __init__(self, side):
+    def __init__(self, side, reference: bool = False):
         from . import diff
+        #: Set for a reference build: the classes that may not witness, by library url.
+        #: Its own code is no reference for another app. Two apps started from one
+        #: template hold the same instructions for a root widget that each named itself.
+        self._own = _own_code(side) if reference else None
         words, n4, cands = side.words()
         side.find_static_table(words, cands)
         side.shapes(words, n4, cands, side.static_offset)
@@ -154,6 +158,9 @@ class Shapes:
         key = s._class.get(ref)
         if not key or not key[1]:
             return None
+        if self._own is not None and self._own(
+                s.fr.library_urls.get(s.fr.class_library.get(ref), "") or ""):
+            return None
         return key[1], self._layout(ref)
 
     def _layout(self, ref: int) -> str:
@@ -208,6 +215,24 @@ class Shapes:
         return self._unique
 
 
+def _own_code(side):
+    """A test of a library url: whether a class of that library is the app's own in the
+    build `side`. The app's own package is the one whose library has the top-level
+    `main`. Where that is not one package, everything but the Dart and Flutter
+    libraries counts as the app's own."""
+    fr, libs = side.fr, set()
+    for _ref, name_ref, owner, _kt in fr.functions:
+        if fr.strings.get(name_ref) == "main" and \
+                side._class.get(owner, ("", "?"))[1] in ("", "::"):
+            libs.add(fr.library_urls.get(fr.class_library.get(owner), "") or "")
+    lib = libs.pop() if len(libs) == 1 else ""
+    package = re.match(r"package:[^/]+/", lib)
+    own = package.group(0) if package else lib
+    if own and not own.startswith(("dart:", "package:flutter/")):
+        return lambda url: url.startswith(own)
+    return lambda url: not url.startswith(("dart:", "package:flutter/"))
+
+
 def _plain(name: str) -> bool:
     """Whether a name can be written to a signature file as it is."""
     return _PLAIN.fullmatch(name) is not None
@@ -219,7 +244,7 @@ def reference(side, flutter: str = "") -> Reference:
     ref = Reference(source=side.src.label, version=side.version or "", flutter=flutter)
     if side.obfuscated:
         return ref
-    shapes = Shapes(side)
+    shapes = Shapes(side, reference=True)
     tables = shapes.unique()
     for i in range(side.n):
         mine = tuple(hs[i] if table.get(hs[i]) == i else None for hs, table in
