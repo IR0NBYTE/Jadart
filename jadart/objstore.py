@@ -1906,9 +1906,72 @@ ROOTS_2_14 = RootLayout(
     #: build_generic_method_extractor_code, build_nongeneric_method_extractor_code.
     unnamed=frozenset({141, 142}))
 
+#: Dart 2.13.4. 185 roots, ending at `slow_tts_stub`; 54 of them Code.
+_STUBS_2_13: dict[int, str] = {
+    132: 'DispatchTableNullError',
+    133: 'LateInitializationErrorSharedWithFPURegs',
+    134: 'LateInitializationErrorSharedWithoutFPURegs',
+    135: 'NullErrorSharedWithFPURegs',
+    136: 'NullErrorSharedWithoutFPURegs',
+    137: 'NullArgErrorSharedWithFPURegs',
+    138: 'NullArgErrorSharedWithoutFPURegs',
+    139: 'NullCastErrorSharedWithFPURegs',
+    140: 'NullCastErrorSharedWithoutFPURegs',
+    141: 'RangeErrorSharedWithFPURegs',
+    142: 'RangeErrorSharedWithoutFPURegs',
+    143: 'AllocateMintSharedWithFPURegs',
+    144: 'AllocateMintSharedWithoutFPURegs',
+    145: 'StackOverflowSharedWithFPURegs',
+    146: 'StackOverflowSharedWithoutFPURegs',
+    147: 'AllocateArray',
+    148: 'AllocateInt8Array',
+    149: 'AllocateUint8Array',
+    150: 'AllocateUint8ClampedArray',
+    151: 'AllocateInt16Array',
+    152: 'AllocateUint16Array',
+    153: 'AllocateInt32Array',
+    154: 'AllocateUint32Array',
+    155: 'AllocateInt64Array',
+    156: 'AllocateUint64Array',
+    157: 'AllocateFloat32Array',
+    158: 'AllocateFloat64Array',
+    159: 'AllocateFloat32x4Array',
+    160: 'AllocateInt32x4Array',
+    161: 'AllocateFloat64x2Array',
+    162: 'AllocateContext',
+    163: 'AllocateObject',
+    164: 'AllocateObjectParameterized',
+    165: 'AllocateUnhandledException',
+    166: 'CloneContext',
+    167: 'WriteBarrierWrappers',
+    168: 'ArrayWriteBarrier',
+    169: 'Throw',
+    170: 'ReThrow',
+    171: 'AssertBoolean',
+    172: 'InstanceOf',
+    173: 'InitStaticField',
+    174: 'InitInstanceField',
+    175: 'InitLateInstanceField',
+    176: 'InitLateFinalInstanceField',
+    177: 'CallClosureNoSuchMethod',
+    178: 'DefaultTypeTest',
+    179: 'DefaultNullableTypeTest',
+    180: 'TopTypeTypeTest',
+    181: 'NullableTypeParameterTypeTest',
+    182: 'TypeParameterTypeTest',
+    183: 'UnreachableTypeTest',
+    184: 'SlowTypeTest',
+}
+ROOTS_2_13 = RootLayout(
+    count=185, stubs=_STUBS_2_13,
+    #: Code-typed roots OBJECT_STORE_STUB_CODE_LIST does not name:
+    #: build_method_extractor_code.
+    unnamed=frozenset({131}))
+
 #: SDK release -> its root layout. The key is the release the layout was generated
 #: from, and an Epoch looks itself up by the release it names.
 LAYOUTS: dict[str, RootLayout] = {
+    '2.13.4': ROOTS_2_13,
     '2.14.4': ROOTS_2_14,
     '2.15.1': ROOTS_2_15,
     '2.16.2': ROOTS_2_16,

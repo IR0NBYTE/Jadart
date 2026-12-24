@@ -255,9 +255,13 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
     next_ref = num_base_objects + 1     # kFirstReference=1; base objs fill [1..num_base]
     clusters: list[Cluster] = []
 
+    apart = getattr(epoch, "canonical_clusters_first", False)
     for i in range(num_clusters):
-        tag = read_tag()
-        cid, canon, imm = tag_decode(tag)
+        if apart:
+            # ReadCid, and canonical by its place in the list.
+            cid, canon, imm = st.read_int(), i < st.canonical_clusters, False
+        else:
+            cid, canon, imm = tag_decode(read_tag())
         pattern = _pattern_for(cid, epoch, arch, is_root_unit)
         alloc_start = st.pos
         lengths = None
@@ -309,9 +313,13 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
                 run += st.read_unsigned() << shift
                 offsets.append(run)
             csl = None
-            if is_root_unit and canon:
+            # Through 2.13 the String cluster of a root unit has the layout wherever it
+            # stands, and only Type's layout counts the objects left out of the set
+            # (RODataDeserializationCluster::ReadAlloc and WriteCanonicalSetLayout,
+            # clustered_snapshot.cc:2756 and :565-579 at 2.13.4).
+            if is_root_unit and (_names.get(cid) == "StringCid" if apart else canon):
                 table_length = st.read_unsigned()
-                first_element = st.read_unsigned()
+                first_element = 0 if apart else st.read_unsigned()
                 gaps = [st.read_unsigned() for _ in range(count - first_element)]
                 csl = (table_length, first_element, gaps)
             start_ref = next_ref
@@ -322,6 +330,14 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
                 count=count, start_ref=start_ref, stop_ref=next_ref,
                 alloc_start=alloc_start, alloc_end=st.pos, lengths=None,
                 rodata_offsets=offsets, csl=csl))
+            continue
+
+        if (getattr(epoch, "wsr_cluster_bare", False)
+                and _names.get(cid) == "WeakSerializationReferenceCid"):
+            clusters.append(Cluster(
+                index=i, cid=cid, canonical=canon, immutable=imm, pattern=pattern,
+                name=_names[cid], count=0, start_ref=next_ref, stop_ref=next_ref,
+                alloc_start=alloc_start, alloc_end=st.pos, lengths=None))
             continue
 
         count = st.read_unsigned()
@@ -350,12 +366,13 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
             # Code here has the full fill. DiscardedBit must not be read out of these
             # words: it is never set, and 3.14 put CanBeDeoptimizedBit ahead of it, so bit
             # 3 became AliveBit (#449).
-            bits = [st.read_int() for _ in range(count)]
-            if epoch.code_text_inline:
+            state_later = getattr(epoch, "code_state_in_fill", False)
+            bits = [] if state_later else [st.read_int() for _ in range(count)]
+            if epoch.code_text_inline and not state_later:
                 # Through 2.15 a discarded Code is here, and its fill is shorter.
                 lengths = [bool(b >> 3 & 1) for b in bits]
             deferred = st.read_unsigned()
-            for _ in range(deferred):
+            for _ in range(0 if state_later else deferred):
                 st.read_int()
             advance = count + deferred
             code_main_count = count      # non-deferred codes
@@ -375,7 +392,8 @@ def walk_alloc(st: ReadStream, num_base_objects: int, num_objects: int,
         if (cid in r.csl_cids and is_root_unit and canon
                 and not (vm and pattern == STRING)):
             table_length = st.read_unsigned()
-            first_element = st.read_unsigned()
+            first_element = (0 if apart and _names.get(cid) != "TypeCid"
+                             else st.read_unsigned())
             num_gap = count - first_element
             gaps = [st.read_unsigned() for _ in range(num_gap)]     # FillGap
             csl = (table_length, first_element, gaps)

@@ -235,10 +235,15 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
     # The counts a release adds sit between the three above and the two below
     # (Epoch.header_counts).
     inline = epoch is not None and epoch.code_text_inline
+    apart = epoch is not None and epoch.canonical_clusters_first
+    if apart:
+        # Canonical clusters, then the others, then the field table's length, and no
+        # instructions table (Epoch.canonical_clusters_first).
+        num_canonical, num_clusters = num_clusters, num_clusters + st.read_unsigned()
     for _ in range(epoch.header_counts - (4 if inline else 5)
                    if epoch is not None else 0):
         st.read_unsigned()
-    instr_table_len = st.read_unsigned()
+    instr_table_len = 0 if apart else st.read_unsigned()
     # No table in the data image, so no offset of one (Epoch.code_text_inline).
     instr_table_rodata_offset = 0 if inline else st.read_unsigned()
     if epoch is None and strict:
@@ -258,8 +263,11 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
 
     first_cid = None
     if num_clusters > 0 and epoch is not None:
-        tag = st.read_uint32_tag()
-        first_cid, _canon, _imm = epoch.tag.decode(tag)
+        if apart:
+            first_cid = st.read_int()
+        else:
+            tag = st.read_uint32_tag()
+            first_cid, _canon, _imm = epoch.tag.decode(tag)
 
     return SnapshotHeader(
         which=which, length=length, kind=kind, version_hash=version_hash,

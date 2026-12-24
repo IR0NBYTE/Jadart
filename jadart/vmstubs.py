@@ -1083,8 +1083,48 @@ InstantiateTypeArguments InstantiateTypeArgumentsMayShareInstantiatorTA
 InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher UnknownDartCode
 """.split())
 
+#: Dart 2.13.4. 119 stubs.
+_VM_2_13_4 = tuple("""
+GetCStackPointer JumpToFrame RunExceptionHandler DeoptForRewind WriteBarrier
+WriteBarrierWrappers ArrayWriteBarrier AllocateArray AllocateInt8Array
+AllocateUint8Array AllocateUint8ClampedArray AllocateInt16Array AllocateUint16Array
+AllocateInt32Array AllocateUint32Array AllocateInt64Array AllocateUint64Array
+AllocateFloat32Array AllocateFloat64Array AllocateFloat32x4Array AllocateInt32x4Array
+AllocateFloat64x2Array AllocateMintSharedWithFPURegs AllocateMintSharedWithoutFPURegs
+AllocateContext AllocateObject AllocateObjectParameterized AllocateObjectSlow
+AllocateUnhandledException CloneContext CallToRuntime LazyCompile CallBootstrapNative
+CallNoScopeNative CallAutoScopeNative FixCallersTarget CallStaticFunction
+OptimizeFunction InvokeDartCode DebugStepCheck SwitchableCallMiss
+MonomorphicSmiableCheck SingleTargetCall ICCallThroughCode MegamorphicCall
+FixAllocationStubTarget Deoptimize DeoptimizeLazyFromReturn DeoptimizeLazyFromThrow
+UnoptimizedIdenticalWithNumberCheck OptimizedIdenticalWithNumberCheck ICCallBreakpoint
+UnoptStaticCallBreakpoint RuntimeCallBreakpoint OneArgCheckInlineCache
+TwoArgsCheckInlineCache SmiAddInlineCache SmiLessInlineCache SmiEqualInlineCache
+OneArgOptimizedCheckInlineCache TwoArgsOptimizedCheckInlineCache
+ZeroArgsUnoptimizedStaticCall OneArgUnoptimizedStaticCall TwoArgsUnoptimizedStaticCall
+AssertSubtype AssertAssignable TypeIsTopTypeForSubtyping
+TypeIsTopTypeForSubtypingNullSafe NullIsAssignableToType NullIsAssignableToTypeNullSafe
+Subtype1TestCache Subtype3TestCache Subtype5TestCache Subtype7TestCache DefaultTypeTest
+DefaultNullableTypeTest TopTypeTypeTest UnreachableTypeTest TypeParameterTypeTest
+NullableTypeParameterTypeTest SlowTypeTest LazySpecializeTypeTest
+LazySpecializeNullableTypeTest CallClosureNoSuchMethod FrameAwaitingMaterialization
+AsynchronousGapMarker NotLoaded DispatchTableNullError
+LateInitializationErrorSharedWithFPURegs LateInitializationErrorSharedWithoutFPURegs
+NullErrorSharedWithFPURegs NullErrorSharedWithoutFPURegs NullArgErrorSharedWithFPURegs
+NullArgErrorSharedWithoutFPURegs NullCastErrorSharedWithFPURegs
+NullCastErrorSharedWithoutFPURegs RangeErrorSharedWithFPURegs
+RangeErrorSharedWithoutFPURegs StackOverflowSharedWithFPURegs
+StackOverflowSharedWithoutFPURegs OneArgCheckInlineCacheWithExactnessCheck
+OneArgOptimizedCheckInlineCacheWithExactnessCheck EnterSafepoint ExitSafepoint
+CallNativeThroughSafepoint InitStaticField InitInstanceField InitLateInstanceField
+InitLateFinalInstanceField Throw ReThrow AssertBoolean InstanceOf InstantiateType
+InstantiateTypeArguments InstantiateTypeArgumentsMayShareInstantiatorTA
+InstantiateTypeArgumentsMayShareFunctionTA NoSuchMethodDispatcher UnknownDartCode
+""".split())
+
 #: SDK release -> its VM_STUB_CODE_LIST, in order.
 VM_STUBS: dict[str, tuple] = {
+    '2.13.4': _VM_2_13_4,
     '2.14.4': _VM_2_14_4,
     '2.15.1': _VM_2_15_1,
     '2.16.2': _VM_2_16_2,
@@ -1134,6 +1174,7 @@ THREAD_JUMP_STUBS = (
 #: The compressed column was checked against arm64 binaries from 2.19.6 to 3.13.0. The
 #: uncompressed one comes from the SDK alone.
 THREAD_JUMPS: dict[str, tuple] = {
+    '2.13.4': ((0x278, 0x258, 0x228, 0x238), (0x278, 0x258, 0x228, 0x238)),
     '2.14.4': ((0x278, 0x258, 0x228, 0x238), (0x278, 0x258, 0x228, 0x238)),
     '2.15.1': ((0x278, 0x258, 0x228, 0x238), (0x278, 0x258, 0x228, 0x238)),
     '2.16.2': ((0x280, 0x258, 0x228, 0x238), (0x280, 0x258, 0x228, 0x238)),
@@ -1216,6 +1257,9 @@ def thread_jumps(image) -> dict | None:
 THREAD_SLOTS: dict[str, tuple] = {
     # (so_nofpu, so_fpu, stack_limit, top, end, field_table,
     #  objects, objects_end, call_to_runtime)
+    '2.13.4':
+        ((0x240, 0x248, 0x40, 0x68, 0x70, 0x88, 0xc8, 0x200, 0x210),
+         (0x240, 0x248, 0x40, 0x68, 0x70, 0x88, 0xc8, 0x200, 0x210)),
     '2.14.4':
         ((0x240, 0x248, 0x40, 0x68, 0x70, 0x88, 0xc8, 0x200, 0x210),
          (0x240, 0x248, 0x40, 0x68, 0x70, 0x88, 0xc8, 0x200, 0x210)),
@@ -1362,6 +1406,9 @@ def thread_slots(image) -> ThreadSlots | None:
 X64_THREAD: dict[str, tuple] = {
     # (null, true, false, heap_base, dispatch_table, barrier_mask,
     #  double_negate, double_abs)
+    '2.13.4':
+        ((0xc8, 0xd0, 0xd8, 0x50, 0x60, 0x48, 0x2a8, 0x2b0),
+         (0xc8, 0xd0, 0xd8, 0x50, 0x60, 0x48, 0x2a8, 0x2b0)),
     '2.14.4':
         ((0xc8, 0xd0, 0xd8, 0x50, 0x60, 0x48, 0x2a8, 0x2b0),
          (0xc8, 0xd0, 0xd8, 0x50, 0x60, 0x48, 0x2a8, 0x2b0)),

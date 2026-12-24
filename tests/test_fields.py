@@ -1968,7 +1968,7 @@ def test_a_release_that_writes_a_statics_value_names_none():
     rows = [(40, "retries", 20, 3, 2)]
     assert recover_statics(_hdr("2.18.6"), _statics_fr(rows)).names
     old = {e.dart: e for e in versions.known_epochs() if not e.statics_in_roots}
-    assert sorted(old) == ["2.14.4", "2.15.1", "2.16.2", "2.17.6"]
+    assert sorted(old) == ["2.13.4", "2.14.4", "2.15.1", "2.16.2", "2.17.6"]
     for epoch in old.values():
         got = recover_statics(types.SimpleNamespace(epoch=epoch), _statics_fr(rows))
         assert not got.names and not got.ids and got.refused

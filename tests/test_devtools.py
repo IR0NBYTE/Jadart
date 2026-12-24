@@ -1162,11 +1162,11 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
     tw = _tagwatch()
 
-    # Betas sort before the stable release they lead to, and the floor drops 2.14.0's.
+    # Betas sort before the stable release they lead to, and the floor drops 2.13.0's.
     assert tw.since(["3.15.0", "3.15.0-118.1.beta", "3.14.3", "2.19.0-444.2.beta",
                      "2.19.6", "2.19.0", "2.18.7", "2.18.0-271.7.beta", "2.17.7",
-                     "2.17.0-266.7.beta", "2.16.2", "2.14.0-377.8.beta", "2.15.1",
-                     "2.14.4", "2.13.4", "latest", "45692"]) == [
+                     "2.17.0-266.7.beta", "2.16.2", "2.13.0-211.14.beta", "2.15.1",
+                     "2.14.4", "2.12.4", "latest", "45692"]) == [
         "2.14.4", "2.15.1", "2.16.2", "2.17.0-266.7.beta", "2.17.7",
         "2.18.0-271.7.beta", "2.18.7",
         "2.19.0-444.2.beta", "2.19.0", "2.19.6", "3.14.3", "3.15.0-118.1.beta",
@@ -1207,7 +1207,7 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
 
 
 def test_tagwatch_recorded_table_matches_the_registry():
-    """The shipped table covers every stable and beta tag from 2.14.0 up and records the
+    """The shipped table covers every stable and beta tag from 2.13.0 up and records the
     stable 3.14 releases under the registered 3.14 hash. Every tag versions.py cannot
     read is acknowledged with a reason, the three 3.15 betas are read, and a run today
     passes. A new Dart tag that moves the format fails it by name."""
@@ -1220,11 +1220,13 @@ def test_tagwatch_recorded_table_matches_the_registry():
     assert table["3.13.0"] == DART_3_13 and table["2.19.6"]
     # Flutter 3.7.0 to 3.7.8 ship Dart 2.19.0 to 2.19.5, which the floor now covers,
     # and Flutter 3.3 ships Dart 2.18.0 to 2.18.6, and Flutter 3.0 2.17.0 to 2.17.6.
-    assert tw.FLOOR == "2.14.0" and table["2.19.0"] in versions.known_hashes()
+    assert tw.FLOOR == "2.13.0" and table["2.19.0"] in versions.known_hashes()
     assert all(table[f"2.16.{n}"] in versions.known_hashes() for n in range(3))
     assert table["2.15.0"] == table["2.15.1"] == "adf563436d12ba0d50ea5beb7f3be1bb"
     assert {table[f"2.14.{n}"] for n in range(5)} == {
         "9cf77f4405212c45daf608e1cd646852"}
+    assert {table[f"2.13.{n}"] for n in (0, 1, 3, 4)} == {
+        "e4a09dbf2bb120fe4674e0576617a0dc"}
     assert all(table[f"2.17.{n}"] in versions.known_hashes() for n in (0, 1, 3, 5, 6, 7))
     assert all(table[f"2.18.{n}"] in versions.known_hashes() for n in range(8))
     assert all(table[f"2.19.{n}"] == table["2.19.6"] for n in range(1, 6))
@@ -1304,9 +1306,9 @@ def test_identify_needs_no_list_of_tags(monkeypatch, capsys):
         "Dart 3.15.0-235.1.beta", "Dart 3.15.0-235.2.beta"]
     assert sdk_source.identify_anywhere(KNOWN_HASH, online=False) == [
         "Dart 3.12.1", "Dart 3.12.2"]
-    assert sdk_source.identify_anywhere("e4a09dbf2bb120fe4674e0576617a0dc",
+    assert sdk_source.identify_anywhere("5b97292b25f0a715613b7a28e0734f77",
                                         online=False) == [
-        "Dart 2.13.0 to 2.13.4, older than jadart reads"]
+        "Dart 2.12.0 to 2.12.4, older than jadart reads"]
     assert sdk_source.main(["--identify", "0" * 32, "--offline"]) == 1
     assert "--flutter VERSION" in capsys.readouterr().out
 
@@ -1439,6 +1441,11 @@ def test_a_dart_from_before_2_19_gets_the_programs_at_a_level_it_compiles(tmp_pa
             if source == "classic.dart":
                 (was, now), = changed
                 assert was.replace("c.name: c.index", "'$c': c.index") == now != was
+            elif source == "natives.dart" and dart == "2.12.0":
+                # And Object.hash is there from 2.14 on.
+                (was, now), = changed
+                assert was.replace("Object.hash(x, y)",
+                                   "x.hashCode ^ y.hashCode") == now != was
             else:
                 assert changed == []
         with open(path) as fh:
@@ -1491,6 +1498,23 @@ def test_a_dart_from_before_2_19_gets_the_programs_at_a_level_it_compiles(tmp_pa
     del read["functions"][("Ledger", "init:opened")]
     for name in (":async_op", ":sync_op", ":sync_op_gen"):
         del read["functions"][("Ledger" if name.startswith(":sync") else "", name)]
+    # Before 2.14 a Struct class keeps two things the FFI transformer added.
+    nat = ec.EXPECT["natives"]
+    read_nat = {"static_bit": 16, "strings": set(nat["strings"]),
+                "top_level_fields": (13, 0),
+                "classes": {n: " ".join(sorted(f.split()))
+                            for n, f in nat["classes"].items()},
+                "functions": {k: list(v) for k, v in nat["functions"].items()}}
+    base = ec.disagreements(dict(read_nat, dart="2.13.4"), "natives")
+    read_nat["functions"][("Pt", "Pt.#fromTypedDataBase")] = [
+        ("Constructor", False, "", 1)]
+    read_nat["functions"][("Pt", "init:#sizeOf")] = [
+        ("FieldInitializer", True, "", 0)]
+    assert ec.disagreements(dict(read_nat, dart="2.13.4"), "natives") == base
+    assert len(ec.disagreements(dict(read_nat, dart="2.14.4"), "natives")) == len(
+        ec.disagreements(dict(read_nat, dart="2.14.4", functions={
+            k: v for k, v in read_nat["functions"].items() if k[0] != "Pt"
+            or k in nat["functions"]}), "natives")) + 2
     # The literal of the dropped line is not asked of a build that never had it.
     ui = ec.EXPECT["ui"]
     read_ui = {"static_bit": 16, "strings": set(), "top_level_fields": (13, 0),

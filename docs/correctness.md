@@ -22,7 +22,7 @@ Tier A gates decide; a failure exits 1.
 | G5 | every reference id lies inside the object count |
 | G6 | each instance cluster's object size with the size its Class declares |
 | G7 | each Function's code index with its slot in the instructions table |
-| G8 | the header's instructions table length with the table itself |
+| G8 | the header's instructions table length with the table itself (skipped on Dart 2.13, whose header states none) |
 | G10 | the shape of each canonical set |
 | G11 | the dispatch table starts at its anchor and ends at the end of the stream |
 | G12 | each field offset lies inside its class's instance size |
@@ -123,8 +123,8 @@ results ([bench/README.md](../bench/README.md)).
   lifter forget every slot, and a later reload prints a register in place of a name.
   The output is less readable there, not wrong.
 - **arm32 at tier 3**, which is refused.
-- **Dart 2.14 to 2.18 at tier 3**, which is refused: their object header and the way
-  a class id is loaded are not the ones the lifter reads, and 2.14 to 2.17 compile an
+- **Dart 2.13 to 2.18 at tier 3**, which is refused: their object header and the way
+  a class id is loaded are not the ones the lifter reads, and 2.13 to 2.17 compile an
   async function another way.
 - **Dart 3.13 and 3.14 in CI.** The committed fixtures are Dart 3.12. CI covers the newer
   format with a hand-written snapshot, not a real one.

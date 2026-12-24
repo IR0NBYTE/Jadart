@@ -272,6 +272,15 @@ _NAMES_214 = _without(
      ("FfiPointerCid", "ExternalTwoByteStringCid"),
      ("FfiDynamicLibraryCid", "FfiNativeTypeCid")])
 
+#: 2.14 added TypeParameters, InstructionsTable, Sentinel and LinkedHashSet, and moved
+#: LinkedHashMap from after MirrorReference to after TransferableTypedData
+#: (class_id.h:20-95 at 2.13.4 against :20-99 at 2.14.4). The same as
+#: `tools/gen_cids.py --tag 2.13.4 --emit` writes, compared.
+_NAMES_213 = _without(
+    _NAMES_214, {"TypeParametersCid", "InstructionsTableCid", "SentinelCid", "SetCid",
+                 "MapCid"},
+    [("MapCid", "MirrorReferenceCid")])
+
 _NAMES_219: dict[int, str] = {
     0: 'IllegalCid',
     1: 'NativePointer',
@@ -1708,7 +1717,8 @@ _NAMES_314: dict[int, str] = {
 
 ERA_2_16 = CidTable(_NAMES_216, 154)   # Dart 2.16
 ERA_2_15 = CidTable(_NAMES_215, 154)   # Dart 2.15
-ERA_2_14 = CidTable(_NAMES_214, 152)   # Dart 2.14
+ERA_2_14 = CidTable(_NAMES_214, 152)
+ERA_2_13 = CidTable(_NAMES_213, 148)   # Dart 2.14
 ERA_2_17 = CidTable(_NAMES_217, 158)   # Dart 2.17
 ERA_2_18 = CidTable(_NAMES_218, 159)   # Dart 2.18
 ERA_2_19 = CidTable(_NAMES_219, 176)   # Dart 2.19

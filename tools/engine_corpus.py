@@ -149,8 +149,10 @@ DROPPED = {
 #: What a program says another way for a Dart from before the release named:
 #: (release, the text, what stands for it). An enum value has `name` from 2.15 on, and
 #: before that only the `toString` every release from before 2.19 keeps (BEFORE_2_19).
+#: Object.hash is there from 2.14 on.
 REWORDED = {
     "classic": [("2.15", "c.name: c.index", "'$c': c.index")],
+    "natives": [("2.14", "Object.hash(x, y)", "x.hashCode ^ y.hashCode")],
 }
 
 
@@ -475,6 +477,15 @@ BEFORE_2_15 = {
 }
 
 
+#: And what one from before Dart 2.14 keeps in a class that extends Struct, seen in
+#: each 2.13 build: the constructor the FFI transformer adds to make one from typed
+#: data, and the initializer of the `#sizeOf` field it adds.
+BEFORE_2_14 = {
+    "natives": {("Pt", "Pt.#fromTypedDataBase"): [_f(_C, False, "", 1)],
+                ("Pt", "init:#sizeOf"): [_f("FieldInitializer", True, "", 0)]},
+}
+
+
 def disagreements(read: dict, program: str) -> list:
     """Where a reading is not what the source of `program` declares. Empty when every
     class, function, closure and string that is there reads as declared, and each
@@ -489,6 +500,8 @@ def disagreements(read: dict, program: str) -> list:
             older["", ":async_op"] = [_ASYNC_OP_2_16]
         if _order(dart) < (2, 15):
             older.update(BEFORE_2_15.get(program, {}))
+        if _order(dart) < (2, 14):
+            older.update(BEFORE_2_14.get(program, {}))
         want = dict(want, functions={**want["functions"],
                                      **BEFORE_2_19.get(program, {}), **older},
                     strings=[s for s in want["strings"] if s not in gone])
