@@ -14,7 +14,7 @@ Each prints its options with `--help`.
 | `quality.py` | counts registers, raw offsets and gotos in tier 3 output | capstone |
 | `irfuzz.py` | runs generated code on an emulated CPU against printed text | unicorn |
 | `irfuzz_x64.py` | the same for x86_64, run as `irfuzz.py --x64` | unicorn |
-| `pbfuzz.py` | runs printed bodies of real functions against an emulated CPU | unicorn |
+| `pbfuzz.py` | runs printed bodies of generated code on an emulated CPU | unicorn |
 | `semdiff.py` | holds the lift of the test app to its Dart source, per release | corpus |
 | `ctfbench.py` | scores against binaries built by other people | those binaries |
 | `tagwatch.py` | fails when a released Dart tag has an unregistered hash | network |

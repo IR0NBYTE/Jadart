@@ -51,6 +51,9 @@ disasm = ["capstone>=5.0,<6"]
 # The suite is order-independent, so it runs in parallel: `./check.sh` and CI pass
 # `-n auto`. This only changes wall-clock (about 160s to 45s on a laptop), not results.
 test = ["pytest", "pytest-xdist>=3"]
+# The tests that run machine code on an emulated CPU beside the text printed for it. They
+# skip without it.
+cpu = ["unicorn>=2.1,<3"]
 
 [project.scripts]
 jadart = "jadart.cli:main"
