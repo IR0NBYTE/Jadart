@@ -30,7 +30,7 @@ from typing import NamedTuple
 
 from .branches import arch_name, indirect_call, row_kinds
 from .errors import JadartError
-from .keep import in_session, kept
+from .keep import in_session, kept, settled
 
 from .disasm import (CodeRange, MissingDisassembler, UnsupportedArch, disassemble_range,
                      va_of, pool_byte_offset, _mem_base_disp, _add_imm_from_pp,
@@ -411,6 +411,12 @@ def build_index(image, fr=None, virtual: bool = True,
                         continue
                     idx.may_call.setdefault(caller, set()).add(t)
                     idx.may_be_called_by.setdefault(t, set()).add(caller)
+    # The order of each set as its members alone give it, for a graph read back from
+    # disk (keep.settled).
+    for sets in (idx.may_call, idx.may_be_called_by, idx.sel_targets):
+        for k, v in sets.items():
+            sets[k] = settled(v)
+    idx.pool = settled(idx.pool)
     return idx
 
 
