@@ -33,7 +33,7 @@ can be searched for and counted.
 | `sub_0x1eebac` | a function with no name, called by its address |
 | `shared_0x1cecb4` | one body that several functions of different names run |
 | `x4`, `d2` | a register whose value the lifter has no expression for |
-| `x4_unknown` | a register read after a call that may have changed it |
+| `x4_unknown`, `d0_unknown` | a register read after a call that may have changed it |
 | `csel x2, x16, x2, ls` | an instruction the lifter does not model, printed as it is |
 | `goto L_0x248;` | a jump that the structuring could not turn into a block |
 | `break L_0x248;` | such a jump out of the statement labelled `L_0x248:`, as in Dart |

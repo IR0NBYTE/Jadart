@@ -551,6 +551,20 @@ def _x64_lift(code, names=(), **kw):
     return " ".join(ln.strip() for ln in lift_function(ann, {}, arch=img.arch, **kw))
 
 
+def test_x64_xmm0_read_past_a_call_is_what_the_call_left_there():
+    """xmm0 is x86_64's d0: a call destroys it and hands a double back in it. Read
+    past a call it printed bare, as the value the function came in with. It is the
+    call's result where no row reads rax, and `xmm0_unknown` where one does."""
+    _needs_capstone()
+    call, store = "e800100000", "f20f114607"       # call +0x1000; movsd [rsi+7], xmm0
+    got = _x64_lift(call + "b801000000" + store + "c3")         # mov eax, 1 between
+    assert got == ("var rsi_unknown; var t1 = sub_0x1005(...); "
+                   "rsi_unknown.field_0x8 = t1; return 1;"), got
+    got = _x64_lift(call + store + "c3")                        # rax is handed back
+    assert "rsi_unknown.field_0x8 = xmm0_unknown; return t2;" in got, got
+    assert " = xmm0;" not in got, got
+
+
 def test_x64_lea_of_a_number_into_a_32_bit_register_has_no_sign():
     """`lea eax, [-8]` leaves 0xfffffff8 in rax, the low half of the address under
     zeros, and it read as the 64 bit number 0xfffffffffffffff8. The compiler writes a
