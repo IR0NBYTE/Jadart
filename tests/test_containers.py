@@ -516,8 +516,8 @@ def test_a_split_bundle_is_read_through_the_apk_that_holds_the_library(tmp_path,
                     (tmp_path / "plain.out" / rel).read_bytes(), rel
     # `info` says which APK of the bundle the library came out of, and -j the label
     assert cli.main(["info", path]) == 0
-    assert "// libapp.so from splits/base-arm64_v8a.apk in app.xapk\n" in \
-        capsys.readouterr().err
+    assert "// lib/arm64-v8a/libapp.so from splits/base-arm64_v8a.apk in app.xapk\n" \
+        in capsys.readouterr().err
 
     # Nothing is unpacked to disk for it.
     def no_temp(*a, **k):
@@ -2468,10 +2468,9 @@ def test_a_members_name_reaches_no_output_with_its_control_characters(tmp_path):
     for argv in (["info", apk], ["verify", apk], ["diff", apk, apk]):
         rc, out, err = _fresh(argv)
         assert rc == 0 and clean(out) and clean(err), argv
-        # A command that names the member prints its last part, which is now always
-        # `libapp.so` or `App`. The whole name is in the label and in the refusal
-        # below.
+        # A command that names the member prints its path in the archive, escaped.
         assert "libapp.so from app.apk" in err or argv[0] == "diff", argv
+        assert "\\u001b[2J" in err or argv[0] == "diff", argv
     # The refusal of a member past the size limit names it too.
     old = source.MAX_SNAPSHOT_BYTES
     try:
@@ -2486,4 +2485,10 @@ def test_a_members_name_reaches_no_output_with_its_control_characters(tmp_path):
     with open(CLEAN, "rb") as fh, zipfile.ZipFile(plain, "w") as z:
         z.writestr("lib/arm64-v8a/libapp.so", fh.read())
     assert source.open_source(plain).label == plain + "!lib/arm64-v8a/libapp.so"
-    assert _fresh(["info", plain])[2] == "// libapp.so from plain.apk\n"
+    assert _fresh(["info", plain])[2] == "// lib/arm64-v8a/libapp.so from plain.apk\n"
+    # An APK with a library per ABI: the line says which one was read.
+    both = str(tmp_path / "both.apk")
+    with open(CLEAN, "rb") as fh, zipfile.ZipFile(both, "w") as z:
+        z.writestr("lib/x86_64/libapp.so", b"not read")
+        z.writestr("lib/arm64-v8a/libapp.so", fh.read())
+    assert _fresh(["info", both])[2] == "// lib/arm64-v8a/libapp.so from both.apk\n"
