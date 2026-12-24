@@ -939,6 +939,21 @@ def test_a_closure_prints_the_function_its_pool_slot_holds_and_its_context():
     assert _closure_lift([]) == ["return new Closure(...);"]
 
 
+def test_a_closure_names_a_context_a_loop_left_in_its_register():
+    """The loop reloads x2 from a slot on every trip and reads it nowhere, so no line
+    says what it leaves there. x2 is copied and put back for the closure, whose reading it
+    as its context was not counted, so the loop set no name and the closure said
+    `new Closure(_onTap@77, ...)`. A context no loop wrote is still not named."""
+    rows = [("stur", "x5, [x29, #-8]"), ("mov", "x9, #3"), ("ldur", "x2, [x29, #-8]"),
+            ("sub", "x9, x9, #1"), ("cbnz", "x9, #8"), ("mov", "x3, x2"),
+            ("mov", "x2, x3"), ("ldr", "x1, [x27, #0x20]")]
+    out = _closure_lift(rows)
+    assert "t0 = x5;" in out and out[-1] == "return new Closure(_onTap@77, t0);", out
+    rows[2] = ("ldur", "x4, [x29, #-8]")
+    out = _closure_lift(rows)
+    assert out[-1] == "return new Closure(_onTap@77, ...);", out
+
+
 def test_a_closure_function_is_printed_only_where_the_block_loads_it():
     # The function is proven by one row: the last write of x1 in the call's own block,
     # a whole load of a pool slot that holds a Function. Anything else is `...`.
