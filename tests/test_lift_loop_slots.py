@@ -878,6 +878,25 @@ def test_a_copy_of_a_register_a_loop_wrote_keeps_its_name_past_a_write_to_it():
                         "return t2 + 9;"], got
 
 
+def test_a_jump_past_the_end_of_a_loop_does_not_take_what_its_breaks_left_in_a_slot():
+    """Each break of the loop leaves its name t0 the x4 that the slot holds, so past the
+    end of the loop the slot reads as t0 (#572). The branch at 0x8 leaves the loop to
+    further on with x0 in t0, and the reload there printed `return t0;` for the x4 the
+    slot still holds. Where every way on goes past the end of the loop, the name
+    stays."""
+    loop = [("stur", "x4, [x29, #-0x20]"), ("ldur", "x4, [x29, #-0x20]"),
+            ("cbz", "x3, #0x18"), ("ldur", "x0, [x29, #-0x20]"), ("cbnz", "x10, #4")]
+    got = _lift_rows(loop + [
+        ("ldur", "x5, [x29, #-0x20]"), ("mov", "x4, x0"), ("cbnz", "x5, #0x20"),
+        ("ldur", "x0, [x29, #-0x20]"), ("ret", "")])
+    assert "break L_0x18;" in got and got[-1] == "return x4;", got
+    loop[2] = ("nop", "")
+    got = _lift_rows(loop + [
+        ("cbz", "x5, #0x1c"), ("stur", "x0, [x1, #7]"), ("stur", "x0, [x1, #15]"),
+        ("ldur", "x0, [x29, #-0x20]"), ("ret", "")])
+    assert got[-2:] == ["x1.field_0x10 = t0;", "return t0;"], got
+
+
 def test_a_loop_that_stores_to_memory_names_what_the_code_after_it_reads():
     """The slot enters the loop holding a read of memory and a trip stores to memory.
     Such a loop set no name for a register only the code after it reads, and that code

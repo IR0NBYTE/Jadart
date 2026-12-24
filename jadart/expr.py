@@ -7667,6 +7667,8 @@ class Lifter:
         #: {loop header: {frame slot: the loop's names it holds on every way out printed
         #: so far}}, for the code after the loop; see _leave_slots.
         self._slot_left: dict = {}
+        #: {(slot, name): loop} of those a slot reads as after its loop.
+        self._left_as: dict = {}
         #: Input to the second walk, as `carry_more` is: join addr -> registers to phi.
         self.join_phi: dict = {}
         #: (join addr, register) -> the name its phi is bound to, minted once and written
@@ -17226,6 +17228,8 @@ class Lifter:
                 # every line of the body.
                 if join:
                     kill, mem, heap = self._goto_kill(s[1])
+                    if self._left_as:
+                        self._drop_left(s[1], st)
                     # A frame register a way in moved: no text naming it is right on
                     # every one of them (#340).
                     for role in self._killroles[(s[1], False)]:
@@ -17440,6 +17444,8 @@ class Lifter:
                     kill, mem, heap = self._join_kill(s[1], entry=True)
                     roles = self._killroles[(s[1], True)]
                     more, also, heap2 = self._latch_kill(s[1])
+                    if self._left_as:
+                        self._drop_left(s[1], st)
                     for role in [*roles, *(r for r in also if r not in roles)]:
                         self._role_stale(st, role, None)
                     live = _mask_regs(self._livein.get(s[1], 0))
@@ -18218,6 +18224,7 @@ class Lifter:
             said = left[k] & kept
             if said and k not in st.slot:
                 st.slot[k] = V(min(said, key=lambda n: (len(n), n)), P_ATOM)
+                self._left_as[(k, st.slot[k].text)] = header
         return out
 
     def _leave_slots(self, st: State, here, brk: bool, target) -> None:
@@ -18247,6 +18254,24 @@ class Lifter:
             was = self._slot_left.get(header)
             self._slot_left[header] = left if was is None else {
                 k: n & was[k] for k, n in left.items() if k in was}
+
+    def _drop_left(self, addr, st: State) -> None:
+        """Forget at the label `addr` each slot that reads as a name a loop left in it,
+        unless every way in comes past the end of that loop. A goto out of the loop to
+        further on leaves the name holding something else, though no way in stores to
+        the slot (`_leave_slots`)."""
+        for k, v in list(st.slot.items()):
+            header = self._left_as.get((k, v.text))
+            if header is None:
+                continue
+            end = self._loop_exit.get(header)
+            if end == addr:
+                past = self._back_loop(header).issuperset(self._preds.get(addr, ()))
+            else:
+                past = (end is not None and self._dominates(end, addr)
+                        and not self._dominates(end, header))
+            if not past:
+                del st.slot[k]
 
     def _sp_balanced(self, header, trip) -> bool:
         """Whether every path round the loop at `header`, through its blocks `trip`,
