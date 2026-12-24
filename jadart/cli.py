@@ -274,7 +274,8 @@ def cmd_export(args) -> int:
                        container=getattr(args, "container", None),
                        sigs=getattr(args, "sigs", None), jobs=args.jobs,
                        dart=getattr(args, "dart", False),
-                       replace=getattr(args, "replace", False))
+                       replace=getattr(args, "replace", False),
+                       sigs_any_release=getattr(args, "sigs_any_release", False))
     except JadartError as e:
         if not quiet:
             print()
@@ -410,7 +411,7 @@ def cmd_lift(args) -> int:
     from .vmstubs import thread_jumps
     from .disasm import require_tier
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
         require_tier(image, 3)
     except JadartError as e:
         return _fail(e)
@@ -499,7 +500,7 @@ def cmd_disasm(args) -> int:
                          target_va)
     from .signatures import names_with_signatures
     try:
-        image, fr, _hdr = load_instructions(args.libapp)
+        image, fr, _hdr = _load(args)
     except JadartError as e:
         return _fail(e)
 
@@ -671,7 +672,7 @@ def _xrefs_graph(args) -> int:
     if limit < 0:
         return _xrefs_usage(args, "-n is 0 or more")
     try:
-        image, fr, _hdr = load_instructions(args.libapp)
+        image, fr, _hdr = _load(args)
     except JadartError as e:
         return _fail(e)
     roots = []
@@ -775,7 +776,7 @@ def cmd_functions(args) -> int:
                 and (not args.anonymous or f.origin == "anonymous"))
     narrowed = args.filter or args.library or args.named or args.anonymous
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
         table, graph_error, notes = function_table(image, fr, hdr,
                                             sigs=getattr(args, "sigs", None),
                                             only=wanted if narrowed else None)
@@ -1144,8 +1145,13 @@ def cmd_symbols(args) -> int:
     if fmt == "json":
         _JSON[0] = True
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
+        from . import identifiers
+        from .signatures import identifier_note
         notes: list = []
+        more = identifier_note(fr)
+        if more:
+            notes.append(more[2:])
         syms = interop.code_symbols(image, fr, hdr, sigs=getattr(args, "sigs", None),
                                     notes=notes)
     except JadartError as e:
@@ -1182,8 +1188,22 @@ def cmd_symbols(args) -> int:
     shown = rows if args.limit <= 0 else rows[:args.limit]
     if fmt == "json":
         doc = interop.symbols_document(image, hdr, shown, label, __version__)
-        doc.update({"total": len(syms), "matched": len(rows), "notes": notes})
+        doc.update({"total": len(syms), "matched": len(rows), "notes": notes,
+                    "identifiers": identifiers.listing(fr)})
         return emit(doc)
+    if getattr(args, "identifiers", False):
+        found = identifiers.listing(fr)
+        print(comment(f"// {len(found)} identifiers recovered from the reference "
+                      f"builds of --sigs. Each is named by `witnesses` functions that "
+                      f"this binary shares with `refs` reference builds, and by none "
+                      f"that names another"))
+        print(heading(f"{'name':<12} {'recovered':<40} {'kind':<9} "
+                      f"{'witnesses':>9} {'refs':>4}"))
+        for i in found:
+            print(f"{interop.visible(i['name']):<12} "
+                  f"{interop.visible(i['recovered']) + '~':<40} "
+                  f"{i['kind']:<9} {i['witnesses']:>9} {i['references']:>4}")
+        return EXIT_OK
 
     info = interop.binary_info(image, hdr, label)
     a = info["anchor"]
@@ -1211,7 +1231,7 @@ def cmd_hook(args) -> int:
     from .disasm import load_instructions
     label = getattr(args, "container", None) or str(args.libapp)
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
         hooks.check_target(image, hdr)
         syms = interop.code_symbols(image, fr, hdr, sigs=getattr(args, "sigs", None))
         chosen, problems = hooks.select(syms, args.targets, args.all)
@@ -1255,7 +1275,10 @@ def cmd_signatures(args) -> int:
     refs = [{"path": s, "dart": d, "named": n} for s, d, n in lib.sources]
     if getattr(args, "json", False):
         return emit({"ok": True, "out": args.out, "shapes": len(lib),
-                     "dropped": lib.dropped, "references": refs})
+                     "dropped": lib.dropped, "references": refs,
+                     "identifier_builds": [
+                         {"version": r.version, "flutter": r.flutter or None,
+                          "functions": len(r.records)} for r in lib.identifiers]})
     print(comment(f"// wrote {len(lib)} shapes to {args.out}"))
     for r in refs:
         print(f"  {r['named']:6d} named functions   dart {r['dart']:<9} {r['path']}")
@@ -1263,6 +1286,10 @@ def cmd_signatures(args) -> int:
     # is why several references are passed.
     print(comment(f"// {lib.dropped} shapes dropped: more than one function has them, so "
                   f"they name nothing"))
+    for r in lib.identifiers:
+        print(comment(f"// {len(r.records)} functions can witness the identifiers of "
+                      f"an obfuscated build of Flutter "
+                      f"{r.flutter or '(not known: no engine beside the reference)'}"))
     return EXIT_OK
 
 
@@ -1271,7 +1298,7 @@ def cmd_selectors(args) -> int:
     from .disasm import load_instructions
     from .dispatch import recover_selectors, origin_element
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
         sel = recover_selectors(image, fr, hdr)
     except JadartError as e:
         return _fail(e)
@@ -1303,7 +1330,7 @@ def cmd_constants(args) -> int:
     """
     from .disasm import load_instructions, const_lists, const_listing, const_entries
     try:
-        image, fr, _hdr = load_instructions(args.libapp)
+        image, fr, _hdr = _load(args)
         lists = const_lists(fr, getattr(image, "arch", None))
     except JadartError as e:
         return _fail(e)
@@ -1426,8 +1453,8 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
     extra = matched = None
     sigs = getattr(args, "sigs", None)
     if sigs:
-        from .signatures import load, match
-        matched = match(image, fr, load(sigs))
+        from .signatures import library_for, match
+        matched = match(image, fr, library_for(fr, sigs))
         extra = {pc: m.name for pc, m in matched.items()}
     found = callers_of(image, fr, list(targets), extra_names=extra)
     who = _ref_namer(image, fr, matched)
@@ -1526,7 +1553,7 @@ def cmd_ffi(args) -> int:
     from .vmstubs import thread_jumps
     from .program import entry_names
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
         # What a library is asked for is read off the lifted code. With no lifter for the
         # target, every library would print as asking for nothing, so ffi refuses the
         # target by name, as decompile does (#448).
@@ -1633,7 +1660,7 @@ def cmd_behavior(args) -> int:
     from .disasm import (addr_label, build_pool_map, load_instructions, pool_xrefs,
                          sub_label, va_of)
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
     except JadartError as e:
         return _fail(e)
     # The table is built only for its names and libraries. The graph is built below, for
@@ -1862,8 +1889,8 @@ def _xrefs_entries(matches, refs, image, fr=None, sigs=None, held=None):
     from .disasm import va_of
     matched = None
     if sigs:
-        from .signatures import load, match
-        matched = match(image, fr, load(sigs))
+        from .signatures import library_for, match
+        matched = match(image, fr, library_for(fr, sigs))
     who = _ref_namer(image, fr, matched)
     return [
         {
@@ -1928,7 +1955,7 @@ def cmd_xrefs(args) -> int:
             )
 
     try:
-        image, fr, hdr = load_instructions(args.libapp)
+        image, fr, hdr = _load(args)
     except JadartError as e:
         return _fail(e)
 
@@ -2312,6 +2339,19 @@ def _add(sub, common, name: str, summary: str) -> argparse.ArgumentParser:
     return p
 
 
+def _load(args):
+    """load_instructions for a command, with the identifiers a `--sigs` library
+    recovers on an obfuscated build put in place (signatures.with_identifiers)."""
+    from .disasm import load_instructions
+    image, fr, hdr = load_instructions(args.libapp)
+    sigs = getattr(args, "sigs", None)
+    if sigs:
+        from .signatures import with_identifiers
+        fr = with_identifiers(args.libapp, image, fr, hdr, sigs,
+                              getattr(args, "sigs_any_release", False))
+    return image, fr, hdr
+
+
 def _add_sigs(p) -> None:
     """The --sigs option, for the commands that render function names."""
     p.add_argument("--sigs", metavar="FILE",
@@ -2319,7 +2359,13 @@ def _add_sigs(p) -> None:
                         "file built with `jadart signatures`. Matched names end in ~ "
                         "because they are inferred from another binary, not read from "
                         "this one. Worth it on --obfuscate builds, where the names are "
-                        "genuinely absent")
+                        "genuinely absent. On such a build the file also names "
+                        "identifiers: classes and arguments that two or more "
+                        "functions shared with a reference agree on")
+    p.add_argument("--sigs-any-release", action="store_true",
+                   help="let a reference of another Dart or Flutter release than this "
+                        "app name its identifiers. Without this such a reference only "
+                        "names library functions")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2438,6 +2484,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "and ignores -f, --named and -n")
     p.add_argument("-f", "--filter", metavar="STR", help="keep only matching names")
     p.add_argument("--named", action="store_true", help="only ranges with a name")
+    p.add_argument("--identifiers", action="store_true",
+                   help="with --sigs on an obfuscated build: list the identifiers the "
+                        "reference builds recovered, each with its witnesses")
     p.add_argument("-n", "--limit", type=int, default=200, metavar="N",
                    help="show at most N (default 200; 0 for all)")
     _add_sigs(p)

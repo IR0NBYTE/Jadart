@@ -114,8 +114,8 @@ def call_graph(image, fr, roots, depth=1, direction="both", whole=False,
     from .disasm import va_of
     matched = extra = None
     if sigs:
-        from .signatures import load, match
-        matched = match(image, fr, load(sigs))
+        from .signatures import library_for, match
+        matched = match(image, fr, library_for(fr, sigs))
         extra = {pc: m.name for pc, m in matched.items()}
     edges = {}                      # (from, to, kind) -> None, in the order found
     notes = []

@@ -37,6 +37,7 @@ can be searched for and counted.
 | `f();  // no code` | a function the snapshot lists with no body in the binary |
 | `TRUNCATED` | a function of more than 4,000 instructions, cut there |
 | `padLeft~(...)` | a name matched from a reference build with `--sigs`, not read here |
+| `Widget~`, `child~: a2` | an identifier of an obfuscated build, from `--sigs` |
 
 `export --dart` and `lift --dart` respell these so the text parses as Dart
 ([usage.md](usage.md#text-that-parses-as-dart)).
@@ -51,6 +52,9 @@ and `functions -j` gives the `origin` of each:
   moves names there, so they survive only in a library that was not stripped.
 - `roots`: a VM stub, named by its position in the snapshot's root list.
 - `signature`: matched against a reference build. It ends in `~` and is an inference.
+- `identifier`: the name is stored in an obfuscated binary under its new name, and a
+  `--sigs` file gave the old one for an identifier in it
+  ([usage.md](usage.md#identifiers)). Each recovered identifier ends in `~`.
 
 `t0`, `t1` are names the lifter gives a value it has to refer to later, the result of a
 call for example. `this` is the receiver. `THR` is the current thread, `NULL` the null

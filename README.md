@@ -136,7 +136,8 @@ and the command that identifies it.
   `sel_0x...`. The output is therefore less complete than a guess would be.
 - **Obfuscated builds keep their strings and lose their names.** `--obfuscate` renames
   the app and the libraries it uses. `--sigs` brings library names back from a reference
-  build; the app's own names cannot be recovered.
+  build, and the identifiers the app shares with it: class and argument names. A name
+  only the app uses cannot be recovered.
 - **A large app takes minutes to export.** `export` took one to six minutes on each of
   the 12 apps of the benchmark. Every other command parses the file again each time it
   runs: under a second on the test app, up to a few seconds on a 26 MB library. `jadart

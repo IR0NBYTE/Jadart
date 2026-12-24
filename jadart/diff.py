@@ -337,11 +337,12 @@ def _library(url: str) -> str:
 class Side:
     """One build, read once: its ranges, their names and, after `shapes`, their code."""
 
-    def __init__(self, src):
+    def __init__(self, src, loaded=None):
         from .disasm import load_instructions
         from .source import open_source
         self.src = open_source(src)
-        self.image, self.fr, self.hdr = load_instructions(self.src)
+        #: `loaded` is what load_instructions gave for `src`, where the caller has it.
+        self.image, self.fr, self.hdr = loaded or load_instructions(self.src)
         from .baseobjects import refusal
         #: Why the vm snapshot was not read, or "". Asked here because the next file read
         #: replaces the answer.

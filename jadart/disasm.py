@@ -1209,7 +1209,8 @@ CACHED_DESC = (None, None, None, ())
 #: A named argument's name as a call prints it: a Dart identifier of at most 64
 #: characters. The name comes out of the binary and is printed at every call that passes
 #: it, so the length bounds what a crafted one can cost (#83, #91).
-_ARG_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}\Z")
+#: The `~` is the mark of a name recovered from a reference build (identifiers.py).
+_ARG_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}~?\Z")
 
 #: The most arguments a descriptor may count and still be read. One of its numbers can be
 #: a base object, whose value is found by trying each value up to the count.

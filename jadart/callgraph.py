@@ -857,9 +857,9 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
     """function_table's rows, error and notes, and whether every range decoded."""
     matched = {}
     if sigs:
-        from .signatures import load, match
+        from .signatures import library_for, match
         try:
-            matched = match(image, fr, load(sigs))
+            matched = match(image, fr, library_for(fr, sigs))
         except (MissingDisassembler, UnsupportedArch):
             matched = {}      # reported once below, through graph_error
 

@@ -290,7 +290,46 @@ jadart lift TheTimer.apk 0x739c8 --sigs dart33.sig
   this binary always wins over a matched one.
 - A shape two functions share names nothing, which is why several references are better
   than one.
-- The app's own code is in no reference and stays unnamed.
+- The app's own code is in no reference and its functions stay unnamed.
+
+### Identifiers
+
+The same file does a second thing on an obfuscated build. The obfuscator gives every
+identifier one new name for the whole program, so a pair learned in library code holds
+in the app's own code too. Where a function of the app and a function of a reference
+are the same instructions, their operands line up, and a class or an argument name the
+reference states there is the one the app states under its new name.
+
+```bash
+jadart symbols TheTimer.apk --sigs dart33.sig --identifiers
+```
+
+```
+name         recovered                                kind      witnesses refs
+yQ           AnimationController~                     class             5    2
+ha           alignment~                               argument          3    2
+```
+
+- An identifier is recovered when two or more functions agree on it, no function of
+  any reference names another, the class has the same layout in both builds, and no
+  second identifier is recovered as the same name. Anything else is left as it is.
+  Nothing is shown that is only likely.
+- A recovered identifier ends in `~` wherever it is printed: as a class, in a function
+  or field name, as an argument name at a call. `symbols -j` lists each under
+  `identifiers` with its `witnesses` and `references`, and gives a function named this
+  way the origin `identifier`. `hook` takes the same names.
+- A string is never changed. Only the name of a class, function, field or argument is.
+- A reference names identifiers only when it is of the same Dart release as the app,
+  and of the same Flutter release where the engine was beside both (`info` shows it).
+  `--sigs-any-release` lifts this. The header of the output says which was compared.
+- References are builds with names, on arm64. A file written by an older Jadart has no
+  witnesses: build it again.
+
+Measured on the obfuscated test app with two published apps of the same Dart release
+as references: 137 identifiers, of them 114 class names of 2,298 and 23 argument names.
+All 132 that the clean build of the test app can check are right. On three pairs of
+published apps, the names of one hidden: 330, 244 and 338 identifiers, none wrong. More
+references recover more.
 
 On an app that was in no reference, three references matched 4,440 functions and 99.3%
 of the names were right (measured at 1.1.0). A reference of a nearby Dart release still
