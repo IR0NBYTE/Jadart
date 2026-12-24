@@ -41,6 +41,23 @@ _IOS_MEMBER_SUFFIX = "App.framework/App"
 _CHUNK = 1 << 20
 
 
+def _decoder_errors() -> tuple:
+    """What the decoders behind zipfile raise on damaged data. None of them derives
+    from an error zipfile raises itself, and each module is there only if Python was
+    built with it (zipfile.py imports them the same way)."""
+    found = []
+    for module, name in (("zlib", "error"), ("lzma", "LZMAError"),
+                         ("compression.zstd", "ZstdError")):
+        try:
+            found.append(getattr(__import__(module, fromlist=[name]), name))
+        except (ImportError, AttributeError):
+            pass
+    return tuple(found)
+
+
+_DECODER_ERRORS = _decoder_errors()
+
+
 # eq=False keeps identity comparison: the payload is the whole snapshot, and `==` between
 # two of these would compare all of it.
 @dataclass(frozen=True, eq=False)
@@ -159,11 +176,14 @@ def _read_member(path: str) -> Source:
                 data = _read_member_bytes(fh, info.file_size)
     except InputError:
         raise
-    except (zipfile.BadZipFile, OSError, EOFError, NotImplementedError, RuntimeError) as exc:
+    except (zipfile.BadZipFile, OSError, EOFError, NotImplementedError, RuntimeError,
+            *_DECODER_ERRORS) as exc:
         # Everything zipfile raises on a malformed or hostile archive, turned into the one
         # error the package documents: BadZipFile for a broken central directory or a
         # failed CRC, NotImplementedError for a compression method it does not have,
-        # RuntimeError for an encrypted member.
+        # RuntimeError for an encrypted member, and a decoder's own error for a member
+        # whose compressed bytes are damaged (zlib.error) or are not what the method
+        # says (lzma.LZMAError).
         raise InputError(f"{path}: cannot read this archive: {exc}") from exc
     return Source(data=data, origin=path, member=pick)
 

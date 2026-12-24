@@ -285,6 +285,51 @@ def test_a_deflated_member_and_an_oversized_one():
             source.MAX_SNAPSHOT_BYTES = old
 
 
+def test_a_member_whose_compressed_bytes_are_damaged_is_refused(tmp_path, capsys):
+    # zipfile raises its own errors for a broken directory, and lets the decoder's error
+    # through for broken data: zlib.error for a deflate stream with a wrong byte, which
+    # is what a cut download looks like, and lzma.LZMAError for a member that says
+    # method 14. Neither is an OSError, so both left open_source as they were, and the
+    # command line printed a Python traceback and exited with 1.
+    import zipfile
+    import zlib
+    from jadart import cli
+    from jadart.errors import InputError
+    from jadart.source import open_source
+
+    name = "lib/arm64-v8a/libapp.so"
+    apk = tmp_path / "app.apk"
+    with zipfile.ZipFile(apk, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr(name, bytes(range(256)) * 4096)
+    good = apk.read_bytes()
+    assert open_source(str(apk)).data == bytes(range(256)) * 4096
+    data_at = 30 + len(name)
+
+    def refused(archive):
+        apk.write_bytes(archive)
+        with pytest.raises(InputError) as e:
+            open_source(str(apk))
+        assert "cannot read this archive" in str(e.value), e.value
+        assert cli.main(["info", str(apk)]) == 2
+        assert "cannot read this archive" in capsys.readouterr().err
+
+    # a wrong byte at the start of the deflate stream: an invalid block type
+    broken = bytearray(good)
+    broken[data_at] = 0xFF
+    with pytest.raises(zlib.error):
+        zlib.decompressobj(-15).decompress(bytes(broken[data_at:data_at + 64]))
+    refused(broken)
+
+    # the same bytes declared as LZMA, in the local header and in the directory
+    for at in (8, good.index(b"PK\x01\x02") + 10):
+        assert struct.unpack_from("<H", good, at)[0] == 8
+    lzma = bytearray(good)
+    for at in (8, good.index(b"PK\x01\x02") + 10):
+        struct.pack_into("<H", lzma, at, 14)
+    pytest.importorskip("lzma")
+    refused(lzma)
+
+
 def test_a_header_whose_kind_is_not_the_releases_aot_kind_is_refused(tmp_path):
     """Every registered release is read as one snapshot kind, kFullAOT, and no other.
 
