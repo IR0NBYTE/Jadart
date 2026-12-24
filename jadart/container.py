@@ -317,14 +317,39 @@ def unpack(container: str, outdir: str) -> dict:
         raise ContainerError(f"{container}: cannot read this archive: {exc}") from exc
 
 
+def _members(container, outer, opened):
+    """(archive, ZipInfo) for every member `unpack` looks at. In a split bundle, which
+    keeps the app as several APKs in one zip, those are the members of each inner APK
+    and the bundle's own files beside them: the assets and the Android side are in
+    the base APK and the libraries in the splits. Inner APKs are opened as source.py
+    opens them, one level deep, under its size limit, and closed with `opened`."""
+    from . import source
+    infos = outer.infolist()
+    splits = source.split_bundle(container, infos)
+    if not splits:
+        for info in infos:
+            yield outer, info
+        return
+    room = source.Room(container)
+    inner = {id(i) for i in splits}
+    for info in infos:
+        if id(info) not in inner:
+            yield outer, info
+            continue
+        apk = opened.enter_context(source.open_inner(container, outer, info, room))
+        for member in apk.infolist():
+            yield apk, member
+
+
 def _unpack_members(container, outdir, stats, total, inventory, groups):
     from .export import _fold, _safe_relpath, needed_dirs, unique_each
     adir = os.path.join(outdir, "assets")
-    with zipfile.ZipFile(container) as z:
+    with contextlib.ExitStack() as opened:
+        outer = opened.enter_context(zipfile.ZipFile(container))
         # Every member is counted and checked before any is written, so one past the
         # limits refuses the archive with nothing of it on disk.
         wanted, written = [], []
-        for info in z.infolist():
+        for z, info in _members(container, outer, opened):
             if info.filename.endswith("/"):
                 continue
             stats["members"] += 1
@@ -349,7 +374,7 @@ def _unpack_members(container, outdir, stats, total, inventory, groups):
                 raise ContainerError(
                     f"{container}: total extracted size passed "
                     f"{MAX_TOTAL / 1e9:.1f} GB; refusing to continue.")
-            wanted.append((info, rel, _safe_relpath(rel, fallback="unnamed")))
+            wanted.append(((z, info), rel, _safe_relpath(rel, fallback="unnamed")))
 
         # Every asset gets a file of its own, and none is written where another needs a
         # directory (#104). Asset paths take the library rule (export.unique_each), and a
@@ -372,7 +397,7 @@ def _unpack_members(container, outdir, stats, total, inventory, groups):
             ["AssetManifest.decoded.json"] if decoded else [])
         written = unique_each(safe, reserved)
 
-        for (info, rel, _s), path in zip(wanted, written):
+        for ((z, info), rel, _s), path in zip(wanted, written):
             dest = os.path.join(adir, path)
             _makedirs(outdir, os.path.dirname(dest))
             head = _copy_out(container, outdir, z, info, dest)

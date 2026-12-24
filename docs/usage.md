@@ -1,9 +1,13 @@
 # Using Jadart
 
 Every command takes the app first: an APK, an IPA, an extracted `lib/` folder or a bare
-`libapp.so` or iOS `App` binary. `jadart <command> --help` lists the options of one
-command. The examples use the test app in `tests/fixtures/`, written `libapp.so` for
-short. [output.md](output.md) explains the text the commands print.
+`libapp.so` or iOS `App` binary. A split bundle (an XAPK, APKM or APKS file, which holds
+the app as several APKs) is read too: the library comes out of the APK that holds it,
+and `export` takes the assets from the base APK. Nothing is unpacked to disk.
+
+`jadart <command> --help` lists the options of one command. The examples use the test
+app in `tests/fixtures/`, written `libapp.so` for short. [output.md](output.md) explains
+the text the commands print.
 
 ## Which build is this: `info`
 

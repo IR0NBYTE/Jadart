@@ -2886,7 +2886,8 @@ def _run(args, src=None) -> int:
     if src is not None:
         if src.member:
             from .source import shown
-            print(comment(f"// {shown(os.path.basename(src.member))} from "
+            inner = f"{shown(src.inner)} in " if src.inner else ""
+            print(comment(f"// {shown(os.path.basename(src.member))} from {inner}"
                           f"{os.path.basename(src.origin)}"), file=sys.stderr)
             # Keep the container itself: `export` unpacks the assets and the Android side
             # out of it, and the Source carries only the member it read.

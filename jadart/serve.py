@@ -248,6 +248,7 @@ def ask(path: str, argv: list, src: Source, color: tuple, room: int,
         request = json.dumps({"build": build_id(), "sha256": digest(src.data),
                               "argv": list(argv), "origin": src.origin,
                               "path": src.path, "member": src.member,
+                              "inner": src.inner,
                               "color": [bool(color[0]), bool(color[1])],
                               "tty": [bool(tty[0]), bool(tty[1])],
                               "room": room}).encode("ascii")
@@ -399,11 +400,12 @@ def _reply(src: Source, sha: str, raw: bytes, answer) -> dict:
         return {"ok": False, "why": "it holds a different binary"}
     argv, origin, color = req.get("argv"), req.get("origin"), req.get("color")
     path, member, room = req.get("path"), req.get("member"), req.get("room")
-    tty = req.get("tty")
+    tty, inner = req.get("tty"), req.get("inner")
     if not (isinstance(argv, list) and all(isinstance(a, str) for a in argv)
             and isinstance(origin, str)
             and isinstance(path, (str, type(None)))
             and isinstance(member, (str, type(None)))
+            and isinstance(inner, (str, type(None)))
             and isinstance(color, list) and len(color) == 2
             and all(type(c) is bool for c in color)
             and isinstance(tty, list) and len(tty) == 2
@@ -412,7 +414,7 @@ def _reply(src: Source, sha: str, raw: bytes, answer) -> dict:
         return dict(_UNREAD)
     # The client's name for the file, on the server's copy of the same bytes: the name is
     # what the output prints.
-    named = Source(data=src.data, origin=origin, path=path, member=member)
+    named = Source(data=src.data, origin=origin, path=path, member=member, inner=inner)
     chunks: list = []
     saved = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = _Tap(1, chunks, tty[0]), _Tap(2, chunks, tty[1])

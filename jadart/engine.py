@@ -20,13 +20,15 @@ reported as unknown, with the reason.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import zipfile
 import zlib
 
 from .enginetable import RELEASES
-from .source import Source, shown
+from .errors import InputError
+from .source import Room, Source, open_inner, shown
 
 _COMMIT = re.compile(rb"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 _CHUNK = 1 << 20
@@ -106,7 +108,14 @@ def _engine_commits(src: Source):
         if name is None:
             return None, "no engine library is known for this snapshot's name"
         try:
-            with zipfile.ZipFile(src.origin) as z:
+            with contextlib.ExitStack() as opened:
+                z = opened.enter_context(zipfile.ZipFile(src.origin))
+                where = src.origin
+                if src.inner:
+                    # A split bundle: the engine is in the APK the snapshot is in.
+                    where = f"{src.origin}!{shown(src.inner)}"
+                    z = opened.enter_context(open_inner(
+                        src.origin, z, z.getinfo(src.inner), Room(src.origin)))
                 try:
                     info = z.getinfo(name)
                 except KeyError:
@@ -117,9 +126,9 @@ def _engine_commits(src: Source):
                     return None, f"{shown(name)} is too large to read"
                 with z.open(info) as fh:
                     got = commits_in(_file_chunks(fh, info.file_size))
-        except _UNREADABLE as exc:
+        except (*_UNREADABLE, InputError, KeyError) as exc:
             return None, f"cannot read {shown(name)}: {exc}"
-        return f"{src.origin}!{shown(name)}", got
+        return f"{where}!{shown(name)}", got
     name = engine_name(src.path.replace(os.sep, "/"))
     if name is None:
         return None, "no engine library is known for a file of this name"

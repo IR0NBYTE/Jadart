@@ -434,6 +434,138 @@ def test_a_library_with_an_archive_appended_is_read_as_the_library(tmp_path):
     assert "no Flutter snapshot" in str(e.value)
 
 
+def test_a_split_bundle_is_read_through_the_apk_that_holds_the_library(tmp_path, capsys):
+    # A store mirror ships a large app as an XAPK, APKM or APKS file: a zip of APKs,
+    # the library in `config.arm64_v8a.apk` and the assets in `base.apk`. The outer zip
+    # has no libapp.so of its own, so jadart said "a zip with no Flutter snapshot in
+    # it. Not a Flutter app?".
+    import io
+    import tempfile
+    import zipfile
+    from jadart import cli, source
+    from jadart.container import unpack
+    from jadart.engine import flutter_release
+    from jadart.errors import InputError
+    from jadart.source import open_source
+
+    d = open(CLEAN, "rb").read()
+    lib = "lib/arm64-v8a/libapp.so"
+
+    def archive(members, method=zipfile.ZIP_STORED):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=method) as z:
+            for name, data in members:
+                z.writestr(name, data)
+        return buf.getvalue()
+
+    base = [("AndroidManifest.xml", b"\x03\x00\x08\x00"), ("classes.dex", b"dex\n035"),
+            ("assets/flutter_assets/AssetManifest.json", b'{"a.png":["a.png"]}'),
+            ("assets/flutter_assets/a.png", b"\x89PNG\r\n\x1a\n"),
+            ("res/drawable/icon.png", b"\x89PNG")]
+    arm64 = [(lib, d), ("lib/arm64-v8a/libflutter.so", _engine(_E_3_44_4))]
+    x64 = [("lib/x86_64/libapp.so", b"\x7fELF other abi")]
+    plain = tmp_path / "plain.apk"
+    plain.write_bytes(archive(base + arm64 + x64))
+
+    def bundle(parts, method=zipfile.ZIP_STORED, extra=(("manifest.json", b"{}"),)):
+        path = tmp_path / "app.xapk"
+        path.write_bytes(archive([(n, archive(m)) for n, m in parts] + list(extra),
+                                 method))
+        return str(path)
+
+    layouts = {
+        "xapk": [("com.example.app.apk", base), ("config.arm64_v8a.apk", arm64),
+                 ("config.x86_64.apk", x64)],
+        "apkm": [("base.apk", base), ("split_config.x86_64.apk", x64),
+                 ("split_config.arm64_v8a.apk", arm64)],
+        "apks": [("splits/base-master.apk", base), ("splits/base-x86_64.apk", x64),
+                 ("splits/base-arm64_v8a.apk", arm64)],
+    }
+    want = unpack(str(plain), str(tmp_path / "plain.out"))
+    assert want["assets"] == 2 and sorted(want["abis"]) == ["arm64-v8a", "x86_64"]
+    for kind, parts in layouts.items():
+        holder = next(n for n, m in parts if m is arm64)
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            path = bundle(parts, method)
+            src = open_source(path)
+            assert (src.inner, src.member, src.path) == (holder, lib, None), kind
+            assert src.data == d
+            assert src.label == f"{path}!{holder}!{lib}"
+            # the engine beside it, in the same inner APK, names the release
+            flutter = flutter_release(src)
+            assert flutter["releases"] == ["3.44.4"], flutter
+            assert flutter["engine_file"] == \
+                f"{path}!{holder}!lib/arm64-v8a/libflutter.so"
+            # the assets and the Android side come out as they do for one APK, and
+            # the bundle's own file is one more member
+            out = tmp_path / f"{kind}{method}.out"
+            got = unpack(path, str(out))
+            for key in ("assets", "assets_bytes", "notable", "declared_assets"):
+                assert got[key] == want[key], (kind, key)
+            assert sorted(got["abis"]) == sorted(want["abis"])
+            assert got["members"] == want["members"] + 1
+            groups = dict(got["groups"])
+            n, size = groups["other"]
+            groups["other"] = (n - 1, size - 2)
+            assert {g: v for g, v in groups.items() if v[0]} == want["groups"], kind
+            for rel in ("assets/a.png", "assets/AssetManifest.json", "assets.txt"):
+                assert (out / rel).read_bytes() == \
+                    (tmp_path / "plain.out" / rel).read_bytes(), rel
+    # `info` says which APK of the bundle the library came out of, and -j the label
+    assert cli.main(["info", path]) == 0
+    assert "// libapp.so from splits/base-arm64_v8a.apk in app.xapk\n" in \
+        capsys.readouterr().err
+
+    # Nothing is unpacked to disk for it.
+    def no_temp(*a, **k):
+        raise AssertionError("asked for a temp file")
+    saved = tempfile.mkdtemp, tempfile.mkstemp, tempfile.NamedTemporaryFile
+    tempfile.mkdtemp = tempfile.mkstemp = tempfile.NamedTemporaryFile = no_temp
+    try:
+        assert open_source(bundle(layouts["xapk"], zipfile.ZIP_DEFLATED)).data == d
+    finally:
+        tempfile.mkdtemp, tempfile.mkstemp, tempfile.NamedTemporaryFile = saved
+
+    def refused(said, parts, **kw):
+        with pytest.raises(InputError) as e:
+            open_source(bundle(parts, **kw))
+        assert said in str(e.value), e.value
+        return str(e.value)
+
+    # One level only: an APK inside an inner APK is not opened.
+    deep = [("base.apk", base), ("outer.apk", [("config.arm64_v8a.apk", archive(arm64))])]
+    refused("a bundle of APKs, and none of them holds a Flutter snapshot", deep)
+    refused("a bundle of APKs, and none of them holds", [("base.apk", base)])
+    # Two inner APKs with a library of the same standing are not chosen between, and
+    # an inner APK that is no archive is not passed over.
+    refused("2 of the APKs in this bundle hold a snapshot of equal standing",
+            [("a.apk", arm64), ("b.apk", arm64)])
+    # The ABI is the folder the library is in, not a word in the APK's name.
+    named = open_source(bundle([("config.arm64_v8a.apk", x64),
+                                ("config.x86.apk", arm64)]))
+    assert (named.inner, named.member) == ("config.x86.apk", lib)
+    refused("an APK inside this bundle", [("base.apk", base)],
+            extra=(("config.arm64_v8a.apk", b"PK\x03\x04 not an archive"),))
+    # An archive with a library of its own is not a bundle, whatever else it holds.
+    own = tmp_path / "own.apk"
+    own.write_bytes(archive([(lib, d), ("assets/extra.apk", archive(x64))]))
+    assert (open_source(str(own)).inner, open_source(str(own)).member) == (None, lib)
+
+    # The size limit is on the sum of what is unpacked into memory: an inner APK that
+    # has to be inflated counts, and one read where it lies does not.
+    old = source.MAX_SNAPSHOT_BYTES
+    try:
+        source.MAX_SNAPSHOT_BYTES = len(d) + 1000
+        assert open_source(bundle(layouts["xapk"])).data == d
+        said = refused("already unpacked from", layouts["xapk"],
+                       method=zipfile.ZIP_DEFLATED)
+        assert "limit for a snapshot" in said
+        source.MAX_SNAPSHOT_BYTES = len(d) - 1
+        refused("limit for a snapshot", layouts["xapk"])
+    finally:
+        source.MAX_SNAPSHOT_BYTES = old
+
+
 def test_a_header_whose_kind_is_not_the_releases_aot_kind_is_refused(tmp_path):
     """Every registered release is read as one snapshot kind, kFullAOT, and no other.
 
