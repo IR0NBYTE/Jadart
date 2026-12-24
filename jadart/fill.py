@@ -58,7 +58,7 @@ def recover_canonical_strings(st: ReadStream, clusters: list[Cluster],
             return []
         from .fillwalk import _rodata_strings
         out: dict = {}
-        _rodata_strings(st.data, clusters[0], out, epoch.cid_table, arch)
+        _rodata_strings(st.data, clusters[0], out, epoch.cid_table, arch, epoch=epoch)
         return [out[k] for k in sorted(out)]
     return read_string_cluster_fill(st, clusters[0])
 

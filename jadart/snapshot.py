@@ -225,8 +225,6 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
     num_base_objects = st.read_unsigned()
     num_objects = st.read_unsigned()
     num_clusters = st.read_unsigned()
-    instr_table_len = st.read_unsigned()
-    instr_table_rodata_offset = st.read_unsigned()
 
     # UnsupportedTarget propagates even when strict=False: --lenient means "this version is
     # unknown, try anyway", but a known version on an unimplemented pointer model is a
@@ -234,6 +232,15 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
     profile = versions.resolve(version_hash, features)
     epoch = profile.epoch if profile else None
     arch = profile.arch if profile else None
+    # The counts a release adds sit between the three above and the two below
+    # (Epoch.header_counts).
+    inline = epoch is not None and epoch.code_text_inline
+    for _ in range(epoch.header_counts - (4 if inline else 5)
+                   if epoch is not None else 0):
+        st.read_unsigned()
+    instr_table_len = st.read_unsigned()
+    # No table in the data image, so no offset of one (Epoch.code_text_inline).
+    instr_table_rodata_offset = 0 if inline else st.read_unsigned()
     if epoch is None and strict:
         # Name the release where the hash is a known one, and say what to do next.
         f = versions.parse_features(features)
@@ -312,10 +319,7 @@ def walk_isolate(path, *, full: bool = False) -> dict:
     if hdr.epoch is None:
         raise UnknownEpoch(f"unknown epoch for {src.label}")
 
-    st = ReadStream(blob, 52)
-    st.read_cstring()
-    for _ in range(5):
-        st.read_unsigned()
+    st = ReadStream.at_clusters(hdr.epoch, blob)
     clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects,
                           hdr.num_clusters, epoch=hdr.epoch, is_root_unit=True, arch=hdr.arch)
     if full:

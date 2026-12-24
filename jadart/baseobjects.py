@@ -110,10 +110,7 @@ def read_base_objects(container, hdr):
             f"snapshot counts {hdr.num_base_objects} base objects. Every base ref "
             f"would name a neighbour.")
 
-    st = ReadStream(blob, 52)
-    st.read_cstring()
-    for _ in range(5):
-        st.read_unsigned()
+    st = ReadStream.at_clusters(vm.epoch, blob)
     clusters = walk_alloc(st, vm.num_base_objects, vm.num_objects, vm.num_clusters,
                           epoch=vm.epoch, is_root_unit=True, arch=vm.arch, vm=True)
     fr = walk_fill(st, clusters, vm.epoch, arch=vm.arch)
@@ -121,7 +118,8 @@ def read_base_objects(container, hdr):
     stubs = _check_roots(st, clusters, end)
     return BaseObjects(first_ref=vm.num_base_objects + 1, stop_ref=vm.num_objects + 1,
                        strings=fr.strings, smi_values=fr.smi_values, arrays=fr.arrays,
-                       stub_source=(container, blob, end, vm, fr.codes, stubs))
+                       stub_source=(container, blob, end, vm, fr.codes, stubs,
+                                    fr.code_offsets))
 
 
 def _check_roots(st: ReadStream, clusters, end: int) -> list:

@@ -39,7 +39,9 @@ ARG_REGISTERS = ("x1", "x2", "x3", "x5", "x6", "x7")
 
 #: Where an object header keeps the class id: UntaggedObject::ClassIdTag is bits 12 to 31
 #: (SizeTag is 4 bits from bit 8) in raw_object.h for 2.19.6, 3.0.6, 3.3.4, 3.4.4, 3.8.1,
-#: 3.12.2 and 3.13.0. That is the layout in memory, not the snapshot stream's.
+#: 3.12.2 and 3.13.0. That is the layout in memory, not the snapshot stream's. 2.18 keeps
+#: it in bits 16 to 31, and the script is given the release's own
+#: (Epoch.cid_tag_shift).
 HEADER_CID_SHIFT, HEADER_CID_BITS = 12, 20
 
 
@@ -68,7 +70,14 @@ def check_target(image, hdr) -> None:
     if arch != "arm64":
         raise InputError(f"hook supports Android arm64 builds only; this one is "
                          f"{arch or 'an unknown target'}")
-    if image.container != "elf" or "android" not in (hdr.features or "").split():
+    tokens = (hdr.features or "").split()
+    if image.container == "elf" and "arm64-sysv" in tokens:
+        # Through 2.18 the features name an ABI and no OS (dart.cc:1144-1149 at 2.18.6),
+        # and Linux shares this one with Android.
+        raise InputError("hook supports Android arm64 builds only, and this snapshot "
+                         "does not say which OS it was built for: its Dart release "
+                         "names the ABI alone, `arm64-sysv`")
+    if image.container != "elf" or "android" not in tokens:
         raise InputError("hook supports Android arm64 builds only; this one was built "
                          "for another OS")
     if not hdr.arch.compressed:
@@ -204,7 +213,8 @@ def render_frida(image, hdr, fr, syms: list, hooks: list, label: str, version: s
         # 3.13 library has no _kDartIsolateSnapshotInstructions.
         "anchor": image.anchor_symbol,
         "checks": _checks(image, syms),
-        "cid": {"shift": HEADER_CID_SHIFT, "mask": (1 << HEADER_CID_BITS) - 1},
+        "cid": {"shift": hdr.epoch.cid_tag_shift,
+                "mask": (1 << hdr.epoch.cid_tag_bits) - 1},
         "classes": _classes(fr, hdr),
         "registers": list(ARG_REGISTERS),
         "hooks": [{k: h[k] for k in ("name", "off", "bytes", "convention", "kind",

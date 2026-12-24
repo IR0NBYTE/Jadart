@@ -35,10 +35,54 @@ builds made here, not an app from a store: see below.
 
 ## Dart releases
 
-Dart 2.19.0 to 3.14.5 are read, which is every Dart a Flutter stable release from 3.7.0
-on has shipped: twenty format entries, each tested on a real binary. `jadart --version`
-names the stable releases behind each entry. Two more entries read the Dart 3.15 betas
-that Flutter's beta channel pins.
+Dart 2.14.0 to 3.14.5 are read, which is every Dart a Flutter stable release from 2.5.0
+on has shipped: twenty-six format entries, each tested on a real binary.
+`jadart --version` names the stable releases behind each entry. Two more entries read
+the Dart 3.15 betas that Flutter's beta channel pins.
+
+- Dart 2.14 (Flutter 2.5) has one entry, 2.14.0 to 2.14.4, read as far as 2.15:
+  tier 1, tier 2 and the snapshot commands, with tier 3 refused for the same reasons.
+  Its Android arm64 and x86_64 builds have full-width pointers. It is tested on four
+  published Android arm64 apps and on 36 builds `tools/engine_corpus.py` makes with
+  the `gen_snapshot` of Flutter 2.5.0 and 2.5.3 for Android arm, arm64 and x86_64,
+  twelve with `--obfuscate` and six with `--dwarf-stack-traces`. All pass every
+  Tier A gate, and the 18 plain builds read as their source declares. A build with
+  compressed pointers, which no Flutter release made, is refused.
+- Dart 2.15 (Flutter 2.8) has one entry, 2.15.0 and 2.15.1, read as far as 2.16:
+  tier 1, tier 2 and the snapshot commands, with tier 3 refused for the same reasons.
+  It has no instructions table, and jadart builds one from what each `Code` writes.
+  No published app was at hand, so it rests on builds alone: 33 that
+  `tools/engine_corpus.py` makes with the `gen_snapshot` of Flutter 2.8.0 and 2.8.1
+  for Android arm, arm64 and x86_64, twelve with `--obfuscate` and three with
+  `--dwarf-stack-traces`, which is what leaves `Code` objects out. All pass every
+  Tier A gate, and the 18 plain builds read as their source declares. A build
+  without `use_bare_instructions` is refused, and so is a 64-bit one with
+  uncompressed pointers.
+- Dart 2.16 (Flutter 2.10) has one entry, 2.16.0 to 2.16.2, read with the grammar of
+  2.17 and as far: tier 1, tier 2 and the snapshot commands, with tier 3 refused for
+  the same reasons. It is tested on two published Android arm64 apps and on 30 builds
+  `tools/engine_corpus.py` makes with the `gen_snapshot` of Flutter 2.10.0 and 2.10.5
+  for Android arm, arm64 and x86_64, twelve of them with `--obfuscate`. All pass every
+  Tier A gate, and the 18 plain builds read as their source declares. A 64-bit build
+  with uncompressed pointers is refused.
+- Dart 2.17 (Flutter 3.0) has one entry, 2.17.0 to 2.17.7, read as far as 2.18 is:
+  tier 1, tier 2 and every command that reads the snapshot. Tier 3 is refused with the
+  reason: the class id is where 2.18 keeps it, and an async function is compiled into a
+  closure and a state machine, which the lifter does not read. It is tested on two
+  published Android arm64 apps and on 30 builds `tools/engine_corpus.py` makes with
+  the `gen_snapshot` of Flutter 3.0.0 and 3.0.5 for Android arm, arm64 and x86_64,
+  twelve of them with `--obfuscate`. All pass every Tier A gate, and the 18 plain builds
+  read as their source declares. A 64-bit build with uncompressed pointers is refused.
+- Dart 2.18 (Flutter 3.3) has two entries, 2.18.0 to 2.18.5 and 2.18.6 to 2.18.7. They
+  are read at tier 1 and tier 2 and by every command that reads the snapshot. Tier 3 is
+  refused with the reason: 2.18 keeps the class id in bits 16 to 31 of an object's
+  header and loads it with a two byte read, and the lifter reads class ids and
+  allocations as 2.19 and later write them. They are tested on five published Android
+  apps, four arm64 and one x86_64, and on 30 builds `tools/engine_corpus.py` makes with
+  the `gen_snapshot` of Flutter 3.3.0 and 3.3.10 for Android arm, arm64 and x86_64,
+  twelve of them with `--obfuscate`. All pass every Tier A gate, and the 18 plain builds
+  read as their source declares. A 64-bit build with uncompressed pointers, which an
+  iOS app is, is refused: none has been through the gates.
 
 - Thirteen are also tested on a 32-bit build: 2.19.6, 3.0.6, 3.1.5, 3.2.6, 3.3.4, 3.4.4,
   3.5.4, 3.6.2, 3.7.2, 3.9.2, 3.10.9, 3.11.5 and 3.12.2.
@@ -99,11 +143,13 @@ false.
 
 - A version hash that is not registered: `unknown format epoch`. The message names the
   release where the hash is that of a released Dart tag, says when it is newer than
-  every release read or older than all of them (Dart 2.7 to 2.18, a Flutter from
-  before 3.7.0, which many published apps still are), and otherwise prints the
+  every release read or older than all of them (Dart 2.7 to 2.13, a Flutter from
+  before 2.5.0, which some published apps still are), and otherwise prints the
   `tools/sdk_source.py --identify` command that places it.
 - A registered release on a target with no grammar: `UnsupportedTarget`, naming the
   target.
+- Tier 3 on Dart 2.14 to 2.18: `UnsupportedArch`, with what is not proven for it.
+  `disasm`, `decompile -t 2` and the snapshot commands read the file.
 - A registered release whose grammar is not tested yet: `identified but has no validated
   cluster grammar`.
 - A library that exports both snapshot layouts: no engine loads the two together.

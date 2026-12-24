@@ -290,7 +290,8 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
         checked4 = bad4 = 0
         if blob:
             hl = _struct.unpack_from("<q", blob, 4)[0] + 4
-            di = (hl + 63) & ~63
+            align = hdr.epoch.data_image_align
+            di = (hl + align - 1) & ~(align - 1)
             for cl in ro_str:
                 offs = cl.rodata_offsets or []
                 if any(offs[i] >= offs[i + 1] for i in range(len(offs) - 1)):
@@ -301,7 +302,8 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
                         bad4 += 1
                         continue
                     tags, = _struct.unpack_from("<I", blob, base)
-                    cid = (tags >> 12) & 0xFFFFF
+                    cid = ((tags >> hdr.epoch.cid_tag_shift)
+                           & ((1 << hdr.epoch.cid_tag_bits) - 1))
                     checked4 += 1
                     if table.name(cid) not in ("StringCid", "OneByteStringCid", "TwoByteStringCid"):
                         bad4 += 1
@@ -565,10 +567,15 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
     # G9: the instructions table is monotonic and inside the image.
     if image is not None:
         pcs = image.pcs
-        mono = all(pcs[i] < pcs[i + 1] for i in range(len(pcs) - 1))
+        # Through 2.15 two Code objects with merged instructions are two entries at
+        # one address (Epoch.code_text_inline), so the starts only never fall.
+        shared = fr.code_offsets is not None
+        mono = all(pcs[i] < pcs[i + 1] or (shared and pcs[i] == pcs[i + 1])
+                   for i in range(len(pcs) - 1))
         inside = (not pcs) or pcs[-1] < len(image.text)
         gates.append(_g("G9 instr table monotonic", "B", mono and inside, len(pcs),
-                        "strictly increasing, last pc inside the image"
+                        ("never decreasing" if shared else "strictly increasing")
+                        + ", last pc inside the image"
                         if mono and inside else "NOT monotonic or runs past the image"))
     return gates
 
@@ -587,10 +594,7 @@ def verify_file(path) -> VerifyReport:
     # Walk the alloc pass again to have the Cluster objects, which load_instructions
     # discards.
     data = image.data
-    st = ReadStream(data, 52)
-    st.read_cstring()
-    for _ in range(5):
-        st.read_unsigned()
+    st = ReadStream.at_clusters(hdr.epoch, data)
     clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects, hdr.num_clusters,
                           epoch=hdr.epoch, is_root_unit=True, arch=hdr.arch)
 

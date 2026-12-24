@@ -100,6 +100,36 @@ number of header words of an instance, and the number of 32-bit reads per unboxe
 
 ## What changed between releases
 
+- **2.14 to 2.15**: a `Type` stops pointing at a Smi for its class id and writes the
+  id as a number. The fourth kind of `ObjectPool` entry, a native function's wrapper,
+  goes, and two call entry points take its place. The features string states the
+  pointer model either way, where 2.14 says `compressed` or nothing. Android arm64
+  gets compressed pointers. Class ids move (class_id.h).
+- **2.15 to 2.16**: the instructions table becomes an object of the data image, and
+  the header gains its offset. Before, each `Code` wrote how far its instructions
+  start after the last one's, a discarded `Code` stayed in the cluster with only its
+  stack maps, and a `Function` named its `Code` by ref. Two `Code` objects whose
+  instructions were merged are two entries at one address in 2.15 and one entry
+  from 2.16. The FFI class `IntPtr` moves to the end of its group (class_id.h).
+- **2.16 to 2.17**: what a snapshot writes does not change. Five class ids are added,
+  four `Finalizer` classes and `WeakReference`, and the FFI class `IntPtr` loses its
+  own (class_id.h).
+- **2.17 to 2.18**: a ref gets an encoding of its own, most significant group first,
+  where it was an unsigned like any other (datastream.h). The header loses its fourth
+  count, the length of the static field table, and the initial values of static fields
+  move from the `Field` cluster to the end of the roots: a static `Field` wrote its
+  value and its id, and now writes its id as a ref (app_snapshot.cc). A `Function`
+  stops writing its packed fields. An `ExceptionHandlers` writes its entry count
+  shifted up one, under a flag for an async handler (raw_object.h). `SuspendState` is
+  added, the one new class id, with the stubs that suspend and resume a function.
+- **2.18 to 2.19**: 17 class ids are added, `Record`, `RecordType` and an unmodifiable
+  view for each typed data class, so typed data classes come four to an element type
+  and not three (class_id.h). A `Type` writes one flags word where it wrote its class
+  id and a byte of state (app_snapshot.cc). The class id in an object's header widens
+  from 16 bits at bit 16 to 20 bits at bit 12, and top-level class ids move from
+  `1 << 16` up to `1 << 20` (raw_object.h, class_table.h). The data image is aligned to
+  64 bytes and not 16 (snapshot.h). A 32-bit `String` gets its hash ahead of its length
+  (raw_object.h). The four hash map and set classes are renamed.
 - **2.19 to 3.0**: `Record` swaps a field-names pointer for a packed shape
   (app_snapshot.cc).
 - **3.1 to 3.2**: `PatchClass` drops a field from its serialised range (raw_object.h,

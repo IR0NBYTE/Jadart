@@ -1333,7 +1333,7 @@ def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path,
         assert cli.main(["info", str(path)]) == 2
         text = str(e.value)
         assert version_hash in text and "<" not in text, text
-        assert "jadart reads Dart 2.19.0 through 3.15." in text
+        assert "jadart reads Dart 2.14.0 through 3.15." in text
         return text
 
     # Every recorded hash newer than what is read is read today, so a made-up one
@@ -1350,22 +1350,516 @@ def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path,
     assert "Dart 3.14.0-95.1.beta or 3.14.0-95.2.beta" in between
     assert "newer than" not in between and "between two releases" in between
 
-    # Dart 2.18.6, the Dart of Flutter 3.3.9: a stable release older than any read.
-    older = refusal("b6d0a1f034d158b0d37b51d559379697")
-    assert "This build is Dart 2.18.6 to 2.18.7, older than every release" in older
-    assert "before 3.7.0" in older and "newer than" not in older
+    # Dart 2.13.4, the Dart of Flutter 2.2.3: a stable release older than any read.
+    older = refusal("e4a09dbf2bb120fe4674e0576617a0dc")
+    assert "This build is Dart 2.13.0 to 2.13.4, older than every release" in older
+    assert "before 2.5.0" in older and "newer than" not in older
     assert "sdk_source" not in older and "Get the newest jadart" not in older
     assert not set(versions._OLDER) & (set(versions._NOT_READ)
                                        | set(versions.known_hashes()))
-    assert all(versions._release_order(t) < versions._release_order("2.19.0")
+    assert all(versions._release_order(t) < versions._release_order("2.14.0")
                for tags in versions._OLDER.values() for t in tags.split(" to "))
 
     nowhere = refusal("0123456789abcdef0123456789abcdef")
     assert "newer than" not in nowhere and "This build is Dart" not in nowhere
-    assert "No stable or beta Dart release from 2.19.0 to 3.15.0-235.2.beta" in nowhere
+    assert "No stable or beta Dart release from 2.14.0 to 3.15.0-235.2.beta" in nowhere
     assert ("python3 tools/sdk_source.py --identify 0123456789abcdef0123456789abcdef  "
             in nowhere)
     assert "Seen before" in refusal("853774151675607809640123f1ab2cab")
     assert "not 32 hex digits" in "\n".join(versions.place_unknown("zz" * 16))
     # A hash that is read never gets here.
     assert all(h not in versions._NOT_READ for h in versions.known_hashes())
+
+
+from jadart import versions  # noqa: E402
+
+DART_2_18_6 = "b6d0a1f034d158b0d37b51d559379697"
+DART_2_18_0 = "b0e899ec5a90e4661501f0b69e9dd70f"
+
+
+def test_dart_2_18_is_registered_with_its_own_tables():
+    """Dart 2.18.0 to 2.18.7 (Flutter 3.3) was refused as unknown, and 5 of 215
+    published apps counted by hash carry it. Each table is read at tag 2.18.6 and
+    differs from 2.19 where the sources do: 159 class ids with three typed data
+    classes to an element type, a 16 bit class id from bit 16 of the header, a data
+    image aligned to 16, 212 roots and the Thread 0x18 shorter ahead of its stubs."""
+    from jadart import objstore, vmstubs
+    for h, dart in ((DART_2_18_6, "2.18.6"), (DART_2_18_0, "2.18.0")):
+        e = versions._EPOCHS[h]
+        assert (e.name, e.dart) == ("cidcanonical-2.18", dart)
+        t = e.cid_table
+        assert t.num_predefined == 159 and "RecordCid" not in t.by_name
+        assert (e.td_int8_cid, e.td_byte_data_view_cid, e.td_stride) == (111, 153, 3)
+        assert t.cid("TypedDataInt8ArrayCid") == 111 and t.cid("ByteDataViewCid") == 153
+        assert t.names[111 + 3] == "TypedDataUint8ArrayCid"
+        # The four hash classes are keyed by the names 2.19 gave them.
+        assert [t.names[c] for c in (83, 84, 85, 86)] == [
+            "MapCid", "ConstMapCid", "SetCid", "ConstSetCid"]
+        assert (e.cid_tag_shift, e.cid_tag_bits, e.data_image_align) == (16, 16, 16)
+        assert e.type_class_id_own and not e.string_hash_first
+        assert e.roots is objstore.LAYOUTS[dart] and e.roots.count == 212
+        assert e.roots.stubs[211] == "SlowTypeTest"
+        assert vmstubs.THREAD_SLOTS[dart][0][:3] == (0x270, 0x278, 0x38)
+        assert vmstubs.THREAD_JUMPS[dart][0] == (0x2b0, 0x288, 0x258, 0x268)
+        assert len(vmstubs.VM_STUBS[dart]) == 151
+        # Android builds are what passed the gates, so an iOS one is refused by name.
+        assert e.grammars == {(8, True), (4, False)}
+        with pytest.raises(versions.UnsupportedTarget) as refused:
+            versions.resolve(h, "product arm64 ios no-compressed-pointers")
+        assert "No arm64/uncompressed-pointers build of Dart" in str(refused.value)
+    e219 = next(e for e in versions.known_epochs() if e.dart == "2.19.6")
+    assert (e219.cid_tag_shift, e219.cid_tag_bits, e219.data_image_align,
+            e219.td_stride, e219.type_class_id_own) == (12, 20, 64, 4, False)
+
+
+def test_a_dart_2_18_type_and_a_top_level_class_are_read_as_2_18_wrote_them():
+    """Two scalars follow a 2.18 Type's refs, its class id and a byte of state, where
+    2.19 writes one flags word (app_snapshot.cc:4178-4183 at 2.18.6). A top-level
+    class is one whose id is 1 << 16 or more (class_table.h:444), and it has no
+    unboxed fields bitmap. Read the 2.19 way, the 590 classes of a small program came
+    to two bytes less than were written, and the walk went on into other objects."""
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_2_18_6]
+    arch = versions.Arch("arm64", 8, True)
+    cid = epoch.cid_table.cid
+    types = _ws(cid("TypeCid") << 1) + _wu(2)
+    classes = _ws(cid("ClassCid") << 1) + _wu(0) + _wu(2)
+    one_type = lambda c, state: _wref(1) * 3 + _wu(c) + bytes([state])  # noqa: E731
+    numbers = _ws(16) + _ws(16) + _ws(-1) + _ws(0) + _ws(0) + _ws(0)
+
+    def one_class(c, bitmap):
+        return _wref(1) * 13 + _ws(c) + numbers + (_wu(5) if bitmap else b"")
+
+    fill = (one_type(300, 0x9) + one_type(4000, 0x4)
+            + one_class(0x10000, False) + one_class(300, True))
+    data = types + classes + fill
+    st = ReadStream(data + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 11, 2, epoch=epoch, arch=arch)
+    assert [(c.name, c.count) for c in clusters] == [("TypeCid", 2), ("ClassCid", 2)]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(data), "the fill did not end where it was written"
+    assert fr.types == {8: 300, 9: 4000}
+    # Read back for `diff`, a Type has both scalars.
+    assert fr.objects[9] == ("TypeCid", (4000, 0x4), (1, 1, 1))
+    assert [c[2] for c in fr.classes] == [0x10000, 300]
+
+
+def test_a_dart_2_18_string_in_the_data_image_is_found_and_measured():
+    """On a target that keeps its strings in the RO data image, 2.18 differs from
+    2.19 three ways: the image starts at the snapshot's length rounded up to 16 and
+    not 64 (snapshot.h:86), the class id is bits 16 to 31 of the header, and a 32-bit
+    String has its length ahead of its hash (raw_object.h:2838-2848). An arm32 build
+    of 2.18 read 28,930 characters out of a 24,224 byte file before any of the
+    three."""
+    from jadart.clusters import RODATA, Cluster
+    from jadart.fillwalk import _rodata_strings
+
+    epoch = versions._EPOCHS[DART_2_18_6]
+    arch = versions.Arch("arm", 4, False)
+    two_byte = epoch.cid_table.cid("TwoByteStringCid")
+    blob = bytearray(96)
+    struct.pack_into("<q", blob, 4, 40 - 4)              # Snapshot::length() is 40
+    at = 48 + 16                                         # image at 48, the object 16 in
+    struct.pack_into("<III", blob, at, two_byte << 16 | 2 << 8, 5 << 1, 0x7FFFFFFE)
+    blob[at + 12:at + 22] = "hello".encode("utf-16-le")
+    cl = Cluster(index=0, cid=two_byte, canonical=False, immutable=True, pattern=RODATA,
+                 count=1, start_ref=100, stop_ref=101, alloc_start=0, alloc_end=0,
+                 rodata_offsets=[16], name="TwoByteStringCid")
+    out = {}
+    _rodata_strings(bytes(blob), cl, out, epoch.cid_table, arch, None, epoch)
+    assert out == {100: "hello"}, out
+
+
+def test_tier_3_is_refused_on_dart_2_18_with_the_reason():
+    """2.18 loads a class id with `ldurh cid, [obj, #1]` and its header has the id 4
+    bits higher than 2.19's. Lifted as 2.19, a virtual call printed as an unnamed
+    dispatch and an inline `new double()` as `new cid960()`, which in a large app is
+    another class's name. So tier 3 refuses the release and says why, and the tiers
+    below it and the snapshot layer read it."""
+    from jadart.disasm import UnsupportedArch
+    from jadart.expr import lift_function, require_liftable
+
+    features = "product no-code_comments arm64 android compressed-pointers null-safety"
+    arch = versions.resolve(DART_2_18_6, features).arch
+    assert "class id in bits 16 to 31" in arch.not_lifted
+    assert arch == versions.Arch("arm64", 8, True), "the reason is no part of the target"
+    for ask in (lambda: require_liftable(arch), lambda: lift_function([], arch=arch)):
+        with pytest.raises(UnsupportedArch) as e:
+            ask()
+        assert "not built for this release" in str(e.value)
+        assert "Tier 1 and tier 2" in str(e.value)
+    newer = next(h for h, e in versions._EPOCHS.items() if e.dart == "2.19.6")
+    assert versions.resolve(newer, features).arch.not_lifted == ""
+    assert require_liftable(versions.resolve(newer, features).arch) == "arm64"
+
+
+DART_2_14 = "9cf77f4405212c45daf608e1cd646852"
+
+
+def test_dart_2_14_is_registered_with_its_own_tables_and_pointer_model():
+    """Dart 2.14.0 to 2.14.4 (Flutter 2.5) was refused as too old. Its features say
+    `compressed` or nothing (dart.cc:1025 at 2.14.4), and no Flutter release built it
+    with compressed pointers, so a 64-bit one is read with full-width pointers. The
+    class ids, the roots, the stubs and the Thread offsets are its own."""
+    from jadart import objstore, vmstubs
+    e, e215 = versions._EPOCHS[DART_2_14], versions._EPOCHS[DART_2_15]
+    assert (e.name, e.dart, e.releases) == ("cidcanonical-2.14", "2.14.4",
+                                            "2.14.0 to 2.14.4")
+    assert (e.type_class_id_ref, e.pointer_model_stated,
+            e.objpool_native_wrapper) == (True, False, True)
+    assert (e215.type_class_id_ref, e215.pointer_model_stated,
+            e215.objpool_native_wrapper) == (False, True, False)
+    for field in ("code_text_inline", "header_counts", "ref_ids", "handlers_packed",
+                  "statics_in_roots", "fill_overrides", "cid_tag_shift", "td_stride",
+                  "data_image_align", "type_class_id_own", "string_hash_first"):
+        assert getattr(e, field) == getattr(e215, field), field
+    t, t215 = e.cid_table, e215.cid_table
+    assert t.num_predefined == 152 and sorted(t.names) == list(range(152))
+    assert set(t215.by_name) - set(t.by_name) == {
+        "NativePointer", "ConstMapCid", "ConstSetCid", "FfiBoolCid"}
+    assert set(t.by_name) - set(t215.by_name) == {"FfiPointerCid",
+                                                  "FfiDynamicLibraryCid"}
+    assert t.cid("BoolCid") + 1 == t.cid("GrowableObjectArrayCid") == 57
+    assert (t.cid("TypeCid"), t.cid("StringCid"), t.cid("FfiPointerCid")) == (46, 81, 86)
+    assert (e.td_int8_cid, e.td_byte_data_view_cid) == (104, 146)
+    assert t.cid("TypedDataInt8ArrayCid") == 104 and t.cid("ByteDataViewCid") == 146
+    assert e.roots is objstore.LAYOUTS["2.14.4"] and e.roots.count == 202
+    assert e.roots.stubs[201] == "SlowTypeTest"
+    assert vmstubs.THREAD_SLOTS["2.14.4"][0][2:6] == (0x40, 0x68, 0x70, 0x88)
+    assert len(vmstubs.VM_STUBS["2.14.4"]) == 125
+    plain = "product use_bare_instructions arm64-sysv null-safety"
+    arch = versions.resolve(DART_2_14, plain).arch
+    assert (arch.name, arch.compressed) == ("arm64", False)
+    assert arch.not_lifted.startswith("Dart 2.14 ")
+    assert versions.resolve(DART_2_14, plain.replace("arm64-sysv", "arm-eabi softfp")
+                            ).arch.grammar_key == (4, False)
+    with pytest.raises(versions.UnsupportedTarget, match="uncompressed pointers only"):
+        versions.resolve(DART_2_14, plain + " compressed")
+    # 2.15 states the pointer model, and one that does not is still refused.
+    with pytest.raises(versions.UnsupportedTarget, match="pointer model"):
+        versions.resolve(DART_2_15, plain)
+    assert DART_2_14 not in versions._OLDER
+
+
+def test_a_dart_2_14_type_names_its_class_through_a_smi():
+    """Two things 2.15 changed in what a snapshot writes, read at tag 2.14.4. A Type
+    has four pointers, its class id being a Smi it points at, and then the byte of
+    state (raw_object.h:2519-2530, clustered_snapshot.cc:3868-3877). The fourth kind
+    of ObjectPool entry is a native function's wrapper, which writes nothing
+    (object_pool_builder.h:28-33), where 2.15 has a call's entry point."""
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import FillError, walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_2_14]
+    arch = versions.Arch("arm64", 8, False)
+    cid = epoch.cid_table.cid
+
+    def snapshot(class_ref, last_entry):
+        alloc = (_ws(cid("MintCid") << 1) + _wu(2) + _ws(300) + _ws(4000)
+                 + _ws(cid("TypeCid") << 1) + _wu(2)
+                 + _ws(cid("ObjectPoolCid") << 1) + _wu(1) + _wu(4))
+        # Refs 8 and 9 are the Smis, 10 and 11 the Types, 12 the pool.
+        types = (_wu(1) + _wu(9) + _wu(1) * 2 + bytes([0x9])
+                 + _wu(1) + _wu(class_ref) + _wu(1) * 2 + bytes([0x4]))
+        pool = (_wu(4) + bytes([0]) + _wu(10) + bytes([0x81]) + _ws(5)
+                + bytes([2]) + bytes([last_entry]))
+        data = alloc + types + pool
+        st = ReadStream.of(epoch, data + b"\xff" * 8, 0)
+        clusters = walk_alloc(st, 7, 12, 3, epoch=epoch, arch=arch)
+        return data, st, clusters
+
+    data, st, clusters = snapshot(8, 3)
+    assert [(c.name, c.count) for c in clusters] == [
+        ("MintCid", 2), ("TypeCid", 2), ("ObjectPoolCid", 1)]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(data), "the fill did not end where it was written"
+    assert fr.types == {10: 4000, 11: 300}
+    assert fr.objects[10] == ("TypeCid", (0x9,), (1, 9, 1, 1))
+    assert fr.pool == [("ref", 10), ("imm", 5), ("native", 0), ("native", 0)]
+    assert fr.pool_behavior == {}
+
+    # A class id that is no Smi of the snapshot is refused, and so is a fifth kind
+    # of pool entry.
+    _, st, clusters = snapshot(12, 3)
+    with pytest.raises(FillError, match="names ref 12 as its class id"):
+        walk_fill(st, clusters, epoch, arch=arch)
+    _, st, clusters = snapshot(8, 4)
+    with pytest.raises(FillError, match="objpool bad type 4"):
+        walk_fill(st, clusters, epoch, arch=arch)
+
+
+def test_hook_says_a_dart_2_18_snapshot_names_no_os_and_gets_its_class_id_shift():
+    """Through 2.18 the features end in an ABI, `arm64-sysv`, and name no OS
+    (dart.cc:1144-1149 at 2.18.6). `hook` told the owner of an Android app that it
+    was built for another OS. And the script was told a class id is 20 bits from bit
+    12 of the header on every release, which 2.18's is not."""
+    from types import SimpleNamespace
+    from jadart import hooks
+    from jadart.errors import InputError
+
+    arch = versions.Arch("arm64", 8, True)
+    image = SimpleNamespace(container="elf")
+    old = SimpleNamespace(arch=arch, features="product no-asserts arm64-sysv "
+                          "compressed-pointers null-safety")
+    with pytest.raises(InputError) as e:
+        hooks.check_target(image, old)
+    assert "does not say which OS" in str(e.value) and "another OS" not in str(e.value)
+    with pytest.raises(InputError) as e:
+        hooks.check_target(image, SimpleNamespace(
+            arch=arch, features="product arm64 linux compressed-pointers"))
+    assert "another OS" in str(e.value)
+    hooks.check_target(image, SimpleNamespace(
+        arch=arch, features="product arm64 android compressed-pointers"))
+    e218 = versions._EPOCHS[DART_2_18_6]
+    assert (e218.cid_tag_shift, (1 << e218.cid_tag_bits) - 1) == (16, 0xFFFF)
+
+
+DART_2_17 = "1441d6b13b8623fa7fbf61433abebd31"
+
+
+def test_dart_2_17_is_registered_with_its_own_tables():
+    """Dart 2.17.0 to 2.17.7 (Flutter 3.0) was refused as too old. It is 2.18 without
+    SuspendState, so every later class id is one lower, with 194 roots, 131 vm stubs
+    and a Thread 0x38 shorter ahead of its stubs. What the two share of the header and
+    the data image is the same text in the sources of both."""
+    from jadart import objstore, vmstubs
+    e, e218 = versions._EPOCHS[DART_2_17], versions._EPOCHS[DART_2_18_6]
+    assert (e.name, e.dart, e.releases) == ("cidcanonical-2.17", "2.17.6",
+                                            "2.17.0 to 2.17.7")
+    t = e.cid_table
+    assert t.num_predefined == 158 and "SuspendStateCid" not in t.by_name
+    assert e218.cid_table.cid("SuspendStateCid") == 75
+    assert all(t.names[c - (c > 75)] == n for c, n in e218.cid_table.names.items()
+               if n != "SuspendStateCid")
+    assert (e.td_int8_cid, e.td_byte_data_view_cid, e.td_stride) == (110, 152, 3)
+    assert t.cid("TypedDataInt8ArrayCid") == 110 and t.cid("ByteDataViewCid") == 152
+    assert (e.cid_tag_shift, e.cid_tag_bits, e.data_image_align) == (16, 16, 16)
+    assert e.type_class_id_own and not e.string_hash_first
+    # What 2.18 changed.
+    assert (e.header_counts, e.ref_ids, e.handlers_packed, e.statics_in_roots) == (
+        6, False, False, False)
+    assert (e218.header_counts, e218.ref_ids, e218.handlers_packed,
+            e218.statics_in_roots) == (5, True, True, True)
+    assert e.roots is objstore.LAYOUTS["2.17.6"] and e.roots.count == 194
+    assert e.roots.stubs[193] == "SlowTypeTest"
+    assert vmstubs.THREAD_SLOTS["2.17.6"][0][:3] == (0x238, 0x240, 0x38)
+    assert vmstubs.THREAD_JUMPS["2.17.6"][0] == (0x278, 0x250, 0x220, 0x230)
+    assert len(vmstubs.VM_STUBS["2.17.6"]) == 131
+    assert e.grammars == {(8, True), (4, False)}
+    with pytest.raises(versions.UnsupportedTarget):
+        versions.resolve(DART_2_17, "product arm64 ios no-compressed-pointers")
+    arch = versions.resolve(DART_2_17, "product arm64-sysv compressed-pointers").arch
+    assert "async function" in arch.not_lifted
+    assert DART_2_17 not in versions._OLDER
+
+
+def test_a_dart_2_17_snapshot_is_read_as_2_17_wrote_it():
+    """Five things 2.18 changed in what a snapshot writes, each read at tag 2.17.7. A
+    ref is an unsigned like any other (app_snapshot.h:676). The header has a sixth
+    count, the static field table's (app_snapshot.cc:8135-8140). A Function writes
+    its packed fields ahead of its kind tag (:1021-1022). A static Field writes its
+    value and then its id (:1456-1464). An ExceptionHandlers writes its entry count
+    alone (:3083). Read as 2.18, each of them moves every byte after it."""
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_2_17]
+    arch = versions.Arch("arm64", 8, True)
+    cid = epoch.cid_table.cid
+    alloc = (_ws(cid("FunctionCid") << 1) + _wu(1)
+             + _ws(cid("FieldCid") << 1) + _wu(2)
+             + _ws(cid("ExceptionHandlersCid") << 1) + _wu(1) + _wu(2))
+    # Refs past 127 are two bytes either way, and a different number each way.
+    function = _wu(300) + _wu(301) + _wu(1) * 2 + _wu(5) + _ws(0x1234) + _ws(0x21)
+    static = _wu(302) + _wu(303) + _wu(1) * 2 + _ws(0b10) + _wu(304) + _wu(9)
+    instance = _wu(305) + _wu(306) + _wu(1) * 2 + _ws(0) + _wu(400)
+    entry = _ws(0x40) + _ws(-1) + bytes([1, 0, 1])
+    handlers = _wu(2) + _wu(1) + entry * 2
+    data = alloc + function + static + instance + handlers
+    st = ReadStream.of(epoch, data + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 11, 3, epoch=epoch, arch=arch)
+    assert [(c.name, c.count) for c in clusters] == [
+        ("FunctionCid", 1), ("FieldCid", 2), ("ExceptionHandlersCid", 1)]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(data), "the fill did not end where it was written"
+    assert fr.functions == [(8, 300, 301, 0x21)]
+    assert fr.fields == [(9, 302, 303), (10, 305, 306)]
+    assert fr.field_meta == {9: (0b10, 304), 10: (0, 400)}
+    # Read back for `diff`, a static Field has its id and an instance one has none.
+    assert fr.objects[9][1] == (0b10, 304, 9) and fr.objects[10][1] == (0, 400)
+    assert fr.objects[9][2][:2] == (302, 303)
+
+    # The header: base objects, objects, clusters, static fields, and then the two
+    # counts of the instructions table.
+    counts = _wu(7) + _wu(11) + _wu(3) + _wu(40) + _wu(21) + _wu(0x1230)
+    blob = bytearray(struct.pack("<Iqq", 0xDCDCF5F5, 0, 3) + DART_2_17.encode()
+                     + b"product arm64-sysv compressed-pointers null-safety\x00"
+                     + counts + data + bytes(64))
+    struct.pack_into("<q", blob, 4, len(blob) - 4)
+    hdr = parse_blob(bytes(blob), "isolate")
+    assert (hdr.num_base_objects, hdr.num_objects, hdr.num_clusters) == (7, 11, 3)
+    assert (hdr.instr_table_len, hdr.instr_table_rodata_offset) == (21, 0x1230)
+    at = ReadStream.at_clusters(epoch, bytes(blob))
+    assert bytes(blob[at.pos:at.pos + len(alloc)]) == alloc
+    assert at.read_ref_id == at.read_unsigned
+    e218 = versions._EPOCHS[DART_2_18_6]
+    # Read as 2.18 the counts end one count early, two bytes short.
+    assert ReadStream.at_clusters(e218, bytes(blob)).pos == at.pos - 2
+
+
+DART_2_16 = "d56742caf7b3b3f4bd2df93a9bbb5503"
+
+
+def test_dart_2_16_is_read_with_the_grammar_of_2_17_and_its_own_tables():
+    """Dart 2.16.0 to 2.16.2 (Flutter 2.10) was refused as too old. app_snapshot.cc at
+    2.16.2 has every WriteAlloc and WriteFill of 2.17.7, so the two share one grammar.
+    The class ids differ: 2.16 has no Finalizer classes and no WeakReference, and it
+    has an FFI IntPtr class that 2.17 dropped. So do the roots, the stubs and the
+    Thread offsets, each generated from the tag."""
+    from jadart import objstore, vmstubs
+    e, e217 = versions._EPOCHS[DART_2_16], versions._EPOCHS[DART_2_17]
+    assert (e.name, e.dart, e.releases) == ("cidcanonical-2.16", "2.16.2",
+                                            "2.16.0 to 2.16.2")
+    for field in ("header_counts", "ref_ids", "handlers_packed", "statics_in_roots",
+                  "fill_overrides", "cid_tag_shift", "cid_tag_bits", "td_stride",
+                  "data_image_align", "type_class_id_own", "string_hash_first",
+                  "grammars", "objpool_has_behavior"):
+        assert getattr(e, field) == getattr(e217, field), field
+    t, t217 = e.cid_table, e217.cid_table
+    assert t.num_predefined == 154 and t217.num_predefined == 158
+    gone = {"FinalizerBaseCid", "FinalizerCid", "NativeFinalizerCid",
+            "FinalizerEntryCid", "WeakReferenceCid"}
+    assert set(t217.by_name) - set(t.by_name) == gone
+    assert set(t.by_name) - set(t217.by_name) == {"FfiIntPtrCid"}
+    assert t.names[47] == "TypeCid" and t.names[48] == "FunctionTypeCid"
+    assert t.cid("FfiDoubleCid") + 1 == t.cid("FfiIntPtrCid") == 100
+    assert (e.td_int8_cid, e.td_byte_data_view_cid) == (106, 148)
+    assert t.cid("TypedDataInt8ArrayCid") == 106 and t.cid("ByteDataViewCid") == 148
+    assert sorted(t.names) == list(range(154))
+    assert e.roots is objstore.LAYOUTS["2.16.2"] and e.roots.count == 184
+    assert e.roots.stubs[183] == "SlowTypeTest"
+    assert vmstubs.THREAD_SLOTS["2.16.2"][0][:3] == (0x240, 0x248, 0x38)
+    assert vmstubs.THREAD_JUMPS["2.16.2"][0] == (0x280, 0x258, 0x228, 0x238)
+    assert len(vmstubs.VM_STUBS["2.16.2"]) == 129
+    arch = versions.resolve(DART_2_16, "product arm64-sysv compressed-pointers").arch
+    assert arch.not_lifted.startswith("Dart 2.16 ")
+    with pytest.raises(versions.UnsupportedTarget):
+        versions.resolve(DART_2_16, "product arm64 ios no-compressed-pointers")
+    assert DART_2_16 not in versions._OLDER
+
+
+DART_2_15 = "adf563436d12ba0d50ea5beb7f3be1bb"
+
+
+def test_dart_2_15_is_registered_with_its_own_tables():
+    """Dart 2.15.0 and 2.15.1 (Flutter 2.8) were refused as too old. Against 2.16 the
+    class ids differ in one place, IntPtr among the FFI classes (class_id.h:143-154
+    at 2.15.1), and the roots, the stubs and one Thread offset differ."""
+    from jadart import objstore, vmstubs
+    e, e216 = versions._EPOCHS[DART_2_15], versions._EPOCHS[DART_2_16]
+    assert (e.name, e.dart, e.releases) == ("cidcanonical-2.15", "2.15.1",
+                                            "2.15.0 to 2.15.1")
+    assert (e.code_text_inline, e.header_counts) == (True, 5)
+    assert (e216.code_text_inline, e216.header_counts) == (False, 6)
+    for field in ("ref_ids", "handlers_packed", "statics_in_roots", "fill_overrides",
+                  "cid_tag_shift", "cid_tag_bits", "td_stride", "data_image_align",
+                  "type_class_id_own", "string_hash_first", "grammars",
+                  "td_int8_cid", "td_byte_data_view_cid"):
+        assert getattr(e, field) == getattr(e216, field), field
+    t, t216 = e.cid_table, e216.cid_table
+    assert t.num_predefined == 154 and set(t.by_name) == set(t216.by_name)
+    moved = {n for n in t.by_name if t.cid(n) != t216.cid(n)}
+    assert moved == {"FfiIntPtrCid", "FfiFloatCid", "FfiDoubleCid"}
+    assert t.cid("FfiUint64Cid") + 1 == t.cid("FfiIntPtrCid") == 98
+    assert e.roots is objstore.LAYOUTS["2.15.1"] and e.roots.count == 182
+    assert e.roots.stubs[181] == "SlowTypeTest"
+    assert vmstubs.THREAD_JUMPS["2.15.1"][0] == (0x278, 0x258, 0x228, 0x238)
+    assert vmstubs.X64_THREAD["2.15.1"][0][-2:] == (0x2a8, 0x2b0)
+    assert len(vmstubs.VM_STUBS["2.15.1"]) == 127
+    ok = "product use_bare_instructions arm64-sysv compressed-pointers"
+    assert versions.resolve(DART_2_15, ok).arch.not_lifted.startswith("Dart 2.15 ")
+    with pytest.raises(versions.UnsupportedTarget, match="bare instructions"):
+        versions.resolve(DART_2_15, ok.replace("use_bare", "no-use_bare"))
+    with pytest.raises(versions.UnsupportedTarget):
+        versions.resolve(DART_2_15, ok.replace("compressed", "no-compressed"))
+    assert DART_2_15 not in versions._OLDER
+
+
+def test_a_dart_2_15_snapshot_gives_each_code_its_address():
+    """2.15 has no instructions table, read at tag 2.15.1. The header states the
+    table's length and no offset (app_snapshot.cc:7839-7843). Each Code of the root
+    unit writes how far its instructions start after the last one's, and its
+    payload_info (:6686-6705). A discarded Code is in the cluster, marked in the
+    state bits of the alloc pass (object.h:6683), and fills in only its stack maps
+    (:2026-2041). A Function names its Code by ref (:1109). A CompressedStackMaps
+    writes its flags and size word and then the bytes that word counts."""
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import FillError, walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_2_15]
+    arch = versions.Arch("arm64", 8, True)
+    cid = epoch.cid_table.cid
+
+    def alloc(map_length):
+        return (_ws(cid("FunctionCid") << 1) + _wu(2)
+                + _ws(cid("CodeCid") << 1) + _wu(3) + _ws(0) + _ws(1 << 3) + _ws(4)
+                + _wu(1) + _ws(0)
+                + _ws(cid("CompressedStackMapsCid") << 1) + _wu(1) + _wu(map_length))
+
+    # Refs 8 and 9 are the Functions, 10 to 12 the Code of the root unit, 13 a
+    # deferred Code and 14 the stack maps. 5 is a stub of the vm isolate.
+    functions = (_wu(300) + _wu(301) + _wu(1) * 2 + _wu(12) + _ws(0) + _ws(0x21)
+                 + _wu(302) + _wu(303) + _wu(1) * 2 + _wu(5) + _ws(0) + _ws(0x22))
+    code = (_wu(0x40) + _wu(9) + _wu(8) + _wu(1) * 6
+            + _wu(0x20) + _wu(0) + _wu(14)                  # discarded
+            + _wu(0) + _wu(0) + _wu(9) + _wu(1) * 6         # merged with the last
+            + _wu(8) + _wu(1) * 6)                          # deferred: no address
+    maps = _wu(3 << 2 | 0b10) + b"abc"
+    data = alloc(3) + functions + code + maps
+    st = ReadStream.of(epoch, data + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 14, 3, epoch=epoch, arch=arch)
+    assert [(c.name, c.count) for c in clusters] == [
+        ("FunctionCid", 2), ("CodeCid", 3), ("CompressedStackMapsCid", 1)]
+    assert (clusters[1].start_ref, clusters[1].stop_ref) == (10, 14)
+    assert clusters[1].lengths == [False, True, False]
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(data), "the fill did not end where it was written"
+    assert fr.code_offsets == [0x40, 0x60, 0x60]
+    assert fr.codes == [(10, 8, 0), (12, 9, 2)]
+    assert fr.code_payload_info == {0: 9, 1: 0, 2: 0}
+    # The Function whose Code is ref 12 has the third address, and the one whose
+    # Code is a stub of the vm isolate has none.
+    assert fr.func_code_index == {8: 3, 9: 0}
+
+    # A release with a table gives no addresses here.
+    e216 = versions._EPOCHS[DART_2_16]
+    assert walk_fill(ReadStream.of(e216, b"", 0), [], e216).code_offsets is None
+
+    # Stack maps whose two lengths disagree are refused.
+    bad = alloc(4) + functions + code + maps
+    st = ReadStream.of(epoch, bad + b"\xff" * 8, 0)
+    clusters = walk_alloc(st, 7, 14, 3, epoch=epoch, arch=arch)
+    with pytest.raises(FillError, match="4 bytes in the alloc pass and 3"):
+        walk_fill(st, clusters, epoch, arch=arch)
+
+    # The header: base objects, objects, clusters, static fields and the length of
+    # the instructions table, and then the clusters.
+    counts = _wu(7) + _wu(14) + _wu(3) + _wu(40) + _wu(3)
+    blob = bytearray(struct.pack("<Iqq", 0xDCDCF5F5, 0, 3) + DART_2_15.encode()
+                     + b"product use_bare_instructions arm64-sysv "
+                       b"compressed-pointers null-safety\x00"
+                     + counts + data + bytes(64))
+    struct.pack_into("<q", blob, 4, len(blob) - 4)
+    hdr = parse_blob(bytes(blob), "isolate")
+    assert (hdr.num_base_objects, hdr.num_objects, hdr.num_clusters) == (7, 14, 3)
+    assert (hdr.instr_table_len, hdr.instr_table_rodata_offset) == (3, 0)
+    at = ReadStream.at_clusters(epoch, bytes(blob))
+    assert bytes(blob[at.pos:at.pos + len(alloc(3))]) == alloc(3)
+    # Read as 2.16 the counts end one count late.
+    assert ReadStream.at_clusters(e216, bytes(blob)).pos > at.pos

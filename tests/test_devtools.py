@@ -1058,10 +1058,15 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
     tw = _tagwatch()
 
-    # Betas sort before the stable release they lead to, and the floor drops 2.19.0's.
+    # Betas sort before the stable release they lead to, and the floor drops 2.14.0's.
     assert tw.since(["3.15.0", "3.15.0-118.1.beta", "3.14.3", "2.19.0-444.2.beta",
-                     "2.19.6", "2.19.0", "2.18.7", "latest", "45692"]) == [
-        "2.19.0", "2.19.6", "3.14.3", "3.15.0-118.1.beta", "3.15.0"]
+                     "2.19.6", "2.19.0", "2.18.7", "2.18.0-271.7.beta", "2.17.7",
+                     "2.17.0-266.7.beta", "2.16.2", "2.14.0-377.8.beta", "2.15.1",
+                     "2.14.4", "2.13.4", "latest", "45692"]) == [
+        "2.14.4", "2.15.1", "2.16.2", "2.17.0-266.7.beta", "2.17.7",
+        "2.18.0-271.7.beta", "2.18.7",
+        "2.19.0-444.2.beta", "2.19.0", "2.19.6", "3.14.3", "3.15.0-118.1.beta",
+        "3.15.0"]
 
     # A registered tag passes, an acknowledged one passes, a new unknown one fails and
     # is named with its hash.
@@ -1098,7 +1103,7 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
 
 
 def test_tagwatch_recorded_table_matches_the_registry():
-    """The shipped table covers every stable and beta tag from 2.19.0 up and records the
+    """The shipped table covers every stable and beta tag from 2.14.0 up and records the
     stable 3.14 releases under the registered 3.14 hash. Every tag versions.py cannot
     read is acknowledged with a reason, the three 3.15 betas are read, and a run today
     passes. A new Dart tag that moves the format fails it by name."""
@@ -1109,8 +1114,15 @@ def test_tagwatch_recorded_table_matches_the_registry():
                 "3.14.0-315.3.beta"):
         assert table[tag] == DART_3_14_BETA, tag
     assert table["3.13.0"] == DART_3_13 and table["2.19.6"]
-    # Flutter 3.7.0 to 3.7.8 ship Dart 2.19.0 to 2.19.5, which the floor now covers.
-    assert tw.FLOOR == "2.19.0" and table["2.19.0"] in versions.known_hashes()
+    # Flutter 3.7.0 to 3.7.8 ship Dart 2.19.0 to 2.19.5, which the floor now covers,
+    # and Flutter 3.3 ships Dart 2.18.0 to 2.18.6, and Flutter 3.0 2.17.0 to 2.17.6.
+    assert tw.FLOOR == "2.14.0" and table["2.19.0"] in versions.known_hashes()
+    assert all(table[f"2.16.{n}"] in versions.known_hashes() for n in range(3))
+    assert table["2.15.0"] == table["2.15.1"] == "adf563436d12ba0d50ea5beb7f3be1bb"
+    assert {table[f"2.14.{n}"] for n in range(5)} == {
+        "9cf77f4405212c45daf608e1cd646852"}
+    assert all(table[f"2.17.{n}"] in versions.known_hashes() for n in (0, 1, 3, 5, 6, 7))
+    assert all(table[f"2.18.{n}"] in versions.known_hashes() for n in range(8))
     assert all(table[f"2.19.{n}"] == table["2.19.6"] for n in range(1, 6))
     known = set(versions.known_hashes())
     for tag, why in acked.items():
@@ -1188,9 +1200,9 @@ def test_identify_needs_no_list_of_tags(monkeypatch, capsys):
         "Dart 3.15.0-235.1.beta", "Dart 3.15.0-235.2.beta"]
     assert sdk_source.identify_anywhere(KNOWN_HASH, online=False) == [
         "Dart 3.12.1", "Dart 3.12.2"]
-    assert sdk_source.identify_anywhere("b0e899ec5a90e4661501f0b69e9dd70f",
+    assert sdk_source.identify_anywhere("e4a09dbf2bb120fe4674e0576617a0dc",
                                         online=False) == [
-        "Dart 2.18.0 to 2.18.5, older than jadart reads"]
+        "Dart 2.13.0 to 2.13.4, older than jadart reads"]
     assert sdk_source.main(["--identify", "0" * 32, "--offline"]) == 1
     assert "--flutter VERSION" in capsys.readouterr().out
 
@@ -1271,9 +1283,121 @@ def test_the_engine_corpus_tool_builds_what_a_flutter_release_builds(monkeypatch
                    "--elf=a.so", "--strip", "--no-sim-use-hardfp",
                    "--no-use-integer-division", "--obfuscate", "a.dill"]
     assert "--obfuscate" not in ec.snapshot_command("gs", "x64", "a.dill", "a.so", False)
+    # What `flutter build --split-debug-info` passes, which leaves Code objects out.
+    dwarf = ec.snapshot_command("gs", "x64", "a.dill", "a.so", False, True)
+    assert dwarf[-2:] == ["--dwarf-stack-traces", "a.dill"]
+    assert "--dwarf-stack-traces" not in arm
 
     programs = sorted(f for f in os.listdir(ec.PROGRAMS) if f.endswith(".dart"))
     assert programs == ["classic.dart", "natives.dart", "ui.dart"]
     for name in programs:
         with open(os.path.join(ec.PROGRAMS, name)) as fh:
             assert "// @dart = 2.19\n" in fh.read(), name
+
+
+def test_a_dart_from_before_2_19_gets_the_programs_at_a_level_it_compiles(tmp_path):
+    """The three programs of tools/engine_corpus.py state language level 2.19, which
+    Dart 2.18 refuses to compile. A release from before it is given a copy that states
+    2.12 and is the same text otherwise, and the committed programs stay as they are.
+    Such a front end also writes a `toString` for each enum, which the source does not
+    spell out: every 2.18 build has `Tone.toString`, and 2.19 builds have none."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import engine_corpus as ec
+
+    for source in sorted(os.listdir(ec.PROGRAMS)):
+        path = os.path.join(ec.PROGRAMS, source)
+        with open(path) as fh:
+            text = fh.read()
+        for dart in ("2.19.0", "2.19.6", "3.0.6", "3.15.0-235.1.beta"):
+            assert ec.source_for(dart, path, str(tmp_path)) == path, dart
+        low = text.replace("// @dart = 2.19\n", "// @dart = 2.12\n")
+        for dart in ("2.18.6", "2.18.0"):
+            lowered = ec.source_for(dart, path, str(tmp_path))
+            assert lowered != path and os.path.basename(lowered) == source
+            with open(lowered) as fh:
+                assert fh.read() == low
+        # Flutter 3.0 has no PlatformDispatcher.onError, the one line ui.dart loses.
+        for dart in ("2.17.6", "2.15.1"):
+            with open(ec.source_for(dart, path, str(tmp_path))) as fh:
+                older = fh.read()
+            gone = [ln for ln in low.splitlines() if ln not in older.splitlines()]
+            assert gone == ([ln for ln in low.splitlines() if ".onError = " in ln]
+                            if source == "ui.dart" else []), (source, gone)
+            assert len(older.splitlines()) == len(low.splitlines()) - len(gone)
+        # An enum value has no `name` before 2.15, the one thing classic.dart says
+        # another way for such a Dart.
+        for dart in ("2.14.4", "2.12.0"):
+            with open(ec.source_for(dart, path, str(tmp_path))) as fh:
+                oldest = fh.read()
+            changed = [(a, b) for a, b in zip(older.splitlines(), oldest.splitlines())
+                       if a != b]
+            assert len(oldest.splitlines()) == len(older.splitlines())
+            if source == "classic.dart":
+                (was, now), = changed
+                assert was.replace("c.name: c.index", "'$c': c.index") == now != was
+            else:
+                assert changed == []
+        with open(path) as fh:
+            assert fh.read() == text and "// @dart = 2.19\n" in text
+    with pytest.raises(ValueError):
+        other = tmp_path / "plain.dart"
+        other.write_text("void main() {}\n")
+        ec.source_for("2.18.6", str(other), str(tmp_path))
+
+    want = ec.EXPECT["classic"]
+    read = {"static_bit": 16, "strings": set(want["strings"]),
+            "top_level_fields": (13, 0),
+            "classes": {n: " ".join(sorted(f.split()))
+                        for n, f in want["classes"].items()},
+            "functions": {k: list(v) for k, v in want["functions"].items()}}
+    for owner, counts in want["closures"].items():
+        read["functions"][(owner, "<anonymous closure>")] = [
+            ("ClosureFunction", owner == "", "", n) for n in sorted(counts)]
+    read["functions"][("Tone", "toString")] = [("RegularFunction", False, "", None)]
+    assert ec.disagreements(dict(read, dart="2.18.6"), "classic") == []
+    for dart in ("2.19.6", "3.12.2", None):
+        assert ec.disagreements(dict(read, dart=dart), "classic") == [
+            "Tone.toString: read as [('RegularFunction', False, '', None)], and the "
+            "source declares none"], dart
+    # Before 2.18 a function that suspends has its body in closures the source does
+    # not spell out. They are allowed there and nowhere later.
+    read["functions"][("Tone", "toString")] = [("RegularFunction", False, "", None)]
+    read["functions"][("", ":async_op")] = [("ClosureFunction", True, "", 2)] * 3
+    read["functions"][("Ledger", ":sync_op")] = [("ClosureFunction", False, "", 3)]
+    read["functions"][("Ledger", ":sync_op_gen")] = [("ClosureFunction", False, "", 0)]
+    assert ec.disagreements(dict(read, dart="2.17.6"), "classic") == []
+    assert len(ec.disagreements(dict(read, dart="2.18.6"), "classic")) == 3
+    read["functions"][("", ":async_op")] = [
+        ("ClosureFunction", True, "", ("optional or generic", 0x30005, 0))]
+    assert len(ec.disagreements(dict(read, dart="2.17.6"), "classic")) == 1
+    # And before 2.17 `:async_op` has three optional parameters, not two fixed ones.
+    assert ec.disagreements(dict(read, dart="2.16.2"), "classic") == []
+    assert len(ec.disagreements(dict(read, dart="2.17.6"), "classic")) == 1
+    read["functions"][("", ":async_op")] = [("ClosureFunction", True, "", 2)]
+    assert len(ec.disagreements(dict(read, dart="2.16.2"), "classic")) == 1
+    # Before 2.15 an enum has its own `index`, and a static field that starts as a
+    # constant keeps its initializer.
+    read["functions"][("", ":async_op")] = [
+        ("ClosureFunction", True, "", ("optional or generic", 0x30005, 0))]
+    read["functions"][("Tone", "get:index")] = [("ImplicitGetter", False, "", None)]
+    read["functions"][("Ledger", "init:opened")] = [("FieldInitializer", True, "", 0)]
+    assert ec.disagreements(dict(read, dart="2.14.4"), "classic") == []
+    assert len(ec.disagreements(dict(read, dart="2.15.1"), "classic")) == 2
+    del read["functions"][("Tone", "get:index")]
+    del read["functions"][("Ledger", "init:opened")]
+    for name in (":async_op", ":sync_op", ":sync_op_gen"):
+        del read["functions"][("Ledger" if name.startswith(":sync") else "", name)]
+    # The literal of the dropped line is not asked of a build that never had it.
+    ui = ec.EXPECT["ui"]
+    read_ui = {"static_bit": 16, "strings": set(), "top_level_fields": (13, 0),
+               "classes": {n: " ".join(sorted(f.split()))
+                           for n, f in ui["classes"].items()},
+               "functions": {k: list(v) for k, v in ui["functions"].items()}}
+    read_ui["functions"][("Scene", "<anonymous closure>")] = [
+        ("ClosureFunction", False, "", 2)]
+    assert ec.disagreements(dict(read_ui, dart="2.17.6"), "ui") == []
+    assert ec.disagreements(dict(read_ui, dart="2.18.6"), "ui") == [
+        "string 'err ': not a tagged entry of the object pool"]
+    # The older front end is allowed its own function and nothing else.
+    read["functions"][("Tone", "toString")] = [("RegularFunction", True, "", None)]
+    assert len(ec.disagreements(dict(read, dart="2.18.6"), "classic")) == 1

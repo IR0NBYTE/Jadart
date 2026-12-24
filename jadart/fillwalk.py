@@ -34,6 +34,11 @@ B = "B"          # Read<bool/uint8/int8>   -> one raw byte
 R = "R"          # ReadRef (trailing)      -> read_ref_id
 
 
+#: A scalar only a static Field has: its id in the field table, written after its
+#: value through Dart 2.17.
+STATIC_ID = "static id"
+
+
 def _scalar(st: ReadStream, op: str) -> int:
     if op == U:
         return st.read_unsigned()
@@ -81,7 +86,7 @@ _REFS = {
     "MonomorphicSmiableCallCid": (0, [T, T],     -1, -1),
 }
 
-_INLINE_BYTES = frozenset({"PcDescriptorsCid", "CodeSourceMapCid", "CompressedStackMapsCid",
+_INLINE_BYTES = frozenset({"PcDescriptorsCid", "CodeSourceMapCid",
                            "LocalVarDescriptorsCid"})
 _NONE = frozenset({"MintCid", "SentinelCid", "InstructionsTableCid"})
 
@@ -124,6 +129,10 @@ class FillResult:
     # fill pass reads each one anyway, and each can be checked against a value the alloc
     # pass read.
     func_code_index: dict = field(default_factory=dict)   # function ref -> code_index
+    #: Where the instructions of each Code of the root unit start in the instructions
+    #: image, in the order of the Code cluster, for a release that writes that with
+    #: the Code (Epoch.code_text_inline). None for one with an instructions table.
+    code_offsets: list | None = None
     class_sizes: dict = field(default_factory=dict)       # class_id -> (inst_size, next_fo)
     #: cluster index -> the (length, is_two_byte) pairs the fill pass read, in order. The
     #: alloc pass read the same pairs into Cluster.lengths, and G4 compares the two
@@ -289,8 +298,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     string_lengths: dict = {}
     arrays: dict = dict(base.arrays) if base is not None else {}
     doubles = Doubles()
-    instances = Instances(st.data)
-    objects = Objects(st.data)
+    instances = Instances(st.data, epoch)
+    objects = Objects(st.data, epoch)
     class_fields: dict = {}
     pool_behavior: dict = {}
     functions: list = []
@@ -301,6 +310,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     code_payload_info: dict = {}
     pool: list = []
     func_code_index: dict = {}
+    code_offsets: list = []
+    type_class_refs: dict = {}
     class_sizes: dict = {}
     class_unboxed: dict = {}
     class_state: dict = {}
@@ -319,6 +330,10 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     # The base table is the 3.2+ shape; an older epoch supplies only what it differs by.
     _refs = dict(_REFS, **epoch.fill_overrides) if epoch.fill_overrides else _REFS
 
+    inline = getattr(epoch, "code_text_inline", False)
+    if inline:
+        meta["code_refs"] = next((range(cl.start_ref, cl.start_ref + cl.main_count)
+                                  for cl in clusters if cl.name == "CodeCid"), range(0))
     for cl in clusters:
         name = cl.name
         n = cl.count
@@ -330,7 +345,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             # alloc pass made these objects from the RO data image, so nothing is consumed
             # here. The strings are read out of the image, not the stream.
             if cl.name in ("StringCid", "OneByteStringCid", "TwoByteStringCid"):
-                _rodata_strings(st.data, cl, strings, epoch.cid_table, arch, rodata_text)
+                _rodata_strings(st.data, cl, strings, epoch.cid_table, arch, rodata_text,
+                                epoch)
         elif cl.name == "StringCid":
             seen_lengths = []
             for i in range(n):
@@ -348,14 +364,19 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             doubles.add(cl.start_ref, array("Q", [st.read_int() & 0xFFFFFFFFFFFFFFFF
                                                   for _ in range(n)]))
         elif name == "CodeCid":
-            pair = _fill_code(st, cl, codes, instr_index, code_payload_info,
-                              epoch.code_stub_refs)
+            pair = None
+            if inline:
+                _fill_code_inline(st, cl, codes, instr_index, code_payload_info,
+                                  code_offsets)
+            else:
+                pair = _fill_code(st, cl, codes, instr_index, code_payload_info,
+                                  epoch.code_stub_refs)
             if pair is not None:
                 code_stub_refs.append(pair)
         elif name == "ObjectPoolCid":
             pools_with_entries += _fill_object_pool(
                 st, cl, pool, epoch.objpool_has_behavior, epoch.objpool_tagged_first,
-                pool_behavior)
+                pool_behavior, getattr(epoch, "objpool_native_wrapper", False))
             if epoch.merged and pools_with_entries > 1:
                 # `pool` is the pool PP points at, and every `pool_0x...` is an index into
                 # it. 3.13 also writes the empty pool the vm snapshot used to hold, ahead
@@ -389,7 +410,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
         elif name == "ExceptionHandlersCid":
             for _ in range(n):
                 raw = st.read_unsigned()
-                length = raw >> 1
+                length = raw >> 1 if epoch.handlers_packed else raw
                 st.read_ref_id()       # handled_types_data
                 for _ in range(length):
                     st.read_int(); st.read_int()   # pc_offset, outer_try_index
@@ -422,6 +443,19 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             for _ in range(n):
                 ln = st.read_unsigned()
                 st.read_bytes(ln)
+        elif name == "CompressedStackMapsCid":
+            # flags_and_size and then the payload, whose length is the word's bits from
+            # 2 up (CompressedStackMapsSerializationCluster::WriteFill,
+            # app_snapshot.cc:3586-3591 at 3.12.2; SizeField, raw_object.h:2063-2067 at
+            # 2.15.1). The alloc pass wrote the same length. A snapshot from 2.16 on
+            # keeps its stack maps in the instructions table and has none here.
+            for i in range(n):
+                ln = st.read_unsigned() >> 2
+                if cl.lengths is not None and cl.lengths[i] != ln:
+                    raise FillError(
+                        f"cluster #{cl.index} (CompressedStackMapsCid): object {i} is "
+                        f"{cl.lengths[i]} bytes in the alloc pass and {ln} in the fill")
+                st.read_bytes(ln)
         elif epoch.typed_data_kind(cl.cid) == "internal":
             esz = _td_element_size(cl.cid, epoch)
             grammar = ("bytes", esz)
@@ -430,10 +464,20 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 st.read_bytes(ln * esz)
         elif cl.name == "ClassCid":
             _fill_class(st, cl, classes, class_sizes, class_library, class_unboxed,
-                        class_state, class_interfaces, class_fields, meta["cscript"])
+                        class_state, class_interfaces, class_fields, meta["cscript"],
+                        1 << epoch.cid_tag_bits)
         elif cl.name == "TypeCid":
-            grammar = ("refs", 3, (U,))
-            _fill_type(st, cl, types, epoch.type_class_id_shift)
+            if getattr(epoch, "type_class_id_ref", False):
+                grammar = ("refs", 4, (B,))
+                for i in range(n):
+                    st.read_ref_id()
+                    type_class_refs[cl.start_ref + i] = st.read_ref_id()
+                    st.read_ref_id(); st.read_ref_id()
+                    st.byte()
+            else:
+                grammar = ("refs", 3, (U, B) if epoch.type_class_id_own else (U,))
+                _fill_type(st, cl, types, epoch.type_class_id_shift,
+                           epoch.type_class_id_own)
         elif cl.cid >= boundary or cl.name == "InstanceCid":
             _fill_instance(st, cl, arch, instances)
         elif name in _refs:
@@ -458,9 +502,16 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     for cl in clusters:
         if cl.mint_values:
             smi_values.update(zip(range(cl.start_ref, cl.stop_ref), cl.mint_values))
+    for ref, smi in type_class_refs.items():
+        # The Smi a Type's class id is (Epoch.type_class_id_ref).
+        if smi not in smi_values:
+            raise FillError(f"Type {ref} names ref {smi} as its class id, and that is "
+                            f"no Smi of this snapshot")
+        types[ref] = smi_values[smi]
     return FillResult(strings=strings, functions=functions, fields=fields,
                       classes=classes, types=types, codes=codes, pool=pool, end_pos=st.pos,
                       code_first_ref=code_first, func_code_index=func_code_index,
+                      code_offsets=code_offsets if inline else None,
                       first_ref=min((cl.start_ref for cl in clusters), default=0),
                       class_sizes=class_sizes, class_unboxed=class_unboxed,
                       class_state=class_state, class_interfaces=class_interfaces,
@@ -499,19 +550,21 @@ class _ROText(dict):
 
 
 def _rodata_strings(blob: bytes, cl, strings: dict, table, arch=None,
-                    decoded: _ROText = None) -> None:
+                    decoded: _ROText = None, epoch=None) -> None:
     """Read a RO data String cluster's text out of the RO data image into `strings`.
 
     On uncompressed-pointer targets the strings are not in the stream: the alloc pass
     reads offsets into the read-only data image and the fill pass reads nothing. Each
-    object is a plain heap String at `roundUp(Snapshot::length(), 64) + offset`, with the
-    cid in tag bits 12..31 selecting one- or two-byte characters. Without this no name is
-    recovered on iOS, and the walk still completes without an error.
+    object is a plain heap String at `roundUp(Snapshot::length(), align) + offset`, with
+    the cid in the header selecting one- or two-byte characters (tag bits 12..31, or
+    where `epoch` puts it). Without this no name is recovered on iOS, and the walk still
+    completes without an error.
 
     The header depends on the target. HASH_IN_OBJECT_HEADER is defined only for 64-bit
     (globals.h): there the hash is in the upper half of the 8-byte tags word and
     UntaggedString declares length alone, `[tags+hash 8][length 8]`. On 32-bit, String has
-    a hash field ahead of length: `[tags 4][hash 4][length 4]`.
+    a hash field ahead of length: `[tags 4][hash 4][length 4]`, and through 2.18 behind
+    it (Epoch.string_hash_first).
 
     A string is decoded once per offset and shared by every ref there. A delta of 0 is
     a valid encoding, so a crafted cluster can put any number of refs on one long
@@ -526,18 +579,22 @@ def _rodata_strings(blob: bytes, cl, strings: dict, table, arch=None,
     slot = arch.compressed_word_size if arch else 8
     # 64-bit keeps the hash in the header word; 32-bit stores it as a field of its own.
     hash_field = 0 if word == 8 else slot
-    len_off = word + hash_field
+    hash_first = getattr(epoch, "string_hash_first", True)
+    len_off = word + (hash_field if hash_first else 0)
+    shift = getattr(epoch, "cid_tag_shift", 12)
+    mask = (1 << getattr(epoch, "cid_tag_bits", 20)) - 1
     from .disasm import _string_header_size
     head = _string_header_size(word, slot)      # rounded to a word: that is where data starts
     len_fmt = "<Q" if slot == 8 else "<I"
     header_length = _struct.unpack_from("<q", blob, 4)[0] + 4      # Snapshot::length()
-    image = (header_length + 63) & ~63
+    align = getattr(epoch, "data_image_align", 64)
+    image = (header_length + align - 1) & ~(align - 1)
     if decoded is None:
         decoded = _ROText()
     for i, off in enumerate(offsets):
         base = image + off
         if base not in decoded:
-            text = _rodata_string(blob, base, head, len_off, len_fmt, table)
+            text = _rodata_string(blob, base, head, len_off, len_fmt, table, shift, mask)
             decoded[base] = text
             decoded.chars += len(text or "")
             if decoded.chars > len(blob):
@@ -548,7 +605,8 @@ def _rodata_strings(blob: bytes, cl, strings: dict, table, arch=None,
             strings[cl.start_ref + i] = decoded[base]
 
 
-def _rodata_string(blob: bytes, base: int, head: int, len_off: int, len_fmt: str, table):
+def _rodata_string(blob: bytes, base: int, head: int, len_off: int, len_fmt: str, table,
+                   shift: int = 12, mask: int = 0xFFFFF):
     """The String at `base` in the RO data image, or None when it runs past the file."""
     import struct as _struct
     if base + head > len(blob):
@@ -556,7 +614,7 @@ def _rodata_string(blob: bytes, base: int, head: int, len_off: int, len_fmt: str
     tags, = _struct.unpack_from("<I", blob, base)
     length_smi, = _struct.unpack_from(len_fmt, blob, base + len_off)
     length = length_smi >> 1
-    cid = (tags >> 12) & 0xFFFFF
+    cid = (tags >> shift) & mask
     two = (cid == table.cid("TwoByteStringCid"))
     nbytes = length * 2 if two else length
     # len_fmt is unsigned, so length cannot be negative. This bound is all that stops a
@@ -573,6 +631,7 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
     is_func = (cl.name == "FunctionCid")
     is_field = (cl.name == "FieldCid")
     is_patch = (cl.name == "PatchClassCid")
+    code_refs = meta.get("code_refs") if meta is not None and is_func else None
     # A release that numbers its function kinds differently (Epoch.function_kinds).
     kind_map = (meta["epoch"].function_kind_map()
                 if meta is not None and is_func else None)
@@ -607,6 +666,11 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
         value_ref = -1
         got = []
         for op in scalars:
+            if op == STATIC_ID:
+                # Field::kStaticBit is bit 1 (object.h:4498 at 2.17.7).
+                if kind_bits >> 1 & 1:
+                    st.read_unsigned()
+                continue
             v = _scalar(st, op)
             if params_at >= 0:
                 got.append(v)
@@ -620,6 +684,10 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
                     kind_tag = (v >> bits) << 5 | to[v & ((1 << bits) - 1)]
             elif is_func and op == U:
                 code_index = v          # Function's U scalar is its Code's code_index
+                if code_refs is not None:
+                    # Through 2.15 it is the Code's ref. One outside the root unit's
+                    # Code is a stub of the vm isolate: no code of its own.
+                    code_index = v - code_refs[0] + 1 if v in code_refs else 0
             elif is_field and op == T:
                 kind_bits = v           # Field's T scalar is kind_bits_ (Write<uint32_t>)
             elif is_field and op == R:
@@ -666,8 +734,7 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
 
 def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unboxed=None,
                 class_state=None, class_interfaces=None, class_fields=None,
-                class_script=None):
-    top_level = 1 << 20
+                class_script=None, top_level: int = 1 << 20):
     for i in range(cl.count):
         refs = [st.read_ref_id() for _ in range(13)]
         # UntaggedClass ReadFromTo order (PRODUCT AOT): [0]name [1]functions
@@ -703,12 +770,18 @@ def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unb
         classes.append((cl.start_ref + i, name_ref, class_id, super_ref))
 
 
-def _fill_type(st, cl, types, shift: int = 3):
+def _fill_type(st, cl, types, shift: int = 3, own: bool = False):
     # v3.x Type fill: ReadFromTo = 3 refs (type_test_stub, arguments, hash), then
     # ReadUnsigned(flags). 3.x folded UntaggedType::type_class_id_ into the flags word.
     for i in range(cl.count):
         st.read_ref_id(); st.read_ref_id(); st.read_ref_id()
         flags = st.read_unsigned()
+        if own:
+            # Through 2.18 that scalar is type_class_id_ itself, and a byte of
+            # type state and nullability follows (Epoch.type_class_id_own).
+            st.byte()
+            types[cl.start_ref + i] = flags
+            continue
         # UntaggedAbstractType.flags_ (raw_object.h): nullability, then TypeStateBits (2),
         # then TypeClassIdBits (20). `kTypeClassIdShift = TypeStateBits::kNextBit`, so the
         # shift follows the width of nullability: `NullabilityBits` is 2 bits through
@@ -825,9 +898,10 @@ class Instances(_ByRef):
     per object: a cluster can declare millions of objects that take a byte of the
     stream each, or none at all where they have no fields."""
 
-    def __init__(self, data=b""):
+    def __init__(self, data=b"", epoch=None):
         super().__init__()
         self._data = data
+        self._epoch = epoch
         self._memo: dict = {}
 
     def add(self, start, count, cid, bitmap, shape, marks) -> None:
@@ -846,7 +920,7 @@ class Instances(_ByRef):
             return got
         fields: list = []
         if nf:
-            st = ReadStream(self._data, marks[i // _MARK])
+            st = _stream(self._epoch, self._data, marks[i // _MARK])
             for _ in range(i % _MARK):
                 _read_fields(st, bitmap, hw, nf, per_word, None)
             _read_fields(st, bitmap, hw, nf, per_word, fields)
@@ -864,9 +938,10 @@ class Objects(_ByRef):
     The first lookup reads the whole cluster again with that grammar. Where it does not
     end where the fill did, every object of it is None."""
 
-    def __init__(self, data=b""):
+    def __init__(self, data=b"", epoch=None):
         super().__init__()
         self._data = data
+        self._epoch = epoch
         self._read: dict = {}
 
     def add(self, start, count, name, pos, end, grammar) -> None:
@@ -876,23 +951,33 @@ class Objects(_ByRef):
         got = self._read.get(id(run))
         if got is None:
             try:
-                got = _reread(self._data, run)
+                got = _reread(_stream(self._epoch, self._data, run[1]), run)
             except JadartError:
                 got = ()
             self._read[id(run)] = got
         return got[i] if i < len(got) else None
 
 
-def _reread(data, run) -> list:
+def _stream(epoch, data, pos) -> ReadStream:
+    """A stream for reading a cluster back. No epoch is a table with nothing in it."""
+    return ReadStream(data, pos) if epoch is None else ReadStream.of(epoch, data, pos)
+
+
+def _reread(st, run) -> list:
     name, pos, end, grammar, count = run
-    st = ReadStream(data, pos)
     ref = st.read_ref_id
     out = []
     kind = grammar[0]
     for _ in range(count):
         if kind == "refs":
             refs = tuple(ref() for _ in range(grammar[1]))
-            out.append((name, tuple(_scalar(st, op) for op in grammar[2]), refs))
+            scal = []
+            for op in grammar[2]:
+                if op != STATIC_ID:
+                    scal.append(_scalar(st, op))
+                elif scal[0] >> 1 & 1:      # the Field's kind_bits_, as in _fill_refs
+                    scal.append(st.read_unsigned())
+            out.append((name, tuple(scal), refs))
         elif kind == "array":
             ln = st.read_unsigned()
             out.append((name, (ln,), tuple(ref() for _ in range(ln + 1))))
@@ -943,6 +1028,34 @@ def _fill_sized(st, cl, spec):
     return lengths
 
 
+def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets):
+    """Read one Code cluster's fill as 2.15 writes it (Epoch.code_text_inline), and
+    append to `offsets` where the instructions of each Code of the root unit start.
+
+    A Code of the root unit opens with the distance from the last one's instructions
+    and its payload_info. A discarded one then has its stack maps and no more. The
+    others, and every deferred one, have seven refs: owner, exception handlers, pc
+    descriptors, catch entry, stack maps, inlined functions and code source map
+    (CodeSerializationCluster::WriteFill, app_snapshot.cc:1974-2065 at 2.15.1, with
+    use_bare_instructions, which keeps the object pool out)."""
+    for i in range(cl.stop_ref - cl.start_ref):
+        index = -1
+        if i < cl.main_count:
+            at = (offsets[-1] if offsets else 0) + st.read_unsigned()
+            offsets.append(at)
+            index = instr_index[0]
+            instr_index[0] += 1
+            payload_info[index] = st.read_unsigned()
+            if cl.lengths[i]:
+                st.read_ref_id()        # compressed_stackmaps
+                continue
+        owner_ref = st.read_ref_id()
+        for _ in range(6):
+            st.read_ref_id()
+        if index >= 0:
+            codes.append((cl.start_ref + i, owner_ref, index))
+
+
 def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
     """Read one Code cluster's fill. Returns the two stub refs a 3.13 one opens with,
     or None for an older release, which writes none."""
@@ -971,7 +1084,7 @@ def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
 
 
 def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: bool = False,
-                      behaviors=None):
+                      behaviors=None, wrapper: bool = False):
     """Append every entry of this cluster's pools to `pool`; returns how many of the
     pools had any."""
     nonempty = 0
@@ -992,7 +1105,11 @@ def _fill_object_pool(st, cl, pool, has_behavior: bool = True, tagged_first: boo
                     pool.append(("imm", st.read_int()))
                 elif typ == 1:
                     pool.append(("ref", st.read_ref_id()))
-                elif typ in (2, 3, 4):
+                elif wrapper and typ in (2, 3):
+                    # kNativeFunction and kNativeFunctionWrapper
+                    # (Epoch.objpool_native_wrapper).
+                    pool.append(("native", 0))
+                elif typ in (2, 3, 4) and not wrapper:
                     # kNativeFunction, kSwitchableCallMissEntryPoint and
                     # kMegamorphicCallEntryPoint all resolve to a runtime address the VM
                     # fills in, so none has a value in the stream. The last two were
