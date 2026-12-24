@@ -172,7 +172,8 @@ def flutter_release(src: Source, epoch=None) -> dict:
     if len(hits) != 1:
         out["reason"] = (
             f"the engine holds no commit of the {len(RELEASES)} stable releases in the "
-            f"table (3.7.0 to {out['table_newest']}): a newer release, a beta or an "
+            f"table ({min(RELEASES, key=_version_key)} to {out['table_newest']}): "
+            f"a newer release, a beta or an "
             f"engine built elsewhere" if not hits else
             "the engine holds the commits of more than one release")
         return out
@@ -249,6 +250,12 @@ def next_steps(src, release: dict, epoch) -> list:
         which = (f"one of Flutter {some[0]} to {some[-1]} (no engine says which; "
                  f"these ship this Dart)" if len(some) > 1 else f"Flutter {some[0]}")
     apk = "ref/build/app/outputs/flutter-apk/app-release.apk"
+    from .versions import _NOT_LIFTED
+    # `export` writes tier 3 and refuses a release it is not built for: no command is
+    # printed that would only fail.
+    use = ([f"     jadart symbols APP --sigs {sig}"]
+           if _NOT_LIFTED.get(getattr(epoch, "name", "")) else
+           [f"     jadart export APP -o out --sigs {sig}"])
     return [
         "this build is obfuscated. A reference build with names brings back the names",
         "of library code and the identifiers this app shares with it:",
@@ -258,7 +265,7 @@ def next_steps(src, release: dict, epoch) -> list:
         "2. keep what it can name:",
         f"     jadart signatures {apk} -o {sig}",
         "3. use it:",
-        f"     jadart export APP -o out --sigs {sig}",
+        *use,
         f"     jadart symbols APP --sigs {sig} --identifiers",
         "A reference that uses the packages this app uses names more, and so do",
         "more references of the same release.",
