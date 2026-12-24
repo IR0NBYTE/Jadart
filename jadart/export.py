@@ -510,8 +510,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             methods.setdefault(ow, []).append((nm, ref, kt))
 
     def render(k) -> tuple:
-        """(text, bodies in it, bytes of code they print, what of it is kept as text)
-        for a class or a _Code. The last is _kept's count with `dart`, else None."""
+        """(text, bodies in it, bytes of code they print, what of it is kept as text,
+        bodies cut at MAX_INSNS) for a class or a _Code. The fourth is _kept's count
+        with `dart`, else None."""
         if isinstance(k, _Code):
             out, rows = [f"// {k.note}"] if k.note else [], [k]
             # Nothing else prints this code, so it is not cut at MAX_INSNS.
@@ -519,7 +520,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         else:
             out, rows = class_head(k), class_rows(k)
             pad, depth, most = "  ", 2, MAX_INSNS
-        bodies = printed = 0
+        bodies = printed = cuts = 0
         spans = []                       # where each body's lines are in `out`
         for disp, ref, cr, _note in rows:
             dis = disassemble_range(image, cr, most) if cr is not None else None
@@ -529,6 +530,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             cut = truncated_by(cr, dis, most)
             end = getattr(dis, "end", None)     # the rows of x86_64 are of any length
             bodies += 1
+            cuts += bool(cut)
             printed += min(cr.size, 4 * len(dis) if end is None else end - cr.pc_offset)
             note = f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions" if cut else ""
             body = None
@@ -573,7 +575,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         if dart:
             out = spell(out)            # line for line, so `spans` still holds
             held = _kept(out, spans)
-        return "\n".join(out), bodies, printed, held
+        return "\n".join(out), bodies, printed, held, cuts
 
     def class_rows(k) -> list:
         out = []
@@ -759,7 +761,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     ready = _rendered(render_piece, [k for _f, _n, _h, ks in todo for k in ks], size,
                       jobs)
     stats = {"libraries": 0, "classes": 0, "methods": 0, "no_code": 0, "cut_methods": 0,
-             "ranges": 0, "bodies": 0, "bytes_printed": 0,
+             "ranges": 0, "bodies": 0, "cut_bodies": 0, "bytes_printed": 0,
              "bytes_total": sum(cr.size for cr in image.all_ranges), "files": [],
              "renamed": {r: w for r, w in written.items() if r != w}}
     if dart:
@@ -771,7 +773,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}",
                     *heads, *(PREAMBLE if dart else ()), ""]
             for k in ks:
-                text, bodies, printed, held = next(ready) or render(k)
+                text, bodies, printed, held, cuts = next(ready) or render(k)
+                stats["cut_bodies"] += cuts
                 body += (text, "")
                 for w, n in (held or {}).items():
                     for what in ("lines", "bodies"):
@@ -887,6 +890,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                      f"library is known for them (-a)\n")
         fh.write(f"bodies      {stats['bodies']} printed; the other {stats['no_code']} "
                  f"are marked `no code`\n")
+        if stats["cut_bodies"]:
+            # Where the bytes that the next line says were not printed are.
+            n = stats["cut_bodies"]
+            fh.write(f"            {n} of them cut at {MAX_INSNS} instructions and "
+                     f"marked `TRUNCATED`\n")
         fh.write(f"code        {stats['bytes_printed']} of {stats['bytes_total']} bytes "
                  f"in the instruction table printed ({stats['percent']}%)\n")
         fh.write(f"strings     {stats['strings']}\n")

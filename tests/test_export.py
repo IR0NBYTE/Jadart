@@ -268,6 +268,29 @@ def test_export_takes_a_number_of_processes_from_one(capsys):
         assert "not a number of processes" in capsys.readouterr().err
 
 
+def test_summary_counts_the_bodies_it_cut(tmp_path):
+    """summary.txt said `code N of M bytes printed (99.x%)` and nothing of where the
+    rest was: in the bodies cut at MAX_INSNS, which only a search for TRUNCATED found."""
+    _needs_capstone()
+    from jadart.disasm import MAX_INSNS
+    from jadart.export import export
+    stats = export(CLEAN, str(tmp_path / "one"), tier=1)
+    bodies, _empty, _texts = _exported(tmp_path / "one")
+    cut = [b for b in bodies.values() if b[3]]
+    assert stats["cut_bodies"] == len(cut) == 1
+    summary = (tmp_path / "one" / "summary.txt").read_text()
+    assert (f"            1 of them cut at {MAX_INSNS} instructions and marked "
+            f"`TRUNCATED`\n") in summary
+    assert stats["bytes_printed"] == stats["bytes_total"] - 4 * cut[0][3]
+    # The same from worker processes, and no such line where nothing is cut.
+    more = export(CLEAN, str(tmp_path / "two"), tier=1, jobs=2)
+    assert more["cut_bodies"] == 1
+    assert (tmp_path / "two" / "summary.txt").read_text() == summary
+    none = export(OBF, str(tmp_path / "obf"), tier=1)
+    assert none["cut_bodies"] == 0
+    assert "TRUNCATED" not in (tmp_path / "obf" / "summary.txt").read_text()
+
+
 def test_export_accepts_an_apk():
     # The user gives the APK and does not have to find libapp.so in it first.
     import tempfile, zipfile
