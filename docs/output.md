@@ -90,6 +90,8 @@ under a new name.
   agree on it; an offset two different names claim gets none.
 - A runtime stub prints as the operation it performs: `throw`, `new List()`,
   `throw NullCastError()`.
+- A call the compiler put a trap right after never returns: its callee's result type
+  is `Never`. It prints as `throw fail(...)`, so the line ends its path as a throw does.
 - A function that returns a record of two fields returns them in two registers. The call
   reads as one name with two fields, `t0.$1` and `t0.$2`, and the function prints
   `return (a, b);`.

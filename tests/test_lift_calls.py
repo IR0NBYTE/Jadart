@@ -1107,6 +1107,51 @@ def test_which_call_results_are_read_costs_the_same_per_instruction_at_any_lengt
     assert large < 1.5 * small, (small, large)
 
 
+#: `_NORETURN_594` with a direct call in place of the call through THR: an `if` arm
+#: that calls `fail` and has a `brk` after the call, the shape of `finishChunkNumber`
+#: at 0xa404 on the clean fixture (`bl fail; brk #0`).
+_NORETURN_DIRECT = [("cbz", "x4, #0x1020"), ("tbz", "x2, #0x3f, #0x1018"),
+                    ("str", "x2, [x26, #0x8a0]"), ("mov", "x1, x2"),
+                    ("bl", "#0x9000", "  ; -> fail"), ("brk", "#0"),
+                    ("mov", "x0, #0"), ("b", "#0x1024"), ("mov", "x0, #1"),
+                    ("add", "x0, x0, #2"), ("ret", "")]
+
+
+def test_a_direct_call_a_brk_follows_ends_its_path_as_a_throw():
+    """`bl fail; brk #0`: the callee returns Never and the compiler puts a trap where
+    nothing follows the call. It printed as a call, so the arm read as going on into
+    `t0 = 0` after the join and on to the return, which the machine never reaches from
+    it. A call through a register already ended its path as a throw (#594); the direct
+    call and the call of a stub printed by its name do now too."""
+    body = _lift_rows(_NORETURN_DIRECT, 0x1000)
+    assert body == ["var t0;", "if (x4 != 0) {", "if ((x2 >> 63) & 1 != 0) {",
+                    "THR.field_0x8a0 = x2;", "throw fail(...);", "}",
+                    "t0 = 0;", "} else {", "t0 = 1;", "}", "return t0 + 2;"], body
+    rows = list(_NORETURN_DIRECT)
+    rows[4] = ("bl", "#0x9000", "  ; -> _iso_stub_NoSuchMethodDispatcherStub")
+    body = _lift_rows(rows, 0x1000)
+    assert "throw NoSuchMethodDispatcher(...);" in body, body
+    assert "t0 = 0;" in body, body
+
+
+def test_guard_a_direct_call_no_brk_follows_still_prints_as_a_call():
+    """The same direct call with a row other than a `brk` after it, or a row between it
+    and the `brk`, prints as a call that returns, and so does a stub that allocates:
+    only a `brk` right after a call says the call does not return."""
+    for k, row in ((5, ("nop", "")), (4, ("mov", "x3, #3"))):
+        rows = list(_NORETURN_DIRECT)
+        if k == 5:
+            rows[5] = row
+        else:
+            rows[5:5] = [row]       # mov after the call, then the brk
+            rows[1] = ("tbz", "x2, #0x3f, #0x101c")
+            rows[0] = ("cbz", "x4, #0x1024")
+            rows[8] = ("b", "#0x1028")
+        body = _lift_rows(rows, 0x1000)
+        assert "fail(...);" in body, (row, body)
+        assert not any(ln.startswith("throw") for ln in body), (row, body)
+
+
 def test_a_width_conversion_is_neither_a_call_nor_a_read_of_memory():
     """`.toSigned(n)` and `.toUnsigned(n)` are arithmetic on the value before them, and
     two rules that read the printed text took them for something else. `_CALL_IN_LINE`

@@ -12940,6 +12940,8 @@ class Lifter:
                     return pre + self._await(st, exc)
                 terse = label.replace("stub ", "").replace("_iso_stub_", "")
                 self.called.append((terse, "stub", target))
+                if self._before_brk():      # it never returns; see the direct call
+                    return pre + [f"throw {terse}(...);"]
                 # terse, without the stub prefix; a stub's result is an object
                 return pre + self._result(st, f"{terse}(...)", _T.ret_int)
             # A per-class allocation stub, which the snapshot names through the Code's
@@ -12964,6 +12966,13 @@ class Lifter:
                 return pins + self._result(st, f"new {site.name}()", _T.ret_int,
                                            alloc=site)
             self.called.append((call, "direct", target))
+            # A direct call with only a `brk` after it never returns, as the call
+            # through a register does not (#594): the callee's result type is Never,
+            # `fail` or `_throwNew`, and the compiler puts the trap where nothing
+            # follows. Printed as a call, the arm reads as going on into the code
+            # after its `if`, which the machine never reaches from it.
+            if self._before_brk():
+                return pins + [f"throw {call}({args});"]
             # The receiver is kept in `pushed`, unlike in the dispatch case. A `blr`
             # prints its receiver as the base of the call (`x.foo(...)`); a direct call
             # has no base, so the receiver has to be listed as argument zero.

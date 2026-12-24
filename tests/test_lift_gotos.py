@@ -497,7 +497,7 @@ def test_a_stack_check_slow_path_after_a_throw_prints_no_label_and_no_goto():
             ("b.ls", "#0x1024"), ("stp", "x2, x1, [x15]"),
             ("bl", "#0x102c", "  ; -> _throw@0150898"), ("brk", "#0"),
             ("bl", "#0x9000", _STACK_424), ("b", "#0x1018")]
-    assert _lift_noted(rows) == ["_throw@0150898(x1, x2);"], _lift_noted(rows)
+    assert _lift_noted(rows) == ["throw _throw@0150898(x1, x2);"], _lift_noted(rows)
     frame = ("stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nbl SOVF\nmov x15, x29\n"
              "ldp x29, x30, [x15], #0x10\n")
     for slow in ("bl SOVF\n", "bl SOVFF\n", frame, "ldr x30, [x26, #0x240]\nblr x30\n"):
