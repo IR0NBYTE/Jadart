@@ -2766,31 +2766,10 @@ def main(argv=None) -> int:
         except (AttributeError, ValueError, OSError):
             pass                      # not a real stream (a StringIO in the tests), fine
     argv = list(sys.argv[1:] if argv is None else argv)
-    parser = build_parser()
-    # Before the line is parsed: a line the parser refuses is answered in JSON too.
-    _JSON[0] = _asks_json(argv)
-
-    if not argv:
-        parser.print_help(sys.stderr)
-        return EXIT_USAGE
-    if _looks_legacy(argv):
-        if "-h" in argv or "--help" in argv:
-            parser.print_help()
-            return EXIT_OK
-        if _mistyped_command(argv[0]):
-            return _unknown_command(argv)
-        argv = _translate_legacy(argv)
-
-    args = parser.parse_args(argv)
-
-    args = parser.parse_args(argv)
-    console.configure(getattr(args, "color", "auto"))
-    _JSON[0] = bool(getattr(args, "json", False))
-    if _JSON[0]:
-        console.configure("never")      # escape codes would corrupt the document
-
     try:
-        code = _answer_here_or_ask(args, argv)
+        # The parser is inside too: its help, its version and its refusal of a line
+        # under `-j` are written to the same stdout as an answer.
+        code = _parse_and_answer(argv)
         # Here, where a failure can still be reported: a short answer sits in the buffer
         # until the interpreter exits, which would say "Exception ignored" and exit 120.
         try:
@@ -2815,6 +2794,32 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         error("interrupted")
         return 130
+
+
+def _parse_and_answer(argv: list) -> int:
+    """Parse one command line and return the exit code of its command. A line the
+    parser refuses, or answers itself (`--help`), leaves by SystemExit."""
+    parser = build_parser()
+    # Before the line is parsed: a line the parser refuses is answered in JSON too.
+    _JSON[0] = _asks_json(argv)
+
+    if not argv:
+        parser.print_help(sys.stderr)
+        return EXIT_USAGE
+    if _looks_legacy(argv):
+        if "-h" in argv or "--help" in argv:
+            parser.print_help()
+            return EXIT_OK
+        if _mistyped_command(argv[0]):
+            return _unknown_command(argv)
+        argv = _translate_legacy(argv)
+
+    args = parser.parse_args(argv)
+    console.configure(getattr(args, "color", "auto"))
+    _JSON[0] = bool(getattr(args, "json", False))
+    if _JSON[0]:
+        console.configure("never")      # escape codes would corrupt the document
+    return _answer_here_or_ask(args, argv)
 
 
 def _answer_here_or_ask(args, argv) -> int:

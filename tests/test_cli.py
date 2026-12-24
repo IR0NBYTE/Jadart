@@ -789,6 +789,34 @@ def test_output_with_no_room_is_reported_as_that_and_not_as_a_bug(monkeypatch):
     assert (rc, err) == (0, "")
 
 
+def test_a_refusal_written_as_json_to_a_full_stdout_is_one_line_too():
+    """The parser's own answers, a line refused under `-j` and `--version`, were
+    written before the handler for a full stdout was entered, and ended in a
+    traceback."""
+    import contextlib
+    import errno
+    import io
+    from jadart import cli
+
+    class Full(io.StringIO):
+        def write(self, s):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    for argv in (["-j", "nosuchcommand", "x"], ["-j", "info"], ["clases", "-j", CLEAN],
+                 ["-j", "info", CLEAN, "extra"], ["--version"]):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(Full()), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        assert rc == cli.EXIT_USAGE, (argv, rc)
+        assert err.getvalue().count("\n") == 1 and err.getvalue().startswith(
+            "jadart: cannot write the output: "), (argv, err.getvalue())
+    # With room, the refusal still leaves as the parser's own exit.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), pytest.raises(SystemExit) as e:
+        cli.main(["-j", "info"])
+    assert e.value.code == cli.EXIT_USAGE and json.loads(out.getvalue())["ok"] is False
+
+
 def _ranges(name):
     from jadart.disasm import load_instructions, named_ranges
     image, fr, _hdr = load_instructions(CLEAN)
