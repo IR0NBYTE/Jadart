@@ -194,6 +194,23 @@ def test_constants_at_an_offset_that_is_no_list_is_a_miss():
     assert (rc, out) == (2, "") and "invalid pool offset" in err, (rc, out, err)
 
 
+def test_strings_grep_says_when_it_lists_fewer_hits_than_it_counted():
+    """`strings -g get` said "826 hits" and listed 40 with no word that the rest was
+    left out, so the list read as all of them."""
+    from helpers import _fresh
+    rc, out, _err = _fresh(["strings", CLEAN, "-g", "get"])
+    head, _, listed = out.partition("grep 'get': ")
+    hits = int(listed.split()[0])
+    rows = listed.splitlines()[1:]
+    assert rc == 0 and hits > 40 and len(rows) == 41
+    assert rows[-1].strip().startswith(f"... {hits - 40} more (-p prints every one")
+    rc, plain, _err = _fresh(["strings", CLEAN, "-g", "get", "-p"])
+    assert len(plain.splitlines()) == hits
+    # A list that is whole says nothing more.
+    rc, out, _err = _fresh(["strings", CLEAN, "-g", "FLUBENCH"])
+    assert out.rstrip().endswith("FLUBENCH{str_literal_compare}") and "more (" not in out
+
+
 def test_json_and_text_agree_on_exit_codes():
     # `jadart -j verify` printed "ok": false on a failed gate and exited 0, so a script
     # branching on $? saw success where a human reading the same run saw failure.
