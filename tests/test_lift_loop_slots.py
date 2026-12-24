@@ -1172,3 +1172,78 @@ def test_a_slot_holding_a_name_the_loop_gave_up_reads_as_what_it_stood_for():
         got = _lift_485(_KEPT_575 % (came, "", ""))
         assert f"x1.field_0x8 = {said};" in got, (came, got)
         assert not any(re.fullmatch(r"var t\d+;", ln) for ln in got), got
+
+
+#: x4 reloaded from a slot on every trip, where nothing in the loop reads it: no line of
+#: the loop says what it leaves there.
+_LEFT_IN_X4 = [("stur", "x3, [x29, #-0x10]"), ("mov", "x9, #3"),
+               ("ldur", "x4, [x29, #-0x10]"), ("sub", "x9, x9, #1"),
+               ("cbnz", "x9, #8")]
+
+
+def test_a_register_a_loop_left_unknown_stays_so_when_its_own_name_is_put_back():
+    """Two saves of what the loop left in x4, one put back in x4 and one read in a later
+    block, printed `return x4;`: the write of x4 under its own name passed for the value
+    the function came in with. So did a reload of x4 the lifter could not follow, which
+    leaves the bare name in it. Each returns the x3 the slot held."""
+    held = [("stur", "x4, [x29, #-8]")]
+    for rows in (
+            held + [("ldur", "x4, [x29, #-0x18]"), ("cbnz", "x5, #0x20"),
+                    ("ldur", "x0, [x29, #-8]")],
+            held + [("mov", "x4, #1"), ("ldur", "x4, [x29, #-8]"),
+                    ("cbnz", "x5, #0x24"), ("mov", "x0, x4")],
+            [("mov", "x1, x4"), ("mov", "x4, #1"), ("mov", "x4, x1"),
+             ("cbnz", "x5, #0x24"), ("mov", "x0, x4")],
+            [("mov", "x1, x4"), ("mov", "x4, #1"), ("mov", "x4, x1"), ("mov", "x4, #2"),
+             ("cbnz", "x5, #0x28"), ("mov", "x0, x1")]):
+        got = _lift_rows(_LEFT_IN_X4 + rows + [("ret", "")])
+        assert "t0 = x3;" in got and got[-1] == "return t0;", (rows, got)
+
+
+def test_a_register_put_back_as_it_came_in_reads_as_its_own_name_past_a_loop():
+    """The x4 saved before the loop and reloaded after it is the one the function came in
+    with, and no name is due. The name says so only where nothing still held spells it for
+    what the loop left: beside a copy of that, the copy is named, and a condition on the
+    reload prints no `?`. A line printed raw gives the name a value of its own."""
+    save = [("stur", "x4, [x29, #-8]")]
+    loop = save + _LEFT_IN_X4[:-1] + [("cbnz", "x9, #0xc")]
+    back = [("ldur", "x4, [x29, #-8]")]
+    got = _lift_rows(loop + back + [("cbnz", "x5, #0x20"), ("mov", "x0, x4"),
+                                    ("ret", "")])
+    assert got[-1] == "return x4;" and "x3" not in " ".join(got), got
+    got = _lift_rows(loop + [("mov", "x1, x4")] + back
+                     + [("cbnz", "x5, #0x24"), ("eor", "x0, x4, x1"), ("ret", "")])
+    assert "t0 = x3;" in got and got[-1] == "return x4 ^ t0;", got
+    got = _lift_rows(loop + [("stur", "x4, [x29, #-0x18]")] + back
+                     + [("cbnz", "x4, #0x28"), ("mov", "x2, #1"), ("mov", "x0, x2"),
+                        ("ret", "")])
+    assert "if (x4 == 0) {" in got, got
+    got = _lift_rows(_LEFT_IN_X4 + [("rbit", "x4, x3"), ("cbnz", "x5, #0x1c"),
+                                    ("mov", "x0, x4"), ("ret", "")])
+    assert got[-2:] == ["rbit x4, x3", "return x4;"], got
+    # Written before anything past the loop reads it, x4 left nothing that could spell the
+    # loop's value: the store is to the object the function came in with, whatever a slot
+    # saved above the loop still says of x4.
+    got = _lift_rows(save + [("ldur", "x5, [x4, #7]"), ("stur", "x5, [x29, #-0x18]")]
+                     + _LEFT_IN_X4[:-1]
+                     + [("cbnz", "x9, #0x14"), ("ldur", "x4, [x29, #-8]"),
+                        ("stur", "x6, [x4, #0xf]"), ("ret", "")])
+    assert "x4.field_0x10 = x6;" in got, got
+
+
+def test_a_register_a_section_nothing_reaches_writes_is_unknown_past_the_loop_it_joins():
+    """A section no entry reaches, `mov x0, #7; b head`, counts as a way round the loop it
+    jumps to, so x0 was forgotten past the loop and printed `return x0;`. The function
+    returns x0 as it came in on no way in: it is the x3 put there above the loop or what
+    the section left. So it reads as unknown, and so it does past a call in the section.
+    Where every break leaves the register as it came in, its own name stays."""
+    for row in (("mov", "x0, #7"), ("bl", "#0x100")):
+        got = _lift_rows([("mov", "x0, x3"), ("mov", "x9, #3"), ("b", "#0x14"), row,
+                          ("b", "#0x14"), ("sub", "x9, x9, #1"),
+                          ("cbnz", "x9, #0x14"), ("ret", "")])
+        assert "return x0_unknown;" in got, got
+    for row in (("mov", "x4, #7"), ("bl", "#0x100")):
+        got = _lift_rows([("mov", "x9, #3"), ("b", "#0x10"), row, ("b", "#0x10"),
+                          ("sub", "x9, x9, #1"), ("cbnz", "x9, #0x10"),
+                          ("cbz", "x4, #0x20"), ("mov", "x0, x2"), ("ret", "")])
+        assert "if (x4 != 0) {" in got, got

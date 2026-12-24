@@ -163,14 +163,15 @@ def test_the_body_above_prints_the_same_with_a_monomorphic_body_jumping_into_it(
     that loop the code above was not worked out for, and it prints as it did with the
     section left out: the loop's predecessor in the other dominator tree still counts as
     a latch, so the `mov x7, #9` it may run keeps x7 out of the loop's names. Taken as
-    no latch, the return read the `mov x7, #3` above the loop: `return t0 + 3;` (#278)."""
+    no latch, the return read the `mov x7, #3` above the loop: `return t0 + 3;` (#278).
+    Nor is x7 what the function came in with, on either way in, as the bare name said."""
     rows = [("mov", "x7, #3"), ("b", "#0x1020")] + _MONO_ROWS[2:6] + [
         ("mov", "x7, #9"), ("b", "#0x1020"), ("add", "x2, x2, #1"), ("cmp", "x2, x1"),
         ("b.lt", "#0x1020"), ("add", "x0, x2, x7"), ("ret", "")]
     body = _lift_rows(rows, 0x1000, mono=0x1008)
     plain = _lift_rows(rows, 0x1000)
     cut = body.index("L_0x1008:") - 1
-    assert body[:cut] == plain[:cut] and "return t0 + x7;" in body, body
+    assert body[:cut] == plain[:cut] and "return t0 + x7_unknown;" in body, body
 
 
 @_gotos_kept
