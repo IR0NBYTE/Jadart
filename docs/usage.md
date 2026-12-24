@@ -124,7 +124,7 @@ word to count: `grep -c unknownArgs`, `unknown`, `asm(`.
 ```
 $ jadart classes libapp.so -f BenchAccount
 // jadart Tier 0 skeleton  (epoch objectheader-3.12, dart 3.12.2)
-// 2231 named classes, 6730 members, 9013 strings recovered
+// 2231 named classes, 7853 members, 9013 strings recovered
 
 class BenchAccount {
   benchWithdraw() { ... }

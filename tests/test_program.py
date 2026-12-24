@@ -240,12 +240,13 @@ def test_decompile_prints_every_method_of_a_class():
     head = re.compile(r"^  \S.*\{  // 0x[0-9a-f]+, \d+ bytes", re.M)
     full = decompile_class(CLEAN, "RenderObject", tier=1)
     names = head.findall(full)
-    assert len(names) == 43 and len(set(names)) == 43
+    # one of the 44 is behind a PatchClass
+    assert len(names) == 44 and len(set(names)) == 44
     assert "\n  showOnScreen(" in full and "more methods left out" not in full
     cut = decompile_class(CLEAN, "RenderObject", tier=1, max_methods=40)
     assert head.findall(cut) == names[:36]          # four of the 40 have no code
     assert cut.splitlines()[-2:] == [
-        "  // 7 more methods left out: max_methods is 40", "}"]
+        "  // 8 more methods left out: max_methods is 40", "}"]
     small = decompile_class(CLEAN, "BenchAccount", max_methods=40)
     assert "left out" not in small and small == decompile_class(CLEAN, "BenchAccount")
 
@@ -287,3 +288,78 @@ def test_guard_entry_names_is_built_once_in_a_session():
     decorator and left it rebuilt on every request of a `jadart serve` (#408)."""
     from jadart.program import entry_names
     assert getattr(entry_names, "__wrapped__", None) is not None
+
+
+def test_a_method_behind_a_patch_class_is_a_member_of_the_class_it_patches():
+    """Function.owner is a Class or a PatchClass. `classes` and `decompile` listed
+    only the functions whose owner is the Class itself, so StackTrace had no member
+    while `functions` and `export` showed StackTrace.get:current."""
+    from helpers import CLEAN_X64, OBF
+    from jadart.callgraph import owner_class
+    from jadart.program import build_program, classes_named
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.macho import open_container
+    from jadart.baseobjects import base_objects
+    from jadart.snapshot import images, parse_blob
+    from jadart.source import read_binary
+    from jadart.stream import ReadStream
+
+    def read(path):
+        src = read_binary(path)
+        container = open_container(src.data)
+        blob = container.symbol_bytes(images(container, src.label).data)
+        hdr = parse_blob(blob, "isolate", strict=True)
+        st = ReadStream.at_clusters(hdr.epoch, blob)
+        clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects,
+                              hdr.num_clusters, epoch=hdr.epoch, is_root_unit=True,
+                              arch=hdr.arch)
+        fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch,
+                       base=base_objects(container, hdr, src.data))
+        return fr, build_program(fr, hdr)
+
+    for path, least in ((CLEAN, 1000), (CLEAN_X64, 1000), (OBF, 500)):
+        fr, prog = read(path)
+        by_ref = {k.ref: k for k in prog.classes}
+        classes = set(by_ref)
+        behind = 0
+        for _ref, name_ref, owner, _kind in fr.functions:
+            name = fr.names.get(name_ref)
+            # an owner is a class or a patch class of one: nothing else, so no
+            # function is given a class that is not proven
+            assert owner in classes or fr.patch_class.get(owner) in classes
+            if owner in classes or not name:
+                continue
+            behind += 1
+            k = by_ref[owner_class(fr, owner)]
+            assert any(m.name == name for m in k.members), (k.name, name)
+        assert behind >= least, path
+
+    prog = recover_program(CLEAN)
+    (trace,) = classes_named(prog, "StackTrace")
+    assert [m.name for m in trace.members if m.kind != "field"] == ["get:current"]
+    out = emit_tier0(prog, name_filter="StackTrace")
+    assert "class StackTrace {\n  get current;\n}" in out
+    # a function is a member once, of one class
+    seen = {}
+    for k in prog.classes:
+        for m in k.members:
+            if m.kind != "field":
+                seen[k.ref, m.name, m.kind] = seen.get((k.ref, m.name, m.kind), 0) + 1
+    fr, _prog = read(CLEAN)
+    assert sum(seen.values()) == sum(1 for _r, nr, _o, _k in fr.functions
+                                     if fr.names.get(nr))
+
+
+def test_decompile_prints_the_methods_behind_a_patch_class():
+    from helpers import _needs_capstone
+    _needs_capstone()
+    from jadart.program import decompile_class
+    out = decompile_class(CLEAN, "StackTrace", tier=1)
+    assert out.splitlines()[1] == "class StackTrace {"
+    assert re.search(r"^  current\(\) \{  // 0x[0-9a-f]+, \d+ bytes", out, re.M)
+    # the same function `disasm` finds under the class
+    from jadart.disasm import load_instructions, named_ranges
+    image, fr, _hdr = load_instructions(CLEAN)
+    ((_name, cr),) = named_ranges(image, fr, "StackTrace.get:current")
+    assert f"0x{image.anchor_va + cr.pc_offset:x}, {cr.size} bytes" in out
