@@ -49,8 +49,13 @@ on each binary, and fix the readers until every Tier A gate passes. Then run
 [../support.md](../support.md), and a changelog line.
 
 A hash from a build that is not a stable release is placed with
-`python3 tools/sdk_source.py --identify <hash> --tags <tag> ...`, which computes the hash
-of each tag given and reports the one that matches.
+`python3 tools/sdk_source.py --identify <hash>`. It looks in the recorded table of every
+stable and beta tag, then hashes any tag newer than the table, and with
+`--flutter <version>` the Dart revision that Flutter release pins. `--tags` tries the
+tags given instead.
+
+A tag that is recorded and not read also goes in `versions._NOT_READ`, so that the
+refusal names it; a test holds that table to `tools/tagwatch_hashes.json`.
 
 ## Adding a target
 

@@ -19,7 +19,9 @@ imports this. Fetched files are cached under .sdkcache/ (gitignored).
 
     python3 tools/sdk_source.py --tag 3.12.2 --hash
     python3 tools/sdk_source.py --tag 3.12.2 --fetch class_id.h
-    python3 tools/sdk_source.py --identify ace654289f5abc240509fc941453ebc5 --tags 3.12.2 3.11.0
+    python3 tools/sdk_source.py --identify ace654289f5abc240509fc941453ebc5
+    python3 tools/sdk_source.py --identify HASH --flutter 3.32.0
+    python3 tools/sdk_source.py --identify HASH --tags 3.12.2 3.11.0
 """
 from __future__ import annotations
 
@@ -136,6 +138,34 @@ def identify(version_hash: str, tags, cache_dir: str = CACHE) -> str | None:
     return None
 
 
+def identify_anywhere(version_hash: str, cache_dir: str = CACHE, flutter: str = None,
+                      online: bool = True) -> list:
+    """Every place `version_hash` is found, as text: the recorded table first, which
+    needs no network, then the tags the release archive lists that the table lacks,
+    then the Dart revision `flutter` pins. Empty when none of them writes it."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import tagwatch
+    table = tagwatch.load_table()
+    found = [f"Dart {tag}" for tag, h in table.items() if h == version_hash]
+    if found or not online:
+        return found
+    try:
+        fresh = [t for t in tagwatch.since(tagwatch.list_tags()) if t not in table]
+    except Exception as e:
+        print(f"  cannot list releases: {e}", file=sys.stderr)
+        fresh = []
+    hit = identify(version_hash, fresh, cache_dir)
+    if hit:
+        return [f"Dart {hit}"]
+    if flutter:
+        rev = dart_revision_for_flutter(flutter)
+        if rev is None:
+            print(f"  Flutter {flutter}: no dart_revision in its DEPS", file=sys.stderr)
+        elif identify(version_hash, [rev], cache_dir):
+            return [f"Dart revision {rev}, pinned by Flutter {flutter}"]
+    return []
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Dart SDK source lookup by snapshot hash")
     ap.add_argument("--tag", help="SDK release tag, e.g. 3.12.2")
@@ -145,15 +175,27 @@ def main(argv=None) -> int:
                     help="fetch runtime/vm/FILE at --tag and print it")
     ap.add_argument("--identify", metavar="HASH",
                     help="find which of --tags produces HASH")
-    ap.add_argument("--tags", nargs="*", default=[], help="candidate tags for --identify")
+    ap.add_argument("--tags", nargs="*", default=[],
+                    help="candidate tags for --identify; without them every recorded "
+                         "stable and beta tag is tried, then any newer one")
+    ap.add_argument("--flutter", metavar="VERSION",
+                    help="with --identify: also try the Dart revision this Flutter "
+                         "release pins, which need not be a released Dart tag")
+    ap.add_argument("--offline", action="store_true",
+                    help="with --identify: the recorded table only")
     ap.add_argument("--cache", default=CACHE)
     args = ap.parse_args(argv)
 
     try:
         if args.identify:
             if not args.tags:
-                print("--identify needs --tags", file=sys.stderr)
-                return 2
+                hits = identify_anywhere(args.identify, args.cache, args.flutter,
+                                         not args.offline)
+                print("\n".join(hits) if hits else
+                      "no stable or beta tag writes that hash"
+                      + ("" if args.flutter else
+                         "; if you know the Flutter version, add --flutter VERSION"))
+                return 0 if hits else 1
             hit = identify(args.identify, args.tags, args.cache)
             print(hit if hit else "no candidate tag reproduces that hash")
             return 0 if hit else 1
