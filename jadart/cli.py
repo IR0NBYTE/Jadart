@@ -1443,16 +1443,19 @@ def cmd_strings(args) -> int:
         return EXIT_OK
     print(f"epoch {h.epoch.name} (dart {h.epoch.dart}); {h.num_clusters} clusters, "
           f"{h.num_objects} objects; {len(strings)} interned strings recovered")
-    print("\n" + heading("top clusters by object count:"))
-    for name, cnt in list(r["cid_histogram"].items())[:12]:
-        print(f"  {cnt:>7}  {name}")
-    # Strings that look like identifiers: the names of classes, methods and fields.
-    idents = sorted({s for s in strings
-                     if s and (s[0].isalpha() or s[0] == "_")
-                     and 2 <= len(s) <= 60 and all(c.isalnum() or c in "_$." for c in s)})
-    print("\n" + heading(f"{len(idents)} identifier-like names. sample:"))
-    for s in idents[:40]:
-        print(f"  {printable(s)}")
+    if not args.grep:
+        # The overview. A search prints its hits and not this: fifty lines that are
+        # the same for every pattern stood between the question and its answer.
+        print("\n" + heading("top clusters by object count:"))
+        for name, cnt in list(r["cid_histogram"].items())[:12]:
+            print(f"  {cnt:>7}  {name}")
+        # Strings that look like identifiers: the names of classes, methods and fields.
+        idents = sorted({s for s in strings
+                         if s and (s[0].isalpha() or s[0] == "_") and 2 <= len(s) <= 60
+                         and all(c.isalnum() or c in "_$." for c in s)})
+        print("\n" + heading(f"{len(idents)} identifier-like names. sample:"))
+        for s in idents[:40]:
+            print(f"  {printable(s)}")
     if args.grep:
         hits = sorted(s for s in strings if wanted(s))
         print("\n" + heading(f"grep '{args.grep}': {len(hits)} hits"))

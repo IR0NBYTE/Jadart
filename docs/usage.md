@@ -132,7 +132,9 @@ class BenchAccount {
   is listed with its offset, `distance;   // @0x58 unboxed`.
 - `libraries` lists the libraries the app was built from. `--app` leaves the framework
   out, which is the quickest way to see what the app itself contains.
-- `strings -g PATTERN` searches identifiers and literals. `-p` prints them bare.
+- `strings -g PATTERN` lists the identifiers and literals that contain PATTERN, as
+  typed and not as a regular expression. `-p` prints them bare. Without `-g` it
+  prints an overview of the pool.
 - `constants` prints the constant lists in the object pool with their elements, and
   `constants @0xOFF` one of them.
 - `selectors` prints the virtual call offsets that have a name.
