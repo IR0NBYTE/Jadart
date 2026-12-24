@@ -224,7 +224,8 @@ Sources: `constants_arm64.h`, `constants_x64.h`, `constants_arm.h`,
 - A heap pointer has its low bit set, so field `f` of an object is read at `f - 1`. A
   small integer (Smi) has the low bit clear and its value shifted left by one.
 - A function with a monomorphic entry starts with the miss handler. The class check is
-  at +8, and the normal entry at +24 on arm64 and +22 on x86_64.
+  at +8, and the normal entry at +24 on arm64 and +22 on x86_64. Through Dart 2.18 the
+  check is one instruction shorter on arm64 and arm, and the entry is at +20 and +12.
 - The dispatch table register points at element `kOriginElement` of the table, 4096 on
   arm64 and 16 on x86_64. A call site's selector offset is its immediate plus that
   origin.

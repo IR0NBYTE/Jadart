@@ -185,6 +185,21 @@ from .snapshot import ISOLATE_INSTRUCTIONS  # noqa: E402,F401
 #: numbers are read from the SDK.
 AOT_ENTRY_OFFSET = {"arm64": 24, "arm": 16, "x64": 22, "riscv32": 18, "riscv64": 18}
 
+#: The same through Dart 2.18. The class id is two bytes of the header there
+#: (Epoch.cid_tag_bits) and one load reads it, so the class check ahead of the entry is
+#: an instruction shorter on arm64, arm and RISC-V (object.h:5482-5503 at 2.18.6, and
+#: the same numbers at 2.13.4, 2.14.4, 2.15.1, 2.16.2 and 2.17.6, where RISC-V starts).
+#: Checked against 2.18.6 binaries: the prologue is at +0x14 on arm64 and +0xc on arm.
+AOT_ENTRY_OFFSET_CID16 = {"arm64": 20, "arm": 12, "x64": 22, "riscv32": 16,
+                          "riscv64": 16}
+
+
+def aot_entry_offset(epoch, arch_name):
+    """How far into its payload a Code object with a monomorphic entry has its normal
+    entry in a snapshot of `epoch` for `arch_name`, or None where no table says."""
+    short = getattr(epoch, "cid_tag_bits", 20) == 16
+    return (AOT_ENTRY_OFFSET_CID16 if short else AOT_ENTRY_OFFSET).get(arch_name)
+
 #: Instructions::kMonomorphicEntryOffsetAOT (object.h:5922 at 3.12.2, and 8 on arm64 in
 #: 2.19.6 and 3.13.0 too): how far into the payload the entry of a monomorphic call is,
 #: after the miss handler's two instructions (MonomorphicCheckedEntryAOT,
@@ -364,14 +379,14 @@ def load_instructions(path):
     anchor_off = elf.va_to_offset(anchor_va) if anchor_va is not None else None
 
     # A Code object's payload_info says whether it has a monomorphic entry; if so, calls
-    # land AOT_ENTRY_OFFSET bytes in. An arch missing from that table records None, which
+    # land aot_entry_offset bytes in. An arch missing from that table records None, which
     # the consumers must treat as "entry unknown" and not as the range start. A range with
     # no Code object (discarded under --dwarf-stack-traces, before first_entry_with_code)
     # has no payload_info, and its entry is the range start: every function that needs a
     # monomorphic entry is put in functions_called_dynamically_, whose Code
     # DiscardCodeObjects keeps (precompiler.cc, 2.19.6 and 3.12.2).
     entry_offsets = {}
-    step = AOT_ENTRY_OFFSET.get(hdr.arch.name) if hdr.arch is not None else None
+    step = aot_entry_offset(hdr.epoch, hdr.arch.name) if hdr.arch is not None else None
     for ci, info in fr.code_payload_info.items():
         slot = first_code + ci
         if info & 1 and 0 <= slot < len(pcs):
