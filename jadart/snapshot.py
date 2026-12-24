@@ -421,8 +421,12 @@ def _anchor_from(elf, layout):
         # ELF records the size. Mach-O leaves it 0, and there it is derived by copying the
         # image.
         size = sym.size or len(elf.symbol_bytes(name))
-        return {"symbol": name, "va": sym.value,
-                "file_offset": elf.va_to_offset(sym.value), "size": size,
-                "container": "macho" if type(elf).__name__ == "MachO64" else "elf"}
+        out = {"symbol": name, "va": sym.value,
+               "file_offset": elf.va_to_offset(sym.value), "size": size,
+               "container": "macho" if type(elf).__name__ == "MachO64" else "elf"}
+        # Of a universal Mach-O one slice is read, and the reader is told which.
+        if getattr(elf, "slice", None):
+            out["slice"] = elf.slice
+        return out
     except JadartError:
         return None

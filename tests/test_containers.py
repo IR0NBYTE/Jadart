@@ -81,12 +81,15 @@ def test_container_dispatch_is_fail_loud():
     except ContainerError as e:
         assert "little-endian" in str(e)
 
-    fat = _s.pack("<I", 0xCAFEBABE) + b"\x00" * 60
+    # A universal (fat) Mach-O was refused whole. One slice of it is read now
+    # (test_a_macho_is_read_as_the_loader_maps_it), so what is refused is one with
+    # no slice to read. Its header is big endian: ca fe ba be on disk.
+    fat = _s.pack(">II", 0xCAFEBABE, 0) + b"\x00" * 60
     try:
         open_container(fat)
-        assert False, "fat Mach-O should be rejected"
+        assert False, "a universal Mach-O with no slices should be rejected"
     except ContainerError as e:
-        assert "fat" in str(e).lower()
+        assert "a universal Mach-O with no arm64 or x86_64 slice" in str(e)
 
     # MZ is named now, as a Windows PE file (test_four_kinds_jadart_does_not_read_...);
     # bytes that name nothing are still an unrecognised container.
@@ -915,8 +918,10 @@ def test_overlapping_tables_cannot_make_a_container_cost_more_than_its_size(tmp_
         assert c._budget.spent == {names: 222, tables: 144}
 
     # The extent of a Mach-O snapshot blob looked its section up again for every
-    # boundary symbol, which cost symbols times sections. Now two lookups however
-    # many, the blob's own and the one for its file offset.
+    # boundary symbol, which cost symbols times sections. Now one lookup however
+    # many, the blob's own. Its file offset is found through the segments, as the
+    # loader maps the file, so the image symbol is an external one here and the
+    # segment maps its address.
     many = b"\x00_kDartIsolateSnapshotData\x00"
     syms = [(1, 0x100000)]
     for i in range(300):
@@ -924,6 +929,7 @@ def test_overlapping_tables_cannot_make_a_container_cost_more_than_its_size(tmp_
         many += b"_kDartX%d\x00" % i
     seg = bytearray(152)                 # one segment, one section at 0x100000
     _s.pack_into("<II", seg, 0, 0x19, 152)
+    _s.pack_into("<QQQQ", seg, 24, 0x100000, 0x100000, 64, 0x100)
     _s.pack_into("<I", seg, 64, 1)
     seg[72:74] = b"s\x00"
     _s.pack_into("<QQI", seg, 72 + 32, 0x100000, 0x100000, 64)
@@ -931,12 +937,13 @@ def test_overlapping_tables_cannot_make_a_container_cost_more_than_its_size(tmp_
     m = open_container(
         _s.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2, 152 + 24, 0, 0) + bytes(seg)
         + _s.pack("<IIIIII", 2, 24, at + len(many), len(syms), at, len(many)) + many
-        + b"".join(_s.pack("<IBBHQ", n, 0x0E, 1, 0, v) for n, v in syms))
+        + b"".join(_s.pack("<IBBHQ", n, 0x0F if n == 1 else 0x0E, 1, 0, v)
+                   for n, v in syms))
     looked = []
     find = m._section_of
     m._section_of = lambda va: looked.append(va) or find(va)
     assert m.symbol_bytes("_kDartIsolateSnapshotData") == m.data[64:65]
-    assert len(looked) == 2, f"{len(looked)} section lookups for one blob"
+    assert len(looked) == 1, f"{len(looked)} section lookups for one blob"
 
     # and through the command line, a typed failure that says what overlapped
     path = tmp_path / "overlap.so"
@@ -1134,6 +1141,161 @@ def test_a_features_string_is_read_only_as_long_as_a_real_one_can_be(tmp_path):
             assert doc["snapshots"]["blob0"]["features"] == feat.decode()
     # The fixtures' own read as before.
     assert parse_libapp(CLEAN)["vm"].features == feat.decode()
+
+
+def test_a_macho_is_read_as_the_loader_maps_it(tmp_path, capsys):
+    # A section header's file offset, a local symbol and a symbol table entry that the
+    # export trie contradicts are all things dyld does not go by: it copies each
+    # segment's file bytes to its address (dyld-1042.1 MachOAnalyzer.cpp:428) and
+    # finds a symbol in the export trie (Loader.cpp:2396-2451), or among the external
+    # symbols where there is no trie (MachOLoaded.cpp:362-372). jadart went by the
+    # first three, so a file could run one snapshot and show an analyst another.
+    from jadart import cli
+    from jadart.errors import ContainerError, MissingSymbol, NotReadYet
+    from jadart.macho import open_container
+
+    real = b"\xf5\xf5\xdc\xdc" + b"REAL" * 60
+    decoy = b"\xf5\xf5\xdc\xdc" + b"DECOY" * 48
+    data_sym = "_kDartIsolateSnapshotData"
+    arm, x64 = 0x0100000C, 0x01000007
+
+    def uleb(n):
+        out = b""
+        while True:
+            b, n = n & 0x7F, n >> 7
+            out += bytes([b | (0x80 if n else 0)])
+            if not n:
+                return out
+
+    def trie(exports):
+        # the root, and one edge from it for each name
+        kids, body = b"", b""
+        root = 2 + sum(len(n) + 2 for n, _v in exports)
+        for name, value in exports:
+            node = uleb(0) + uleb(value)
+            kids += name.encode() + b"\x00" + uleb(root + len(body))
+            body += uleb(len(node)) + node + b"\x00"
+        return b"\x00" + bytes([len(exports)]) + kids + body
+
+    def macho(syms=((data_sym, 0x0F, 0x5000),), exports=None, const_off=0x5000,
+              extra=b"", n_extra=0, text=(0, 0x8000, 0, 0x8000), more=(), cpu=arm,
+              sub=0, sym_at=0x8000, raw_trie=None):
+        # __TEXT maps the file's first 0x8000 bytes at address 0. The real image is
+        # at 0x5000 and a decoy at 0x6000, both inside __const.
+        names, table = b"\x00", b""
+        for name, n_type, value in syms:
+            table += struct.pack("<IBBHQ", len(names), n_type, 1, 0, value)
+            names += name.encode() + b"\x00"
+        tr = raw_trie or (trie(exports) if exports is not None else b"")
+        at_str = sym_at + len(table)
+
+        def segment(name, vm, vmsize, off, size, sections=()):
+            c = struct.pack("<II", 0x19, 72 + 80 * len(sections))
+            c += name.ljust(16, b"\x00")
+            c += struct.pack("<QQQQIIII", vm, vmsize, off, size, 5, 5, len(sections), 0)
+            for sname, addr, ssize, soff in sections:
+                c += (sname.ljust(16, b"\x00") + name.ljust(16, b"\x00")
+                      + struct.pack("<QQI", addr, ssize, soff) + bytes(28))
+            return c
+
+        cmds = [segment(b"__TEXT", *text, sections=(
+                    (b"__text", 0x4000, 0x1000, 0x4000),
+                    (b"__const", 0x5000, 0x2000, const_off)))]
+        cmds += [segment(*seg) for seg in more]
+        cmds.append(segment(b"__LINKEDIT", 0x8000, 0x1000, 0x8000, 0x1000))
+        cmds.append(struct.pack("<IIIIII", 2, 24, sym_at, len(syms), at_str, len(names)))
+        if tr:
+            cmds.append(struct.pack("<IIII", 0x80000033, 16, at_str + len(names),
+                                    len(tr)))
+        count = len(cmds) + n_extra
+        cmds = b"".join(cmds) + extra
+        out = bytearray(0x9000)
+        out[:32] = struct.pack("<IIIIIIII", 0xFEEDFACF, cpu, sub, 6, count, len(cmds),
+                               0, 0)
+        out[32:32 + len(cmds)] = cmds
+        out[0x5000:0x5000 + len(real)] = real
+        out[0x6000:0x6000 + len(decoy)] = decoy
+        blob = table + names + tr
+        out[sym_at:sym_at + len(blob)] = blob
+        return bytes(out)
+
+    def fat(slices, count=None):
+        # `count` under the number of slices leaves the last one past the count
+        head = struct.pack(">II", 0xCAFEBABE, len(slices) if count is None else count)
+        body, at = b"", 0x4000
+        for cpu, sub, data in slices:
+            head += struct.pack(">IIIII", cpu, sub, at, len(data), 14)
+            body += data
+            at += len(data)
+        return head.ljust(0x4000, b"\x00") + body
+
+    def read(data):
+        c = open_container(data)
+        got = c.symbol_bytes(data_sym)
+        assert got[:len(real)] == real, got[:16]
+        # the offset is one in the file that was given
+        at = c.va_to_offset(c.symbols[data_sym].value)
+        assert data[at:at + len(real)] == real
+        assert c.symbols["kDartIsolateSnapshotData"].value == c.symbols[data_sym].value
+        return c
+
+    def refused(data, said, kind=ContainerError):
+        with pytest.raises(kind) as e:
+            open_container(data).symbol_bytes(data_sym)
+        assert said in str(e.value), e.value
+
+    read(macho())
+    # Each of these four read the decoy.
+    read(macho(const_off=0x6000))
+    read(macho(syms=((data_sym, 0x0F, 0x6000),), exports=((data_sym, 0x5000),)))
+    read(macho(syms=((data_sym, 0x0E, 0x6000), (data_sym, 0x0F, 0x5000))))
+    read(macho(syms=((data_sym, 0x2F, 0x6000), (data_sym, 0x0F, 0x5000))))
+    # What leaves the image open is refused, and a symbol nothing exports is no symbol.
+    refused(macho(syms=((data_sym, 0x0F, 0x6000), (data_sym, 0x0F, 0x5000))),
+            "exports _kDartIsolateSnapshotData twice, at 0x5000 and 0x6000")
+    refused(macho(syms=((data_sym, 0x0E, 0x5000),)), "no symbol", MissingSymbol)
+    refused(macho(exports=(("_other", 0x5000),)), "no symbol", MissingSymbol)
+    refused(macho(raw_trie=b"\x00\x01\x00\x04" * 2), "no symbol", MissingSymbol)
+    refused(macho(more=((b"__DECOY", 0x5000, 0x1000, 0x6000, 0x1000),)),
+            "VA 0x5000 is in two segments, at file offsets 0x5000 and 0x6000")
+    refused(macho(sym_at=0x7000), "a symbol table at file offset 0x7000 is outside "
+            "the __LINKEDIT segment")
+    refused(macho(text=(0, 0x8000, 0, 0x5800)), "past what its segment or the file "
+            "holds")
+    # Load commands are held to the loader's rules (MachOFile.cpp:1015-1058).
+    refused(macho(extra=struct.pack("<II", 0x1B, 4) * 8, n_extra=8),
+            "bad load command size 4")
+    refused(macho(n_extra=1 << 30), "load commands, where jadart reads at most")
+    refused(macho(n_extra=3), "runs past the end of the load commands")
+
+    # An App Store binary is encrypted, and says so in a load command of its own.
+    def crypt(cryptid):
+        return macho(extra=struct.pack("<IIIIII", 0x2C, 24, 0x4000, 0x2000, cryptid, 0),
+                     n_extra=1)
+    read(crypt(0))
+    refused(crypt(1), "encrypted with FairPlay")
+    path = tmp_path / "App"
+    path.write_bytes(crypt(1))
+    assert cli.main(["info", str(path)]) == 2
+    said = capsys.readouterr().err
+    assert "bytes 0x4000 to 0x6000 of the file are ciphertext" in said
+    assert "Dump the decrypted binary" in said and "Traceback" not in said
+
+    # A universal file: one slice is read, arm64 before x86_64, found as dyld finds
+    # them (MachOFile.cpp:146-215), the slice past the count included.
+    intel, hostile = macho(cpu=x64, sub=3), macho(const_off=0x6000)
+    c = read(fat([(x64, 3, intel), (arm, 0, macho())]))
+    assert (c.cputype, c.slice) == (arm, "arm64, the slice at file offset 0xd000 of a "
+                                         "universal Mach-O")
+    assert read(fat([(x64, 3, intel)])).cputype == x64
+    assert read(fat([(x64, 3, intel), (arm, 0, macho())], count=1)).cputype == arm
+    assert read(fat([(x64, 3, intel)])).find_snapshot_magic() == [0x9000, 0xa000]
+    refused(fat([(arm, 0, macho()), (arm, 0, hostile)]), "has 2 arm64 slices")
+    refused(fat([(arm, 0, macho()), (arm, 0, hostile)], count=1), "2 arm64 slices")
+    refused(fat([(arm, 0x80000002, macho(sub=0x80000002))]), "arm64e", NotReadYet)
+    refused(fat([(arm, 0, macho())])[:-0x1000], "no arm64 or x86_64 slice that can")
+    refused(fat([(x64, 3, macho())]), "no arm64 or x86_64 slice that can be read")
+    refused(b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + bytes(200), "runs past the end")
 
 
 def test_assets_are_written_one_to_a_file_and_failures_name_the_right_side(tmp_path):

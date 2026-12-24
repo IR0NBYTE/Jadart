@@ -146,6 +146,9 @@ $ jadart info libapp.so | tail -4
   rule            the address jadart prints is this plus the pc_offset
 ```
 
+For a universal Mach-O a `slice` line follows, naming the slice that was read. The
+file offset is one in the file as given, not in the slice.
+
 Any address Jadart printed can be given back to a command. These forms are accepted:
 
 ```

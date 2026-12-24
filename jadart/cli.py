@@ -208,6 +208,8 @@ def cmd_info(args) -> int:
         print(f"  anchor          {anchor['symbol']}")
         print(f"  anchor va       0x{anchor['va']:x}  "
               f"(file offset 0x{anchor['file_offset']:x}, {anchor['size']} bytes)")
+        if anchor.get("slice"):
+            print(f"  slice           {anchor['slice']}")
         print(f"  rule            the address jadart prints is this plus the pc_offset")
     return EXIT_OK
 
