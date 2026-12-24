@@ -399,9 +399,9 @@ def with_identifiers(src, image, fr, hdr, sigs_path: str, force: bool = False):
 def identifier_note(fr):
     """What to say of the recovered identifiers of `fr`, or None."""
     found = getattr(fr, "recovered", None)
-    if found is None or not (found.names or found.refused):
+    if found is None or not (found.names or found.refused or found.skipped):
         return None
-    parts = []
+    parts = [found.skipped] if found.skipped else []
     if found.names:
         parts.append(
             f"{len(found.names)} identifiers recovered from reference builds "

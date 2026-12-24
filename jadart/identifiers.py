@@ -319,6 +319,12 @@ class Recovered:
     unchecked: int = 0           # used references whose Flutter release is not known
     dropped: int = 0             # identifiers with witnesses that disagree
     paired: int = 0              # functions paired with a reference function
+    skipped: str = ""            # why nothing was looked for, where nothing was
+
+
+#: Why a build with names gets no identifier.
+NAMED = ("no identifier was looked for: the obfuscator did not run on this build, so "
+         "its names are its own")
 
 
 def refusal(target_version: str, target_flutter: str, ref: Reference):
@@ -429,7 +435,10 @@ def _superclasses(found: dict, names: dict, mine: dict, usable) -> int:
 def recover(side, refs, flutter: str = "", force: bool = False) -> Recovered:
     """The identifiers of the build `side` that the references name."""
     out = Recovered()
-    if not side.obfuscated or not refs:
+    if not refs:
+        return out
+    if not side.obfuscated:
+        out.skipped = NAMED
         return out
     usable = []
     for k, ref in enumerate(refs):
@@ -619,10 +628,11 @@ def apply(src, image, fr, hdr, refs, force: bool = False):
     from .diff import Side, UnsupportedArch
     from .engine import KNOWN, flutter_release
     from .source import open_source
-    urls = [u for u in fr.library_urls.values() if u]
-    if not refs or not any(r.records for r in refs) or all(":" in u for u in urls):
-        # No witnesses, or names the obfuscator did not touch: nothing to recover.
-        return renamed(fr, Recovered())
+    from .fillwalk import obfuscated
+    if not refs or not any(r.records for r in refs):
+        return renamed(fr, Recovered())             # a file with no witnesses
+    if not obfuscated(fr):
+        return renamed(fr, Recovered(skipped=NAMED))
     src = open_source(src)
     try:
         side = Side(src, loaded=(image, fr, hdr))

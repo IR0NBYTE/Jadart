@@ -19,6 +19,7 @@ from __future__ import annotations
 from .errors import JadartError
 
 import bisect
+import re
 from array import array
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -257,6 +258,36 @@ class FillResult:
         the base objects'. The `strings` command and the export list these, so the list
         is the same whether the vm snapshot was read or not."""
         return own_strings(self)
+
+
+#: A name Dart's obfuscator makes: its counter spelled in a..z A..Z
+#: (precompiler.cc:3907-3928 NextName at 3.12.2).
+_RENAMED = re.compile(r"[A-Za-z]+\Z")
+
+
+def obfuscated(fr) -> bool:
+    """Whether Dart's obfuscator ran on the build the FillResult `fr` was read from.
+
+    True is a proof. A library's url and a script's url are URIs and carry a scheme
+    (`dart:`, `package:`, `file:`). Precompiler::Obfuscate replaces the url of every
+    script, and of every library that is not `dart:`, by a renamed word
+    (precompiler.cc:3379-3401 at 3.12.2, :2919-2941 at 2.14.0). Nothing else writes
+    a word there, so one url that is such a word says the obfuscator ran.
+
+    The libraries are not enough. From 2.17.0 the import uri of a library that holds
+    an entry point or keep-name pragma is on the list of names never renamed
+    (pkg/vm/lib/transformations/obfuscation_prohibitions_annotator.dart:49), so a
+    program of one such library keeps every library url while its classes are
+    renamed. A script that is a part of a `dart:` library is no library's import uri
+    and is always renamed, and every program holds some.
+
+    False is as sure where the snapshot holds scripts. One built without them and
+    with every library url kept reads False.
+
+    A library the snapshot gives no url is listed under its name (`dart._internal`),
+    with or without the vm snapshot. A name with a dot in it is no renamed word."""
+    return any(u and _RENAMED.match(u)
+               for urls in (fr.library_urls, fr.script_urls) for u in urls.values())
 
 
 class _Names(Mapping):

@@ -202,16 +202,15 @@ def candidates(epoch) -> list:
 
 
 def obfuscated(src):
-    """Whether Dart's obfuscator ran on the snapshot in `src`: it renames the
-    libraries too, to words that are not urls. None where the snapshot cannot be walked
-    to its libraries.
+    """Whether Dart's obfuscator ran on the snapshot in `src`, as fillwalk.obfuscated
+    proves it. None where the snapshot cannot be walked to its libraries.
 
     The isolate snapshot is walked without the vm snapshot: a library url is the
     isolate's own string, and a vm snapshot that cannot be read is no reason for
     `info` to say anything."""
     from .clusters import walk_alloc
     from .errors import JadartError
-    from .fillwalk import walk_fill
+    from .fillwalk import obfuscated as renamed, walk_fill
     from .macho import open_container
     from .snapshot import images, parse_blob
     from .stream import ReadStream
@@ -228,12 +227,9 @@ def obfuscated(src):
         fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch)
     except (JadartError, ImportError):
         return None
-    urls = [u for u in fr.library_urls.values() if u]
-    if not urls:
+    if not any(fr.library_urls.values()):
         return None
-    # Most, not any: read without the vm snapshot a few urls of a build with names
-    # are not whole, and the obfuscator keeps the `dart:` urls and a few more.
-    return 2 * sum(":" not in u for u in urls) > len(urls)
+    return renamed(fr)
 
 
 def next_steps(src, release: dict, epoch) -> list:

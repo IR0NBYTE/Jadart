@@ -369,6 +369,12 @@ ha           alignment~                argument          3    2  argument
 - A reference names identifiers only when it is of the same Dart release as the app,
   and of the same Flutter release where the engine was beside both (`info` shows it).
   `--sigs-any-release` lifts this. The header of the output says which was compared.
+- On a build with names nothing is looked for, and the output says so; `symbols -j`
+  has the reason under `identifiers_skipped`. The obfuscator is known to have run
+  when a library or a source file of the build has a renamed word for its url. An app
+  can keep the url of every library of its own (a library with an entry point
+  pragma keeps it), but the source files of the Dart core libraries are always
+  renamed.
 - References are builds with names, on arm64. A file written by an older Jadart has no
   witnesses: build it again.
 
