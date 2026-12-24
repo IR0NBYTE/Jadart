@@ -36,8 +36,8 @@ RELEASES = ("https://storage.googleapis.com/flutter_infra_release/releases/"
             "releases_linux.json")
 TAG_FILE = ("https://raw.githubusercontent.com/flutter/flutter/{tag}/bin/internal/"
             "engine.version")
-#: The oldest Flutter release whose Dart jadart reads (Dart 2.14.0).
-FLOOR = (2, 5, 0)
+#: The oldest Flutter release whose Dart jadart reads (Dart 2.13.0).
+FLOOR = (2, 2, 0)
 
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 _COMMIT = re.compile(r"[0-9a-f]{40}")

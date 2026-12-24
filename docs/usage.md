@@ -22,15 +22,15 @@ Given an APK, an IPA or a folder that also holds the engine (`libflutter.so`, or
 ```
 
 The engine holds the commit it was built from, and each Flutter tag pins one commit.
-Jadart ships the commits of the stable releases from 2.5.0 on, the first with Dart
-2.14. Several Flutter releases share one Dart release, so this line says more than the
+Jadart ships the commits of the stable releases from 2.2.0 on, the first with Dart
+2.13. Several Flutter releases share one Dart release, so this line says more than the
 version hash does: it names the framework source the app was compiled with.
 
 On a build the obfuscator ran on, `info` then prints under `[names]` what to run next:
 the Flutter release to build a reference with, and the `signatures` and `--sigs`
 commands that use it ([below](#obfuscated-builds-signatures-and---sigs)). `info -j`
 has `obfuscated` and the same lines under `next`.
-For Dart 2.14 to 2.18 the lines name `symbols` and not `export`: tier 3 is not built
+For Dart 2.13 to 2.18 the lines name `symbols` and not `export`: tier 3 is not built
 for those releases, and `export` writes tier 3.
 
 `release unknown:` and a reason is printed where there is no engine beside the snapshot,
