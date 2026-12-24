@@ -859,31 +859,39 @@ def cmd_decompile(args) -> int:
                               structured=args.tier >= 2, tier=args.tier,
                               sigs=getattr(args, "sigs", None),
                               sigs_any_release=getattr(args, "sigs_any_release",
-                                                       False))
+                                                       False),
+                              library=args.library)
     except JadartError as e:
         return _fail(e)
     except SeveralClasses as e:
         why = (f"{args.klass!r} names {len(e.names)} classes: give one with its key, "
                + ", ".join(e.names))
+        more = {}
         if e.same:
-            why = (f"{args.klass!r} is the recovered name of {len(e.names)} classes, "
-                   f"and none is chosen: " + ", ".join(e.names))
+            from .identifiers import MARK
+            what = "recovered name" if MARK in e.names[0].split(" in ")[0] else "name"
+            why = (f"{args.klass!r} is the {what} of {len(e.names)} classes, "
+                   f"and none is chosen: " + ", ".join(e.names)
+                   + ". -l/--library with a part of its library picks one")
+            more = {"libraries": e.libraries}
         if getattr(args, "json", False):
             return emit({"ok": False, "class": args.klass, "tier": args.tier,
-                         "lines": [], "error": why, "matches": e.names}, EXIT_MISS)
+                         "lines": [], "error": why, "matches": e.names, **more},
+                        EXIT_MISS)
         error(why)
         return EXIT_MISS
 
+    where = f" in a library matching {args.library!r}" if args.library else ""
     if getattr(args, "json", False):
         # The body is a source listing, so it is sent as lines and `jq '.lines[]'` works.
         return emit({"ok": out is not None, "class": args.klass, "tier": args.tier,
                      "lines": out.splitlines() if out else [],
                      "cut": _cut_bodies(out or ""),
                      **({} if out is not None
-                        else {"error": "no class of that name recovered"})},
+                        else {"error": "no class of that name recovered" + where})},
                     EXIT_OK if out is not None else EXIT_MISS)
     if out is None:
-        error(f"no class named {args.klass!r} recovered")
+        error(f"no class named {args.klass!r} recovered" + where)
         return EXIT_MISS
     print(out)
     cut = _cut_bodies(out)
@@ -2872,6 +2880,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "its @key")
     p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3,
                    help="3=expressions (default), 2=control flow, 1=instructions")
+    p.add_argument("-l", "--library", metavar="URL",
+                   help="the class declared in a matching library, where more than "
+                        "one class has the name")
     _add_sigs(p)
     p.set_defaults(func=cmd_decompile)
 

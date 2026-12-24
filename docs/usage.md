@@ -179,6 +179,12 @@ functions share ([output.md](output.md#names)) is found by the name of any of th
 `disasm --graph` prints the blocks of one function and the edges between them, and
 `--dot` the same as Graphviz.
 
+Two libraries can each declare a class of one name: `dart:ui` and Flutter's painting
+library both have a `TextStyle`. `decompile TextStyle` then prints neither, lists them
+with their libraries and ends with exit code 1. `-l URL` picks one by a part of its
+library url, as `classes -l` filters: `decompile libapp.so TextStyle -l dart:ui`. With
+`-j` the answer has the list under `matches` and the urls under `libraries`.
+
 `lift -j` adds two lists to each function, taken from what the lifter resolved and not
 from the text:
 
@@ -417,7 +423,8 @@ ha           alignment~                argument          3    2  argument
   that is really called `State` is not hidden by a recovered one.
 - The obfuscator gives a name one word wherever it is declared, so two classes of one
   name in two libraries are recovered as one name. `decompile` then lists them with
-  their libraries and prints neither.
+  their libraries and prints neither, as for two classes of one name on any build, and
+  `-l URL` picks one.
 - A string is never changed. Only the name of a class, function, field or argument is.
 - A reference witnesses no class of its own app, the package of its `main`. Two apps
   started from one template hold the same code for a root widget each named itself.

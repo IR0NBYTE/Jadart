@@ -1299,3 +1299,8 @@ def test_two_classes_recovered_as_one_name_are_listed_and_none_is_chosen(
     got = json.loads(out)
     assert code != 0 and got["ok"] is False and len(got["matches"]) == 2
     assert got["lines"] == []
+    assert len(got["libraries"]) == 2 and "Bgd" in got["libraries"]
+    # the way out is the one two classes of one name have on any build: the library
+    code, out, err = _run("decompile", OBF, name, "-t", "2", "--sigs", _clean_sig,
+                          "-l", "Bgd")
+    assert code == 0 and f"\nclass {name}~" in out, err
