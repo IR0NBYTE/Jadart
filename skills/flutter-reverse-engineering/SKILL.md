@@ -172,6 +172,7 @@ will bury the answer along with your context budget.
 | Did the parse actually work? | `jadart verify <path>` |
 | I want the whole tree on disk | `jadart export <path> -o <outdir>` |
 | What does this app do: network, crypto, files? | `jadart behavior <path>` |
+| Which servers does it name, and where in the code? | `jadart behavior <path>`, `hosts` under network |
 | What functions are there, and which are called most? | `jadart functions <path> -s callers -n 40` |
 | Which packages is it built from? | `jadart libraries <path>` |
 | Show me the branches with the machine code in them | `jadart decompile <path> <Class> -t 2` |

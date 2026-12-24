@@ -42,6 +42,161 @@ SYNTHETIC = frozenset({"dart:mixin_deduplication"})
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "behavior.json")
 
 
+#: A URL whose authority names a host: `scheme://[user@]host[:port]` and whatever
+#: follows. The host is a name, an IPv4 address or a bracketed IPv6 one.
+_URL = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31})://(?:[^/?#@\s]*@)?"
+                  r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?(?:[/?#]\S*)?\Z")
+#: A host name written alone: lowercase labels, a letters-only last one, maybe a port.
+_BARE = re.compile(r"((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+)([a-z]{2,24})"
+                   r"(?::\d{1,5})?\Z")
+#: Schemes whose `//` part is not a host on a network.
+_LOCAL_SCHEMES = frozenset({"file", "package", "dart", "asset", "assets", "content",
+                            "android.resource", "res", "data", "about", "blob"})
+#: The schemes under which a name with no dot is a host (`http://localhost:3000`). An
+#: app's own scheme has a route there: `myapp://settings/theme`.
+_NET_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp"})
+#: The last labels a name alone may end in. Dotted lowercase words are also how an app
+#: writes the keys of its translations and settings (`shared.buttons.add`,
+#: `common.dates.today`), by the hundred, and most English words of a menu are a
+#: top-level domain by now (`.today`, `.search`, `.help`, `.link`). So only the old
+#: generic ones count, and the two-letter country codes below.
+_GENERIC = frozenset("com net org edu gov mil int io dev xyz biz".split())
+#: The country codes of https://data.iana.org/TLD/tlds-alpha-by-domain.txt (version
+#: 2026122400), less the ones a key or a file name ends in as a word of its own:
+#: `user.id`, `dialog.no`, `time.pm`, `duration.ms`, `README.md`, `libapp.so`.
+_COUNTRY = frozenset("""
+    ac ad ae af ag ai al ao aq ar au aw ax az ba bb bd bf bg bh bi bj bm bn bo br bs bt
+    bv bw bz ca cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm dz ec ee
+    eg er es et eu fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu
+    gw gy hk hm hn hr ht hu ie il im iq ir je jm jo jp ke kg kh ki km kn kp kr kw ky kz
+    la lb lc li lk lr ls lt lu lv ly ma mc mg mh mk ml mm mn mo mp mq mr mt mu mv mw mx
+    mz na nc ne nf ng ni nl np nr nu nz om pa pe pf pg ph pk pl pn pr ps pt pw qa re ro
+    ru rw sa sb sc sd se sg si sj sk sl sm sn sr ss st su sv sx sy sz tc td tf tg th tj
+    tk tl tm tn tr tt tw tz ua ug uk uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw
+""".split())
+#: First labels of a reversed domain, the way a package, a channel or a bundle id is
+#: written (`com.example.app`, `io.flutter.plugins`, `dev.fluttercommunity.plus`).
+_REVERSED = frozenset("""
+    com org net io dev app edu gov me co de fr uk ru it es nl ch at be se no dk fi pl cz
+    br in jp cn kr au ca us eu info xyz tech flutter plugins dart android androidx java
+    javax kotlin
+""".split())
+
+
+def host_of(text: str):
+    """The host `text` states, lowercased, or None. Only the form of the string counts.
+
+    A URL counts whatever its scheme, but for the schemes that name no host (`file:`,
+    `package:`). A host with no dot counts under http, https, ws, wss and ftp only. The
+    whole string must be the URL: a sentence with a link in it is text for a person
+    and is not listed.
+
+    A name alone counts where it is all lowercase, has a dot and ends in a top-level
+    domain of `_GENERIC` or `_COUNTRY`. It does not count where it starts the way a
+    reversed domain does (`com.example.app`), or where every label is one letter
+    repeated, which is a date or time pattern (`mm.ss`, `dd.mm.yyyy`: `.ss` and `.mm`
+    are country codes). `localhost`, an address in digits (`10.0.2.2`, which a version
+    number looks like too) and a name with a capital (`Uri.parse`) are listed only
+    inside a URL, and so is a name under any other top-level domain."""
+    if len(text) > 2048:
+        return None
+    m = _URL.match(text)
+    if m is not None:
+        host = m.group(2).lower().rstrip(".")
+        scheme = m.group(1).lower()
+        if scheme in _LOCAL_SCHEMES or not host or host.startswith("-"):
+            return None
+        if not host.startswith("[") and not re.search(r"[a-z0-9]", host):
+            return None
+        if "." not in host and ":" not in host and scheme not in _NET_SCHEMES:
+            return None
+        return host
+    m = _BARE.match(text)
+    if m is None or len(text) > 253:
+        return None
+    labels = m.group(1).rstrip(".").split(".")
+    tld = m.group(2)
+    if tld not in _GENERIC and tld not in _COUNTRY or labels[0] in _REVERSED:
+        return None
+    if all(len(set(lab)) == 1 for lab in labels + [tld]):
+        return None
+    return f"{m.group(1)}{tld}"
+
+
+#: How many levels of constants are climbed from a string to the pool slot that holds
+#: it, and how many constants one string may be found under: a crafted snapshot can
+#: nest its constants without end, or name one string from every one of them.
+_HOST_DEPTH = 8
+_HOST_HOLDERS = 2000
+
+
+def stated_hosts(fr, held, offset_of) -> list:
+    """Every host the snapshot states, with the pool slots that hold each string.
+
+    A row is {"host", "strings": [{"value", "held_by": [{"pool_offset", "constant"}]}]},
+    hosts by name. `constant` is None where the slot is the string itself, and else the
+    constant the slot holds, as `xrefs pool` spells it, the string somewhere inside it:
+    a field of a const instance, an element of a const list, or deeper. A string no
+    slot leads to has an empty `held_by`: it is in the snapshot, and what reads it is
+    not a load from the pool.
+
+    `held` is the pool map's Holdings and `offset_of` gives a slot's offset from its
+    index (disasm.pool_byte_offset)."""
+    from .fill import printable
+    found = {}
+    for ref, text in fr.strings.items():
+        host = host_of(text)
+        if host is not None:
+            found[ref] = host
+    if not found:
+        return []
+    # Which constants name each object, read once: every instance and list is walked
+    # one time, however many strings are hosts.
+    parents = {}
+    for ref, (_cid, bitmap, fields) in (getattr(fr, "instances", None) or {}).items():
+        for _off, raw, v in held._slots(bitmap, fields):
+            if not raw:
+                parents.setdefault(v, []).append(ref)
+    for ref, elems in (getattr(fr, "arrays", None) or {}).items():
+        for v in elems:
+            if isinstance(v, int):
+                parents.setdefault(v, []).append(ref)
+    slots = {}
+    for idx, (kind, val) in enumerate(fr.pool):
+        if kind == "ref":
+            slots.setdefault(val, []).append(offset_of(idx))
+
+    def holders(ref):
+        """(pool offset, in a constant) for each slot that leads to the string."""
+        out = [(off, False) for off in slots.get(ref, ())]
+        seen, level = {ref}, [ref]
+        for _ in range(_HOST_DEPTH):
+            above = []
+            for r in level:
+                for p in parents.get(r, ()):
+                    if p not in seen and len(seen) <= _HOST_HOLDERS:
+                        seen.add(p)
+                        above.append(p)
+                        out += [(off, True) for off in slots.get(p, ())]
+            level = above
+        return sorted(set(out))[:_HOST_HOLDERS]
+
+    by_host = {}
+    for ref, host in found.items():
+        by_host.setdefault(host, {}).setdefault(fr.strings[ref], set()).update(
+            holders(ref))
+    rows = []
+    for host in sorted(by_host):
+        strings = []
+        for text in sorted(by_host[host]):
+            held_by = [{"pool_offset": off,
+                        "constant": held.text(off) if const else None}
+                       for off, const in sorted(by_host[host][text])]
+            strings.append({"value": printable(text), "held_by": held_by})
+        rows.append({"host": host, "strings": strings})
+    return rows
+
+
 def load(path: str = DATA) -> dict:
     """The category data, with each entry's source expanded to its full URL. The file
     keeps the base URLs once, in `sources`."""
@@ -104,14 +259,16 @@ def app_package(rows, classes: dict):
     return m.group(0) if m else lib
 
 
-def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=()) -> dict:
+def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=(),
+           hosts=()) -> dict:
     """The behaviour report as one JSON-ready document.
 
     `rows` are function_table's Funcs, `classes` maps a pc to its owning class name
     (range_classes), `sites_of` takes a set of pcs to call_sites' answer, and `va_of`
     maps a pc to its virtual address or None. `sonames` lists the shared-object names
     in the pool with the functions that load them, which `native code` reports beside
-    dart:ffi."""
+    dart:ffi, and `hosts` the hosts the snapshot states (stated_hosts), which `network`
+    reports."""
     framework = tuple(data.get("framework", ()))
     root = app_package(rows, classes)
     by_pc = {f.pc_offset: f for f in rows}
@@ -188,6 +345,8 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=()) -> dict
                             for e in entries]}
         if cat["id"] == "native":
             item["shared_objects"] = list(sonames)
+        if cat["id"] == "network":
+            item["hosts"] = list(hosts)
         out.append(item)
 
     nameless = sum(1 for f in rows if not f.name and not f.library)
