@@ -621,6 +621,51 @@ def test_a_throw_of_a_value_made_once_prints_the_value():
         r"\s*(var )?t\d+ = noElement\(\);", ln)], body
 
 
+
+def test_a_command_line_refused_with_json_asked_for_is_a_json_document():
+    """`-j` promises that a failure is JSON too, so a script never reads stderr. A line
+    the parser refused printed its usage on stderr and nothing on stdout."""
+    import contextlib
+    import io
+    from jadart import cli
+
+    def run(argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(list(argv))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    for argv, said in (
+            (["-j", "info", CLEAN, "extra"], "unrecognized arguments: extra"),
+            (["info", "--json"], "required: <libapp.so>"),
+            (["-j", "nosuchcommand", CLEAN], "invalid choice: 'nosuchcommand'"),
+            (["-j"], "required: <command>"),
+            (["lift", CLEAN, "-j"], "jadart lift: the following arguments are required"),
+            (["export", CLEAN, "-j", "--jobs", "0"], "--jobs"),
+            (["-j", "--color", "blue", "info", CLEAN], "--color"),
+            ([CLEAN, "-j", "--tier0"], "unrecognized arguments: -j")):
+        rc, out, err = run(argv)
+        doc = json.loads(out)
+        assert rc == cli.EXIT_USAGE and err == "", (argv, rc, err)
+        assert doc["ok"] is False and doc["exit"] == rc and doc["type"] == "UsageError"
+        assert said in doc["error"], (argv, doc)
+    # Without -j the refusal is argparse's own, on stderr. A `-j` after `--` is a name
+    # to look up and asks for nothing.
+    rc, out, err = run(["info", CLEAN, "extra"])
+    assert rc == cli.EXIT_USAGE and out == "" and "usage: jadart" in err
+    assert "error: unrecognized arguments: extra" in err
+    rc, out, err = run(["lift", CLEAN, "--", "-j"])
+    assert rc == cli.EXIT_MISS and out == "" and "no function named '-j'" in err
+    # A line the parser takes is answered as before, and the next one starts afresh.
+    rc, out, err = run(["-j", "info", CLEAN])
+    assert rc == 0 and json.loads(out)["ok"] is True and err == ""
+    rc, out, err = run(["info", CLEAN, "extra"])
+    assert out == "" and "usage: jadart" in err
+
+
 def test_a_machine_a_command_does_not_read_is_exit_2_from_every_command(monkeypatch):
     """One refusal, one exit code. `decompile` caught UnsupportedArch itself and left
     with 2, while `lift`, `disasm`, `xrefs` and `diff` let it reach `_run`, which left
