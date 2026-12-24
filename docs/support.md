@@ -99,8 +99,9 @@ false.
 
 - A version hash that is not registered: `unknown format epoch`. The message names the
   release where the hash is that of a released Dart tag, says when it is newer than
-  every release read, and otherwise prints the `tools/sdk_source.py --identify`
-  command that places it.
+  every release read or older than all of them (Dart 2.7 to 2.18, a Flutter from
+  before 3.7.0, which many published apps still are), and otherwise prints the
+  `tools/sdk_source.py --identify` command that places it.
 - A registered release on a target with no grammar: `UnsupportedTarget`, naming the
   target.
 - A registered release whose grammar is not tested yet: `identified but has no validated
