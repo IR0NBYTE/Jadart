@@ -381,16 +381,33 @@ def _reachable(entries, fr, rows, class_cid, concrete) -> dict:
             named[owned[ref][0]].append(ref)
         got = []
         for same in named.values():
-            sets: list = []                     # [class ids, refs] of one selector each
-            for ref in same:
-                cid = owned[ref][1]
-                mine = [{cid}, [ref]]
-                for o in [o for o in sets if any(
-                        cid in above(c) or c in above(cid) for c in o[0])]:
-                    sets.remove(o)
-                    mine = [mine[0] | o[0], mine[1] + o[1]]
-                sets.append(mine)
-            got += [tuple((r, slots[r]) for r in sorted(o[1])) for o in sets]
+            if len(same) == 1:
+                got.append(((same[0], slots[same[0]]),))
+                continue
+            # Functions whose classes are one above the other, directly or through
+            # others of them, are one selector. Each class asks which of the classes
+            # above it are here, so the cost follows the classes, not their pairs.
+            first: dict = {}                    # class id -> the first of `same` in it
+            head = list(range(len(same)))       # union-find over positions in `same`
+
+            def top(i):
+                while head[i] != i:
+                    head[i] = i = head[head[i]]
+                return i
+            for i, ref in enumerate(same):
+                head[top(i)] = top(first.setdefault(owned[ref][1], i))
+            for cid, i in first.items():
+                for c in above(cid):
+                    j = first.get(c)
+                    if j is not None:
+                        head[top(i)] = top(j)
+            # A selector stands where its last function does, as when each function
+            # was joined to the ones before it in turn.
+            sets: dict = {}
+            for i, ref in enumerate(same):
+                t = top(i)
+                sets[t] = sets.pop(t, []) + [ref]
+            got += [tuple((r, slots[r]) for r in sorted(o)) for o in sets.values()]
         out[off] = tuple(got)
     return out
 
