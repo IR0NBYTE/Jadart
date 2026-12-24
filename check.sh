@@ -28,7 +28,7 @@ step() {
 if [ ! -x "$PY" ]; then
   echo "No interpreter at $PY."
   echo "Set one up with:"
-  echo "  python3 -m venv .venv && .venv/bin/pip install -e '.[disasm,test]'"
+  echo "  python3 -m venv .venv && .venv/bin/pip install -e '.[disasm,test,cpu]'"
   exit 2
 fi
 

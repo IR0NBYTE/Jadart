@@ -6,12 +6,13 @@ the version hash that `jadart info` prints and the exact command.
 
 ## Set up
 
-Python 3.9 or later. The core has no dependency; disassembly needs capstone.
+Python 3.9 or later. The core has no dependency; disassembly needs capstone, and the
+tests that check printed text against an emulated CPU need unicorn.
 
 ```bash
 git clone https://github.com/IR0NBYTE/Jadart.git
 cd Jadart
-python3 -m pip install -e '.[disasm,test]'
+python3 -m pip install -e '.[disasm,test,cpu]'
 python3 -m pytest tests -q -n 4
 ```
 

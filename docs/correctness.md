@@ -74,12 +74,13 @@ version is read from the file, and nothing else in the bytes contradicts it.
 |---|---|---|
 | `tools/cfgcheck.py` | every edge the structured output shows with the CFG | yes |
 | determinism | the output under two values of `PYTHONHASHSEED` | yes |
-| `tools/irfuzz.py` | printed expressions with an emulated CPU, on generated code | no |
-| `tools/pbfuzz.py` | printed bodies of real functions with an emulated CPU | no |
+| `tools/irfuzz.py` | printed values with an emulated CPU, on generated code | short run |
+| `tools/pbfuzz.py` | printed bodies with an emulated CPU, on generated code | short run |
 | `tools/semdiff.py` | the lift of the test app with its Dart source | no |
 
-The last three need `unicorn` or the corpus, which CI does not install. Run them before a
-release.
+The two fuzzers need `unicorn` (`pip install '.[cpu]'`). CI runs them with fixed seeds and
+few programs, so run them longer, with other seeds, before a release. `semdiff` needs the
+corpus, which CI does not have.
 
 - `irfuzz` assembles generated code, runs it on an emulated arm64 with random register
   values, and evaluates the text Jadart printed for it with the same values. It has
