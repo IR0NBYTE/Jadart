@@ -570,7 +570,7 @@ def test_the_engine_table_is_what_its_generator_writes():
     spec.loader.exec_module(gen)
     with open(os.path.join(root, "jadart", "enginetable.py"), encoding="ascii") as f:
         assert f.read() == gen.render(RELEASES)
-    assert len(RELEASES) >= 129
+    assert len(RELEASES) >= 158
     for release, (commit, dart) in RELEASES.items():
         assert re.fullmatch(r"\d+\.\d+\.\d+", release), release
         assert re.fullmatch(r"[0-9a-f]{40}", commit), release
@@ -579,9 +579,35 @@ def test_the_engine_table_is_what_its_generator_writes():
         {"channel": "stable", "version": "3.44.4", "dart_sdk_version": "3.12.2"},
         {"channel": "stable", "version": "v3.7.0", "dart_sdk_version": "2.19.0 (x)"},
         {"channel": "beta", "version": "3.45.0-0.1.pre", "dart_sdk_version": "3.13.0"},
-        {"channel": "stable", "version": "3.3.10", "dart_sdk_version": "2.18.6"},
+        {"channel": "stable", "version": "2.5.0", "dart_sdk_version": "2.14.0"},
+        {"channel": "stable", "version": "2.2.3", "dart_sdk_version": "2.13.4"},
     ]}
-    assert gen.stable_releases(listing) == {"3.44.4": "3.12.2", "3.7.0": "2.19.0"}
+    assert gen.stable_releases(listing) == {"3.44.4": "3.12.2", "3.7.0": "2.19.0",
+                                            "2.5.0": "2.14.0"}
+
+
+def test_the_engine_table_reaches_back_to_the_first_dart_that_is_read():
+    """The table began at Flutter 3.7.0 while snapshots are read from Dart 2.14.0, so
+    `info` named no release and printed no next step for Dart 2.14 to 2.18."""
+    import re
+    from jadart import versions
+    from jadart.engine import _dart_agrees, _version_key
+    from jadart.enginetable import RELEASES
+    assert min(RELEASES, key=_version_key) == "2.5.0"
+    assert RELEASES["2.5.0"][1] == "2.14.0" and RELEASES["3.3.10"][1] == "2.18.6"
+    old = {r: row for r, row in RELEASES.items() if _version_key(r) < (3, 7, 0)}
+    assert len(old) == 29
+    # no engine below 3.7.0 is the engine of a later release, and the three that two
+    # releases share (2.10.4/5, 3.3.5/6, 3.3.7/8) are of one Dart
+    assert not {c for c, _d in old.values()} & {
+        c for r, (c, _d) in RELEASES.items() if r not in old}
+    assert len(set(old.values())) == 26 == len({c for c, _d in old.values()})
+    # each stable Dart that is read has a Flutter release that ships it
+    stable = [e for e in versions.known_epochs()
+              if re.fullmatch(r"\d+\.\d+\.\d+", e.dart or "")]
+    assert len(stable) >= 20
+    for epoch in stable:
+        assert any(_dart_agrees(d, epoch) for _c, d in RELEASES.values()), epoch.dart
 
 
 def test_fencecheck_refuses_a_block_element_left_open():

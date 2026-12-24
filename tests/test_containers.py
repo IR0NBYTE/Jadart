@@ -755,6 +755,50 @@ def test_info_says_what_to_run_next_on_an_obfuscated_build(tmp_path, capsys):
     assert doc["obfuscated"] is True and len(doc["next"]) >= 10
 
 
+def test_the_next_step_names_the_flutter_releases_of_dart_2_14_to_2_18(tmp_path):
+    """The engine table began at Flutter 3.7.0, so for a snapshot of Dart 2.14 to 2.18
+    no release was named and `info` printed no next step."""
+    from jadart import versions
+    from jadart.engine import KNOWN, candidates, flutter_release, next_steps
+    from jadart.source import open_source
+    want = {"2.14": ("2.5.0", "2.5.3"), "2.15": ("2.8.0", "2.8.1"),
+            "2.16": ("2.10.0", "2.10.5"), "2.17": ("3.0.0", "3.0.5")}
+    seen = set()
+    for epoch in versions.known_epochs():
+        ends = want.get((epoch.dart or "")[:4])
+        if ends is None or "-" in epoch.dart:
+            continue
+        seen.add(epoch.dart[:4])
+        some = candidates(epoch)
+        assert (some[0], some[-1]) == ends, epoch.dart
+    assert seen == set(want)
+    # 2.18 has two hashes: 2.18.0 to 2.18.5 and 2.18.6 on
+    both = [candidates(e) for e in versions.known_epochs()
+            if (e.dart or "").startswith("2.18.") and "-" not in e.dart]
+    assert sorted((c[0], c[-1]) for c in both) == [("3.3.0", "3.3.9"),
+                                                   ("3.3.10", "3.3.10")]
+    epoch = next(e for e in versions.known_epochs() if (e.dart or "")[:4] == "2.17")
+    src = open_source(_apk(tmp_path, None))
+    lines = next_steps(src, flutter_release(src, epoch), epoch)
+    assert "1. build any app with one of Flutter 3.0.0 to 3.0.5 (no engine" in lines[2]
+    # the engine of Flutter 3.0.5, as bin/internal/engine.version has it at the tag
+    src = open_source(_apk(tmp_path, _engine("e85ea0e79c6d894c120cda4ee8ee10fe6745e187"),
+                           name="old.apk"))
+    release = flutter_release(src, epoch)
+    assert release["status"] == KNOWN and release["releases"] == ["3.0.5"]
+    assert release["dart"] == "2.17.6"
+    lines = next_steps(src, release, epoch)
+    assert lines[2] == "1. build any app with Flutter 3.0.5:"
+    assert "     jadart symbols APP --sigs flutter-3.0.5.sig --identifiers" in lines
+    # tier 3 is not built for Dart 2.17, so `export` would only refuse: not printed
+    assert "     jadart symbols APP --sigs flutter-3.0.5.sig" in lines
+    assert not any("export" in line for line in lines)
+    new = next(e for e in versions.known_epochs() if e.dart == "3.12.2")
+    assert "     jadart export APP -o out --sigs reference.sig" in next_steps(
+        open_source(_apk(tmp_path, None)), flutter_release(open_source(
+            _apk(tmp_path, None)), new), new)
+
+
 def test_info_gives_no_next_step_where_names_were_not_obfuscated(tmp_path, capsys):
     import json
     from jadart import cli
