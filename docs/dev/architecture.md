@@ -31,6 +31,7 @@ export.py                     the source tree and the files beside it
 | `stream.py` | the varint decoders of `datastream.h` |
 | `versions.py` | the registry of releases and targets |
 | `cids.py`, `cidtables.py` | class id tables per release. Generated, do not edit |
+| `engine.py`, `enginetable.py` | the Flutter release, by engine commit. Generated table |
 | `snapshot.py` | header, features, cluster tags |
 | `clusters.py` | the alloc pass |
 | `fillwalk.py`, `fill.py` | the fill pass, and the String clusters |

@@ -142,15 +142,23 @@ def cmd_info(args) -> int:
     # image sits, so a caller can turn any pc_offset jadart prints into an address. A
     # separate read would hold the file twice, and `info` has to stay fast and small.
     from .fill import visible
+    from .engine import KNOWN, flutter_release
     from .snapshot import parse_libapp_with_anchor
+    from .source import open_source
     try:
-        snaps, anchor = parse_libapp_with_anchor(args.libapp, strict=not args.lenient)
+        src = open_source(args.libapp)
+        snaps, anchor = parse_libapp_with_anchor(src, strict=not args.lenient)
     except JadartError as e:    # UnknownEpoch, truncated/malformed, or not-a-Dart-lib
         return _fail(e)
+    last = next(reversed(list(snaps.values())), None)
+    flutter = flutter_release(src, last.epoch if last is not None else None)
 
     if getattr(args, "json", False):
         return emit({"ok": True, "file": str(args.libapp),
                      "anchor": anchor,
+                     "flutter": {k: flutter[k] for k in (
+                         "status", "releases", "dart", "engine", "engine_file",
+                         "reason")},
                      "address_rule": ("va = anchor.va + pc_offset; file_offset = "
                                       "anchor.file_offset + pc_offset")
                                      if anchor else None,
@@ -188,6 +196,13 @@ def cmd_info(args) -> int:
         print(f"  clusters        {h.num_clusters}")
         print(f"  instr_table_len {h.instr_table_len}")
         print(f"  first_cid       {h.first_cluster_cid}")
+    print(heading("[flutter]"))
+    if flutter["status"] == KNOWN:
+        dart = f"  (Dart {flutter['dart']})" if flutter["dart"] else ""
+        print(f"  release         {' or '.join(flutter['releases'])}{dart}")
+        print(f"  engine          {flutter['engine']}")
+    else:
+        print(f"  release         unknown: {visible(flutter['reason'])}")
     if anchor:
         print(heading("[addresses]"))
         print(f"  anchor          {anchor['symbol']}")
