@@ -7231,6 +7231,8 @@ class Lifter:
         #: {id(V): (V, None, test)} for the bits of a double a mask is about to read, and
         #: {id(V): (V, test, the double)} for the masked bits, see _double_test.
         self._dbits: dict = {}
+        #: {id(V): (V, the double)}: a double rounded to single precision by `fcvt`.
+        self._single: dict = {}
         #: {address of a pop: what x0 held at the push} for the pops that give back what
         #: is saved round the last allocation stub walked; see _keep_saved.
         self._given_back: dict = {}
@@ -13733,6 +13735,10 @@ class Lifter:
                     if line is not None:
                         out.append(line)
                         continue
+                got = self._single.get(id(v)) if self._single else None
+                if (got is not None and got[0] is v
+                        and _access_width(mn, reg) == 4):
+                    v = got[1]               # the store rounds it, see `fcvt`
                 out.append(self._assign(tgt, v, not header and not raw))
             self._last_mem = ("store", base, disp, src0)
             return out + self._bump(st, base, delta)
@@ -13847,7 +13853,16 @@ class Lifter:
             st.set(canon(ops[0]), V(f"{_wrap(g(canon(ops[1])), P_POST)}.toInt()", P_POST))
             return []
         if mn == "fcvt" and len(ops) >= 2 and _scalar_fp_ops(ops):
-            st.set(canon(ops[0]), g(canon(ops[1])))     # precision change, same value
+            v = g(canon(ops[1]))
+            if (ops[0].strip()[:1], ops[1].strip()[:1]) == ("s", "d") and (
+                    self._single.get(id(v), (None,))[0] is not v):
+                # Double to single rounds, and what reads the single reads the rounded
+                # value: `fcvt s0, d0; fcvt d1, s0` is not d0. A four-byte store of it
+                # prints the double, because the store's width says the rounding.
+                single = V(f"float32({v.text})", P_ATOM)
+                self._single[id(single)] = (single, v)
+                v = single
+            st.set(canon(ops[0]), v)      # single to double is exact: the same value
             return []
 
         # loads
