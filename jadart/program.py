@@ -652,13 +652,17 @@ class SeveralClasses(LookupError):
     """A class name given without its library key that more than one private class has.
     `names` are their full names, each of which picks one.
 
-    Or, with `same` set, a recovered name that more than one class has: the obfuscator
-    gives one word to a name wherever it is declared, so two libraries' classes of one
-    name are recovered as one. `names` then says where each is, and none is picked."""
+    Or, with `same` set, one name that more than one class has: two libraries each
+    declare a `TextStyle`, and on an obfuscated build two such classes are recovered
+    as one name too, since the obfuscator gives a name one word wherever it is
+    declared. `names` then says where each is, `libraries` holds those urls, none is
+    picked, and a library given to decompile_class picks one."""
 
-    def __init__(self, asked: str, names: list, same: bool = False):
+    def __init__(self, asked: str, names: list, same: bool = False,
+                 libraries: list = ()):
         super().__init__(asked)
         self.asked, self.names, self.same = asked, names, same
+        self.libraries = list(libraries)
 
 
 def classes_named(prog, class_name: str, fr=None) -> list:
@@ -687,7 +691,8 @@ def classes_named(prog, class_name: str, fr=None) -> list:
 def decompile_class(path, class_name: str, max_methods: int = None,
                     structured: bool = True, tier: int = 3,
                     sigs: str | None = None,
-                    sigs_any_release: bool = False) -> str | None:
+                    sigs_any_release: bool = False,
+                    library: str | None = None) -> str | None:
     """The class named `class_name` as text, its header and each method's body, or None
     where the program has no such class. The body is printed at the requested tier:
 
@@ -722,13 +727,21 @@ def decompile_class(path, class_name: str, max_methods: int = None,
     targets = classes_named(prog, class_name, fr)
     if not targets:
         return None                      # not found: caller decides how to report
+    if library:
+        # as `classes -l`: a part of the url, and the whole url where one class has it
+        targets = ([kk for kk in targets if kk.library == library]
+                   or [kk for kk in targets if library in (kk.library or "")])
+        if not targets:
+            return None
     if len({kk.name for kk in targets}) > 1:
         raise SeveralClasses(class_name, sorted({kk.name for kk in targets}))
-    from .identifiers import MARK
-    if len(targets) > 1 and MARK in targets[0].name:
+    if len(targets) > 1:
+        # One name, several classes: the first was printed and nothing said so.
+        targets.sort(key=lambda kk: (kk.library or "", kk.class_id))
         raise SeveralClasses(
             class_name, [f"{kk.name} in {kk.library or 'a library with no url'}"
-                         for kk in targets], same=True)
+                         for kk in targets], same=True,
+            libraries=[kk.library or "" for kk in targets])
     k = targets[0]
     my_ref = k.ref
     from .callgraph import owner_class

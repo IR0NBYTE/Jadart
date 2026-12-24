@@ -363,3 +363,59 @@ def test_decompile_prints_the_methods_behind_a_patch_class():
     image, fr, _hdr = load_instructions(CLEAN)
     ((_name, cr),) = named_ranges(image, fr, "StackTrace.get:current")
     assert f"0x{image.anchor_va + cr.pc_offset:x}, {cr.size} bytes" in out
+
+
+def test_two_classes_of_one_name_are_listed_and_a_library_picks_one():
+    """dart:ui and the painting library each declare a TextStyle. `decompile TextStyle`
+    printed one of them and did not say that there is another."""
+    import io
+    import json
+    from contextlib import redirect_stderr, redirect_stdout
+    from helpers import _needs_capstone
+    _needs_capstone()
+    from jadart import cli
+    from jadart.program import SeveralClasses, decompile_class
+
+    def run(*argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["decompile", CLEAN, *argv, "-t", "1"])
+        return code, out.getvalue(), err.getvalue()
+    painting = "package:flutter/src/painting/text_style.dart"
+    code, out, err = run("TextStyle")
+    assert code == cli.EXIT_MISS and out == ""
+    assert ("'TextStyle' is the name of 2 classes, and none is chosen: TextStyle in "
+            f"dart:ui, TextStyle in {painting}. -l/--library") in err
+    code, out, _err = run("TextStyle", "-j")
+    doc = json.loads(out)
+    assert code == cli.EXIT_MISS and doc["ok"] is False and doc["lines"] == []
+    assert doc["matches"] == ["TextStyle in dart:ui", f"TextStyle in {painting}"]
+    assert doc["libraries"] == ["dart:ui", painting]
+
+    texts = {}
+    for library in ("dart:ui", painting, "painting"):
+        code, out, err = run("TextStyle", "-l", library)
+        assert code == 0 and err == "", library
+        texts[library] = out
+    assert texts["dart:ui"].splitlines()[1] == "class TextStyle {"
+    assert texts[painting].splitlines()[1].startswith("class TextStyle extends ")
+    assert texts["painting"] == texts[painting] != texts["dart:ui"]
+    # every library the listing names picks one, and no part of a url picks two
+    for name in ("TextStyle", "Symbol"):
+        try:
+            decompile_class(CLEAN, name, tier=1)
+        except SeveralClasses as e:
+            assert e.same and len(e.libraries) == 2
+            for library in e.libraries:
+                assert decompile_class(CLEAN, name, tier=1, library=library)
+        else:
+            raise AssertionError(name)
+    code, out, err = run("Symbol", "-l", "dart:")
+    assert code == cli.EXIT_MISS and "is the name of 2 classes" in err
+    code, out, err = run("TextStyle", "-l", "nowhere")
+    assert code == cli.EXIT_MISS and out == ""
+    assert "no class named 'TextStyle' recovered in a library matching 'nowhere'" in err
+    # a class with a name of its own is printed as before, with or without -l
+    alone = run("BenchAccount")
+    assert alone[0] == 0 and alone[1] == run("BenchAccount", "-l", "flubench")[1]
+    assert run("BenchAccount", "-l", "dart:ui")[0] == cli.EXIT_MISS
