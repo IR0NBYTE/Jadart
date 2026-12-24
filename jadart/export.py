@@ -521,11 +521,14 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     casts = recover_casts(image, fr, layout) if tier >= 3 else None
     thread = thread_jumps(image)
 
+    # By the class, also for a function whose owner is a PatchClass of it: it is a
+    # method of that class, as `classes` and `decompile` list it (callgraph.owner_class).
+    from .callgraph import owner_class as _class_of
     methods: dict = {}
     for ref, nr, ow, kt in fr.functions:
         nm = S.get(nr, "")
         if nm:
-            methods.setdefault(ow, []).append((nm, ref, kt))
+            methods.setdefault(_class_of(fr, ow), []).append((nm, ref, kt))
 
     shared = shared_bodies(image, fr)
 
@@ -679,14 +682,25 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         return _Code(nm, ref, cr, shared_note(image, fr, cr.pc_offset))
 
     for ref, nr, ow, _kt in fr.functions:
-        url = library_of.get(owner_class(fr, ow))
+        cls = owner_class(fr, ow)
+        url = library_of.get(cls)
         if url == MIXIN_DEDUP:
             by = by_script.get(function_script(fr, ow))
             url = by if by in everywhere else url
+        if cls != ow and S.get(nr, "") and (
+                (url != MIXIN_DEDUP and library_of.get(cls) == MIXIN_DEDUP)
+                or note(ow, ref).rsplit(", ", 1)[-1].startswith(("in ", "tear-off of "))):
+            # Behind a PatchClass, and a method of its class all the same, but printed
+            # beside it as before. One of a deduplicated mixin application stays in
+            # the file of the script it was written in. A closure and a tear-off keep
+            # the comment that says which function they were made in, and a row
+            # inside a class has no such comment.
+            methods[cls].remove((S.get(nr, ""), ref, _kt))
+            cls = None
         cr = image.code_ranges.get(ref)
         if url:
             home[ref] = url
-        elif ow in listed and unattributed:
+        elif cls in listed and unattributed:
             url = unattributed
         nm = S.get(nr, "")
         if url not in libs:
@@ -695,7 +709,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             continue
         if cr is not None:
             placed.add(cr.pc_offset)
-        if ow not in shown or not nm:
+        if cls not in shown or not nm:
             nm = nm or (sub_label(image, cr.pc_offset) if cr else "")
             if nm:
                 beside.setdefault(url, []).append(outside(nm, ref, cr, ow))

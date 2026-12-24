@@ -1111,3 +1111,33 @@ def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
     if not _capstone_available():
         _skip("  SKIP test_guard_a_parallel_export_... (no capstone)")
     _run_forking(_EXPORT_SPREAD, CLEAN, str(tmp_path / "out"))
+
+
+def test_export_prints_a_method_behind_a_patch_class_inside_its_class(tmp_path):
+    """Function.owner is a Class or a PatchClass. A method behind a PatchClass was
+    printed beside its class under `// class StackTrace`, and the class was empty."""
+    _needs_capstone()
+    from jadart.export import export
+    export(CLEAN, str(tmp_path), tier=1)
+    core = (tmp_path / "sources" / "dart" / "core.dart").read_text()
+    assert re.search(r"^class StackTrace \{\n  current\(\) \{  // 0x[0-9a-f]+, ",
+                     core, re.M)
+    assert "// class StackTrace\n" not in core
+    # A closure behind a PatchClass keeps the comment that names its function, which
+    # a row inside a class does not have, so it stays beside the class.
+    assert re.search(r"^// class Isolate, in _spawnCommon@\d+\n<anonymous closure>\(",
+                     (tmp_path / "sources/dart/isolate.dart").read_text(), re.M)
+    # A deduplicated mixin application's method stays in the file of the script it
+    # was written in, under the name of its class, and is printed nowhere else.
+    head = re.compile(r"^addStatusListener\(\) \{  // (0x[0-9a-f]+), ", re.M)
+    text = (tmp_path / "sources/flutter/src/animation/animations.dart").read_text()
+    at = [m.group(1) for m in head.finditer(text)]
+    assert at and "// class _MixinApplication" in text
+    seen = {}
+    for folder, _dirs, files in os.walk(tmp_path / "sources"):
+        for name in files:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                for m in re.finditer(r"\) \{  // (0x[0-9a-f]+), \d+ bytes", f.read()):
+                    seen[m.group(1)] = seen.get(m.group(1), 0) + 1
+    assert all(seen[a] == 1 for a in at)
+    assert len(seen) > 8000 and max(seen.values()) == 1

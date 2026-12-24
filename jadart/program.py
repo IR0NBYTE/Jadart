@@ -590,8 +590,12 @@ def build_program(fr, hdr, raw: bool = False) -> Program:
             if sup and sup.name and not sup.name.startswith("<"):
                 k.super_name = sup.name
 
+    # A Function's owner is a Class or a PatchClass (raw_object.h:1553-1554 at
+    # 3.12.2), and a PatchClass stands for the class it wraps (:1344-1349), as for a
+    # Field below. Every other listing reads it so (callgraph.owner_class).
+    from .callgraph import owner_class
     for ref, name_ref, owner_ref, kind_tag in fr.functions:
-        owner = by_ref.get(owner_ref)
+        owner = by_ref.get(owner_class(fr, owner_ref))
         nm = S.get(name_ref, "")
         if owner and nm:
             owner.members.append(Member(name=nm, kind=_decode_fn_kind(kind_tag)))
@@ -727,8 +731,9 @@ def decompile_class(path, class_name: str, max_methods: int = None,
                          for kk in targets], same=True)
     k = targets[0]
     my_ref = k.ref
+    from .callgraph import owner_class
     method_refs = [(S.get(nr, ""), ref, kt) for ref, nr, ow, kt in fr.functions
-                   if ow == my_ref and S.get(nr)]
+                   if owner_class(fr, ow) == my_ref and S.get(nr)]
 
     pc_to_name, signote = names_with_signatures(image, fr, sigs)
     pool_map = build_pool_map(fr, getattr(image, "arch", None))
