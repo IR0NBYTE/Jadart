@@ -582,9 +582,9 @@ def test_the_rows_before_a_call_say_what_its_argument_registers_hold():
                   ("stur", "x2, [x29, #-8]"), ("bl", "#0x100"),
                   ("str", "x0, [x15, #-8]!"), ("bl", "#0x100")]) == [
         (None, -1, False, 3), (None, -1, False, 1)]
-    assert [_args_convention(v) for v in ("2.18.6", "2.19.6", "3.3.4", "3.4.0",
+    assert [_args_convention(v) for v in ("2.17.6", "2.18.6", "2.19.6", "3.3.4", "3.4.0",
                                           "3.13.0", "3.14.0", "", None)] == [
-        None, "stack", "stack", "reg", "reg", None, None, None]
+        None, "stack", "stack", "stack", "reg", "reg", None, None, None]
 
 
 #: The 3.12 shape: two words pushed, the receiver at SP + 8, the pair the other way.

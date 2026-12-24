@@ -890,12 +890,18 @@ def test_the_thread_offsets_go_from_the_image_to_the_strip():
     for e in (None, NS(dart="1.0.0"), NS(dart=None)):
         image.epoch = e
         assert thread_slots(image) is None, e
-    # Every release the profiles know has a row; before 3.4 the header is not read.
+    # Every release the profiles know has a row. Through 2.18 the class id is the upper
+    # 16 bits of the header (raw_object.h:127-130 at 2.13.4, :169-172 at 2.18.6). From
+    # 2.19 to 3.3 the header is not read.
     for e in versions.known_epochs():
         assert e.dart in THREAD_SLOTS, e.dart
         image.epoch = e
         slots = thread_slots(image)
-        assert (slots.mint is None) == (e.tag.packing != "objectheader"), e.dart
+        old = tuple(map(int, e.dart.split(".")[:2])) <= (2, 18)
+        read = old or e.tag.packing == "objectheader"
+        assert (slots.mint is not None) == read, e.dart
+        if old:
+            assert slots.mint == (16, 16, e.cid_table.get("MintCid")), e.dart
 
 
 def test_a_load_off_pp_keeps_its_pool_note():

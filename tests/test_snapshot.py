@@ -1642,19 +1642,20 @@ def test_a_dart_2_18_string_in_the_data_image_is_found_and_measured():
     assert out == {100: "hello"}, out
 
 
-def test_tier_3_is_refused_on_dart_2_18_with_the_reason():
-    """2.18 loads a class id with `ldurh cid, [obj, #1]` and its header has the id 4
-    bits higher than 2.19's. Lifted as 2.19, a virtual call printed as an unnamed
-    dispatch and an inline `new double()` as `new cid960()`, which in a large app is
-    another class's name. So tier 3 refuses the release and says why, and the tiers
-    below it and the snapshot layer read it."""
+def test_tier_3_is_refused_on_dart_2_18_x86_64_with_the_reason():
+    """2.18 loads a class id with a two byte read and its header has the id 4 bits
+    higher than 2.19's. Lifted as 2.19, a virtual call printed as an unnamed dispatch
+    and an inline `new double()` as `new cid960()`, which in a large app is another
+    class's name. On x86_64 the lifter still reads 2.19's forms only, so tier 3 refuses
+    the release there and says why, and the tiers below it and the snapshot layer read
+    it. On arm64 it reads 2.18 by its own header (tests/test_lift_cid16.py)."""
     from jadart.disasm import UnsupportedArch
     from jadart.expr import lift_function, require_liftable
 
-    features = "product no-code_comments arm64 android compressed-pointers null-safety"
+    features = "product no-code_comments x64 android compressed-pointers null-safety"
     arch = versions.resolve(DART_2_18_6, features).arch
     assert "class id in bits 16 to 31" in arch.not_lifted
-    assert arch == versions.Arch("arm64", 8, True), "the reason is no part of the target"
+    assert arch == versions.Arch("x64", 8, True), "the reason is no part of the target"
     for ask in (lambda: require_liftable(arch), lambda: lift_function([], arch=arch)):
         with pytest.raises(UnsupportedArch) as e:
             ask()
@@ -1662,7 +1663,7 @@ def test_tier_3_is_refused_on_dart_2_18_with_the_reason():
         assert "Tier 1 and tier 2" in str(e.value)
     newer = next(h for h, e in versions._EPOCHS.items() if e.dart == "2.19.6")
     assert versions.resolve(newer, features).arch.not_lifted == ""
-    assert require_liftable(versions.resolve(newer, features).arch) == "arm64"
+    assert require_liftable(versions.resolve(newer, features).arch) == "x64"
 
 
 DART_2_14 = "9cf77f4405212c45daf608e1cd646852"

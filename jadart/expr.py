@@ -336,6 +336,17 @@ class Target:
     #: (x64lift._SAVED). Empty for arm64, whose rows leave such a register where it is
     #: (`_C_KEEPS`, #581).
     c_homes: frozenset = frozenset()
+    #: Where the class id sits in the 32 bits of tags in an object's header
+    #: (UntaggedObject::kClassIdTagPos and kClassIdTagSize, raw_object.h:171-172): 20
+    #: bits from bit 12 at 2.19.6 and after, 16 bits from bit 16 at 2.18.6. The size tag
+    #: is the bits between bit 8 and the class id, 4 and then 8 (kSizeTagPos and
+    #: kSizeTagSize, :169-170 at both). `class_id_step` and `header_parts` read by it.
+    cid_pos: int = 12
+    cid_bits: int = 20
+    size_bits: int = 4
+    #: The position and width `ubfx` takes the class id out of a header word with, or
+    #: None where one row loads the id and no `ubfx` does.
+    cid_take: tuple | None = (12, 20)
 
     @property
     def pairs(self) -> bool:
@@ -440,10 +451,41 @@ X64 = replace(
 
 TARGETS = {t.name: t for t in (ARM64, ARM32, X64)}
 
+#: arm64 as Dart 2.18 compiles for it. Three things differ from the arm64 above, each
+#: read at 2.18.6 against 2.19.6:
+#:
+#:   * The class id is the upper two bytes of the tags (raw_object.h:169-172), and one
+#:     row loads it (Assembler::LoadClassId, assembler_arm64.cc:1397-1405).
+#:   * So the class check of a monomorphic entry is three rows and not four, and the
+#:     normal entry is 12 bytes past it: kPolymorphicEntryOffsetAOT is 20
+#:     (object.h:5497-5498).
+#:   * No call hands back a second value: kSecondReturnReg is kNoRegister
+#:     (constants_arm64.h:557).
+#:
+#: The registers of constants_arm64.h are otherwise the same: the two headers differ in
+#: the record stubs' ABIs, which 2.18 does not have, and in nothing this table states.
+ARM64_CID16 = replace(ARM64, cid_pos=16, cid_bits=16, size_bits=8, cid_take=None,
+                      past_mono=12, ret_second="")
+
+
+def target_of(arch) -> Target:
+    """The table `arch` is lifted through. `arch` is the target's name or the Arch of
+    a snapshot, which says how its release lays the header out
+    (versions.Arch.cid_tag_bits). A name alone is the target as 2.19 and later have
+    it."""
+    name = getattr(arch, "name", arch)
+    if name == "arm64" and getattr(arch, "cid_tag_bits", 20) == 16:
+        return ARM64_CID16
+    return TARGETS[name] if name else ARM64
+
 
 def _rows_target(rows) -> Target:
-    """The target of a function's rows, for callers that read rows outside a lift."""
-    return X64 if isinstance(rows, x64lift.Rows) else ARM64
+    """The target of a function's rows, for callers that read rows outside a lift.
+    arm64 rows do not say which release wrote them, so where a caller has bound the
+    arm64 of the snapshot's release (`target_of`) that one stays."""
+    if isinstance(rows, x64lift.Rows):
+        return X64
+    return _T if _T.name == "arm64" else ARM64
 
 
 #: The targets `lift` will run on. A table above is a claim about the calling convention;
@@ -4654,7 +4696,9 @@ def _fold_size_tags(ann: list, rows: list) -> dict:
     Both ways out of the compare are run over the rows up to the store. It is a header
     only where one stores the constant or'd with the size shifted by four, and the other
     the constant. The size is a multiple of 16, at most 0xf0 where it is shifted, so it is
-    bits 8 to 11 and the class id is the constant's.
+    bits 8 to 11 and the class id is the constant's. Through 2.18 the size tag is eight
+    bits and the limit 0xff0 (`Target.size_bits`; the same rows,
+    stub_code_compiler_arm64.cc:1381-1395 at 2.18.6).
 
     The size must also be the one the object was given. The rows ahead of the compare,
     back to the last call, branch or label, must load a thread field, add xS to it, store
@@ -4667,7 +4711,8 @@ def _fold_size_tags(ann: list, rows: list) -> dict:
     out: dict = {}
     if _T.word != 8:
         return out
-    found = [i for i, r in enumerate(rows) if r[1] == "cmp" and r[2].endswith(" #0xf0")]
+    limit = f" #{((1 << _T.size_bits) - 1) << 4:#x}"       # SizeTag::kMaxSizeTag
+    found = [i for i, r in enumerate(rows) if r[1] == "cmp" and r[2].endswith(limit)]
     shown, rows = rows, ann
     if not found or any(r[1] == "br" for r in rows):
         return out
@@ -4698,7 +4743,7 @@ def _fold_size_tags(ann: list, rows: list) -> dict:
         if low in (None, "?") or high != (False, low[1]) or not low[0]:
             continue
         word = low[1]
-        if not 0 < word >> 12 <= 0xFFFFF or word & 0xF00:
+        if not 0 < word >> _T.cid_pos < 1 << _T.cid_bits or header_parts(word)[1]:
             continue
         # The rows that make the constant stay: its register holds it after. Every
         # other row goes, so what one wrote must not be there to read.
@@ -7739,7 +7784,7 @@ class Lifter:
         or never returns (`may_pair`), because what follows such a call is not its
         continuation. Nor does it count alone for a direct call whose double is read,
         or whose callee returns one: that value comes back alone, in d0."""
-        if not _T.a64:
+        if not _T.a64 or not _T.ret_second:
             return False
         res = self.callees
         pair = getattr(res, "pair", None)
@@ -12271,10 +12316,10 @@ class Lifter:
 
         The class id is bits 12 to 31 of the word. The size tag is bits 8 to 11, holding
         the size in units of kObjectAlignment, two words, and 0 where it does not fit in
-        four bits (raw_object.h, `ClassIdTag` and `SizeTag::SizeToTagValue`, the layout
-        `hooks.HEADER_CID_SHIFT` and `fields._CID_POS` cite for every release Jadart
-        registers). The size is the bytes the bump reserved, `instance_size` on both sides
-        of TryAllocateObject.
+        four bits (raw_object.h, `ClassIdTag` and `SizeTag::SizeToTagValue`). Through
+        2.18 they are bits 16 to 31 and 8 to 15, and `header_parts` takes the word apart
+        by the release. The size is the bytes the bump reserved, `instance_size` on both
+        sides of TryAllocateObject.
 
         The store keeps its own line where the size tag disagrees with those bytes, where
         there is no class id, and where `_addr_facts` does not have it as the object's
@@ -12298,17 +12343,18 @@ class Lifter:
         if made is not None:
             if at not in born:
                 return None
-            label, site = self._cid_class(made.word >> 12)
+            label, site = self._cid_class(header_parts(made.word)[0])
             text = f"new {label}({self._made_with(st, made)})"
         else:
             if width != _T.word or not _INT_LITERAL.match(v.text):
                 return None
             tags = int(v.text, 0)
-            cid, size = (tags >> 12) & 0xFFFFF, (tags >> 8) & 0xF
+            cid, size = header_parts(tags)
             if tags < 0 or not cid:
                 return None
             got = born.get(at, (0, ()))[0]
-            if not got or (size * 2 * _T.word != got if size else got < 16 * 2 * _T.word):
+            if not got or (size * 2 * _T.word != got if size
+                           else got < (2 * _T.word) << _T.size_bits):
                 return None
             label, site = self._cid_class(cid)
             text = f"new {label}()"
@@ -12344,7 +12390,8 @@ class Lifter:
         keeps it. A record's shape and a suspend state's frame are no length, and a class
         whose layout is not in the table has none that is known."""
         table = getattr(self._alloc_layout, "cid_table", None)
-        name = table.names.get(made.word >> 12, "") if table is not None else ""
+        name = (table.names.get(header_parts(made.word)[0], "")
+                if table is not None else "")
         want = _LENGTH_LAYOUT.get(name.removesuffix("Cid")) if self.compressed else None
         for head, size, smi, reg, kept in made.counts if want is not None else ():
             if (head, size, smi) == want[:2] + want[3:] and want[2] in kept:
@@ -12372,7 +12419,7 @@ class Lifter:
                 return _ALLOC_TYPE.get(base, base), None
             return f"cid{cid}", None
         if self._alloc_cids is None:
-            self._alloc_cids = {(s.tags >> 12) & 0xFFFFF: s
+            self._alloc_cids = {header_parts(s.tags)[0]: s
                                 for s in self.allocs.values() if s.tags is not None}
         site = self._alloc_cids.get(cid)
         return (f"cid{cid}", None) if site is None else (site.name, site)
@@ -19617,7 +19664,7 @@ _ALL_FPU = _reg_mask(tuple(f"d{n}" for n in range(32)))
 def _args_convention(dart: str):
     """`reg`, `stack` or None: where a call's arguments are, for the release `dart`.
 
-    `stack` is 2.19 to 3.3, where
+    `stack` is 2.18 to 3.3, where
     runtime/vm/compiler/backend/dart_calling_conventions.cc does not exist and every
     argument is pushed. `reg` is 3.4 to 3.13, where that file is byte for byte the same
     in 3.4.4, 3.5.4, 3.6.2, 3.7.2, 3.8.1, 3.9.2, 3.10.9, 3.11.5, 3.12.2 and 3.13.0, and
@@ -19627,7 +19674,7 @@ def _args_convention(dart: str):
     if not m:
         return None
     v = (int(m.group(1)), int(m.group(2)))
-    if (2, 19) <= v <= (3, 3):
+    if (2, 18) <= v <= (3, 3):
         return "stack"
     return "reg" if (3, 4) <= v <= (3, 13) else None
 
@@ -19944,7 +19991,7 @@ def make_arity_resolver(image):
                 else [(a, m, o, "") for (a, m, o) in dis])
 
     def target():
-        return use_target(X64) if x64 else contextlib.nullcontext()
+        return image_target(image)
 
     def read(pc):
         if pc in cache:
@@ -20026,6 +20073,33 @@ def make_arity_resolver(image):
     of.owner, of.receiver, of.forwards = owner, (lambda pc: None), forwards
     of.convention = conv
     return of
+
+
+def arm64_release(image):
+    """The context in which arm64 rows of `image` are read outside a lift: the arm64
+    of the image's release bound, where that is not the one 2.19 and later share
+    (`target_of`). Any other image leaves what is bound."""
+    arch = getattr(image, "arch", None)
+    if getattr(arch, "name", None) == "arm64" and target_of(arch) is not ARM64:
+        return use_target(target_of(arch))
+    return contextlib.nullcontext()
+
+
+def image_target(image):
+    """`arm64_release`, and x86_64 bound for an x86_64 image."""
+    if getattr(getattr(image, "arch", None), "name", None) == "x64":
+        return use_target(X64)
+    return arm64_release(image)
+
+
+def in_release(f):
+    """`f(image, ...)`, run under `arm64_release(image)`: for a reader of a whole
+    image's rows, so that the target is bound once and not at each function."""
+    @functools.wraps(f)
+    def bound(image, *a, **k):
+        with arm64_release(image):
+            return f(image, *a, **k)
+    return bound
 
 
 def _under_x64(f):
@@ -20261,7 +20335,9 @@ def make_return_resolver(image, fr=None):
             return False
         if k not in own:
             dis = disassemble_range(image, ranges[k])
-            own[k] = bool(dis) and returns_in_d0(_callee_rows(image, dis, named()))
+            with image_target(image):
+                own[k] = bool(dis) and returns_in_d0(
+                    _callee_rows(image, dis, named()))
         return own[k]
 
     def by_table(pc, selectors):
@@ -20694,12 +20770,62 @@ def _sp_reg() -> str:
     return next((r for r, v in _T.roles.items() if v == "SP"), "x15")
 
 
+def class_id_step(mn: str, ops, m=None):
+    """What the row `mn ops` is to the load of an object's class id, or None. One of
+
+        ("tags", obj)   it loads the header word of the object `obj` points at
+        ("cid", src)    it takes the class id out of the header word in `src`
+        ("load", obj)   it loads the class id of the object `obj` points at
+
+    by the header of the bound target (`Target.cid_pos`). From 2.19 on the id is 20
+    bits from bit 12, and LoadClassId is two rows, `ldur xT, [xO, #-1]; ubfx xC, xT,
+    #12, #20` (assembler_arm64.cc:1356-1359 at 2.19.6). Through 2.18 it is the upper two
+    bytes of the tags and one row loads it, `ldurh wC, [xO, #1]`
+    (assembler_arm64.cc:1397-1405 at 2.18.6). Only the form of the bound release is
+    read, since the rows of the other name bits that are no class id there.
+
+    Every reader of a class id asks here, so the forms are stated once. `ops` are the
+    row's operands split, and `m` is `_mem` of its address where the caller has it. A
+    row with an index or one that moves its base is none of the three. Whether `obj` is
+    an object, and whether `src` holds a header, is the caller's to know."""
+    if mn == "ubfx":
+        if len(ops) >= 4 and (_imm(ops[2]), _imm(ops[3])) == _T.cid_take:
+            return "cid", canon(ops[1])
+        return None
+    whole = mn == "ldur" or mn == "ldr"
+    if not whole and mn != "ldurh" and mn != "ldrh":
+        return None
+    if m is None:
+        m = _mem(ops[1]) if len(ops) == 2 else None
+    if m is None or m[2] is not None or m[4]:
+        return None
+    if whole:
+        return ("tags", m[0]) if m[1] == -1 else None
+    # The two bytes at byte 2 of the object, less the tag: only where the class id is
+    # those two bytes.
+    if _T.cid_bits == 16 and _T.cid_pos == 16 and m[1] == 1:
+        return "load", m[0]
+    return None
+
+
+def header_parts(word: int):
+    """(class id, size tag) of the header word `word`, by the header of the bound
+    target: the class id's bits, and the size tag between bit 8 and them
+    (`Target.cid_pos`). The size tag counts the object's size in units of
+    kObjectAlignment, and is 0 where the size does not fit."""
+    return ((word >> _T.cid_pos) & ((1 << _T.cid_bits) - 1),
+            (word >> 8) & ((1 << _T.size_bits) - 1))
+
+
 def detect_dispatch(dis) -> dict:
     """Map each X21 dispatch-table `blr` address -> (receiver | None, offset | None).
 
     Dart AOT dispatch-table calls resolve a virtual/interface method by class id:
       ldur tags,[recv,#-1]; ubfx cid,tags,#0xc,#0x14;
       add idx,cid,#off; ldr t,[x21,idx,lsl#3]; blr t
+
+    The first two rows are the load of the class id as 2.19 and later write it, and
+    `class_id_step` reads the one of the bound release.
 
     The offset added to the class id selects the row for one selector. It is the same
     across the whole program, so it identifies the selector, whose source name this
@@ -20717,12 +20843,14 @@ def detect_dispatch(dis) -> dict:
     fact = {}
     out = {}
     flow = None                                 # the body's branches, once a call asks
+    short = _T.cid_bits == 16                   # one row loads a class id
     for i, t in enumerate(dis):
         mn = t[1]
         # While nothing is known, only a load can make the first fact, the tags word of a
-        # tagged object or the dispatch-table row itself, so every other mnemonic is
-        # skipped.
-        if not fact and mn != "ldr" and mn != "ldur":
+        # tagged object, its class id or the dispatch-table row itself, so every other
+        # mnemonic is skipped.
+        if not fact and mn != "ldr" and mn != "ldur" and not (
+                short and (mn == "ldurh" or mn == "ldrh")):
             continue
         ops = _split_ops(t[2])
         if mn == "blr":
@@ -20744,6 +20872,9 @@ def detect_dispatch(dis) -> dict:
                 # The base moves: `ldr x3, [x17], #8` writes x17 as well.
                 for r in _def_use(mn, t[2])[0]:
                     fact.pop(r, None)
+            # `class_id_step`'s "tags", spelled out: the load of the header word is one
+            # row at every release, and this row is asked of every load of a function
+            # (#346).
             elif m[2] is None and m[1] == -1 and m[0] not in _UNTAGGED:
                 fact[dst] = (_F_TAGS, (m[0], i))            # tags word of a tagged object
             elif (_T.roles.get(m[0]) == "DISPATCH"
@@ -20757,9 +20888,18 @@ def detect_dispatch(dis) -> dict:
         if mn == "ubfx" and len(ops) >= 4:
             f = fact.get(canon(ops[1]))
             fact.pop(dst, None)
+            # `class_id_step`'s "cid", spelled out off the same table: this row is
+            # asked of every function lifted (#346).
             if (f is not None and f[0] == _F_TAGS
-                    and _imm(ops[2]) == 0xc and _imm(ops[3]) == 0x14):
+                    and (_imm(ops[2]), _imm(ops[3])) == _T.cid_take):
                 fact[dst] = (_F_CID, f[1])                      # class id of the receiver
+            continue
+        if short and (mn == "ldurh" or mn == "ldrh"):
+            step = class_id_step(mn, ops)
+            for r in _def_use(mn, t[2])[0]:
+                fact.pop(r, None)
+            if step is not None and step[1] not in _UNTAGGED:
+                fact[dst] = (_F_CID, (step[1], i))              # class id of the receiver
             continue
         if mn == "mov" and len(ops) == 2:
             f = fact.get(canon(ops[1]))
@@ -21808,6 +21948,14 @@ MONOMORPHIC_ENTRY = ("reached by no edge in this graph: the monomorphic entry, w
                      "snapshot says this code has, 8 bytes in; its normal entry is 24 "
                      "bytes in")
 
+
+def _mono_note() -> str:
+    """MONOMORPHIC_ENTRY, with the normal entry where the bound arm64 has it: 20 bytes
+    in through 2.18, whose class check is a row shorter (`ARM64_CID16`)."""
+    if _T is ARM64_CID16:
+        return MONOMORPHIC_ENTRY.replace("24 bytes in", f"{8 + _T.past_mono} bytes in")
+    return MONOMORPHIC_ENTRY
+
 #: The note on a goto from a section no edge leads into back into the body above it
 #: (Lifter.rejoined), where the block it lands on leads on. One that leads nowhere is
 #: printed again under the section instead (`_ends_again`). The code past the label was
@@ -21866,7 +22014,9 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
                 depth=depth, selectors=selectors, fields=fields, show=show,
                 cut_end=cut_end, returns=returns, allocs=allocs, mono=mono, casts=casts,
                 stack=stack, thread=thread, arch=arch)
-    with use_target(TARGETS[name] if name else ARM64):
+    # `target_of`, spelled out: a call here is a call for every body lifted (#346).
+    with use_target(ARM64_CID16 if getattr(arch, "cid_tag_bits", 20) == 16
+                    and name == "arm64" else TARGETS[name] if name else ARM64):
         try:
             refuse = frozenset()
             while True:
@@ -21993,7 +22143,7 @@ def use_target(tgt: Target):
     ROLE, _SPECIAL, _UNTAGGED = tgt.roles, set(tgt.special), tgt.untagged
     ARG_REGS = tgt.arg_regs
     _RET_USES = frozenset({tgt.ret_int, tgt.ret_fp})
-    _CALL_CLOBBERS = (_A64_CLOBBERS if tgt is ARM64 else
+    _CALL_CLOBBERS = (_A64_CLOBBERS if tgt.name == "arm64" else
                       # kDartVolatileCpuRegs keeps the callee saved ones of the C ABI,
                       # and Dart code saves none of them.
                       x64lift.VOLATILE if tgt is X64 else
@@ -22429,7 +22579,7 @@ def _rest_sections(blocks, left, ann, cut, mono) -> tuple:
             taken.add(n)
             group.append(n)
             stack.extend(blocks[n].succ)
-        note = None if a in targeted else MONOMORPHIC_ENTRY if a == mono else UNREACHED
+        note = None if a in targeted else _mono_note() if a == mono else UNREACHED
         out.append((note, tuple((b, tuple(row[i[0]] for i in blocks[b].insns),
                                  blocks[b].cut_next) for b in sorted(group))))
     return tuple(out)
@@ -22993,7 +23143,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         tail -= 1
     for i in range(len(stmts) - 1):
         if stmts[i] == ("note", UNREACHED) and stmts[i + 1] == ("label", mono):
-            stmts[i] = ("note", MONOMORPHIC_ENTRY)
+            stmts[i] = ("note", _mono_note())
     catches, uncaught = _catch_entries(stmts, blocks, ann, allocs, show)
     labels = label_targets(stmts)
     # The body a proven entry has comes first among the sections (#278), and a goto in
@@ -23232,8 +23382,9 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         walk."""
         if not known_pair:
             by = getattr(returns, "pair_by_table", None)
-            known_pair.append(bool(returns.pair(ann[0][0]) or (
-                by is not None and selectors and by(ann[0][0], selectors))))
+            known_pair.append(bool(_T.ret_second) and bool(
+                returns.pair(ann[0][0]) or (
+                    by is not None and selectors and by(ann[0][0], selectors))))
         return known_pair[0]
 
     def walk_once(keep, carry, join_phi, printed_prior, hoist, phi_shown, doubt=()):

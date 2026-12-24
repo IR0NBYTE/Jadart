@@ -1378,9 +1378,10 @@ def thread_slots(image) -> ThreadSlots | None:
     """THREAD_SLOTS for `image`'s release and pointer model, or None where the release has
     no row here or the target is neither arm64 nor x86_64, as `thread_jumps` (#509).
 
-    A header's class id is read only from 3.4 on, where the release's header is the one
-    its cluster tags use (versions.TagLayout). Before that the tag is packed another
-    way and the profile does not say how the header holds it."""
+    A header's class id is read from 3.4 on, where the release's header is the one
+    its cluster tags use (versions.TagLayout), and through 2.18, by
+    Epoch.cid_tag_shift. From 2.19 to 3.3 it is not, as before the lifter read
+    2.18."""
     arch, epoch = getattr(image, "arch", None), getattr(image, "epoch", None)
     row = THREAD_SLOTS.get(getattr(epoch, "dart", None))
     compressed = getattr(arch, "compressed", None)
@@ -1391,6 +1392,8 @@ def thread_slots(image) -> ThreadSlots | None:
     cid = table.get("MintCid") if table is not None else -1
     mint = ((tag.cid_shift, tag.cid_bits, cid)
             if getattr(tag, "packing", "") == "objectheader" and cid >= 0 else None)
+    if mint is None and cid >= 0 and getattr(epoch, "cid_tag_bits", 20) == 16:
+        mint = (epoch.cid_tag_shift, epoch.cid_tag_bits, cid)
     return ThreadSlots(row[0] if compressed else row[1], mint,
                        x64_thread(image) if arch.name == "x64" else None)
 

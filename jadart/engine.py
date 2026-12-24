@@ -234,9 +234,10 @@ def obfuscated(src):
     return renamed(fr)
 
 
-def next_steps(src, release: dict, epoch) -> list:
+def next_steps(src, release: dict, epoch, arch=None) -> list:
     """What to run to bring names back to an obfuscated Android build: the lines of a
-    recipe, the commands indented. Empty where this is no Android snapshot."""
+    recipe, the commands indented. Empty where this is no Android snapshot. `arch` is
+    the snapshot's target, for a release tier 3 reads on one machine only."""
     name = (src.member or src.path or "").replace(os.sep, "/")
     if not name.endswith("libapp.so"):
         return []
@@ -251,11 +252,15 @@ def next_steps(src, release: dict, epoch) -> list:
         which = (f"one of Flutter {some[0]} to {some[-1]} (no engine says which; "
                  f"these ship this Dart)" if len(some) > 1 else f"Flutter {some[0]}")
     apk = "ref/build/app/outputs/flutter-apk/app-release.apk"
-    from .versions import _NOT_LIFTED
+    from .versions import _NOT_LIFTED_ON, not_lifted
     # `export` writes tier 3 and refuses a release it is not built for: no command is
-    # printed that would only fail.
+    # printed that would only fail. Dart 2.18 is lifted on arm64 alone, and arm, which
+    # no release is lifted on, was not offered `export` for it before either.
+    family, machine = getattr(epoch, "name", ""), getattr(arch, "name", arch)
+    refused = not_lifted(family, machine) or (
+        machine == "arm" and any(f == family for f, _m in _NOT_LIFTED_ON))
     use = ([f"     jadart symbols APP --sigs {sig}"]
-           if _NOT_LIFTED.get(getattr(epoch, "name", "")) else
+           if refused else
            [f"     jadart export APP -o out --sigs {sig}"])
     return [
         "this build is obfuscated. A reference build with names brings back the names",

@@ -649,17 +649,19 @@ def _doubles(image, impls: dict) -> set:
     convention, so one answers for all. An offset whose function cannot be decided is
     left out."""
     from .disasm import MissingDisassembler, UnsupportedArch, disassemble_range
-    from .expr import _callee_rows, returns_in_d0
+    from .expr import _callee_rows, arm64_release, returns_in_d0
     out = set()
-    for off, fns in impls.items():
-        crs = [cr for cr in (image.code_ranges.get(f) for f in fns) if cr is not None]
-        if not crs:
-            continue
-        cr = min(crs, key=lambda c: (c.size or 1 << 30, c.pc_offset))
-        try:
-            dis = disassemble_range(image, cr)
-        except (MissingDisassembler, UnsupportedArch):    # no capstone: no tier 3 to tell
-            return set()
-        if dis and returns_in_d0(_callee_rows(image, dis, None)):
-            out.add(off)
+    with arm64_release(image):
+        for off, fns in impls.items():
+            crs = [cr for cr in (image.code_ranges.get(f) for f in fns)
+                   if cr is not None]
+            if not crs:
+                continue
+            cr = min(crs, key=lambda c: (c.size or 1 << 30, c.pc_offset))
+            try:
+                dis = disassemble_range(image, cr)
+            except (MissingDisassembler, UnsupportedArch):    # no capstone: no tier 3
+                return set()
+            if dis and returns_in_d0(_callee_rows(image, dis, None)):
+                out.add(off)
     return out

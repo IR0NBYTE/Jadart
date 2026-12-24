@@ -30,8 +30,8 @@ On a build the obfuscator ran on, `info` then prints under `[names]` what to run
 the Flutter release to build a reference with, and the `signatures` and `--sigs`
 commands that use it ([below](#obfuscated-builds-signatures-and---sigs)). `info -j`
 has `obfuscated` and the same lines under `next`.
-For Dart 2.13 to 2.18 the lines name `symbols` and not `export`: tier 3 is not built
-for those releases, and `export` writes tier 3.
+For Dart 2.13 to 2.17, and for Dart 2.18 on x86_64 and arm, the lines name `symbols`
+and not `export`: tier 3 is not built for those, and `export` writes tier 3.
 
 `release unknown:` and a reason is printed where there is no engine beside the snapshot,
 where its commit is not in the table (a newer release, a beta, an engine built

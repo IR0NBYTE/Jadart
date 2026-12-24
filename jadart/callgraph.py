@@ -229,7 +229,20 @@ def _selector_ctx(image, fr, reach: set = None):
     return entries, slot_name, cids, cidset, rows
 
 
+def _in_release(f):
+    """expr.in_release, imported when `f` is first called: expr is not needed to load
+    this module."""
+    def bound(image, *a, **k):
+        from .expr import in_release
+        return in_release(f)(image, *a, **k)
+    bound.__wrapped__ = f
+    bound.__doc__ = f.__doc__
+    bound.__name__ = f.__name__
+    return bound
+
+
 @kept
+@_in_release
 def build_index(image, fr=None, virtual: bool = True,
                 extra_names: dict = None, only: set = None) -> CallIndex:
     """One pass over every code range, collecting direct, pool-mediated and virtual edges.

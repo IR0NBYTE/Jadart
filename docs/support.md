@@ -77,7 +77,7 @@ the Dart 3.15 betas that Flutter's beta channel pins.
   for Android arm, arm64 and x86_64, twelve of them with `--obfuscate`. All pass every
   Tier A gate, and the 18 plain builds read as their source declares. A 64-bit build
   with uncompressed pointers is refused.
-- Dart 2.17 (Flutter 3.0) has one entry, 2.17.0 to 2.17.7, read as far as 2.18 is:
+- Dart 2.17 (Flutter 3.0) has one entry, 2.17.0 to 2.17.7, read at
   tier 1, tier 2 and every command that reads the snapshot. Tier 3 is refused with the
   reason: the class id is where 2.18 keeps it, and an async function is compiled into a
   closure and a state machine, which the lifter does not read. It is tested on two
@@ -86,14 +86,21 @@ the Dart 3.15 betas that Flutter's beta channel pins.
   twelve of them with `--obfuscate`. All pass every Tier A gate, and the 18 plain builds
   read as their source declares. A 64-bit build with uncompressed pointers is refused.
 - Dart 2.18 (Flutter 3.3) has two entries, 2.18.0 to 2.18.5 and 2.18.6 to 2.18.7. They
-  are read at tier 1 and tier 2 and by every command that reads the snapshot. Tier 3 is
-  refused with the reason: 2.18 keeps the class id in bits 16 to 31 of an object's
-  header and loads it with a two byte read, and the lifter reads class ids and
-  allocations as 2.19 and later write them. They are tested on five published Android
+  are read at every tier on arm64, and at tier 1 and tier 2 and by every command that
+  reads the snapshot on x86_64 and arm. Tier 3 on x86_64 is refused with the reason:
+  2.18 keeps the class id in bits 16 to 31 of an object's header and loads it with a
+  two byte read, and on x86_64 the lifter reads class ids and allocations as 2.19 and
+  later write them. On arm64 the class id load of 2.18 is read as such where a call or
+  a type check uses it, and anywhere else it prints as the two byte field it is,
+  `x.field2_0x2`. They are tested on five published Android
   apps, four arm64 and one x86_64, and on 30 builds `tools/engine_corpus.py` makes with
   the `gen_snapshot` of Flutter 3.3.0 and 3.3.10 for Android arm, arm64 and x86_64,
   twelve of them with `--obfuscate`. All pass every Tier A gate, and the 18 plain builds
-  read as their source declares. A 64-bit build with uncompressed pointers, which an
+  read as their source declares. Tier 3 on arm64 is tested on two of those builds and
+  one published app: `tools/cfgcheck.py` finds no violation in their 1950, 1944 and
+  20327 functions, and `tools/fncheck.py` agrees with the emulated CPU in 25608 runs
+  and disagrees in 14, in 5 functions, each on text the lifter prints for the same
+  instructions of any release. A 64-bit build with uncompressed pointers, which an
   iOS app is, is refused: none has been through the gates.
 
 - Thirteen are also tested on a 32-bit build: 2.19.6, 3.0.6, 3.1.5, 3.2.6, 3.3.4, 3.4.4,
@@ -160,7 +167,8 @@ false.
   `tools/sdk_source.py --identify` command that places it.
 - A registered release on a target with no grammar: `UnsupportedTarget`, naming the
   target.
-- Tier 3 on Dart 2.13 to 2.18: `UnsupportedArch`, with what is not proven for it.
+- Tier 3 on Dart 2.13 to 2.17, and on Dart 2.18 for x86_64: `UnsupportedArch`, with
+  what is not proven for it.
   `disasm`, `decompile -t 2` and the snapshot commands read the file.
 - A registered release whose grammar is not tested yet: `identified but has no validated
   cluster grammar`.

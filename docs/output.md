@@ -14,8 +14,8 @@ spelling where it does not. This page lists the spellings.
 | 2 | the same code inside recovered `if`, `else` and loops |
 | 3 | expressions: field reads and writes, arithmetic, calls with arguments, returns |
 
-Tier 3 is the default. arm32 stops at tier 2, and so do Dart 2.13 to 2.18
-([support.md](support.md)).
+Tier 3 is the default. arm32 stops at tier 2, and so do Dart 2.13 to 2.17 and Dart
+2.18 on x86_64 ([support.md](support.md)).
 
 ## What a gap looks like
 
