@@ -64,12 +64,28 @@ that Flutter's beta channel pins.
   Flutter 3.7.0.
 
 The rule for a new release is three independently built binaries, one of them an
-`--obfuscate` build ([dev/new-dart-version.md](dev/new-dart-version.md)). These entries
-rest on less:
+`--obfuscate` build ([dev/new-dart-version.md](dev/new-dart-version.md)).
 
-- one binary: 2.19.0-444.2.beta, 3.0.1, 3.3.0-174.2.beta, 3.13.0 and 3.14;
+Every entry meets it on small programs built by its own compilers. For one Flutter
+release of each entry, 23 releases from 3.7.0 to 3.52.0-0.2.pre, `tools/engine_corpus.py`
+compiled three Dart programs, two of them a second time with `--obfuscate`, with that
+release's `gen_snapshot` for Android arm, arm64 and x86_64: 345 builds, and every Tier A
+gate passes on each. The 207 that are not obfuscated are also held to their source:
+every function's kind, static or not and `async` or `sync*`, every closure's
+parameters, the abstract, implemented and const flags of every class, the static bit
+of every top-level field, and the string literals in the pool read as the source
+declares, on every entry and all three targets.
+
+These are programs of some sixty lines that use `dart:ui`. They are not Flutter apps
+and not apps from a store: no widget tree, no plugin, no deferred component and no
+`flutter build` is behind them. Counting only apps, these entries rest on less than
+the rule:
+
+- one app: 2.19.0-444.2.beta, 3.0.1, 3.3.0-174.2.beta, 3.13.0 and 3.14;
 - at most two: 3.0.6, 3.1.5 and 3.8.1;
-- an `--obfuscate` build has been tested for 3.12.0 (x86_64) and 3.12.2 (arm64) only.
+- none: the two 3.15 betas;
+- an `--obfuscate` build of an app has been tested for 3.12.0 (x86_64) and 3.12.2
+  (arm64) only.
 
 One format entry usually covers a whole minor line, but not always: 3.12.0 and 3.12.2
 have different hashes, and so do 3.0.0 and 3.0.7. Jadart keys on the hash, never on the

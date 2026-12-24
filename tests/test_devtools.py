@@ -865,6 +865,96 @@ def _offsets_509(so, comp, n):
     return "\n".join(rows + [other])
 
 
+def test_a_build_is_held_to_what_its_source_declares():
+    """tools/engine_corpus.py states, for each of its programs, what the source
+    declares of the things no gate checks: a function's kind, whether it is static,
+    its async modifier, a closure's parameters, three class flags, and the literals
+    the pool holds as tagged entries.
+
+    Dart 3.15 removed a function kind, and every gate passed on builds whose functions
+    were read as another kind with no static bit found. Only the source can say that
+    reading is wrong. The tables are held to the sources here, and the comparison to
+    made-up readings; a real build needs the compilers, so the tool runs it."""
+    import copy
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import engine_corpus as ec
+
+    def as_declared(program):
+        """The reading of a build that kept everything and is read right."""
+        want = ec.EXPECT[program]
+        read = {"static_bit": 16, "strings": set(want["strings"]) | {"other"},
+                "top_level_fields": (13, 0),
+                "classes": {n: " ".join(sorted(f.split()))
+                            for n, f in want["classes"].items()},
+                "functions": {k: list(v) for k, v in want["functions"].items()}}
+        for owner, counts in want["closures"].items():
+            read["functions"][(owner, "<anonymous closure>")] = [
+                ("ClosureFunction", owner == "", "", n) for n in sorted(counts)]
+        return read
+
+    for program, want in ec.EXPECT.items():
+        with open(os.path.join(ec.PROGRAMS, program + ".dart")) as fh:
+            source = fh.read()
+        for name in want["classes"]:
+            assert re.search(rf"\b(class|mixin|enum) {name}\b", source), name
+        for owner, name in want["functions"]:
+            bare = name.split(":")[-1].split("|")[0].split(".")[-1] or owner
+            assert bare in source, (program, owner, name)
+        for literal in want["strings"]:
+            assert literal in source.replace("\\", ""), (program, literal)
+        assert ec.disagreements(as_declared(program), program) == []
+
+    def wrong(change, program="classic"):
+        read = copy.deepcopy(as_declared(program))
+        change(read)
+        return ec.disagreements(read, program)
+
+    # What 3.15 read with the 3.14 kinds looked like: no static bit, another kind.
+    def like_3_15(read):
+        read["static_bit"] = None
+        read["functions"][("", "fib")] = [("RecordFieldGetter", None, None, None)]
+    got = wrong(like_3_15)
+    assert any("no one bit of kind_tag" in line for line in got), got
+    assert any(line.startswith("fib: declared") and "RecordFieldGetter" in line
+               for line in got), got
+
+    def one(change, said, program="classic"):
+        got = wrong(change, program)
+        assert len(got) == 1 and said in got[0], got
+
+    one(lambda r: r["functions"].update({("Ledger", "Ledger.named"): [
+        ("Constructor", False, "", None)]}), "Ledger.Ledger.named: declared")
+    one(lambda r: r["functions"].update({("", "later"): [
+        ("RegularFunction", True, "async*", None)]}), "later: declared")
+    one(lambda r: r["functions"].update({("", "main"): [
+        ("RegularFunction", True, "async", 2),
+        ("ImplicitClosureFunction", True, "", 1)]}), "main: declared")
+    one(lambda r: r["functions"].update({("", "<anonymous closure>"): [
+        ("ClosureFunction", True, "", 3)]}), "a function literal of [1] parameters")
+    one(lambda r: r["functions"].update({("", "helper"): [
+        ("RegularFunction", True, "", None)]}), "the source declares none")
+    one(lambda r: r["classes"].update({"Shape": ""}),
+        "class Shape: declared [abstract], read []")
+    one(lambda r: r["classes"].update({"Vec": ""}), "class Vec: declared [const]",
+        "natives")
+    one(lambda r: r["classes"].pop("Box"), "class Box: not found")
+    one(lambda r: r["strings"].discard("circle"), "string 'circle'")
+    one(lambda r: r.update(top_level_fields=(13, 2)),
+        "2 of 13 top-level fields read as instance fields")
+    one(lambda r: r.update(top_level_fields=(0, 0)), "no top-level field found")
+    # A function the compiler dropped is no disagreement, until none of its sort is
+    # left to compare.
+    assert wrong(lambda r: r["functions"].pop(("Ledger", "deposit"))) == []
+    one(lambda r: [r["functions"].pop(k) for k in list(r["functions"])
+                   if r["functions"][k][0][2] == "sync*"], "nothing read as 'sync*'")
+    # Names the compiler makes up for a mixin application or a private helper are
+    # not in the table and not held to it.
+    made_up = [("RegularFunction", False, "", None)]
+    assert wrong(lambda r: r["functions"].update({
+        ("_Person&Object&Named@13159464", "hello"): made_up,
+        ("Tone", "_enumToString@0150898"): made_up})) == []
+
+
 def test_the_thread_slot_tool_reads_both_layouts_of_the_offsets_header():
     """tools/gen_thread_slots.py reads the PRODUCT arm64 offsets of a release out of
     runtime_offsets_extracted.h. To 3.1 PRODUCT is an outer #if/#else around every
