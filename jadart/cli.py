@@ -2114,7 +2114,7 @@ def _version_text() -> str:
 
     supported, identified = [], []
     for h, ep in sorted(table.items(), key=lambda kv: release_order(kv[1])):
-        row = f"  {ep.name:<19} dart {ep.releases or ep.dart:<8} {h[:8]}"
+        row = f"  {ep.name:<19} dart {ep.releases or ep.dart:<17} {h[:8]}"
         if ep.grammars:
             grammars = ", ".join(f"{w * 8}-bit {'compressed' if c else 'uncompressed'}"
                                  for w, c in sorted(ep.grammars))

@@ -276,6 +276,7 @@ _EPOCHS: dict[str, Epoch] = {
     "ace654289f5abc240509fc941453ebc5": Epoch(
         name="objectheader-3.12",
         dart="3.12.2",
+        releases="3.12.1 to 3.12.2",
         tag=TagLayout(cid_shift=12, cid_bits=20, canonical_bit=1, immutable_bit=7),
         num_predefined_cids=175,
         td_int8_cid=112, td_byte_data_view_cid=168, td_stride=4,
@@ -352,13 +353,37 @@ _IDENTIFIED = {
                                          ERA_3_14, 114, 170, 7),
 }
 
-#: Releases beyond the registered build that write the same hash, read from the SDKs
-#: themselves. Stable 3.14.0, 3.14.1, 3.14.2 and 3.14.3 from the dart-archive each carry
-#: `6b959e99...` in gen_snapshot and write it into an AOT snapshot header.
-#: tools/tagwatch.py hashes every tag from source and names any later 3.14 with another
-#: hash.
+#: The stable releases that write each hash, as `--version` prints them: the first and
+#: the last, where there is more than one. Each hash was computed from the tag's own
+#: source (tools/sdk_source.py) and is recorded in tools/tagwatch_hashes.json, and a
+#: test holds this table to that one. A hash only betas write has no row. For 3.14 the
+#: SDKs themselves were read as well: gen_snapshot of stable 3.14.0 to 3.14.3 from the
+#: dart-archive carries `6b959e99...` and writes it into an AOT snapshot header.
+#:
+#: The hash covers fifteen files (tools/make_version.py). The tables jadart keys on a
+#: release come from four more, class_id.h, object_store.h, stub_code_list.h and
+#: compiler/runtime_offsets_extracted.h. All four are byte for byte the same at every
+#: tag of a row, checked for each tag listed in tools/tagwatch_hashes.json.
 _RELEASES = {
-    "6b959e9909a17b8e29b0663a6d99e646": "3.14.0 to 3.14.3",
+    "501ef5cbd64ca70b6b42672346af6a8a": "2.19.0",
+    "adb4292f3ec25074ca70abcd2d5c7251": "2.19.1 to 2.19.6",
+    "aa64af18e7d086041ac127cc4bc50c5e": "3.0.0 to 3.0.2",
+    "90b56a561f70cd55e972cb49b79b3d8b": "3.0.3 to 3.0.7",
+    "7dbbeeb8ef7b91338640dca3927636de": "3.1.0 to 3.1.5",
+    "f71c76320d35b65f1164dbaa6d95fe09": "3.2.0 to 3.2.6",
+    "ee1eb666c76a5cb7746faf39d0b97547": "3.3.0 to 3.3.4",
+    "d20a1be77c3d3c41b2a5accaee1ce549": "3.4.0 to 3.4.4",
+    "80a49c7111088100a233b2ae788e1f48": "3.5.0 to 3.5.4",
+    "f956f595844a2f845a55707faaaa51e4": "3.6.0 to 3.6.2",
+    "d91c0e6f35f0eb2e44124e8f42aa44a7": "3.7.0 to 3.7.3",
+    "830f4f59e7969c70b595182826435c19": "3.8.0 to 3.8.3",
+    "97ff04a728735e6b6b098bdf983faaba": "3.9.0 to 3.9.4",
+    "1ce86630892e2dca9a8543fdb8ed8e22": "3.10.0 to 3.10.9",
+    "78da37fed6bf1489361a312568249f3f": "3.11.0 to 3.11.6",
+    "41be3daaabd524b8aa7423bc24584957": "3.12.0",
+    "ace654289f5abc240509fc941453ebc5": "3.12.1 to 3.12.2",
+    "0451907c2eaa8467e848c0067bfe8ed4": "3.13.0 to 3.13.7",
+    "6b959e9909a17b8e29b0663a6d99e646": "3.14.0 to 3.14.4",
 }
 
 #: Hashes seen in a real app and not placed. The features string of this one has
@@ -467,11 +492,12 @@ _MERGED = frozenset({"objectheader-3.13", "objectheader-3.14"})
 #: sentinels.
 _MERGED_BASE_OBJECTS = 7
 #: The targets a family's grammar has passed the gates on, where that is not all three.
-#: The only 3.13 and 3.14 binaries checked are arm64 android (#449), so uncompressed
-#: targets (iOS, arm32) are not claimed. The key is (word size, compressed), so an x64
-#: android build is let in as well, with no binary of that architecture behind it.
-_GRAMMARS = {"objectheader-3.13": frozenset({(8, True)}),
-             "objectheader-3.14": frozenset({(8, True)})}
+#: A new release goes in here with the targets its binaries cover, and `resolve` refuses
+#: the others by name. Empty now: 3.13 and 3.14 were arm64 android only (#449) until 58
+#: builds passed every Tier A gate, by the gen_snapshot of Flutter 3.47.9 and 3.50.4 for
+#: android arm, arm64 and x64, and by that of the Dart 3.13.7 and 3.14.4 SDKs for linux
+#: arm and arm64, the arm64 ones as Mach-O dylibs too. No Xcode build is among them.
+_GRAMMARS: dict = {}
 #: Every target any epoch's grammar covers.
 _ALL_GRAMMARS = frozenset({(8, True), (8, False), (4, False)})
 #: SnapshotBehavior entered the ObjectPool entry byte in 3.3, and before that the entry's

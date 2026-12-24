@@ -963,6 +963,58 @@ def test_a_dart_3_13_library_reads_end_to_end(tmp_path, monkeypatch):
     assert "class Foo" in buf.getvalue()
 
 
+@pytest.mark.parametrize("word", (8, 4))
+@pytest.mark.parametrize("release", (DART_3_13, DART_3_14_BETA))
+def test_an_uncompressed_dart_3_13_or_3_14_library_reads_end_to_end(tmp_path, word,
+                                                                    release):
+    """Dart 3.13 and 3.14 as an iOS or an arm32 build writes them (uncompressed).
+
+    The strings are not in the stream there: the String cluster is a
+    RODataDeserializationCluster, an offset per object into the data image
+    (app_snapshot.cc:9391). The clusters 3.13 changed sit after it and are read as on
+    android. The real builds this rests on are not committed: three programs built by
+    the Dart 3.13.7 and 3.14.4 gen_snapshot for linux arm and arm64, as ELF and as
+    Mach-O, all of which pass `verify` (docs/support.md)."""
+    from jadart import versions
+    from jadart.clusters import RODATA, walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.snapshot import parse_libapp_with_anchor
+    from jadart.stream import ReadStream
+
+    blob, stream, (base, objects, nclusters, fill_end) = _dart_3_13_snapshot(
+        uncompressed=word, version_hash=release)
+    path = tmp_path / "libapp.so"
+    path.write_bytes(_merged_elf(blob))
+    hdr = parse_libapp_with_anchor(str(path))[0]["isolate"]
+    assert hdr.version_hash == release and not hdr.arch.compressed
+    assert (hdr.arch.word_size, hdr.arch.name) == (word, "arm64" if word == 8 else "arm")
+
+    st = ReadStream(stream, 0)
+    clusters = walk_alloc(st, base, objects, nclusters, epoch=hdr.epoch, arch=hdr.arch)
+    strings = [c for c in clusters if c.name == "StringCid"]
+    assert [c.pattern for c in strings] == [RODATA]
+    unit = 2 * word
+    assert strings[0].rodata_offsets[0] == 0
+    assert all(o % unit == 0 for o in strings[0].rodata_offsets)
+    assert walk_fill(st, clusters, hdr.epoch, arch=hdr.arch).end_pos == fill_end
+
+    assert walk_isolate(str(path), full=True)["strings"] == ["Class", "Foo", "bar"]
+    prog = recover_program(str(path))
+    assert prog.epoch_name == hdr.epoch.name
+    assert [k.name for k in prog.user_classes()] == ["Foo"]
+
+    # The same bytes read with compressed pointers do not walk: the String cluster's
+    # offsets are taken for lengths, and the characters are not in the stream.
+    packed = versions.Arch("arm64", 8, True)
+    st = ReadStream(stream, 0)
+    try:
+        cl = walk_alloc(st, base, objects, nclusters, epoch=hdr.epoch, arch=packed)
+        ended = walk_fill(st, cl, hdr.epoch, arch=packed).end_pos
+    except jadart.JadartError:
+        ended = None
+    assert ended != fill_end
+
+
 def test_a_dart_3_13_header_the_vm_would_not_load_is_refused(tmp_path):
     """A 3.13 header is read only as what the VM would load it as: an app's AOT
     snapshot, kind 2, with seven base objects.
@@ -1194,31 +1246,51 @@ def test_code_state_bits_do_not_decide_the_code_fill():
     assert fr.code_stub_refs == [(8, 9)] and fr.code_payload_info == {0: 0, 1: 1}
 
 
-def test_dart_3_14_entry_names_the_stable_releases_that_write_its_hash():
-    """Stable 3.14.0 to 3.14.3 write the hash the 3.14 beta was registered under.
+def test_every_entry_names_the_stable_releases_that_write_its_hash():
+    """`--version` prints the stable releases behind each hash, first to last.
 
-    Read from the official macOS arm64 SDKs: each one's gen_snapshot carries
-    6b959e99..., and an AOT snapshot each compiles has it in its header. `--version`
-    says so, while `dart` stays the beta build the stub and root tables are keyed on.
-    The desktop snapshots are uncompressed, a target nothing has gated for 3.14, so
-    they are still refused by name."""
+    A user holds an app built with Dart 3.13.5 or 3.0.2, and a row that says 3.13.0 or
+    3.0.1 does not tell them it is read. The ranges are held to the recorded hash of
+    every tag (tools/tagwatch_hashes.json), so a new patch release that keeps a hash
+    fails here until its row says so. `dart` stays the build an entry was registered
+    from, which is what the stub and root tables are keyed on."""
     import io
     import contextlib
+    import json
     from jadart import cli, versions
 
+    with open(os.path.join(ROOT, "tools", "tagwatch_hashes.json")) as fh:
+        recorded = json.load(fh)["hashes"]
+    stable = {}
+    for tag, h in recorded.items():
+        if "-" not in tag:
+            stable.setdefault(h, []).append(tag)
+    order = versions._release_order
+    for h, epoch in versions._EPOCHS.items():
+        tags = sorted(stable.get(h, []), key=order)
+        want = ("" if not tags else tags[0] if len(tags) == 1
+                else f"{tags[0]} to {tags[-1]}")
+        assert epoch.releases == want, (epoch.dart, epoch.releases, want)
+        assert not tags or epoch.dart in tags or "-" in epoch.dart, epoch.dart
+    # Every Dart a Flutter stable release from 3.7.0 on has shipped is in a row: 3.7.0
+    # ships 2.19.0, whose hash is the last 2.19 beta's.
+    assert versions._EPOCHS["501ef5cbd64ca70b6b42672346af6a8a"].releases == "2.19.0"
     epoch = versions._EPOCHS[DART_3_14_BETA]
-    assert epoch.releases == "3.14.0 to 3.14.3" and epoch.dart == "3.14.0-315.3.beta"
-    assert all(not e.releases for h, e in versions._EPOCHS.items() if h != DART_3_14_BETA)
+    assert epoch.releases == "3.14.0 to 3.14.4" and epoch.dart == "3.14.0-315.3.beta"
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         try:
             cli.main(["--version"])
         except SystemExit:
             pass
-    row = [ln for ln in buf.getvalue().splitlines() if "objectheader-3.14" in ln]
-    assert len(row) == 1 and "dart 3.14.0 to 3.14.3 6b959e99" in row[0], row
+    rows = buf.getvalue().splitlines()
+    row = [ln for ln in rows if "objectheader-3.14" in ln]
+    assert len(row) == 1 and "dart 3.14.0 to 3.14.4" in row[0], row
+    assert "6b959e99" in row[0]
+    assert any("dart 3.0.0 to 3.0.2" in ln and "aa64af18" in ln for ln in rows), rows
+    assert any("dart 3.3.0-174.2.beta" in ln for ln in rows), "a beta-only hash"
     feats = ("product no-asan no-msan no-tsan no-shared_data no-code_comments "
              "no-dwarf_stack_traces arm64 macos no-compressed-pointers")
-    with pytest.raises(versions.UnsupportedTarget) as e:
-        versions.resolve(DART_3_14_BETA, feats)
-    assert "supported for 64-bit compressed pointers only" in str(e.value), str(e.value)
+    # What the Dart SDK's own gen_snapshot writes for a Mach-O dylib, which is read.
+    assert str(versions.resolve(DART_3_14_BETA, feats).arch) == (
+        "arm64/uncompressed-pointers")

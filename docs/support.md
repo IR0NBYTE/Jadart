@@ -30,24 +30,29 @@ and `decompile -t 3` refuse: a Dart `int` is 64 bits and lives in a pair of regi
 there, and the lifted output does not yet agree with the test app's source. Everything
 read from the snapshot (classes, libraries, strings, selectors) works.
 
-**iOS.** An `App.framework/App` binary or an IPA. Dart 3.13 and 3.14 are not read on iOS
-yet.
+**iOS.** An `App.framework/App` binary or an IPA. For Dart 3.13 and 3.14 the evidence is
+builds made here, not an app from a store: see below.
 
 ## Dart releases
 
-Dart 2.19.6 to 3.14.3 are read: twenty format entries, each tested on a real binary.
+Dart 2.19.0 to 3.14.4 are read, which is every Dart a Flutter stable release from 3.7.0
+on has shipped: twenty format entries, each tested on a real binary. `jadart --version`
+names the stable releases behind each entry.
 
 - Thirteen are also tested on a 32-bit build: 2.19.6, 3.0.6, 3.1.5, 3.2.6, 3.3.4, 3.4.4,
   3.5.4, 3.6.2, 3.7.2, 3.9.2, 3.10.9, 3.11.5 and 3.12.2.
-- 3.13 and 3.14 are each tested on one Android arm64 build. They are read with 64-bit
-  compressed pointers (Android arm64, x86_64) and an iOS or arm32 build is refused by
-  name.
-- The 3.14 entry covers stable 3.14.0 to 3.14.3 and the beta 3.14.0-315.3.beta, which all
-  carry one hash. It was tested on the beta's Android arm64 build; no stable 3.14 Android
-  build has been through `verify` yet.
+- 3.13 and 3.14 are each tested on one Android arm64 app, and on 58 builds of small Dart
+  programs, some with `--obfuscate`, which all pass every Tier A gate: 36 by the
+  `gen_snapshot` of Flutter 3.47.9 and 3.50.4 for Android arm, arm64 and x86_64, and 22
+  by that of the Dart 3.13.7 and 3.14.4 SDKs for linux arm and arm64, the arm64 ones as
+  ELF and as Mach-O dylibs. No iOS app built by Xcode has been read for these two
+  releases.
+- The 3.14 entry covers stable 3.14.0 to 3.14.4 and the beta 3.14.0-315.3.beta, which all
+  carry one hash.
 - Three entries were registered from beta builds: 2.19.0-444.2.beta, 3.3.0-174.2.beta
   and 3.14. A Flutter beta pins a Dart build of its own, and an app published from it
-  carries that hash.
+  carries that hash. The first of them is also the hash of stable 2.19.0, the Dart of
+  Flutter 3.7.0.
 
 The rule for a new release is three independently built binaries, one of them an
 `--obfuscate` build ([dev/new-dart-version.md](dev/new-dart-version.md)). These entries
