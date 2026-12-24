@@ -168,6 +168,28 @@ class Profile:
     arch: Arch
 
 
+#: FOR_EACH_RAW_FUNCTION_KIND, raw_object.h, in declaration order, as every release from
+#: 2.19.0 to 3.14.5 declares it. Function.kind_tag carries the index in its low five
+#: bits, and this is the numbering the rest of jadart reads (program.py). A release that
+#: declares another list states it on its Epoch, and the fill pass maps each index to
+#: this one by name.
+FUNCTION_KINDS = (
+    "RegularFunction", "ClosureFunction", "ImplicitClosureFunction", "GetterFunction",
+    "SetterFunction", "Constructor", "ImplicitGetter", "ImplicitSetter",
+    "ImplicitStaticGetter", "FieldInitializer", "MethodExtractor",
+    "NoSuchMethodDispatcher", "InvokeFieldDispatcher", "IrregexpFunction",
+    "DynamicInvocationForwarder", "FfiTrampoline", "RecordFieldGetter",
+)
+#: The list from 3.15.0-118.1.beta on: IrregexpFunction is gone (raw_object.h:1408-1440
+#: at that tag against :1392-1426 at 3.14.4), so the three kinds behind it are each one
+#: lower. Sixteen kinds also fit in four bits where seventeen took five (kKindBitSize
+#: is the bit length of the last kind), so the recognizer, the modifier and every flag
+#: of kind_tag sit one bit lower too. Nothing in the stream gets longer or shorter, and
+#: every gate passes on a 3.15 build read the old way: fifty functions of a small
+#: program are then taken for record field getters and no static bit is found.
+_FUNCTION_KINDS_3_15 = tuple(k for k in FUNCTION_KINDS if k != "IrregexpFunction")
+
+
 @dataclass
 class Epoch:
     name: str            # human label
@@ -213,6 +235,10 @@ class Epoch:
     # one (raw_object.h at 3.13.0: type_test_stub and hash at :2984-2985, parameter_types
     # at :3051). The count stays six, so the byte-count checks agree either way.
     ftype_params_index: int = 4
+    # This release's FOR_EACH_RAW_FUNCTION_KIND where it is not FUNCTION_KINDS. Empty
+    # means it is. A gate cannot tell the two apart, so it is read from raw_object.h for
+    # every release (tools/gen_epoch.py prints it).
+    function_kinds: tuple = ()
     # Per-cluster fill-spec overrides, same shape as fillwalk._REFS. The base table holds
     # the 3.2+ shape and an older epoch states its differences here. How many refs a class
     # serializes is set by `VISIT_FROM .. to_snapshot(kFullAOT)` in raw_object.h, so it
@@ -260,6 +286,22 @@ class Epoch:
     # alone. `dart` stays the build the entry was registered from, because the stub and
     # root tables are keyed on it.
     releases: str = ""
+
+    def function_kind_map(self):
+        """None when Function.kind_tag numbers its kinds as FUNCTION_KINDS does, else
+        (bits, map): the width of KindBits in this release and, for each value it can
+        hold, the index of that kind in FUNCTION_KINDS.
+
+        The width is `Utils::BitLength` of the last kind (raw_object.h, kKindBitSize),
+        so a list of sixteen kinds is four bits wide where seventeen take five, and
+        every field above KindBits sits one bit lower. A value this release does not
+        declare maps past the end of FUNCTION_KINDS, which no reader names."""
+        if not self.function_kinds or self.function_kinds == FUNCTION_KINDS:
+            return None
+        canon = {name: i for i, name in enumerate(FUNCTION_KINDS)}
+        bits = (len(self.function_kinds) - 1).bit_length()
+        mapped = [canon[name] for name in self.function_kinds]
+        return bits, tuple(mapped + [31] * ((1 << bits) - len(mapped)))
 
     def typed_data_kind(self, cid: int) -> str | None:
         """'internal' | 'view_or_external' | None, per this epoch's typed-data range."""
@@ -351,6 +393,17 @@ _IDENTIFIED = {
     # but the one a product build carries is empty (_FILL_SIZED).
     "6b959e9909a17b8e29b0663a6d99e646": ("objectheader-3.14", "3.14.0-315.3.beta",
                                          ERA_3_14, 114, 170, 7),
+    # 3.15, from the two betas Flutter 3.51.0-0.1.pre to 3.52.0-0.2.pre pin. Against
+    # 3.14.4 no ReadAlloc or ReadFill changes and class_id.h is the same file. Three
+    # things do change. The roots lose four handles (1694, objstore.ROOTS_3_15).
+    # Function kinds are renumbered (_FUNCTION_KINDS_3_15). And at 235.1 the count of
+    # parent type arguments moves from FunctionType's packed_type_parameter_counts to
+    # Function's packed_fields (raw_object.h:1685-1700 and :3137 at that tag), two
+    # words jadart reads whole and does not decode.
+    "3d20a5ddcccc3190bf086bc37d678162": ("objectheader-3.15", "3.15.0-118.1.beta",
+                                         ERA_3_14, 114, 170, 7),
+    "413824795eb22e1d23e2f5b9bec5c0f8": ("objectheader-3.15", "3.15.0-235.1.beta",
+                                         ERA_3_14, 114, 170, 7),
 }
 
 #: The stable releases that write each hash, as `--version` prints them: the first and
@@ -431,8 +484,6 @@ _NOT_READ = {
     "14a89e27c9943d9a3ccf3fedc7e9261c": "3.13.0-167.1.beta",
     "7a1ea3f6f5cf1089a7f6e55d7f20dbfd": "3.14.0-95.1.beta 3.14.0-95.2.beta",
     "6c91ad5a9463a69a8895df0faf7c02dc": "3.14.0-211.1.beta",
-    "3d20a5ddcccc3190bf086bc37d678162": "3.15.0-118.1.beta",
-    "413824795eb22e1d23e2f5b9bec5c0f8": "3.15.0-235.1.beta 3.15.0-235.2.beta",
 }
 #: The newest tag the two tables know, which bounds what "no release writes this hash"
 #: can mean.
@@ -501,6 +552,7 @@ _FILL_OVERRIDES["objectheader-3.13"] = {
 #: The same four at 3.14: raw_object.h and their clusters in app_snapshot.cc did not
 #: change between 3.13.0 and 3.14.0-315.3.beta (#449).
 _FILL_OVERRIDES["objectheader-3.14"] = _FILL_OVERRIDES["objectheader-3.13"]
+_FILL_OVERRIDES["objectheader-3.15"] = _FILL_OVERRIDES["objectheader-3.13"]
 
 #: Clusters whose objects open with a length that sizes a run of refs, keyed on the
 #: family: name -> (scalars after the length, fixed refs, refs per element). All three are
@@ -528,10 +580,13 @@ _FILL_SIZED = {
 #: LocalVarDescriptor objects, one per entry where 3.13 had a name. The empty one a
 #: product build carries is unchanged, and one with a length is still refused (#449).
 _FILL_SIZED["objectheader-3.14"] = _FILL_SIZED["objectheader-3.13"]
+_FILL_SIZED["objectheader-3.15"] = _FILL_SIZED["objectheader-3.13"]
 #: One snapshot per library, from 3.13 (DESIGN 3). The class alloc, the Closure length and
 #: the Code cluster's two stub refs arrived with it. Each is its own switch on the Epoch,
 #: so a later release can change one of them alone.
-_MERGED = frozenset({"objectheader-3.13", "objectheader-3.14"})
+_MERGED = frozenset({"objectheader-3.13", "objectheader-3.14", "objectheader-3.15"})
+#: Families that number their function kinds differently from FUNCTION_KINDS.
+_KINDS = {"objectheader-3.15": _FUNCTION_KINDS_3_15}
 #: ProgramDeserializationRoots::AddBaseObjects at 3.13.0: null, false, true and the four
 #: sentinels.
 _MERGED_BASE_OBJECTS = 7
@@ -571,6 +626,7 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
         objpool_has_behavior=(_name not in _PRE_BEHAVIOUR),
         fill_overrides=_FILL_OVERRIDES.get(_name, {}),
         fill_sized=_FILL_SIZED.get(_name, {}),
+        function_kinds=_KINDS.get(_name, ()),
         merged=(_name in _MERGED),
         base_objects=(_MERGED_BASE_OBJECTS if _name in _MERGED else None),
         class_alloc_predefined=(_name not in _MERGED),

@@ -9,6 +9,7 @@ source we can fetch by tag:
   td_int8_cid           cid of TypedDataInt8ArrayCid, the typed-data anchor
   td_byte_data_view_cid cid of ByteDataViewCid, where the typed-data range ends
   tag layout            the ClassIdTag position/width asserted in raw_object.h
+  function_kinds        FOR_EACH_RAW_FUNCTION_KIND, where it is not the usual list
 
 What it does not derive is the per-cluster read grammar. `grammars` is emitted empty, so a
 generated epoch refuses to parse until someone has validated it. A profile that claimed
@@ -59,6 +60,20 @@ def tag_layout(tag: str):
     return val(m.group(1)), val(m.group(2))
 
 
+def function_kinds(src: str) -> tuple:
+    """FOR_EACH_RAW_FUNCTION_KIND of a raw_object.h, in declaration order.
+
+    Function.kind_tag carries the index, and the list is not part of anything a gate
+    checks: Dart 3.15 removed IrregexpFunction and every gate still passed with the
+    old numbers. So it is read for every release and compared."""
+    m = re.search(r"#define FOR_EACH_RAW_FUNCTION_KIND\(V\)(.*?)\n\s*\n", src, re.S)
+    if not m:
+        return ()
+    body = re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
+    body = re.sub(r"//[^\n]*", "", body)
+    return tuple(re.findall(r"\bV\((\w+)\)", body))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="generate a jadart Epoch from SDK source")
     ap.add_argument("--tag", required=True, help="Dart SDK tag, e.g. 3.11.5")
@@ -87,6 +102,16 @@ def main(argv=None) -> int:
         print(f'        # ClassIdTag did not parse out of raw_object.h; verify by hand')
     print(f'        num_predefined_cids={len(names)},')
     print(f'        td_int8_cid={td8}, td_byte_data_view_cid={bdv}, td_stride=4,')
+    kinds = function_kinds(fetch(args.tag, "raw_object.h").decode("utf-8", "replace"))
+    sys.path.insert(0, os.path.dirname(HERE))
+    from jadart.versions import FUNCTION_KINDS
+    if not kinds:
+        print(f'        # FOR_EACH_RAW_FUNCTION_KIND did not parse; read it by hand')
+    elif kinds != FUNCTION_KINDS:
+        print(f'        # not versions.FUNCTION_KINDS: {len(kinds)} kinds, without '
+              f'{sorted(set(FUNCTION_KINDS) - set(kinds))}, with '
+              f'{sorted(set(kinds) - set(FUNCTION_KINDS))}')
+        print(f'        function_kinds={kinds!r},')
     print(f'        # Empty on purpose. The cluster read grammar is not derivable from')
     print(f'        # source here, so this profile refuses every target until someone has')
     print(f'        # run `jadart --verify` on a real binary and seen the Tier-A gates pass.')

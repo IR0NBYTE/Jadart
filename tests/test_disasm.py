@@ -1238,8 +1238,9 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else(monkeypat
         assert "RODataDeserializationCluster" not in str(e.value)
     monkeypatch.setitem(versions._EPOCHS, DART_3_13, epoch)
     order = versions.known_epochs()
-    assert [e.dart for e in order[order.index(epoch) + 1:]] == ["3.14.0-315.3.beta"], (
-        "3.13.0 is the newest stable release registered, and the 3.14 beta follows it")
+    assert [e.dart for e in order[order.index(epoch) + 1:]] == [
+        "3.14.0-315.3.beta", "3.15.0-118.1.beta", "3.15.0-235.1.beta"], (
+        "3.14 and the two 3.15 betas follow 3.13")
 
     # The cid table is 3.12's with LinkedHashBase given a cid at 96 and everything from
     # there up one higher (class_id.h at 3.13.0, through tools/gen_cids.py).
@@ -1589,7 +1590,8 @@ def test_dart_3_14_beta_is_registered_with_its_shifted_class_ids():
                for c in range(28, 176)), "one insertion, nothing else"
     assert epoch.td_int8_cid == ERA_3_13.cid("TypedDataInt8ArrayCid") + 1 == 114
     assert epoch.td_byte_data_view_cid == 170 and epoch.tag.immutable_bit == 7
-    assert epoch.merged and versions.known_epochs()[-1] is epoch
+    assert epoch.merged and epoch in versions.known_epochs()
+    assert epoch.function_kind_map() is None, "seventeen kinds, as since 2.19"
     # No ReadFill an AOT snapshot reaches changed, so every switch 3.13 needed holds.
     e13 = versions._EPOCHS[DART_3_13]
     assert epoch.fill_sized == e13.fill_sized and "ClosureCid" in epoch.fill_sized
@@ -1778,3 +1780,75 @@ def test_a_decoder_that_does_not_import_keeps_no_frame_of_its_importer():
                          env=dict(os.environ, PYTHONPATH=top), capture_output=True,
                          text=True, timeout=120)
     assert out.stdout == "ok\n", out.stdout + out.stderr[-2000:]
+
+
+def test_dart_3_15_beta_is_registered_with_its_function_kinds():
+    """Dart 3.15 removed IrregexpFunction from the function kinds, so the three kinds
+    behind it are one lower and the kind field is four bits wide where it was five.
+
+    Nothing in the stream changes length and every gate passed on thirty builds of each
+    beta read the 3.14 way, which took some fifty functions of a small program for
+    record field getters and found no static bit. So the list is on the Epoch, and the
+    fill pass hands every reader the numbering and the layout they already know."""
+    from types import SimpleNamespace
+    from jadart import fillwalk, versions
+    from jadart.objstore import LAYOUTS
+    from jadart.vmstubs import THREAD_JUMPS, THREAD_SLOTS, X64_THREAD
+
+    usual = versions.FUNCTION_KINDS
+    assert len(usual) == 17 and usual[13] == "IrregexpFunction"
+    e14 = versions._EPOCHS[DART_3_14_BETA]
+    betas = {"3d20a5ddcccc3190bf086bc37d678162": "3.15.0-118.1.beta",
+             "413824795eb22e1d23e2f5b9bec5c0f8": "3.15.0-235.1.beta"}
+    for h, tag in betas.items():
+        epoch = versions._EPOCHS[h]
+        assert (epoch.name, epoch.dart) == ("objectheader-3.15", tag)
+        assert epoch.cid_table is e14.cid_table and epoch.merged
+        assert epoch.fill_sized == e14.fill_sized
+        assert epoch.fill_overrides == e14.fill_overrides
+        assert epoch.function_kinds == usual[:13] + usual[14:]
+        bits, to = epoch.function_kind_map()
+        assert bits == 4 and len(to) == 16
+        assert to[:13] == tuple(range(13)) and to[13:] == (14, 15, 16)
+        assert [usual[i] for i in to[13:]] == [
+            "DynamicInvocationForwarder", "FfiTrampoline", "RecordFieldGetter"]
+        roots = LAYOUTS[tag]
+        assert epoch.roots is roots and roots.count == 1694 == e14.roots.count - 4
+        assert len(roots.stubs) == 176 and roots.class_base == 1361
+        assert roots.class_cids == e14.roots.class_cids
+        assert THREAD_JUMPS[tag] == THREAD_JUMPS[e14.dart]
+        assert THREAD_SLOTS[tag] == THREAD_SLOTS[e14.dart]
+        assert X64_THREAD[tag] == X64_THREAD[e14.dart]
+        for features in ("product arm64 android compressed-pointers",
+                         "product x64 android compressed-pointers",
+                         "product arm android no-compressed-pointers"):
+            assert versions.resolve(h, features).epoch is epoch
+        assert h not in versions._NOT_READ
+    assert versions.known_epochs()[-1].dart == "3.15.0-235.1.beta"
+
+    class Stream:
+        def __init__(self, values):
+            self.values = list(values)
+
+        def take(self):
+            return self.values.pop(0)
+        read_ref_id = read_unsigned = read_int = take
+
+    def kind_tags(epoch, written):
+        """What the fill pass records for Functions written with these kind_tags."""
+        stream = []
+        for tag in written:
+            stream += [1, 2, 3, 4, 0, tag]      # four refs, code_index, kind_tag
+        cl = SimpleNamespace(name="FunctionCid", count=len(written), start_ref=10)
+        functions = []
+        fillwalk._fill_refs(Stream(stream), cl, fillwalk._REFS["FunctionCid"],
+                            functions, [], None, None,
+                            {"epoch": epoch, "fdata": {}, "fsig": {}, "ftparams": {}})
+        return [kt for _ref, _name, _owner, kt in functions]
+
+    epoch = versions._EPOCHS["413824795eb22e1d23e2f5b9bec5c0f8"]
+    above = 0b1011 << 4                        # what 3.15 writes above its four bits
+    assert kind_tags(epoch, [above | 14, above | 13, 12, 15, 0b1 << 4]) == [
+        0b1011 << 5 | 15, 0b1011 << 5 | 14, 12, 16, 0b1 << 5]
+    # A release with the usual list is recorded as written.
+    assert kind_tags(e14, [above | 14, 16]) == [above | 14, 16]

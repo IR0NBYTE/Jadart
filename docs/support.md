@@ -37,7 +37,8 @@ builds made here, not an app from a store: see below.
 
 Dart 2.19.0 to 3.14.5 are read, which is every Dart a Flutter stable release from 3.7.0
 on has shipped: twenty format entries, each tested on a real binary. `jadart --version`
-names the stable releases behind each entry.
+names the stable releases behind each entry. Two more entries read the Dart 3.15 betas
+that Flutter's beta channel pins.
 
 - Thirteen are also tested on a 32-bit build: 2.19.6, 3.0.6, 3.1.5, 3.2.6, 3.3.4, 3.4.4,
   3.5.4, 3.6.2, 3.7.2, 3.9.2, 3.10.9, 3.11.5 and 3.12.2.
@@ -49,6 +50,14 @@ names the stable releases behind each entry.
   releases.
 - The 3.14 entry covers stable 3.14.0 to 3.14.5 and the beta 3.14.0-315.3.beta, which all
   carry one hash.
+- The 3.15 betas, 3.15.0-118.1.beta (Flutter 3.51.0-0.1.pre to 0.3.pre) and
+  3.15.0-235.1.beta and 235.2.beta (Flutter 3.52.0-0.1.pre and 0.2.pre), are tested on
+  78 builds of small Dart programs, some with `--obfuscate`, which all pass every Tier A
+  gate: 60 by the `gen_snapshot` of Flutter 3.51.0-0.3.pre and 3.52.0-0.2.pre for
+  Android arm, arm64 and x86_64, and 18 by that of the two Dart SDKs for linux arm64,
+  as ELF and as Mach-O dylibs. No published app and no build made by `flutter build`
+  or Xcode has been read. Stable 3.15 is not out: if its hash differs it is refused
+  until it is registered.
 - Three entries were registered from beta builds: 2.19.0-444.2.beta, 3.3.0-174.2.beta
   and 3.14. A Flutter beta pins a Dart build of its own, and an app published from it
   carries that hash. The first of them is also the hash of stable 2.19.0, the Dart of
