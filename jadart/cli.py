@@ -227,9 +227,27 @@ def cmd_info(args) -> int:
 
 def cmd_classes(args) -> int:
     """Tier 0: the recovered class and member skeleton."""
-    from .program import recover_program, emit_tier0
+    from .program import build_program, recover_program, emit_tier0
+    note = None
     try:
-        prog = recover_program(args.libapp)
+        if getattr(args, "sigs", None):
+            # with the identifiers a reference names, as every other listing has them
+            from .signatures import identifier_note
+            _image, fr, hdr = _load(args)
+            prog = build_program(fr, hdr)
+            note = identifier_note(fr)
+            from .identifiers import spellings
+            asked = spellings(fr, args.filter) if args.filter else []
+            if len(asked) > 1:
+                # A recovered name typed unmarked, or as the binary has it, reads as
+                # the printed one. A filter is a part of a name, so the first spelling
+                # that is a whole name of a class decides; else it stays as typed.
+                whole = {k.name for k in prog.user_classes()}
+                from .disasm import bare_name
+                whole |= {bare_name(n) for n in whole}
+                args.filter = next((s for s in asked if s in whole), args.filter)
+        else:
+            prog = recover_program(args.libapp)
     except JadartError as e:
         return _fail(e)
 
@@ -245,12 +263,15 @@ def cmd_classes(args) -> int:
         keep = [k for k in ucs if not args.filter or args.filter in (k.name or "")]
         return emit({"ok": True, "epoch": prog.epoch_name, "dart": prog.dart,
                      "count": len(keep),
+                     **({"notes": [note.lstrip("; ")]} if note else {}),
                      "classes": [{"name": k.name, "superclass": k.super_name,
                                   "library": k.library,
                                   "members": [{"name": m.name, "kind": m.kind}
                                               for m in k.members]} for k in keep]})
     print(comment(f"// jadart Tier 0 skeleton  "
                   f"(epoch {prog.epoch_name}, dart {prog.dart})"))
+    if note:
+        print(comment("// " + note.lstrip("; ")))
     print(comment(f"// {len(ucs)} named classes, {nmembers} members, "
                   f"{len(prog.strings)} strings recovered") + "\n")
     print(emit_tier0(prog, name_filter=args.filter))
@@ -832,12 +853,17 @@ def cmd_decompile(args) -> int:
     try:
         out = decompile_class(args.libapp, args.klass,
                               structured=args.tier >= 2, tier=args.tier,
-                              sigs=getattr(args, "sigs", None))
+                              sigs=getattr(args, "sigs", None),
+                              sigs_any_release=getattr(args, "sigs_any_release",
+                                                       False))
     except JadartError as e:
         return _fail(e)
     except SeveralClasses as e:
         why = (f"{args.klass!r} names {len(e.names)} classes: give one with its key, "
                + ", ".join(e.names))
+        if e.same:
+            why = (f"{args.klass!r} is the recovered name of {len(e.names)} classes, "
+                   f"and none is chosen: " + ", ".join(e.names))
         if getattr(args, "json", False):
             return emit({"ok": False, "class": args.klass, "tier": args.tier,
                          "lines": [], "error": why, "matches": e.names}, EXIT_MISS)
@@ -1993,8 +2019,13 @@ def _xrefs_filter_class(fr, hdr, refs, class_name):
     # Every class of that name, not the first: two libraries can each have a `Row`, and
     # each library has a `::` for its top-level functions, which is the class `xrefs`
     # prints for them. A private name counts with its library key or without.
-    class_refs = {k.ref for k in prog.classes
-                  if k.name and same_name(class_name, k.name)}
+    from .identifiers import spellings
+    class_refs = set()
+    for spelled in spellings(fr, class_name):
+        class_refs = {k.ref for k in prog.classes
+                      if k.name and same_name(spelled, k.name)}
+        if class_refs:
+            break
     if not class_refs:
         return None, 0
 
@@ -2660,6 +2691,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-f", "--filter", metavar="STR", help="keep only matching names")
     p.add_argument("-l", "--library", metavar="URL",
                    help="keep only classes declared in a matching library")
+    _add_sigs(p)
     p.set_defaults(func=cmd_classes)
 
     p = _add(sub, common, "functions", "every function in the image, with call counts")

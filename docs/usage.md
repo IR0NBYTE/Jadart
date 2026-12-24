@@ -366,6 +366,15 @@ ha           alignment~                argument          3    2  argument
   or field name, as an argument name at a call. `symbols -j` lists each under
   `identifiers` with its `witnesses` and `references`, and gives a function named this
   way the origin `identifier`. `hook` takes the same names.
+- Every command that takes `--sigs` prints it so: `classes`, `decompile`, `lift`,
+  `disasm`, `xrefs`, `functions`, `symbols` and `export`. A recovered name can be asked
+  for three ways, and each finds the same thing: as printed (`State~`), without the
+  mark (`State`), and as the binary has it (`Xy`). The same holds for the class in
+  `Class.name` and for `xrefs --class`. A name as typed is tried first, so a class
+  that is really called `State` is not hidden by a recovered one.
+- The obfuscator gives a name one word wherever it is declared, so two classes of one
+  name in two libraries are recovered as one name. `decompile` then lists them with
+  their libraries and prints neither.
 - A string is never changed. Only the name of a class, function, field or argument is.
 - A reference witnesses no class of its own app, the package of its `main`. Two apps
   started from one template hold the same code for a root widget each named itself.

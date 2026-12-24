@@ -702,6 +702,19 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
     """Resolve a function name, or an address, to its (name, CodeRange) pairs. Returns []
     if unresolved.
 
+    Where `fr` holds recovered identifiers a name is taken as typed, and then with a
+    recovered name unmarked or as the binary has it (identifiers.spellings)."""
+    from .identifiers import spellings
+    for spelled in spellings(fr, name):
+        out = _named_ranges(image, fr, spelled)
+        if out:
+            return out
+    return []
+
+
+def _named_ranges(image: InstrImage, fr, name: str) -> list:
+    """named_ranges for one spelling of the name.
+
     Three forms are tried, in this order:
 
     An address (`0x1eebac`, the virtual address Jadart prints, or the older

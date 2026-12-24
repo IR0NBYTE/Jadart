@@ -609,6 +609,33 @@ def renamed(fr, found: Recovered):
     return out
 
 
+def spellings(fr, asked: str) -> list:
+    """The ways to look `asked` up in `fr`, the one typed first.
+
+    A recovered identifier is printed as `State~`. A person may type that, or `State`,
+    or the name the binary has (`Xy`, which the output of another tool or of a run
+    without `--sigs` shows). Each reads as the printed spelling, part by part, so
+    `Xy.build` and `State.build` both ask for `State~.build`. Without recovered
+    identifiers this is `[asked]`."""
+    found = getattr(fr, "recovered", None)
+    out = [asked]
+    if found is None or not found.names or not asked:
+        return out
+    back = {i.recovered for i in found.names.values()}
+
+    def mark(text):
+        return re.sub(r"[A-Za-z_$][A-Za-z0-9_$]*(?!~)(?![A-Za-z0-9_$])",
+                      lambda m: m.group() + MARK if m.group() in back else m.group(),
+                      text)
+    for other in (mark(asked), _marked(found, asked)):
+        if other and other not in out:
+            out.append(other)
+            more = mark(other)
+            if more not in out:
+                out.append(more)
+    return out
+
+
 def listing(fr) -> list:
     """Every recovered identifier of `fr` with its evidence, for a document: the name
     in this binary, the recovered one, what the witnesses saw it name, how many
