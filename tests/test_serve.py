@@ -101,7 +101,7 @@ def test_a_session_does_the_setup_once(monkeypatch):
     counted(disasm, "_pool_label")                 # the pool map, per entry
     counted(callgraph, "_read_words")              # the call graph, per code range
     counted(disasm, "_pool_loads")                 # the scan for what loads a pool entry
-    lines = [["lift", CLEAN, "benchWithdraw"], ["lift", CLEAN, "build"],
+    lines = [["lift", CLEAN, "benchWithdraw"], ["lift", CLEAN, "build", "--all"],
              ["disasm", CLEAN, "benchWithdraw"], ["decompile", CLEAN, "BenchAccount"],
              ["xrefs", CLEAN, "function", "benchWithdraw"],
              ["xrefs", CLEAN, "string", "bench"], ["xrefs", CLEAN, "string", "flutter"],

@@ -787,3 +787,86 @@ def test_output_with_no_room_is_reported_as_that_and_not_as_a_bug(monkeypatch):
     assert rc == cli.EXIT_INTERNAL and "internal error: OSError" in err, err
     rc, err = run(["info", CLEAN], io.StringIO())
     assert (rc, err) == (0, "")
+
+
+def _ranges(name):
+    from jadart.disasm import load_instructions, named_ranges
+    image, fr, _hdr = load_instructions(CLEAN)
+    return [(nm, image.anchor_va + cr.pc_offset)
+            for nm, cr in named_ranges(image, fr, name)]
+
+
+def test_a_function_is_found_by_class_and_name():
+    """`xrefs` prints a caller as `Class.name`, and docs/usage.md says a function may be
+    given that way. constructs.dart declares `benchWithdraw` in `BenchAccount` and
+    `benchRunAll` at the top level, which `xrefs` prints as `::.benchRunAll`."""
+    _needs_capstone()
+    one = _ranges("benchWithdraw")
+    assert one == [("benchWithdraw", 0x1eebac)]
+    assert _ranges("BenchAccount.benchWithdraw") == one
+    assert _ranges("::.benchRunAll") == _ranges("benchRunAll") != []
+    # the class is matched whole, and the function has to be that class's
+    assert _ranges("Bench.benchWithdraw") == []
+    assert _ranges("BenchAccount.bench") == []
+    assert _ranges("FormatException.benchWithdraw") == []
+    # a constructor's name holds its class: with the class doubled, as xrefs prints it
+    ctor = _ranges("FormatException.")
+    assert len(ctor) == 1 and _ranges("FormatException.FormatException.") == ctor
+
+
+def test_a_private_name_needs_no_library_key():
+    """main.dart declares `_FluBenchPageState` with a `build`. Its name in the binary
+    ends in a key, `@310063981`, that nobody types. Of the 90 functions called `build`
+    the class picks one."""
+    _needs_capstone()
+    full = _ranges("_FluBenchPageState@310063981.build")
+    assert full == [("build", 0x1ee3e4)]
+    assert _ranges("_FluBenchPageState.build") == full
+    # a key that is given has to be the right one
+    assert _ranges("_FluBenchPageState@1.build") == []
+    # the key may be left out in the middle of a function's own name too
+    grow = _ranges("_growToNextCapacity@0150898")
+    assert len(grow) == 1 and _ranges("_GrowableList._growToNextCapacity") == grow
+
+
+def test_a_name_many_functions_carry_is_answered_with_the_list(capsys):
+    """`lift FILE build` printed 90 bodies. It lists the 90 with their addresses and
+    exits as a miss does; `--all` prints them, and a name with few matches still prints
+    every one."""
+    _needs_capstone()
+    from jadart.cli import main, MANY_MATCHES
+    assert main(["lift", CLEAN, "build"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "'build' names 90 functions" in err and "--all" in err
+    assert "0x1ee3e4    _FluBenchPageState@310063981.build  " \
+           "package:flubench_corpus/main.dart" in err
+    assert main(["-j", "disasm", CLEAN, "build"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["ok"] is False and doc["count"] == 90 and doc["functions"] == []
+    assert {"va": 0x1ee3e4, "pc_offset": 0x1ee3e4 - 0x136a80,
+            "name": "_FluBenchPageState@310063981.build",
+            "library": "package:flubench_corpus/main.dart"} in doc["matches"]
+    assert main(["-j", "disasm", CLEAN, "build", "--all"]) == 0
+    assert json.loads(capsys.readouterr().out)["count"] == 90
+    # `_run` is three functions, under the bound: printed as before
+    assert len(_ranges("_run")) == 3 <= MANY_MATCHES
+    assert main(["-j", "lift", CLEAN, "_run"]) == 0
+    assert json.loads(capsys.readouterr().out)["count"] == 3
+    # one function by its class
+    assert main(["lift", CLEAN, "_FluBenchPageState.build"]) == 0
+    assert capsys.readouterr().out.startswith("// build()  0x1ee3e4  (488 bytes)")
+
+
+def test_decompile_takes_a_private_class_without_its_key(capsys):
+    _needs_capstone()
+    from jadart.cli import main
+    assert main(["decompile", CLEAN, "_FluBenchPageState", "-t", "1"]) == 0
+    assert "class _FluBenchPageState@310063981 extends State {" in capsys.readouterr().out
+    # three private classes of three libraries share this name: none is picked for you
+    assert main(["decompile", CLEAN, "_UnspecifiedTextScaler"]) == 1
+    err = capsys.readouterr().err
+    assert "names 3 classes" in err and "_UnspecifiedTextScaler@151282825" in err
+    assert main(["decompile", CLEAN, "_UnspecifiedTextScaler@151282825", "-t", "1"]) == 0
+    capsys.readouterr()
+    assert main(["decompile", CLEAN, "_NoSuchClass"]) == 1
