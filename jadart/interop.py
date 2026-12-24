@@ -416,9 +416,12 @@ def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
                   "?? q!!"]
     # The bytes are compared as p8 text. A [4:addr] read in an expression can return the
     # value of an earlier read (radare2 6.0.9), which would refuse a correct binary.
+    # The bytes read come last on the line: radare2 5.5.0, the one in Ubuntu 24.04,
+    # leaves a space after a substitution that more text follows, and then no binary
+    # compares equal.
     for c in _checks(image, syms):
         where = f"{flag}+0x{c['off']:x}"
-        test = f"?== `p8 {len(c['hex']) // 2} @ {where}` {c['hex']}"
+        test = f"?== {c['hex']} `p8 {len(c['hex']) // 2} @ {where}`"
         lines += [test,
                   f"?? ?e jadart: code bytes at {where} differ, wrong binary, nothing applied",
                   test,

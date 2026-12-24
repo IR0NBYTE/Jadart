@@ -98,6 +98,15 @@ def test_r2_script_guards_and_escaping():
     # comments carry the name as base64, so `CCu` lines never hold the raw name
     assert "CCu base64:" in script
     assert "e anal.limits=true" in script       # each range analysed in its own bounds
+    # radare2 5.5.0 leaves a space after a `...` that more text follows, so a line
+    # with the bytes read first refused every binary. They are read last on the line.
+    tests = [ln for ln in script.splitlines() if ln.startswith("?== ")]
+    assert len(tests) >= 2 and len(tests) % 2 == 0
+    for ln in tests:
+        _cmd, want, read = ln.split(" ", 2)
+        assert set(want) <= set("0123456789abcdef") and len(want) % 2 == 0
+        assert read.startswith(f"`p8 {len(want) // 2} @ obj.") and read.endswith("`")
+        assert read.count("`") == 2
 
 
 def test_scripts_refuse_a_hostile_name_on_the_command_line():
