@@ -622,6 +622,37 @@ def test_a_throw_of_a_value_made_once_prints_the_value():
 
 
 
+def test_a_mistyped_command_is_called_that_with_the_nearest_ones(tmp_path, monkeypatch):
+    """`jadart clases libapp.so` was read as the older form, `jadart <file> --flag`, and
+    answered with that form's usage, which names no command."""
+    from helpers import _fresh
+    monkeypatch.chdir(tmp_path)
+    for word, near in (("clases", "classes"), ("lifft", "lift"), ("xref", "xrefs"),
+                       ("Info", "info"), ("decompil", "decompile")):
+        rc, out, err = _fresh([word, CLEAN])
+        assert rc == 2 and out == "", (word, rc, out)
+        assert err.startswith(f"jadart: unknown command '{word}'; did you mean {near}")
+        assert err.count("\n") == 1 and "--tier0" not in err, err
+    rc, out, err = _fresh(["zzzzqq", CLEAN])
+    assert rc == 2 and "unknown command 'zzzzqq'; the commands are behavior, " in err
+    rc, out, err = _fresh(["clases", "-j", CLEAN])
+    doc = json.loads(out)
+    assert rc == 2 and err == "" and doc["ok"] is False and doc["exit"] == 2
+    assert doc["type"] == "UsageError"
+    assert "did you mean classes" in doc["error"]
+    # The older form still runs: a path, and a bare word that is a file here. A path
+    # that is not there is reported as that file.
+    rc, out, err = _fresh([CLEAN, "--tier0", "--filter", "BenchAccount"])
+    assert rc == 0 and "class BenchAccount {" in out
+    os.symlink(CLEAN, tmp_path / "clases")
+    rc, out, err = _fresh(["clases"])
+    assert rc == 0 and "[isolate] snapshot" in out, err
+    rc, out, err = _fresh(["missing.so", "--tier0"])
+    assert rc == 2 and err == "jadart: missing.so: no such file or directory\n"
+    rc, out, err = _fresh(["lib/missing", "--tier0"])
+    assert rc == 2 and err == "jadart: lib/missing: no such file or directory\n"
+
+
 def test_a_command_line_refused_with_json_asked_for_is_a_json_document():
     """`-j` promises that a failure is JSON too, so a script never reads stderr. A line
     the parser refused printed its usage on stderr and nothing on stdout."""
