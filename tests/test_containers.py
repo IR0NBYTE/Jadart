@@ -793,6 +793,11 @@ def test_the_next_step_names_the_flutter_releases_of_dart_2_13_to_2_18(tmp_path)
     # tier 3 is not built for Dart 2.17, so `export` would only refuse: not printed
     assert "     jadart symbols APP --sigs flutter-3.0.5.sig" in lines
     assert not any("export" in line for line in lines)
+    # 2.18 is lifted on arm64 and on no other machine
+    old = next(e for e in versions.known_epochs() if e.dart == "2.18.6")
+    said = {m: any("jadart export" in line for line in next_steps(
+        src, flutter_release(src, old), old, m)) for m in ("arm64", "x64", "arm")}
+    assert said == {"arm64": True, "x64": False, "arm": False}, said
     new = next(e for e in versions.known_epochs() if e.dart == "3.12.2")
     assert "     jadart export APP -o out --sigs reference.sig" in next_steps(
         open_source(_apk(tmp_path, None)), flutter_release(open_source(

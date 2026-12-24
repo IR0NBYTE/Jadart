@@ -367,12 +367,11 @@ _MOV_MASK, _MOVZ64, _MOVK64 = 0xFF800000, 0xD2800000, 0xF2800000
 #: immediate in the body that happens to carry the right bits.
 _TAGS_REG = 2
 
-#: The two fields of UntaggedObject::tags_ this reads. The class id is bits 12..31, which
-#: `expr.detect_dispatch` extracts with `ubfx cid, tags, #0xc, #0x14` on every epoch the
-#: lifter runs on. The size tag is bits 8..11, holding instance_size / kObjectAlignment,
-#: and 0 where the size does not fit in four bits.
-_CID_POS, _CID_BITS = 12, 20
-_SIZE_POS, _SIZE_BITS = 8, 4
+#: The two fields of UntaggedObject::tags_ this reads are where the release has them
+#: (Epoch.cid_tag_shift and cid_tag_bits): the class id in bits 12..31 from 2.19 on and
+#: 16..31 through 2.18, and under it from bit 8 the size tag, which holds instance_size
+#: / kObjectAlignment and 0 where the size does not fit.
+_SIZE_POS = 8
 
 #: How far into a stub the tags word is looked for. The stubs read on 3.12.2 are three or
 #: five instructions long.
@@ -894,7 +893,10 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
     cws = arch.compressed_word_size
     align = arch.word_size * 2          # kObjectAlignment, 2 * kWordSize
     cls_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}
-    out.cid_table = getattr(getattr(image, "epoch", None), "cid_table", None)
+    epoch = getattr(image, "epoch", None)
+    out.cid_table = getattr(epoch, "cid_table", None)
+    cid_pos, cid_bits = (getattr(epoch, "cid_tag_shift", 12),
+                         getattr(epoch, "cid_tag_bits", 20))
     seen: dict = {}
     for _ref, owner, _ci in fr.codes:
         cid = cls_cid.get(owner)
@@ -929,7 +931,7 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
         if tags is None:
             out.unreadable += 1
             continue
-        if ((tags >> _CID_POS) & ((1 << _CID_BITS) - 1)) != cid:
+        if ((tags >> cid_pos) & ((1 << cid_bits) - 1)) != cid:
             out.disagreed += 1
             continue
         out.confirmed += 1
@@ -938,7 +940,7 @@ def recover_allocations(image, fr, layout: FieldLayout) -> AllocLayout:
             out.unreadable += 1
             continue
         size = sizes[0] * cws
-        tag = (tags >> _SIZE_POS) & ((1 << _SIZE_BITS) - 1)
+        tag = (tags >> _SIZE_POS) & ((1 << (cid_pos - _SIZE_POS)) - 1)
         if tag and tag * align != size:
             out.size_disagreed += 1
             continue
@@ -1103,7 +1105,7 @@ def recover_accessors(image, fr, layout: FieldLayout) -> AccessorNames:
             continue
         got = _receiver_accesses(
             _lifted(image, [r for r in dis if r[0] >= cr.pc_offset + skip]),
-            _ACCESSOR_ARGS[kind], arch.name)
+            _ACCESSOR_ARGS[kind], arch)
         if got is None:
             out.declined += 1
             continue
@@ -1142,7 +1144,7 @@ def _lifted(image, dis) -> list:
     return [r[:3] for r in x64lift.bare(image, dis)]
 
 
-def _receiver_accesses(dis, nargs: int, arch: str = "arm64"):
+def _receiver_accesses(dis, nargs: int, arch="arm64"):
     """{("ld" | "st", byte offset)} for the accesses `dis` makes through the receiver, or
     None where that cannot be said.
 
@@ -1165,8 +1167,8 @@ def _receiver_accesses(dis, nargs: int, arch: str = "arm64"):
     register with an index or a writeback it cannot read makes the answer None, because
     that access could be the one that matters."""
     from .cfg import TRAPS, build_cfg
-    from .expr import TARGETS, use_target
-    with use_target(TARGETS[arch]):
+    from .expr import target_of, use_target
+    with use_target(target_of(arch)):
         return _receiver_walk([(a, mn, op, "") for a, mn, op in dis], nargs, build_cfg,
                               TRAPS)
 
@@ -1430,9 +1432,10 @@ def _stub_accepts(dis, smi_cid: int, null_cid: int):
 
     Every path is followed, with the constraint its branches put on x0's class id: the
     Smi test of bit 0, the null test against NULL_REG (x22), and compares of the class
-    id loaded from x0's header, `ldur xT, [x0, #-1]; ubfx xC, xT, #0xc, #0x14`, biased
-    by a `sub`. A path that reaches `ret` adds its constraint to the answer. A path
-    that ends in `br` through a word the thread holds, `ldr x16, [THR, #k]` or a Code
+    id loaded from x0's header (`expr.class_id_step`), `ldur xT, [x0, #-1]; ubfx xC,
+    xT, #0xc, #0x14` from 2.19 on, biased by a `sub`. A path that reaches `ret` adds
+    its constraint to the answer. A path that ends in `br` through a word the thread
+    holds, `ldr x16, [THR, #k]` or a Code
     loaded off the thread and its entry point, hands the instance to the runtime's
     check against the type in x8 and adds nothing. A call, a branch out of the stub, or
     a write to a register TypeTestABI preserves refuses the stub, and nothing is proved
@@ -1513,12 +1516,9 @@ def _stub_accepts(dis, smi_cid: int, null_cid: int):
             d = E.canon(ops[0])
             if m and m[2] is None and op.find("]!") < 0 and len(ops) == 2:
                 base, disp = m[0], m[1]
-                if base == "x0" and disp == -1 and mn in ("ldr", "ldur"):
-                    R[d] = ("tags",)
-                    go(i + 1)
-                    continue
-                if base == "x0" and disp == 1 and mn in ("ldrh", "ldurh"):
-                    R[d] = ("cid", 0)
+                step = E.class_id_step(mn, ops, m) if base == "x0" else None
+                if step is not None:
+                    R[d] = ("tags",) if step[0] == "tags" else ("cid", 0)
                     go(i + 1)
                     continue
                 if base == "x26" and mn in ("ldr", "ldur") and ops[0][:1] == "x":
@@ -1533,7 +1533,7 @@ def _stub_accepts(dis, smi_cid: int, null_cid: int):
                     continue
         if mn == "ubfx" and len(ops) == 4:
             d, s = E.canon(ops[0]), E.canon(ops[1])
-            if R.get(s) == ("tags",) and E._imm(ops[2]) == 0xc and E._imm(ops[3]) == 0x14:
+            if R.get(s) == ("tags",) and E.class_id_step(mn, ops) is not None:
                 R[d] = ("cid", 0)
                 go(i + 1)
                 continue
@@ -1697,10 +1697,10 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
         out.refused = "no class id table for this release"
         return out
     from .disasm import disassemble_range, function_name_by_pc, pool_byte_offset
-    from .expr import TARGETS, use_target
+    from .expr import target_of, use_target
 
     def accepts(cr):
-        with use_target(TARGETS[arch.name]):
+        with use_target(target_of(arch)):
             return _stub_accepts(_lifted(image, disassemble_range(image, cr)),
                                  out.smi_cid, out.null_cid)
     cws = arch.compressed_word_size
@@ -1890,8 +1890,9 @@ def cast_accesses(blocks, entry, casts: CastLayout, cross=None, moves=None, clas
         called through its entry point (`_INDIRECT`), the call a destination with type
         arguments gets. `recover_casts` has read the code of the first two kinds, and
         one that did not read is not taken for a stub here.
-      * An inline class-id check that jumps to the same instruction, `ldur xT, [xV,
-        #-1]; ubfx xC, xT, #0xc, #0x14; [sub xC, xC, #lo;] cmp xC, #n; b.eq|b.ls`, for
+      * An inline class-id check that jumps to the same instruction, the load of the
+        class id (`expr.class_id_step`) and then `[sub xC, xC, #lo;] cmp xC, #n;
+        b.eq|b.ls`, for
         the value in xV, when every class id it accepts passes `_cid_ok`. An id that
         does not is a counterexample, and the cast then seeds nothing at all. The Smi
         test `LoadClassIdMayBeSmi` puts in front, `mov xC, #kSmiCid; tbz wV, #0`, is
@@ -2236,9 +2237,10 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                         found.add((a, base, disp + 1 + w, cs))
             clobber(defs, a)
             if load and not pair and plain and bv is not None:
-                if disp == -1 and w == 8:
+                step = E.class_id_step(mn, ops)
+                if step is not None and step[0] == "tags" and w == 8:
                     sym[regs[0]] = ("tags", bv)
-                elif disp == 1 and w == 2 and mn in ("ldrh", "ldurh"):
+                elif step is not None and step[0] == "load":
                     sym[regs[0]] = ("cid", bv)
             pv = sym.get(base) if base == E._T.tts_type else None
             if (load and not pair and plain and disp == 7 and w == 8 and pv
@@ -2330,8 +2332,7 @@ def _cast_pass(blocks, entry, casts, sites, declined, cross, moves, clash, stats
                 d, s = E.canon(ops[0]), E.canon(ops[1])
                 sv = sym.get(s)
                 define(d, a)
-                if (sv and sv[0] == "tags" and E._imm(ops[2]) == 0xc
-                        and E._imm(ops[3]) == 0x14):
+                if sv and sv[0] == "tags" and E.class_id_step(mn, ops) is not None:
                     sym[d] = ("cid", sv[1])
                 return defs
             if mn == "cmp" and len(ops) in (2, 3):

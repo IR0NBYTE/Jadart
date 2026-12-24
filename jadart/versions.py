@@ -89,6 +89,10 @@ class Arch:
     #: is (_NOT_LIFTED). It rides on the target because expr.require_liftable is asked
     #: about the target by every command whose answer the lifter gives.
     not_lifted: str = field(default="", compare=False)
+    #: Epoch.cid_tag_bits of the snapshot's release, which rides here for the same
+    #: reason: the lifter is handed the target, and picks its table of the machine by
+    #: how the release lays an object's header out (expr.target_of).
+    cid_tag_bits: int = field(default=20, compare=False)
 
     @property
     def compressed_word_size(self) -> int:
@@ -799,18 +803,15 @@ _GRAMMARS: dict = {"cidcanonical-2.18": frozenset({(8, True), (4, False)}),
                    "cidcanonical-2.13": frozenset({(8, False), (4, False)})}
 #: Every target any epoch's grammar covers.
 _ALL_GRAMMARS = frozenset({(8, True), (8, False), (4, False)})
-#: The families tier 3 is refused on, each with what is not proven for it. The lifter
-#: reads a class id as 2.19 and later load one, `ldur tags, [obj, #-1]; ubfx cid, tags,
-#: #12, #20`, and takes a header constant apart the same way. 2.18 loads the id with
-#: `ldurh cid, [obj, #1]` (LoadClassId, assembler_arm64.cc at 2.18.6) out of the header
-#: Epoch.cid_tag_shift describes. Lifted as it stands, a virtual call prints as an
-#: unnamed dispatch and an inline `new double()` as `new cid960()`, the id shifted by
-#: four bits, which in a large app is some other class's name.
+#: The families tier 3 is refused on, each with what is not proven for it. Through
+#: 2.18 an object's header has the class id where Epoch.cid_tag_shift says, and the
+#: code loads it with `ldurh cid, [obj, #1]` (LoadClassId, assembler_arm64.cc:1397-1405
+#: at 2.18.6). Read as 2.19 writes them, a virtual call prints as an unnamed dispatch
+#: and an inline `new double()` as `new cid960()`, the id shifted by four bits, which
+#: in a large app is some other class's name. On arm64 the lifter reads 2.18 by its
+#: own header (expr.ARM64_CID16). On x86_64 it does not (_NOT_LIFTED_ON), and before
+#: 2.18 on no machine.
 _NOT_LIFTED = {
-    "cidcanonical-2.18":
-        "Dart 2.18 keeps the class id in bits 16 to 31 of an object's header and loads "
-        "it with a two byte read, and the lifter reads class ids and allocations as "
-        "Dart 2.19 and later write them",
     "cidcanonical-2.17":
         "Dart 2.17 keeps the class id in bits 16 to 31 of an object's header, and "
         "compiles an async function into a closure and a state machine, and the lifter "
@@ -819,6 +820,20 @@ _NOT_LIFTED = {
 for _minor in ("2.16", "2.15", "2.14", "2.13"):
     _NOT_LIFTED[f"cidcanonical-{_minor}"] = _NOT_LIFTED["cidcanonical-2.17"].replace(
         "Dart 2.17", f"Dart {_minor}")
+
+#: Refused on one machine of a family: (family, architecture) -> why.
+_NOT_LIFTED_ON = {
+    ("cidcanonical-2.18", "x64"):
+        "Dart 2.18 keeps the class id in bits 16 to 31 of an object's header and loads "
+        "it with a two byte read, and on x86_64 the lifter reads class ids and "
+        "allocations as Dart 2.19 and later write them",
+}
+
+
+def not_lifted(family: str, arch: str) -> str:
+    """Why tier 3 is not built for the family `family` on the machine `arch`, or ""."""
+    return _NOT_LIFTED.get(family, "") or _NOT_LIFTED_ON.get((family, arch), "")
+
 
 #: The families that write what the Epoch fields from header_counts to
 #: handlers_packed say of 2.17: the lines cited there are the same text at 2.16.2.
@@ -922,7 +937,8 @@ def resolve(version_hash: str, features: str) -> Profile | None:
             f"epoch {epoch.name} recognised, but the features string names no "
             f"{'architecture' if f['arch'] is None else 'pointer model'}: {features!r}")
     arch = Arch(name=f["arch"], word_size=_ARCH_WORDS[f["arch"]],
-                compressed=f["compressed"], not_lifted=_NOT_LIFTED.get(epoch.name, ""))
+                compressed=f["compressed"], cid_tag_bits=epoch.cid_tag_bits,
+                not_lifted=not_lifted(epoch.name, f["arch"]))
     if epoch.code_text_inline and "no-use_bare_instructions" in f["tokens"]:
         # Each Code then writes an Instructions offset and its own object pool
         # (app_snapshot.cc:6708-6709 and :2045-2051 at 2.15.1), which nothing here

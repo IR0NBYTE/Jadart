@@ -157,7 +157,8 @@ def cmd_info(args) -> int:
     flutter = flutter_release(src, epoch)
     from .engine import next_steps, obfuscated
     hidden = obfuscated(src) if epoch is not None else None
-    steps = next_steps(src, flutter, epoch) if hidden else []
+    steps = (next_steps(src, flutter, epoch, getattr(last, "arch", None))
+             if hidden else [])
 
     if getattr(args, "json", False):
         return emit({"ok": True, "file": str(args.libapp),

@@ -242,10 +242,11 @@ def block_graph(image, cr, dis, ann, mono=None):
     there (#448)."""
     from .cfg import _is_cond, _target, _jumps, build_cfg
     from .disasm import cut_end
-    from .expr import tier3_graph
+    from .expr import arm64_release, tier3_graph
     end_of_rows = getattr(ann, "end", None)
     if end_of_rows is None:
-        g = tier3_graph(ann, cut_end(cr, dis), mono)
+        with arm64_release(image):
+            g = tier3_graph(ann, cut_end(cr, dis), mono)
         if g is None:
             return None
         g_blocks, entry, nxt, origin = g.blocks, g.entry, None, g.origin

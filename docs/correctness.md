@@ -123,9 +123,9 @@ results ([bench/README.md](../bench/README.md)).
   lifter forget every slot, and a later reload prints a register in place of a name.
   The output is less readable there, not wrong.
 - **arm32 at tier 3**, which is refused.
-- **Dart 2.13 to 2.18 at tier 3**, which is refused: their object header and the way
-  a class id is loaded are not the ones the lifter reads, and 2.13 to 2.17 compile an
-  async function another way.
+- **Dart 2.13 to 2.17 at tier 3**, which is refused: their object header and the way
+  a class id is loaded are not the ones the lifter reads, and they compile an async
+  function another way. Dart 2.18 is read at tier 3 on arm64 and refused on x86_64.
 - **Dart 3.13 and 3.14 in CI.** The committed fixtures are Dart 3.12. CI covers the newer
   format with a hand-written snapshot, not a real one.
 
