@@ -426,8 +426,10 @@ def _unpack_members(container, outdir, stats, total, inventory, groups):
 
 
 def _out_error(outdir: str, exc: OSError, path: str) -> InputError:
-    return InputError(f"{outdir}: cannot write the export there: {exc.strerror or exc}: "
-                      f"{exc.filename or path}")
+    # Both are the user's names for things, shown as summary.txt shows the source.
+    at, what = (visible(str(x), backslash=False) for x in (outdir, exc.filename or path))
+    return InputError(f"{at}: cannot write the export there: {exc.strerror or exc}: "
+                      f"{what}")
 
 
 @contextlib.contextmanager
@@ -475,7 +477,9 @@ def _write_container_map(outdir: str, container: str, stats: dict):
         return "file " if n == 1 else "files"
 
     snap_n, snap_b = stats["groups"].get("dart snapshot", (0, 0))
-    out = [f"{os.path.basename(container)}: {stats['members']} members, "
+    # The archive's own name is the user's, and can hold anything a file name can.
+    out = [f"{visible(os.path.basename(container), backslash=False)}: "
+           f"{stats['members']} members, "
            f"{stats['bytes'] / 1e6:.1f} MB uncompressed\n",
            "\njadart handled\n"]
     # The snapshot is listed as handled and left out of "also in here", where it would

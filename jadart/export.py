@@ -237,6 +237,26 @@ def _previous_export(outdir: str) -> list:
     return [n for n in EXPORT_NAMES if os.path.lexists(os.path.join(outdir, n))]
 
 
+def _shown(path) -> str:
+    """The user's path as a file of the export shows it: a character that would break
+    the line, or hide or reorder text, is written as \\uXXXX (fill.visible). A name
+    on disk can hold a newline, and summary.txt is read line by line. A backslash
+    stays one, so that a Windows path reads as it was typed."""
+    from .fill import visible
+    return visible(str(path), backslash=False)
+
+
+def _refusal(outdir, why: str) -> InputError:
+    """The InputError for an export into `outdir` that cannot be made."""
+    return InputError(f"{_shown(outdir)}: {why}")
+
+
+def _os_refusal(outdir, verb: str, exc: OSError, path) -> InputError:
+    """The same for a file or directory the system would not let it make or remove."""
+    return _refusal(outdir, f"cannot {verb} the export there: {exc.strerror or exc}: "
+                            f"{_shown(exc.filename or path)}")
+
+
 def _wrote_summary(outdir: str) -> bool:
     """Whether `outdir` holds the summary.txt an export writes: its first line names
     the source and its second the epoch. Only that proves the names beside it are an
@@ -273,8 +293,7 @@ def _remove_previous(outdir: str, names: list) -> None:
             else:
                 os.remove(p)
         except OSError as exc:
-            raise InputError(f"{outdir}: cannot replace the export there: "
-                             f"{exc.strerror or exc}: {exc.filename or p}") from exc
+            raise _os_refusal(outdir, "replace", exc, p) from exc
 
 
 def _check_outdir(outdir: str, replace: bool = False) -> list:
@@ -288,25 +307,25 @@ def _check_outdir(outdir: str, replace: bool = False) -> list:
     be the user's (`_wrote_summary`). What cannot be seen here, such as a missing write
     permission, is the same InputError where the files are written."""
     if os.path.lexists(outdir) and not os.path.isdir(outdir):
-        raise InputError(f"{outdir}: is not a directory, so jadart cannot export into it")
+        raise _refusal(outdir, "is not a directory, so jadart cannot export into it")
     old = _previous_export(outdir)
     if old and not _wrote_summary(outdir):
-        raise InputError(f"{outdir}: holds {', '.join(old)} but no summary.txt of an "
-                         "export, so jadart cannot tell they are its own; give another "
-                         "directory with -o")
+        raise _refusal(outdir, f"holds {', '.join(old)} but no summary.txt of an "
+                       "export, so jadart cannot tell they are its own; give another "
+                       "directory with -o")
     if old and not replace:
         what = "an unfinished export" if _unfinished(outdir) else "an export"
-        raise InputError(f"{outdir}: already holds {what} ({', '.join(old)}); give "
-                         "--replace to write over it, or another directory with -o")
+        raise _refusal(outdir, f"already holds {what} ({', '.join(old)}); give "
+                       "--replace to write over it, or another directory with -o")
     up = os.path.dirname(os.path.abspath(outdir))
     while not os.path.lexists(up):
         parent = os.path.dirname(up)
         if parent == up:
             # The root itself is missing: a drive or a share that is not there.
-            raise InputError(f"{outdir}: cannot export there: {up} does not exist")
+            raise _refusal(outdir, f"cannot export there: {_shown(up)} does not exist")
         up = parent
     if not os.path.isdir(up):
-        raise InputError(f"{outdir}: cannot export there: {up} is not a directory")
+        raise _refusal(outdir, f"cannot export there: {_shown(up)} is not a directory")
     return old
 
 
@@ -318,16 +337,14 @@ def _writing(outdir: str, path: str):
         with open(path, "w", **TEXT_OUT) as fh:
             yield fh
     except OSError as exc:
-        raise InputError(f"{outdir}: cannot write the export there: "
-                         f"{exc.strerror or exc}: {exc.filename or path}") from exc
+        raise _os_refusal(outdir, "write", exc, path) from exc
 
 
 def _makedirs(outdir: str, path: str) -> None:
     try:
         os.makedirs(path, exist_ok=True)
     except OSError as exc:
-        raise InputError(f"{outdir}: cannot write the export there: "
-                         f"{exc.strerror or exc}: {exc.filename or path}") from exc
+        raise _os_refusal(outdir, "write", exc, path) from exc
 
 
 #: The least code, in bytes, that makes a worker process worth starting.
@@ -721,7 +738,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     # tree no later run may replace, so its first two lines are written now, with a
     # third that says what the tree is until the real summary takes its place.
     with _writing(outdir, os.path.join(outdir, "summary.txt")) as fh:
-        fh.write(f"source      {label or path}\n")
+        fh.write(f"source      {_shown(label or path)}\n")
         fh.write(f"epoch       {prog.epoch_name} (dart {prog.dart})\n")
         fh.write(f"{UNFINISHED}\n")
 
@@ -862,7 +879,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     stats["container"] = c if c and c["members"] else None
 
     with _writing(outdir, os.path.join(outdir, "summary.txt")) as fh:
-        fh.write(f"source      {label or path}\n")
+        fh.write(f"source      {_shown(label or path)}\n")
         fh.write(f"epoch       {prog.epoch_name} (dart {prog.dart})\n")
         fh.write(f"target      {hdr.arch}\n")
         fh.write(f"tier        {tier}\n")

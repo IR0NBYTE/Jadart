@@ -322,10 +322,14 @@ def cmd_export(args) -> int:
         return emit({"ok": True, "out": args.out, "tier": args.tier, **stats})
     if not quiet:
         print()
+    # The directory as the report shows it: it is the user's own name for it, and a
+    # name can hold a newline or an escape code.
+    from .fill import visible
+    out = visible(str(args.out), backslash=False)
     print(comment(f"// wrote {stats['libraries']} libraries, {stats['classes']} classes, "
-                  f"{stats['methods']} methods to {args.out}/"))
-    print(f"  {args.out}/sources/     decompiled tree, one file per library")
-    pad = " " * (len(str(args.out)) + 16)           # under the description above
+                  f"{stats['methods']} methods to {out}/"))
+    print(f"  {out}/sources/     decompiled tree, one file per library")
+    pad = " " * (len(out) + 16)           # under the description above
     if stats["ranges"]:
         print(f"{pad}{stats['ranges']} more pieces of code no library lists, by address")
     print(f"{pad}{stats['percent']}% of the bytes of code printed")
@@ -335,25 +339,25 @@ def cmd_export(args) -> int:
     c = stats.get("container")
     if c and c["assets"]:
         extra = f", {c['packages']} packages named" if c["packages"] else ""
-        print(f"  {args.out}/assets/      {c['assets']} files, "
+        print(f"  {out}/assets/      {c['assets']} files, "
               f"{c['assets_bytes'] / 1e6:.1f} MB{extra}")
         if c["renamed"]:
-            pad = " " * (len(str(args.out)) + 16)       # under the descriptions above
+            pad = " " * (len(out) + 16)       # under the descriptions above
             print(f"{pad}{len(c['renamed'])} written under another name; assets.txt "
                   f"lists them")
         if c["notable"]:
-            print(f"  {args.out}/assets.txt   what each asset is; "
+            print(f"  {out}/assets.txt   what each asset is; "
                   + bold(f"{len(c['notable'])} worth opening first"))
         else:
-            print(f"  {args.out}/assets.txt   what each asset is")
+            print(f"  {out}/assets.txt   what each asset is")
     if c and c["members"]:
-        print(f"  {args.out}/container.txt  the other {c['members'] - c['assets']} members, "
+        print(f"  {out}/container.txt  the other {c['members'] - c['assets']} members, "
               f"and what reads them")
-    print(f"  {args.out}/strings.txt  {stats['strings']} strings")
-    print(f"  {args.out}/pool.txt     resolved ObjectPool entries")
+    print(f"  {out}/strings.txt  {stats['strings']} strings")
+    print(f"  {out}/pool.txt     resolved ObjectPool entries")
     if stats["selectors"]:
-        print(f"  {args.out}/selectors.txt  {stats['selectors']} dispatch selectors")
-    print(f"  {args.out}/summary.txt  what was recovered, and what was not")
+        print(f"  {out}/selectors.txt  {stats['selectors']} dispatch selectors")
+    print(f"  {out}/summary.txt  what was recovered, and what was not")
     return EXIT_OK
 
 
@@ -3168,12 +3172,14 @@ def _run(args, src=None) -> int:
     for itself, and `jadart serve` for each command line it is sent."""
     if src is not None:
         if src.member:
+            from .fill import visible
             from .source import shown
             inner = f"{shown(src.inner)} in " if src.inner else ""
             # The path in the archive: an APK can hold one library per ABI, and which
             # one was read decides every address printed.
             print(comment(f"// {shown(src.member)} from {inner}"
-                          f"{os.path.basename(src.origin)}"), file=sys.stderr)
+                          f"{visible(os.path.basename(src.origin), backslash=False)}"),
+                  file=sys.stderr)
             # Keep the container itself: `export` unpacks the assets and the Android side
             # out of it, and the Source carries only the member it read.
             args.container = src.origin
