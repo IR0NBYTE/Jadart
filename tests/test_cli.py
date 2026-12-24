@@ -234,6 +234,21 @@ def test_json_and_text_agree_on_exit_codes():
             assert json.loads(buf.getvalue())["ok"] is False
 
 
+def test_strings_grep_prints_its_hits_and_not_the_overview():
+    """`strings -g http` printed the cluster counts and a sample of forty names first,
+    fifty lines that are the same whatever is searched for, and the hits under them."""
+    from helpers import _fresh
+    rc, out, _err = _fresh(["strings", CLEAN, "-g", "FLUBENCH"])
+    lines = out.splitlines()
+    assert rc == 0 and lines[0].startswith("epoch ") and lines[1] == ""
+    assert lines[2:] == ["grep 'FLUBENCH': 2 hits", "  FLUBENCH{async_marker}:",
+                         "  FLUBENCH{str_literal_compare}"]
+    # Without a pattern the overview is what is asked for.
+    rc, out, _err = _fresh(["strings", CLEAN])
+    assert "top clusters by object count:" in out and "identifier-like names" in out
+    assert len(out.splitlines()) > 50 and "grep '" not in out
+
+
 def test_chain_future_names_the_answer_of_its_subtype_test():
     """_chainFuture in the clean build calls a subtype test cache stub and tests its
     answer in x7; the name it tests is the call's (#490)."""
