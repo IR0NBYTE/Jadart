@@ -854,6 +854,63 @@ def test_every_function_an_offset_may_reach_is_named_by_selector():
         "0", "1", "2"]
 
 
+def _reach_of_siblings(n, joined=()):
+    """Selectors.reach of a table where `n` classes under one abstract class each define
+    `get:t` at offset 10, as the positions of the functions in each selector. `joined`
+    are positions whose classes share an interface, the class of position 0."""
+    from types import SimpleNamespace as NS
+    from jadart import dispatch as D
+    from jadart.program import _KIND_INDEX as K
+    # class refs 1000.., class ids 100.., each one's supertype (type 500) is class id 5
+    classes = [(1, 0, 5, 0)] + [(1000 + i, 0, 100 + i, 500) for i in range(n)]
+    fr = NS(classes=classes, types={500: 5, 501: 100}, class_state={5: D._ABSTRACT},
+            patch_class={}, names={3000 + i: "get:t" for i in range(n)},
+            functions=[(2000 + i, 3000 + i, 1000 + i, K["GetterFunction"])
+                       for i in range(n)],
+            codes=[(0, 2000 + i, i) for i in range(n)],
+            func_code_index={2000 + i: i + 1 for i in range(n)},
+            class_interfaces={1000 + i: 600 for i in joined}, arrays={600: (501,)})
+    table = [None] * (n + 200)
+    for i in range(n):
+        table[100 + i + 10] = i + 1
+    got = D.build_selector_map(table, fr, NS(symbol_names={}, pcs=[], first_code=0))
+    return [[r - 2000 for r, _k in one] for one in got.reach[10]]
+
+
+def test_selectors_of_one_name_are_grouped_in_the_order_their_last_function_has():
+    """Functions of one name at one offset are one selector where their classes are one
+    above the other, also through a third. A selector stands where the last function
+    joined to it does, which is what the tuple order in Selectors.reach was when every
+    function was compared with every selector before it."""
+    assert _reach_of_siblings(4) == [[0], [1], [2], [3]]
+    # 2 implements the class of 0: they are one selector, placed where 2 is
+    assert _reach_of_siblings(4, joined=(2,)) == [[1], [0, 2], [3]]
+    assert _reach_of_siblings(5, joined=(1, 4)) == [[2], [3], [0, 1, 4]]
+
+
+def test_grouping_an_offsets_functions_does_not_compare_every_pair():
+    """An offset many unrelated classes share under one name, as `toString` and `==`
+    do in a large app: the grouping asks each class for the ones above it, once. Counted
+    in calls, which doubled with the classes four times over when every pair was
+    compared."""
+    import sys
+
+    def calls(n):
+        seen = [0]
+
+        def count(frame, event, arg):
+            seen[0] += event == "call"
+        sys.setprofile(count)
+        try:
+            got = _reach_of_siblings(n)
+        finally:
+            sys.setprofile(None)
+        assert got == [[i] for i in range(n)]
+        return seen[0]
+    small, large = calls(100), calls(400)
+    assert large < 6 * small, (small, large)
+
+
 def test_the_fixtures_dispatch_calls_agree_with_what_their_offsets_take():
     """#571 on the binaries: `get:current` and `get:iterator` take the receiver alone,
     the offset `[]`, `contains` and `moveNext` share does not, and the obfuscated build
