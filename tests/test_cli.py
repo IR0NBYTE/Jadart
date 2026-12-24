@@ -665,3 +665,49 @@ def test_a_machine_a_command_does_not_read_is_exit_2_from_every_command(monkeypa
     monkeypatch.setattr(disasm, "load_instructions", real)
     for argv in (("lift", CLEAN, "noSuchName_xyz"), ("disasm", CLEAN, "noSuchName_xyz")):
         assert run(*argv)[0] == cli.EXIT_MISS == 1, argv[0]
+
+
+def test_output_with_no_room_is_reported_as_that_and_not_as_a_bug(monkeypatch):
+    """`jadart classes lib > file` on a full disk said "internal error ... This is a bug
+    in jadart" and left with 3, and with `-j` it left a traceback: the handler wrote
+    its JSON to the same full stdout. It is one line on stderr and the code of a refused
+    run."""
+    import contextlib
+    import errno
+    import io
+    from jadart import cli
+
+    class Full(io.StringIO):
+        """A stdout with no room: at each write, or only when it is flushed."""
+        def __init__(self, at_flush=False, code=errno.ENOSPC):
+            super().__init__()
+            self.at_flush, self.code = at_flush, code
+
+        def write(self, s):
+            if self.at_flush:
+                return len(s)
+            raise OSError(self.code, os.strerror(self.code))
+
+        def flush(self):
+            if self.at_flush:
+                raise OSError(self.code, os.strerror(self.code))
+
+    def run(argv, out):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        return rc, err.getvalue()
+
+    for argv in (["info", CLEAN], ["-j", "info", CLEAN], ["-j", "info", CLEAN + ".no"],
+                 ["-j", "lift", CLEAN, "noSuchFunction"]):
+        for out in (Full(), Full(at_flush=True), Full(code=errno.EFBIG)):
+            rc, err = run(argv, out)
+            assert rc == cli.EXIT_USAGE, (argv, rc, err)
+            assert err.count("\n") == 1 and err.startswith(
+                "jadart: cannot write the output: "), (argv, err)
+    # Any other failure of the system inside a command is still jadart's own to answer
+    # for, and a run with room is as it was.
+    rc, err = run(["info", CLEAN], Full(code=errno.EBADF))
+    assert rc == cli.EXIT_INTERNAL and "internal error: OSError" in err, err
+    rc, err = run(["info", CLEAN], io.StringIO())
+    assert (rc, err) == (0, "")

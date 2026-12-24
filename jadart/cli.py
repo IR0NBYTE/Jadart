@@ -15,6 +15,7 @@ Exit codes are part of the interface:
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import sys
 
@@ -2599,9 +2600,41 @@ def main(argv=None) -> int:
     if _JSON[0]:
         console.configure("never")      # escape codes would corrupt the document
 
-    # Every command accepts a container, since an APK or IPA is what a user has. It is
-    # read in place: nothing is written to disk, so nothing is left behind if this process
-    # is killed.
+    try:
+        code = _answer_here_or_ask(args, argv)
+        # Here, where a failure can still be reported: a short answer sits in the buffer
+        # until the interpreter exits, which would say "Exception ignored" and exit 120.
+        try:
+            sys.stdout.flush()
+        except (AttributeError, ValueError):
+            pass                      # no stdout, or a closed one
+        return code
+    except BrokenPipeError:
+        # `jadart classes lib | head` closes the pipe, which is not a failure. stdout is
+        # pointed at devnull so that the interpreter's flush at exit has somewhere to go;
+        # otherwise Python prints "Exception ignored".
+        _drop_stdout()
+        return EXIT_OK
+    except OSError as e:
+        if e.errno not in _NO_ROOM:
+            raise
+        # `jadart classes lib > file` on a full disk. No document goes with `-j`: stdout
+        # is what failed.
+        _drop_stdout()
+        error(f"cannot write the output: {e.strerror or e}")
+        return EXIT_USAGE
+    except KeyboardInterrupt:
+        error("interrupted")
+        return 130
+
+
+def _answer_here_or_ask(args, argv) -> int:
+    """Read the file the command names and return the command's exit code, from a
+    server where one is named and answers, else from this process.
+
+    Every command accepts a container, since an APK or IPA is what a user has. It is
+    read in place: nothing is written to disk, so nothing is left behind if this process
+    is killed."""
     src = None
     if getattr(args, "libapp", None):
         from .source import open_source
@@ -2609,22 +2642,26 @@ def main(argv=None) -> int:
             src = open_source(args.libapp)
         except InputError as e:
             return _fail(e)
+        code = _ask_server(args, argv, src)
+        if code is not None:
+            return code
+    return _run(args, src)
 
+
+#: What a write to stdout fails with when there is no room for it: a full disk, a quota,
+#: a file size limit. Nothing else a command does can: the input is read before it runs,
+#: and `export` and `signatures` report their own files (InputError).
+_NO_ROOM = tuple(getattr(errno, n) for n in ("ENOSPC", "EDQUOT", "EFBIG")
+                 if hasattr(errno, n))
+
+
+def _drop_stdout() -> None:
+    """Point stdout at devnull, so that what is left in its buffer goes nowhere when the
+    interpreter flushes it at exit. A stream with no descriptor has no such flush."""
     try:
-        if src is not None:
-            code = _ask_server(args, argv, src)
-            if code is not None:
-                return code
-        return _run(args, src)
-    except BrokenPipeError:
-        # `jadart classes lib | head` closes the pipe, which is not a failure. stdout is
-        # pointed at devnull so that the interpreter's flush at exit has somewhere to go;
-        # otherwise Python prints "Exception ignored".
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return EXIT_OK
-    except KeyboardInterrupt:
-        error("interrupted")
-        return 130
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _ask_server(args, argv, src):
@@ -2673,6 +2710,8 @@ def _run(args, src=None) -> int:
         _SOURCE[0] = None             # nothing more is said to a reader that left
         raise                         # main's to handle, and a server's to stop on
     except Exception as e:
+        if isinstance(e, OSError) and e.errno in _NO_ROOM:
+            raise                     # main's: the output has nowhere to go
         from .disasm import UnsupportedArch, MissingDisassembler
         if isinstance(e, MissingDisassembler):
             return _fail(e)
