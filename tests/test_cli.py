@@ -323,6 +323,26 @@ def test_a_string_is_found_as_typed_and_as_printed():
         assert rc == 0 and "  \\u202b" in out.splitlines(), (ascii(pattern), out[-300:])
 
 
+def test_functions_printed_for_one_name_say_whose_each_is():
+    """`lift F hash` printed two functions under the headings `// hash(...)` and
+    `// hash(a1)`: nothing said which was Object.hash. Where a name prints several,
+    each heading is followed by its class and library. One function is as before."""
+    _needs_capstone()
+    from helpers import _fresh
+    want = [("0x224384", "//   Object.hash  dart:core"),
+            ("0x231a8c", "//   MapEquality.hash  package:collection/src/equality.dart")]
+    for cmd in ("lift", "disasm"):
+        rc, out, _err = _fresh([cmd, CLEAN, "hash"])
+        lines = out.splitlines()
+        heads = [i for i, ln in enumerate(lines) if ln.startswith("// hash")]
+        assert rc == 0 and len(heads) == 2
+        for i, (addr, under) in zip(heads, want):
+            assert addr in lines[i] and lines[i + 1] == under, (cmd, lines[i:i + 2])
+        for one in ("benchWithdraw", "Object.hash", "0x224384"):
+            rc, out, _err = _fresh([cmd, CLEAN, one])
+            assert rc == 0 and "\n//   " not in out, (cmd, one)
+
+
 def test_info_prints_the_header_fields_escaped(monkeypatch, capsys):
     """`info` printed the snapshot header's features, and under --lenient its version
     hash, as the file had them, so a crafted header put an escape sequence on the

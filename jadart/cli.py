@@ -376,6 +376,37 @@ def cmd_libraries(args) -> int:
 MANY_MATCHES = 8
 
 
+def _whose(image, fr, ranges) -> list:
+    """(pc_offset, Class.name, library url) of each of `ranges`, by address: what tells
+    functions of one name apart."""
+    from .behavior import qualified
+    from .callgraph import range_classes, owner_class
+    from .disasm import shared_bodies
+    classes = range_classes(image, fr)
+    lib_of = {}
+    for ref, _nr, ow, _kt in fr.functions:
+        cr = image.code_ranges.get(ref)
+        if cr is not None:
+            lib_of[cr.pc_offset] = fr.library_urls.get(
+                fr.class_library.get(owner_class(fr, ow)), "")
+    for pc in shared_bodies(image, fr):
+        # Functions of several libraries may run it, and it is no one's (shared_note).
+        lib_of.pop(pc, None)
+    return sorted(((cr.pc_offset, qualified(classes.get(cr.pc_offset, ""), nm),
+                    lib_of.get(cr.pc_offset, "")) for nm, cr in ranges))
+
+
+def _whose_lines(image, fr, ranges) -> dict:
+    """For a name that printed several functions, the comment line that goes under the
+    heading of each, by pc_offset: its class and library. Empty for one function,
+    whose heading the person asked for by a name that already picks it."""
+    if len(ranges) < 2:
+        return {}
+    from .fill import visible
+    return {pc: comment(f"//   {q}  {visible(lib)}".rstrip())
+            for pc, q, lib in _whose(image, fr, ranges)}
+
+
 def _many_matches(args, image, fr, ranges):
     """The exit code for a name that matches more than MANY_MATCHES functions, after
     listing them, or None where the command should print them: there are few, or `--all`
@@ -385,19 +416,9 @@ def _many_matches(args, image, fr, ranges):
     the one of a miss, as `hook` answers a name that picks no single function."""
     if len(ranges) <= MANY_MATCHES or getattr(args, "all", False):
         return None
-    from .behavior import qualified
-    from .callgraph import range_classes, owner_class
     from .disasm import addr_label, va_of
     from .fill import visible
-    classes = range_classes(image, fr)
-    lib_of = {}
-    for ref, _nr, ow, _kt in fr.functions:
-        cr = image.code_ranges.get(ref)
-        if cr is not None:
-            lib_of[cr.pc_offset] = fr.library_urls.get(
-                fr.class_library.get(owner_class(fr, ow)), "")
-    rows = sorted(((cr.pc_offset, qualified(classes.get(cr.pc_offset, ""), nm),
-                    lib_of.get(cr.pc_offset, "")) for nm, cr in ranges))
+    rows = _whose(image, fr, ranges)
     why = (f"{args.symbol!r} names {len(rows)} functions: give Class.name or an "
            f"address, or --all for every one")
     if getattr(args, "json", False):
@@ -450,6 +471,7 @@ def cmd_lift(args) -> int:
     many = _many_matches(args, image, fr, ranges)
     if many is not None:
         return many
+    whose = _whose_lines(image, fr, ranges)
     try:
         pc_to_name, signote = names_with_signatures(image, fr, getattr(args, "sigs", None))
     except JadartError as e:
@@ -514,6 +536,8 @@ def cmd_lift(args) -> int:
                       f"({cr.size} bytes)"))
         if shared:
             print(comment(f"// {shared}"))
+        elif cr.pc_offset in whose:
+            print(whose[cr.pc_offset])
         for ln in body:
             print(ln)
         print()
@@ -550,6 +574,7 @@ def cmd_disasm(args) -> int:
     many = _many_matches(args, image, fr, ranges)
     if many is not None:
         return many
+    whose = _whose_lines(image, fr, ranges)
     try:
         pc_to_name, signote = names_with_signatures(image, fr, getattr(args, "sigs", None))
     except JadartError as e:
@@ -586,6 +611,8 @@ def cmd_disasm(args) -> int:
         shared = shared_note(image, fr, cr.pc_offset)
         if shared:
             print(comment(f"// {shared}"))
+        elif cr.pc_offset in whose:
+            print(whose[cr.pc_offset])
         for addr, mn, op, note in ann:
             print("  " + dim(addr_label(image, addr))
                   + f"  {mn:<7} {rebase_operand(image, addr, op)}" + dim(note))
