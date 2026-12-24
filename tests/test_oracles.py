@@ -877,14 +877,16 @@ def _fncheck():
     return fncheck
 
 
-def _fn_run(lines, segs, regs=None, sites=None, seed=7, widths=None):
+def _fn_run(lines, segs, regs=None, sites=None, seed=7, widths=None, **more):
     """`lines` interpreted by tools/fncheck.py against a machine trace written by hand:
     what it scored, or the Bad or Undecided it raised."""
     f = _fncheck()
     start = {f"x{i}": 0 for i in range(31)}
     start.update(regs or {})
     facts = {"fp": f.STACK + 0x4000, "frame": {}, "reads": {}, "framed": True}
-    text = f.Text(f.Program(lines), start, f.Image(seed), segs, facts, sites or {},
+    said = more.pop("said", None)
+    facts.update(more)
+    text = f.Text(f.Program(lines, said), start, f.Image(seed), segs, facts, sites or {},
                   widths or {}, seed)
     try:
         return text.run()
@@ -992,6 +994,125 @@ def test_fncheck_tells_a_wrong_line_from_one_it_cannot_score():
     assert _fn_run(keeps, segs, regs, site, widths=widths)["the value returned"] == 1
     late = ["  f(x1, x2);", f"  return {field};"]
     assert isinstance(_fn_run(late, segs, regs, site, widths=widths), f.Bad)
+
+
+def test_fncheck_scores_a_double_pushed_as_an_argument_where_the_text_states_one():
+    """Before Dart 3.4 every argument is pushed, and an unboxed double is pushed from a
+    d register: `Rect.deflate` is `ldr d0, [fp, #16]; fneg d1, d0; str d1, [sp, #-8]!`
+    and prints `inflate(t1, -t0)`. The tool negated the word as an integer and
+    reported the right text as wrong. A frame word every row loads into a d register
+    is a double, so the negation flips the sign bit and the argument is scored. Where
+    the text's value is not known to be a double, an argument word a d register wrote
+    is counted apart and not scored. A word an x register wrote is held as before."""
+    import struct
+    f = _fncheck()
+    # What the caller left at fp + 16, and the same double with its sign flipped.
+    four = f.Image(7).load(f.STACK + 0x4010, 8)
+    minus = four ^ (1 << 63)
+    words = struct.pack("<QQ", minus, 0x55) + bytes(240)
+    site = {0x100: [{"name": "f", "kind": "direct",
+                     "args": [("s", 8, False), ("s", 0, False)]}]}
+    res = f.call_result(7, 0)
+    pushed = {"fp_words": {0: frozenset({0})}}
+
+    def segs(regs):
+        now = [regs.get(f"x{i}", 0) for i in range(31)]
+        return [([], ("call", 0x100, now, words, 0, True, False)),
+                ([], ("ret", res[0], res[1]))]
+
+    # The double comes off the frame: scored, and a wrong one is reported.
+    slot = dict(pushed, fdoubles=frozenset({16}))
+    text = ["  var t0 = FP.field_0x10;", "  return f(0x55, -t0);"]
+    got = _fn_run(text, segs({}), {}, site, **slot)
+    assert got["argument 1 of the call"] == 1, got
+    assert "arguments that are doubles" not in got, got
+    plain = ["  var t0 = FP.field_0x10;", "  return f(0x55, t0);"]
+    assert isinstance(_fn_run(plain, segs({}), {}, site, **slot), f.Bad)
+    # The same word from a register the text says nothing of: an integer negation
+    # is reported where the push is not known, and counted apart where it is.
+    regs = {"x1": four}
+    word = ["  return f(0x55, -x1);"]
+    assert isinstance(_fn_run(word, segs(regs), regs, site), f.Bad)
+    got = _fn_run(word, segs(regs), regs, site, **pushed)
+    assert got["arguments that are doubles"] == 1 and got["argument 0 of the call"] == 1
+    # the other argument is a word, and a wrong one is still a wrong one
+    wrong = _fn_run(["  return f(0x56, -x1);"], segs(regs), regs, site, **pushed)
+    assert isinstance(wrong, f.Bad)
+
+
+def test_fncheck_tells_a_single_stored_from_a_reference_to_a_boxed_double():
+    """`x1.field_0x10 = 18.0` is `stur s0, [x1, #0xf]` of a single, or `stur w17,
+    [x1, #0xf]` of a reference to the pool's box of 18.0, which tier 3 prints as the
+    double it holds. The tool held the reference against the bits of the single and
+    reported the right text as wrong. A store from a w register is counted apart."""
+    f = _fncheck()
+    regs = {"x1": f.OBJ[0]}
+    at, text = f.OBJ[0] + 0xf, ["  x1.field_0x10 = 18.0;", "  return x1;"]
+    end = ("ret", f.OBJ[0], 0)
+    single = _fn_run(text, [([(at, 4, 0x41900000, "fp")], end)], regs)
+    assert single["store bytes"] == 4, single
+    assert isinstance(_fn_run(text, [([(at, 4, 0x41900001, "fp")], end)], regs), f.Bad)
+    boxed = _fn_run(text, [([(at, 4, 0x00123451, True)], end)], regs)
+    assert boxed["doubles stored by reference"] == 1, boxed
+
+
+def test_fncheck_holds_a_literal_double_to_the_pool_s_box_of_it():
+    """Tier 3 prints a slot of the pool that holds a Double as the double. Stored from
+    a w register or handed on in an x register it is a reference to that box, so the
+    machine's word must be a slot of the pool whose object is a Double of that value.
+    A literal of another value, and one the pool has no box of, are reported."""
+    f = _fncheck()
+    regs = {"x1": f.OBJ[0]}
+    at, end = f.OBJ[0] + 0xf, ("ret", f.OBJ[0], 0)
+    box = f.Image(7).load(f.PP + 0x120, 8)             # what the slot holds here
+    other = f.Image(7).load(f.PP + 0x128, 8)
+    boxes = {"boxes": {f.D.of(18.0).bits: [0x120], f.D.of(2.5).bits: [0x128]}}
+    segs = [([(at, 4, box & 0xffffffff, True)], end)]
+    got = _fn_run(["  x1.field_0x10 = 18.0;", "  return x1;"], segs, regs, **boxes)
+    assert got["doubles stored by reference"] == 1 and got["store bytes"] == 4, got
+    for wrong in ("2.5", "19.0"):
+        bad = _fn_run([f"  x1.field_0x10 = {wrong};", "  return x1;"], segs, regs,
+                      **boxes)
+        assert isinstance(bad, f.Bad) and "box" in str(bad), (wrong, bad)
+    # Handed to a call in a register: the whole word.
+    now = [0] * 31
+    now[1] = box
+    site = {0x100: [{"name": "g", "kind": "direct", "args": [("r", "x1", False)]}]}
+    res = f.call_result(7, 0)
+    call = [([], ("call", 0x100, now, bytes(256), 0, True, False)),
+            ([], ("ret", res[0], res[1]))]
+    assert _fn_run(["  return g(18.0);"], call, {}, site, **boxes)[
+        "argument 0 of the call"] == 1
+    assert isinstance(_fn_run(["  return g(2.5);"], call, {}, site, **boxes), f.Bad)
+    assert other != box
+
+
+def test_fncheck_reads_a_const_as_the_slot_of_the_pool_that_prints_it():
+    """A const object, a const Closure, a Type and a TypeArguments print by what they
+    hold only where one object of the pool has that text, so the text names a slot
+    and the machine's word is held to it. They were all undecided. A const another
+    slot prints is reported, and one no slot prints is still undecided."""
+    f = _fncheck()
+    said = {'const Type{"int"}': [0x200], 'const Type{"num"}': [0x208],
+            'const Pad{field_0x8: "a}", field_0xc: const Type{"int"}}': [0x210],
+            "const Two{}": [0x218, 0x220]}
+    assert f.pool_spelled('  f(const Type{"int"}, x1);', said) == "  f(pool_0x200, x1);"
+    assert f.pool_spelled(
+        '  x = const Pad{field_0x8: "a}", field_0xc: const Type{"int"}};',
+        said) == "  x = pool_0x210;"
+    for kept in ("  x = const Two{};", '  x = const Type{"bool"};', "  x = isconst y;"):
+        assert f.pool_spelled(kept, said) == kept, kept
+    regs = {"x1": f.OBJ[0]}
+    at, end = f.OBJ[0] + 0xf, ("ret", f.OBJ[0], 0)
+    word = f.Image(7).load(f.PP + 0x200, 8) & 0xffffffff
+    segs = [([(at, 4, word, True)], end)]
+
+    def run(const):
+        return _fn_run([f"  x1.field_0x10 = {const};", "  return x1;"], segs, regs,
+                       said=said)
+    assert run('const Type{"int"}')["store bytes"] == 4
+    assert isinstance(run('const Type{"num"}'), f.Bad)
+    assert isinstance(run('const Type{"bool"}'), f.Undecided)
 
 
 #: Two functions of the fixture that tools/fncheck.py scores in every run, and lines

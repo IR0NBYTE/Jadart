@@ -52,7 +52,17 @@ WHAT THE TEXT LEAVES OPEN, and how it is read here:
     `isFinite`, `float32`, `.toDouble()` and `.toInt()` of those are computed as the
     CPU computes them and a store of one is scored. A NaN result is opaque, an
     argument and a result in a d register are not scored, and a double beside a
-    word is undecided.
+    word is undecided. A frame word every row loads into a d register is a double
+    too. Before Dart 3.4 every argument is pushed, an unboxed double among them:
+    a word a d register pushed is scored where the text's value is a double, and
+    counted apart, "arguments that are doubles", where it is not known to be one.
+  * A literal double is the raw double where the rows store a d register. Stored
+    from a w register, or handed on in an x register or a pushed word, it is a
+    reference to the pool's box of it: the machine's word must be a slot of the
+    pool whose object is a Double of that value.
+  * `const X{...}`, a const Closure, a Type and a TypeArguments are printed only
+    where one object of the pool has that text, so each is read as the slot that
+    prints it. One no slot prints is undecided.
   * `a[i]` is element i (docs/output.md), and states neither the element's width nor
     where element 0 is. Both are the machine's: the access is the one of this run
     that index i reaches at a width and a data offset the function's rows use. An
@@ -462,6 +472,23 @@ def row_widths(ann):
     return out
 
 
+def row_frame_doubles(ann):
+    """The displacements off x29 that every load of the function reads into a d
+    register: a frame word that can only be a double, as `row_widths` has it for a
+    field. An unboxed double argument is one, `ldr d0, [fp, #16]`."""
+    seen = collections.defaultdict(set)
+    for row in ann:
+        mn, op = row[1], row[2]
+        m = _MEMOP.search(op) if mn in ("ldr", "ldur", "ldp") else None
+        if m is None or m.group(1) != "x29":
+            continue
+        first, disp = op.split(",")[0].strip(), int(m.group(2), 0)
+        seen[disp].add(first[0] == "d" and mn != "ldp")
+        if mn == "ldp":
+            seen[disp + 8].add(False)
+    return frozenset(d for d, kinds in seen.items() if kinds == {True})
+
+
 class Machine:
     """One function's bytes in unicorn, and the trace of a run."""
 
@@ -487,12 +514,12 @@ class Machine:
             if r[1] == "add" and m:
                 far = {m.group(1): int(m.group(2), 0) << (12 if m.group(3) else 0)}
                 continue
-            m = re.fullmatch(r"d\d+, \[(x\d+), #(0x[0-9a-f]+|\d+)\]", r[2])
+            m = re.fullmatch(r"d\d+, \[(x\d+)(?:, #(0x[0-9a-f]+|\d+))?\]", r[2])
             base = 0 if m and m.group(1) == "x27" else far.get(m.group(1)) if m else None
             far = {}
             if base is None or held is None or r[1] != "ldr":
                 continue
-            off = base + int(m.group(2), 0)
+            off = base + int(m.group(2) or "0", 0)      # `[x17]` is the slot itself
             idx = held.index(off)
             if idx is not None and held.fr.pool[idx][0] == "imm":
                 self.pool_doubles[off] = held.fr.pool[idx][1] & M64
@@ -568,6 +595,10 @@ class Machine:
         st = {"n": 0, "end": None, "fp": None, "last": None, "calls": 0,
               "double": False}
         frame, reads = collections.defaultdict(list), collections.defaultdict(set)
+        # Which bytes of the stack a d or q register wrote last, and for each call
+        # the outgoing words that are such bytes: before Dart 3.4 every argument is
+        # pushed, an unboxed double among them.
+        fpu, fp_words = {}, {}
 
         def close(end):
             segs.append((list(stores), end))
@@ -583,13 +614,16 @@ class Machine:
 
         def on_write(uc, access, addr, sz, value, ud):
             if STACK <= addr < STACK + STKSZ:
+                row = self.rows.get(st["last"], (0, "", "", ""))
                 for i in range(sz):
                     frame[addr + i].append((len(segs), (value >> (8 * i)) & 0xff))
+                    fpu[addr + i] = row[2][:1] not in ("x", "w")
             else:
                 # A store of a d or q register is of a double, which the text spells
                 # as it spells a word: there, but not scored.
                 row = self.rows.get(st["last"], (0, "", "", ""))
-                known = row[2][:1] in ("x", "w", "d", "s")
+                # "fp" for a store from a d or an s register, which is as true as True.
+                known = "fp" if row[2][:1] in ("d", "s") else row[2][:1] in ("x", "w")
                 stores.append((addr, sz, value & ((1 << (8 * sz)) - 1), known))
 
         def on_read(uc, access, addr, sz, value, ud):
@@ -598,7 +632,9 @@ class Machine:
         def call(addr, tail):
             k = st["calls"]
             st["calls"] += 1
-            words = bytes(uc.mem_read(uc.reg_read(xr[15]), 8 * 32))
+            sp = uc.reg_read(xr[15])
+            words = bytes(uc.mem_read(sp, 8 * 32))
+            fp_words[k] = frozenset(o for o in range(0, 8 * 32, 8) if fpu.get(sp + o))
             now = [uc.reg_read(r) for r in xr]
             row = self.rows.get(addr, (addr, "", "", ""))
             name = row[3].split("-> ", 1)[1].strip() if "-> " in row[3] else ""
@@ -719,7 +755,8 @@ class Machine:
                 close(st["end"])
         fp = st["fp"] if st["fp"] is not None else regs["x29"]
         return regs, img, segs, {"fp": fp, "frame": frame, "reads": reads,
-                                 "framed": st["fp"] is not None}
+                                 "framed": st["fp"] is not None,
+                                 "fp_words": fp_words}
 
 
 # -- the text -----------------------------------------------------------------
@@ -754,10 +791,12 @@ class D:
     is a double here only where it came from one: a d register the function came in
     with, a field every row loads into a d register, a literal with a point, or what
     an operation on doubles made."""
-    __slots__ = ("bits",)
+    __slots__ = ("bits", "lit")
 
-    def __init__(self, bits):
+    def __init__(self, bits, lit=False):
         self.bits = bits & M64
+        # A literal of the text. As an object it is the pool's box of that double.
+        self.lit = lit
 
     @classmethod
     def of(cls, x):
@@ -1022,10 +1061,54 @@ _VAR = re.compile(r"var ([A-Za-z_$][\w$]*)(?: = (.+))?;$")
 _ASSIGN = re.compile(r"(.+?) (>>>|<<|>>|[-+*&|^])?= (.+);$")
 
 
+def _const_end(ln, i):
+    """Where the `const Name{...}` that starts at `i` ends, or None."""
+    m = re.compile(r"const [\w$@.]+\{").match(ln, i)
+    if m is None:
+        return None
+    depth, j, n = 1, m.end(), len(ln)
+    while j < n and depth:
+        c = ln[j]
+        if c == '"':
+            j += 1
+            while j < n and ln[j] != '"':
+                j += 2 if ln[j] == "\\" else 1
+        elif c in "{}":
+            depth += 1 if c == "{" else -1
+        j += 1
+    return j if not depth else None
+
+
+def pool_spelled(ln, said):
+    """`ln` with each text that one slot of the pool prints (`said`: {text: offsets})
+    spelled as that slot, `pool_0x...`. Tier 3 prints a const object, a const
+    Closure, a Type or a TypeArguments by what it holds only where one object of the
+    pool has that text (held.py, lift_object and lift_value), so the text names the
+    slot. One no slot prints stays, and its line is undecided."""
+    out, i = [], 0
+    while True:
+        j = ln.find("const ", i)
+        if j < 0 or (j and (ln[j - 1].isalnum() or ln[j - 1] in "_$")):
+            if j < 0:
+                break
+            out.append(ln[i:j + 6])
+            i = j + 6
+            continue
+        end = _const_end(ln, j)
+        offs = said.get(ln[j:end]) if end else None
+        if not offs or len(offs) != 1:
+            out.append(ln[i:j + 6])
+            i = j + 6
+            continue
+        out.append(ln[i:j] + f"pool_0x{offs[0]:x}")
+        i = end
+    return "".join(out) + ln[i:]
+
+
 class Program:
     """The printed lines, with where each brace closes."""
 
-    def __init__(self, lines):
+    def __init__(self, lines, said=None):
         # What follows the body is code no edge reaches, printed under a note; the
         # run is of the body.
         for i, ln in enumerate(lines):
@@ -1033,6 +1116,9 @@ class Program:
                 lines = lines[:i]
                 break
         self.src = [_comment(ln).strip() for ln in lines]
+        if said:
+            self.src = [pool_spelled(ln, said) if "const " in ln else ln
+                        for ln in self.src]
         # `L: while (true) {`: the statement a `break L;` or `continue L;` names
         self.named = {}
         for i, ln in enumerate(self.src):
@@ -1173,6 +1259,8 @@ class Text:
             "elems", ((), False, ()))
         self.in_index = 0
         self.maybe = set()          # results of calls the rows may read as doubles
+        # {bits: pool offsets} of the pool's boxed doubles, or None where not known
+        self.boxes = facts.get("boxes")
         self.owner = {}             # a byte the text stored: its object's address
 
     # values
@@ -1451,6 +1539,9 @@ class Text:
             v = self.load(addr, size)
             if v is not OPAQUE and size == 4 and not stated:
                 return W(v)
+            if (v is not OPAQUE and rooted and size == 8 and self.facts["framed"]
+                    and addr - self.facts["fp"] in self.facts.get("fdoubles", ())):
+                return D(v)         # a frame word every row loads as a double
             return v
         if k == "un":
             v = self.ev(e[2])
@@ -1460,7 +1551,7 @@ class Text:
             if v is OPAQUE:
                 return OPAQUE
             if isinstance(v, D) and e[1] == "-":
-                return D(v.bits ^ (1 << 63))        # fneg
+                return D(v.bits ^ (1 << 63), v.lit)     # fneg, or the literal `-1.0`
             if e[1] == "-" and v in self.maybe:
                 raise Undecided("the negative of a result that may be a double")
             if isinstance(v, W):
@@ -1486,7 +1577,7 @@ class Text:
         if k == "call":
             return self.call(e)
         if k == "float":
-            return D.of(e[1])
+            return D(D.of(e[1]).bits, True)
         if k == "fp":
             return self.on_doubles(e[1], [self.word(self.ev(x)) for x in e[2]])
         if k == "idx":
@@ -1670,17 +1761,29 @@ class Text:
                 for i in range(8):
                     self.owner[addr + i] = addr - off
         size = int(stated) if stated else None
-        theirs = None
+        theirs = how = None
         # The width is the machine's own at this address: `.field_0x8 = v` does not
         # say whether four bytes are written or eight.
         for i, (a, sz, val, known) in enumerate(self.segs[self.si][0]):
             if a == addr and i not in self.used and size in (None, sz):
                 self.used.add(i)
-                size, theirs = sz, val if known else None
+                size, theirs, how = sz, val if known else None, known
                 break
         if size is None:
             size = 8 if rooted else 4
         v = self.word(v)
+        if isinstance(v, D) and size == 4 and how is True:
+            # Four bytes from a w register: a reference to the box of a double,
+            # which the text prints as the double the box holds (`.f = 18.0`). The
+            # word must be a slot of the pool that holds a Double of that value.
+            if self.boxes is not None and v.lit:
+                if theirs not in {w & M32 for w in self.boxed(v)}:
+                    raise Bad(f"the store at {addr:#x}: the machine wrote "
+                              f"{theirs:#x}, which is not the pool's box of {v.f!r}")
+                v = theirs
+            else:
+                v = OPAQUE
+            self.scored["doubles stored by reference"] += 1
         if isinstance(v, D):
             # Four bytes of a double are the single it rounds to (`str s0`).
             v = (v.bits if size == 8 else OPAQUE if v.nan else struct.unpack(
@@ -1705,12 +1808,27 @@ class Text:
             val = theirs
         self.img.store(addr, size, val, known)
 
+    def boxed(self, v):
+        """The words that are a reference to the pool's box of the literal `v`: what
+        the image holds in each slot whose object is a Double of that value."""
+        return {self.load(PP + off, 8) for off in self.boxes.get(v.bits, ())}
+
     def same(self, mine, theirs, what, at=None, smi=None):
         """Hold a value the text hands on against the machine's word. `smi` is whether
         the lifter printed the Dart value of a Smi the register holds tagged (`V.smi`),
         where it was seen: the text does not say, so where it was not seen either
         reading agrees, and the tagged one is counted apart."""
         mine = self.word(mine)
+        if isinstance(mine, D) and mine.lit and self.boxes is not None and (
+                theirs in self.boxed(mine) or what != "the value returned"):
+            # A literal handed on in an x register or a pushed word is the box of the
+            # pool that holds it. A function may also hand one back raw in d0.
+            if theirs not in self.boxed(mine):
+                where = f" at {at:#x}" if at is not None else ""
+                raise Bad(f"{what}{where}: the machine has {theirs:#x}, which is not "
+                          f"the pool's box of {mine.f!r}")
+            self.scored[what] += 1
+            return
         if mine is OPAQUE or isinstance(mine, D):
             # A double is handed on in a d register, which is not held here.
             self.scored[what + " not stated"] += 1
@@ -1738,7 +1856,12 @@ class Text:
     def called(self, span, vals, recv=None):
         end = self.end()
         recs = self.sites.get(end[1], ()) if end[0] == "call" else ()
-        rec = next((r for r in recs if span.endswith(r["name"])), None)
+        # The lifter's name for a call through a const is the const's text, which
+        # the lines here spell as its slot.
+        said = self.facts.get("said") or {}
+        rec = next((r for r in recs if span.endswith(
+            pool_spelled(r["name"], said) if "const " in r["name"] else r["name"])),
+            None)
         if rec is None and span.startswith("new ") and end[0] != "und":
             # `new X()` is also how an allocation the rows make inline prints, and
             # that is no call of the machine's.
@@ -1762,10 +1885,24 @@ class Text:
             # ThrowABI::kExceptionReg is R0 (constants_arm64.h).
             self.same(vals[0], regs[0], "the value thrown", at)
         locs = rec.get("args")
+        doubles = self.facts.get("fp_words", {}).get(k, ())
         if vals is not None and locs is not None and len(locs) == len(vals):
             for i, (v, loc) in enumerate(zip(vals, locs)):
                 if loc is None or loc[0] == "s" and loc[1] + 8 > len(words):
                     self.scored["arguments not placed"] += 1
+                elif loc[0] == "s" and loc[1] in doubles:
+                    # Pushed from a d register, so a double. It is scored where
+                    # the text's value is known to be one, and counted apart where
+                    # the text spells it as it spells a word.
+                    v = self.word(v)
+                    if not isinstance(v, D):
+                        self.scored["arguments that are doubles"] += 1
+                    elif v.bits != held(loc):
+                        raise Bad(f"argument {i} of the call at {at:#x}, a double: "
+                                  f"the machine has {held(loc):#x}, the text "
+                                  f"{v.bits:#x}")
+                    else:
+                        self.scored[f"argument {i} of the call"] += 1
                 else:
                     self.same(v, held(loc), f"argument {i} of the call", at, loc[2])
         elif vals:
@@ -1918,6 +2055,30 @@ class Text:
 class Binary:
     """A loaded binary and what a lift of one of its functions needs."""
 
+    def said(self):
+        """({text: pool offsets}, {bits: pool offsets}): what tier 3 prints for a
+        slot of the pool by the object it holds, and the slots that hold a boxed
+        double, by its bits."""
+        if self._said is None:
+            from jadart.disasm import _pool_shape
+            held = getattr(self.pool_map, "held", None)
+            texts, boxes = collections.defaultdict(list), collections.defaultdict(list)
+            if held is not None:
+                start, size, tag = _pool_shape(held.arch)
+                doubles = getattr(held.fr, "doubles", {})
+                for q, (kind, val) in enumerate(held.fr.pool):
+                    off = start + q * size - tag
+                    if kind != "ref":
+                        continue
+                    if val in doubles:
+                        boxes[doubles[val] & M64].append(off)
+                        continue
+                    text = held.lift_object(off) or held.lift_value(off)
+                    if text is not None:
+                        texts[text].append(off)
+            self._said = dict(texts), dict(boxes)
+        return self._said
+
     def __init__(self, path, names=True):
         from jadart import expr
         from jadart.branches import row_kinds
@@ -1935,6 +2096,7 @@ class Binary:
         self.pool_map = build_pool_map(self.fr, self.arch)
         self.arity = expr.make_arity_resolver(self.image)
         self.returns = expr.make_return_resolver(self.image, self.fr)
+        self._said = None
         self._dis, self._ann = disassemble_range, annotate
         self._kinds, self._mono = row_kinds, monomorphic_entry
 
@@ -1967,10 +2129,11 @@ def check(binary, cr, trials, seed, lifted=None):
     ann, lines, sites, entry = got
     out = []
     try:
-        prog = Program(lines)
+        prog = Program(lines, binary.said()[0])
     except Undecided as e:
         return [("undecided", str(e), {})] * trials
     widths, elems, dcalls = row_widths(ann), row_elems(ann), row_doubles(ann)
+    fdoubles = row_frame_doubles(ann)
     mach = Machine(binary.image, cr, ann, sites, entry, binary.expr,
                    getattr(binary.pool_map, "held", None))
     returns = binary.returns
@@ -1981,6 +2144,8 @@ def check(binary, cr, trials, seed, lifted=None):
         facts["returns_double"] = in_d0
         facts["elems"] = elems
         facts["dcalls"] = dcalls
+        facts["fdoubles"] = fdoubles
+        facts["said"], facts["boxes"] = binary.said()
         text = Text(prog, regs, img, segs, facts, sites, widths, s)
         try:
             scored = text.run()
