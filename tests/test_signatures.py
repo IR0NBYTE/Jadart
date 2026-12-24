@@ -228,6 +228,34 @@ def test_signature_library_is_utf8_whatever_the_locale(tmp_path):
     assert r.stdout.strip() == "ok", r
 
 
+def test_a_reference_does_not_witness_the_classes_of_its_own_app():
+    """Two apps started from one template hold the same instructions for a root widget
+    that each named itself: with a template app as the reference, the root widget of
+    another app was printed as `MyApp~` (two functions agreed, the layout was the same).
+    A reference therefore names only what is not its own code."""
+    from types import SimpleNamespace
+    from jadart.diff import Side
+    from jadart.identifiers import CLASS, _own_code, reference
+    side = Side(CLEAN)
+    names = {w[2][0] for rec in reference(side).records for w in rec.witnesses
+             if w[1] == CLASS}
+    own = {name for ref, (lib, name) in side._class.items()
+           if lib.startswith("package:flubench_corpus/")}
+    assert {"FluBenchApp", "FluBenchPage"} <= own
+    assert not names & own
+    assert {"AppLifecycleState", "WidgetsApp"} <= names and len(names) >= 500
+    test = _own_code(side)
+    assert test("package:flubench_corpus/main.dart")
+    assert not test("package:provider/provider.dart") and not test("dart:core")
+    # No `main` in one library: only the Dart and Flutter libraries are not its own.
+    bare = SimpleNamespace(fr=SimpleNamespace(functions=[], strings={},
+                                              library_urls={}, class_library={}),
+                           _class={})
+    test = _own_code(bare)
+    assert test("package:provider/provider.dart") and test("")
+    assert not test("dart:ui") and not test("package:flutter/src/widgets/app.dart")
+
+
 def test_signature_ambiguous_shapes_are_dropped():
     """Two functions with one shape name nothing. Keeping the first one seen would be a
     coin flip presented as an answer, which is the failure mode this whole design is

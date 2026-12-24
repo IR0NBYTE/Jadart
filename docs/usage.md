@@ -321,6 +321,8 @@ ha           alignment~                               argument          3    2
   `identifiers` with its `witnesses` and `references`, and gives a function named this
   way the origin `identifier`. `hook` takes the same names.
 - A string is never changed. Only the name of a class, function, field or argument is.
+- A reference witnesses no class of its own app, the package of its `main`. Two apps
+  started from one template hold the same code for a root widget each named itself.
 - A reference names identifiers only when it is of the same Dart release as the app,
   and of the same Flutter release where the engine was beside both (`info` shows it).
   `--sigs-any-release` lifts this. The header of the output says which was compared.
