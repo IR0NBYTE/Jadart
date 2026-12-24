@@ -33,9 +33,10 @@ renumbers three others and makes the kind field of `Function.kind_tag` four bits
 where it was five. Read with the 3.14 settings, 78 builds passed every Tier A gate
 while some fifty functions in each were taken for record field getters and the static
 bit was not found. `gen_epoch.py` prints `function_kinds` where a release's list is not
-`versions.FUNCTION_KINDS`; the Epoch carries it and the fill pass maps it. Any other
-bit jadart decodes (`program.static_bit`, the Class and Field flags) has to be compared
-by hand in `raw_object.h` and `object.h`.
+`versions.FUNCTION_KINDS`; the Epoch carries it and the fill pass maps it. The other
+bits jadart decodes (`program.static_bit`, the Class and Field flags, a FunctionType's
+parameter counts) are held to the source of three small programs by
+`tools/engine_corpus.py`, step 3.
 
 [../snapshot-format.md](../snapshot-format.md#what-changed-between-releases) lists every
 change so far.
@@ -61,6 +62,16 @@ python3 tools/engine_corpus.py --registered    # one release per registered entr
 
 Its programs are plain Dart with `dart:ui`, not Flutter apps, so a published app is
 still the better witness where there is one (`tools/appsweep.py`).
+
+It also holds each build to the source of its program, which the gates cannot do: a
+gate compares two things the snapshot says, and a renumbered enum or a narrowed
+bitfield leaves them in agreement. The tool knows what each program declares (the kind
+of every function, static or not, `async` or `sync*`, the parameters of each closure,
+which classes are abstract, implemented or const, the literals in the pool) and prints
+`gates pass, N readings differ from the source` where jadart reads something else.
+Do not register a release that prints it. What the programs do not declare is not
+covered: optional and named parameters, a record getter, an FFI trampoline, a dynamic
+invocation forwarder, a late or const field.
 
 **4. Fill `grammars` and prove it.** Start from the closest release, run `jadart verify`
 on each binary, and fix the readers until every Tier A gate passes. Then run

@@ -25,9 +25,15 @@ The programs are tests/fixtures/programs/*.dart. They are written at language le
 with --obfuscate when `--obfuscate` names it. They are Dart programs, not Flutter apps:
 a widget tree, package:flutter and deferred components are not in them.
 
-    python3 tools/engine_corpus.py 3.50.4                  # build and verify
+    python3 tools/engine_corpus.py 3.50.4                  # build, verify, compare
     python3 tools/engine_corpus.py 3.50.4 3.47.9 --out DIR --keep
     python3 tools/engine_corpus.py --registered            # one release per entry
+
+A build that passes the gates is then held to what the source of its program
+declares (EXPECT below): the kind of each function, static or not, its async modifier,
+the parameters of each closure, three class flags, the static bit of fields, and the
+literals the pool holds. The gates compare the snapshot with itself and cannot see a
+renumbered enum; this can. `--check FILE PROGRAM` does that for a build made earlier.
 
 About 900 MB of temporary disk per release, removed after each unless --keep.
 
@@ -194,6 +200,226 @@ def gates(path: str) -> str:
             str(doc.get("error", "no Tier A gate ran")).split("\n")[0][:120])
 
 
+# ---------------------------------------------------------------------------------
+# What the source of each program declares, for the readings no gate checks.
+#
+# A gate compares two things the snapshot says. A renumbered enum or a narrowed
+# bitfield leaves all of them in agreement: Dart 3.15 took one function kind out, and
+# every gate passed while some fifty functions of each of these programs were read as
+# record field getters. Only the source says what a function is, so it is written
+# down here, by hand from tests/fixtures/programs, and `disagreements` holds a build
+# to it. A function the compiler dropped is not a disagreement; one it kept and
+# jadart reads as something else is.
+
+_R, _G, _C = "RegularFunction", "GetterFunction", "Constructor"
+_TEAR = "ImplicitClosureFunction"
+MODIFIERS = ("", "async", "sync*", "async*")     # UntaggedFunction::AsyncModifier
+
+
+def _f(kind, static=False, modifier="", params=None):
+    return (kind, static, modifier, params)
+
+
+#: program -> what its source declares.
+#:   classes    name -> the flags of Class.state_bits jadart reads, of "abstract",
+#:              "implemented" (some class implements it or mixes it in) and "const"
+#:              (it has a const constructor)
+#:   functions  (class or "" for the top level, name) -> the readings the source
+#:              allows: (kind, static, modifier, declared parameters or None where
+#:              the compiler keeps no signature to count them in)
+#:   closures   class or "" -> the parameter counts its function literals declare
+#:   strings    literals the code loads from the object pool as tagged entries
+#:   kept       what every release so far has kept at least one of. A check that
+#:              found nothing to compare must not pass for that reason.
+EXPECT = {
+    "classic": {
+        "classes": {"Shape": "abstract", "Named": "abstract implemented", "Circle": "",
+                    "Box": "", "Person": "", "Cell": "", "Ledger": "", "Tone": ""},
+        "functions": {
+            ("", "main"): [_f(_R, True, "async", 1), _f(_TEAR, True, "", 1)],
+            ("", "later"): [_f(_R, True, "async")],
+            ("", "counter"): [_f(_R, True, "async*")],
+            ("", "fib"): [_f(_R, True)],
+            ("Shape", "get:label"): [_f(_G)], ("Circle", "get:label"): [_f(_G)],
+            ("Circle", "area"): [_f(_R)], ("Box", "area"): [_f(_R)],
+            ("Cell", "map"): [_f(_R)],
+            ("Ledger", "Ledger."): [_f(_C)],
+            ("Ledger", "Ledger.named"): [_f(_C, True)],
+            ("Ledger", "deposit"): [_f(_R)],
+            ("Ledger", "get:cents"): [_f(_G)],
+            ("Ledger", "get:log"): [_f(_G, False, "sync*")],
+        },
+        "closures": {"": {1}},
+        "strings": ["circle", "shape", "hello ", "dep:", "snapshot test data", "Dana"],
+        "kept": [_R, _G, _C, _TEAR, "closure", "static", "instance", "async", "async*",
+                 "sync*"],
+    },
+    "natives": {
+        "classes": {"Expr": "abstract", "Num": "", "Add": "", "Mul": "", "Neg": "",
+                    "Node": "", "Vec": "const"},
+        "functions": {
+            ("", "main"): [_f(_R, True, "async"), _f(_TEAR, True, "", 1)],
+            ("", "worker"): [_f(_R, True), _f(_TEAR, True, "", 1)],
+            ("", "fact"): [_f(_R, True)], ("", "compose"): [_f(_R, True)],
+            # An extension member is a static function of the library. Its signature
+            # reads as no parameters on every release, where the source has `this`:
+            # not explained, so the count is not held to anything.
+            ("", "Twice|get#twice"): [_f(_R, True)],
+            ("Add", "eval"): [_f(_R)], ("Mul", "eval"): [_f(_R)],
+            ("Neg", "eval"): [_f(_R)], ("Num", "eval"): [_f(_R)],
+            ("Node", "add"): [_f(_R)], ("Node", "walk"): [_f(_R, False, "sync*")],
+            ("Vec", "+"): [_f(_R)], ("Vec", "=="): [_f(_R)],
+            ("Vec", "toString"): [_f(_R)], ("Vec", "get:len"): [_f(_G)],
+            ("Vec", "get:hashCode"): [_f(_G)],
+        },
+        "closures": {"": {0, 1, 2}},
+        "strings": ["libc.so.6", "strlen", "no ffi", "tel 555-1234", "HOME", "Vec("],
+        "kept": [_R, _TEAR, "closure", "static", "instance", "async", "sync*"],
+    },
+    "ui": {
+        "classes": {"Sprite": "", "Scene": ""},
+        "functions": {
+            ("", "main"): [_f(_R, True, "", 0), _f(_TEAR, True, "", 0)],
+            ("Scene", "Scene."): [_f(_C)],
+            ("Scene", "tick"): [_f(_R)], ("Scene", "collisions"): [_f(_R)],
+            ("Scene", "blend"): [_f(_R)],
+            ("Sprite", "Sprite."): [_f(_C)], ("Sprite", "get:bounds"): [_f(_G)],
+            ("Sprite", "hits"): [_f(_R)], ("Sprite", "moved"): [_f(_R)],
+        },
+        "closures": {"": {2}, "Scene": {2}},
+        "strings": ["err "],
+        "kept": [_R, _G, _C, _TEAR, "closure", "static", "instance"],
+    },
+}
+#: Class::ConstBit, ImplementedBit and AbstractBit of UntaggedClass::state_bits_
+#: (object.h), where jadart reads them (dispatch._ABSTRACT, fields._IMPLEMENTED).
+_CLASS_FLAGS = (("const", 1 << 0), ("implemented", 1 << 1), ("abstract", 1 << 6))
+#: Names the compiler makes up inside a library. They are closures by kind.
+_SYNTHETIC = ("<anonymous closure>", "#")
+
+
+def reading(path: str, source: str) -> dict:
+    """What jadart reads, in the library whose url ends in `source`, of everything
+    EXPECT states, and of the fields at the top level of every library."""
+    sys.path.insert(0, ROOT)
+    from jadart import program as _unused      # noqa: F401  (loads the package)
+    import importlib
+    prog = importlib.import_module("jadart.program")
+    from jadart import versions
+    from jadart.baseobjects import base_objects
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import walk_fill
+    from jadart.macho import open_container
+    from jadart.snapshot import images, parse_blob
+    from jadart.source import read_binary
+    from jadart.stream import ReadStream
+
+    src = read_binary(path)
+    container = open_container(src.data)
+    blob = container.symbol_bytes(images(container, src.label).data)
+    hdr = parse_blob(blob, "isolate", strict=True)
+    st = ReadStream(blob, 52)
+    st.read_cstring()
+    for _ in range(5):
+        st.read_unsigned()
+    clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects, hdr.num_clusters,
+                          epoch=hdr.epoch, is_root_unit=True, arch=hdr.arch)
+    fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch,
+                   base=base_objects(container, hdr, src.data))
+
+    names, kinds = fr.strings, versions.FUNCTION_KINDS
+    mine = {}
+    out = {"static_bit": prog.static_bit(fr), "classes": {}, "functions": {},
+           "strings": {names.get(v) for k, v in fr.pool if k == "ref"}}
+    for ref, name_ref, cid, _super in fr.classes:
+        url = fr.library_urls.get(fr.class_library.get(ref, -1), "")
+        if url.endswith("/" + source):
+            name = names.get(name_ref, "")
+            mine[ref] = "" if name == "::" else name
+            state = fr.class_state.get(cid & 0xFFFFFFFF)
+            out["classes"][mine[ref]] = None if state is None else " ".join(
+                sorted(flag for flag, bit in _CLASS_FLAGS if state & bit))
+    # A field of a library's top level is static in any library, the SDK's too, and
+    # few of a program's own fields outlive the compiler. Field::StaticBit is bit 1
+    # of kind_bits (fields._STATIC_BIT).
+    top = {ref for ref, name_ref, _cid, _super in fr.classes
+           if names.get(name_ref) == "::"}
+    bits = [fr.field_meta[ref][0] for ref, _name, owner in fr.fields
+            if ref in fr.field_meta
+            and (owner in top or fr.patch_class.get(owner, -1) in top)]
+    out["top_level_fields"] = (len(bits), sum(1 for b in bits if not b >> 1 & 1))
+    bit = out["static_bit"]
+    for ref, name_ref, owner_ref, kind_tag in fr.functions:
+        owner = owner_ref if owner_ref in mine else fr.patch_class.get(owner_ref, -1)
+        if owner not in mine:
+            continue
+        kind = kind_tag & 0x1F
+        counts = fr.ftype_counts.get(fr.func_signature.get(ref, -1))
+        params = None
+        if counts is not None:
+            # packed_parameter_counts as program.stack_params reads it: bit 0 says the
+            # first parameter is the receiver or the closure, the fixed count is 14
+            # bits from bit 2, the optional count 14 bits from bit 16.
+            packed = counts[0]
+            params = ((packed >> 2) & 0x3FFF) - (packed & 1)
+            if (packed >> 16) & 0x3FFF or counts[1]:
+                params = ("optional or generic", packed, counts[1])
+        out["functions"].setdefault((mine[owner], names.get(name_ref, "")), []).append(
+            (kinds[kind] if kind < len(kinds) else f"kind {kind}",
+             None if bit is None else bool(kind_tag >> bit & 1),
+             # ModifierBits is the two bits under StaticBit (object.h, kind_tag).
+             None if bit is None else MODIFIERS[kind_tag >> (bit - 2) & 3],
+             params))
+    return out
+
+
+def disagreements(read: dict, program: str) -> list:
+    """Where a reading is not what the source of `program` declares. Empty when every
+    class, function, closure and string that is there reads as declared, and each
+    thing under "kept" was seen at least once."""
+    want, out, seen = EXPECT[program], [], set()
+    if read["static_bit"] is None:
+        out.append("no one bit of kind_tag separates static functions from instance "
+                   "ones")
+    fields, instance = read["top_level_fields"]
+    if not fields or instance:
+        out.append(f"{instance} of {fields} top-level fields read as instance fields"
+                   if fields else "no top-level field found to read the static bit of")
+    for name, flags in want["classes"].items():
+        got = read["classes"].get(name)
+        if name not in read["classes"]:
+            out.append(f"class {name}: not found")
+        elif got != " ".join(sorted(flags.split())):
+            out.append(f"class {name}: declared [{flags}], read [{got}]")
+    for (owner, name), got in sorted(read["functions"].items()):
+        where = f"{owner}.{name}" if owner else name
+        if name.startswith(_SYNTHETIC):
+            allowed = want["closures"].get(owner, set())
+            for kind, static, modifier, params in got:
+                seen.add("closure")
+                if kind != "ClosureFunction" or params not in allowed:
+                    out.append(f"{where}: a function literal of {sorted(allowed)} "
+                               f"parameters, read as {kind} with {params}")
+            continue
+        declared = want["functions"].get((owner, name))
+        if declared is None:
+            if "@" not in name and "&" not in owner:
+                out.append(f"{where}: read as {got}, and the source declares none")
+            continue
+        for kind, static, modifier, params in got:
+            seen.update((kind, "static" if static else "instance", modifier))
+            if not any((kind, static, modifier) == d[:3]
+                       and (params is None or d[3] is None or params == d[3])
+                       for d in declared):
+                out.append(f"{where}: declared {declared}, read "
+                           f"{(kind, static, modifier, params)}")
+    out += [f"nothing read as {what!r}, which every build so far has kept"
+            for what in sorted(set(want["kept"]) - seen)]
+    out += [f"string {s!r}: not a tagged entry of the object pool"
+            for s in want["strings"] if s not in read["strings"]]
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("flutter", nargs="*", help="Flutter versions, stable or beta")
@@ -206,7 +432,18 @@ def main(argv=None) -> int:
     ap.add_argument("--obfuscate", nargs="*", default=["classic", "ui"],
                     help="programs to build a second time with --obfuscate")
     ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument("--check", nargs=2, metavar=("FILE", "PROGRAM"),
+                    help="hold a build made earlier to the source of PROGRAM")
+    ap.add_argument("--source", help="with --check: the file name the build was made "
+                                     "from, where it is not PROGRAM.dart")
     args = ap.parse_args(argv)
+    if args.check:
+        path, program = args.check
+        wrong = disagreements(reading(path, args.source or program + ".dart"), program)
+        for line in wrong:
+            print(line)
+        print(f"engine_corpus: {len(wrong)} readings differ from the source")
+        return 1 if wrong else 0
 
     with urllib.request.urlopen(RELEASES, timeout=60) as resp:
         releases = json.load(resp)["releases"]
@@ -236,6 +473,13 @@ def main(argv=None) -> int:
             for path, status in results:
                 if status == "ok" and not args.no_verify:
                     status = gates(path)
+                    program = os.path.basename(path).split("_")[2]
+                    if status == "pass" and program in EXPECT:
+                        # An obfuscated build has no names to hold to the source.
+                        wrong = disagreements(reading(path, program + ".dart"), program)
+                        if wrong:
+                            status = (f"gates pass, {len(wrong)} readings differ "
+                                      f"from the source: " + "; ".join(wrong[:3]))
                 bad += status not in ("ok", "pass")
                 print(f"{os.path.basename(path):<44} {status}", flush=True)
     finally:
