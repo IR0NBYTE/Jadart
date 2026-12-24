@@ -318,6 +318,124 @@ def test_behavior_on_the_clean_fixture_reports_the_one_api_its_app_calls():
     assert rc == 0 and "call at 0x1eea10" in text, text[:2000]
 
 
+def test_a_host_is_a_string_that_is_one_by_its_form():
+    # The network part lists the hosts the snapshot states. Only the form of a string
+    # decides: a file name, a package, a version and a locale tag have dots too, and a
+    # reviewer sent after `main.dart` stops reading the list. The keys of an app's
+    # translations are the worst of them: one published app holds 318 strings like
+    # `shared.buttons.add`, and `.today`, `.search` and `.help` are top-level domains.
+    from jadart.behavior import host_of
+    for text, host in (
+            ("https://api.example.com/v1/login", "api.example.com"),
+            ("http://Example.COM", "example.com"),
+            ("wss://push.example.com:8443/ws?x=1", "push.example.com"),
+            ("https://user:pw@example.com/", "example.com"),
+            ("http://10.0.2.2:8080/api", "10.0.2.2"),
+            ("http://localhost:3000", "localhost"),
+            ("https://[2001:db8::1]:443/", "[2001:db8::1]"),
+            ("http://schemas.android.com/apk/res/android", "schemas.android.com"),
+            ("api.example.com", "api.example.com"),
+            ("secure.shippingapis.com", "secure.shippingapis.com"),
+            ("https://shop.example.today/", "shop.example.today"),
+            ("tile.osm.org", "tile.osm.org"),
+            ("myapp://192.168.1.100:44040?name=Server", "192.168.1.100"),
+            ("mqtt://broker.example.com:1883", "broker.example.com"),
+            ("example.co.uk", "example.co.uk"),
+            ("example.org:8443", "example.org")):
+        assert host_of(text) == host, text
+    for text in ("main.dart", "libapp.so", "config.json", "index.html", "README.md",
+                 "com.example.app", "io.flutter.plugins.sharedpreferences",
+                 "dev.fluttercommunity.plus/package_info", "plugins.flutter.io/path",
+                 "3.12.2", "1.0.0+4", "10.0.2.2", "en_US", "en-US", "zh.Hant",
+                 "shared.buttons.add", "common.dates.today", "common.search",
+                 "settings.mcp.port", "values.length", "document.body", "user.id",
+                 "dialog.no", "time.pm", "mm.ss", "m.ss", "dd.mm.yyyy", "hh.mm",
+                 "tone1.oga", "shop.example.today", "myapp://settings/theme",
+                 "myapp://artifacts/{id}",
+                 "Uri.parse", "Foo.bar", "e.g.", "a.b", "localhost", "example",
+                 "file:///data/user/0/app.db", "package:http/http.dart",
+                 "dart:io", "assets://fonts/a.ttf", "see https://example.com now",
+                 "https://", "http:///path", "", "..", "a..com", "-a.com",
+                 "x" * 3000 + ".com"):
+        assert host_of(text) is None, text
+
+
+def test_behavior_lists_each_host_with_the_functions_that_load_it(monkeypatch):
+    # An analyst's first question about a network app is which servers it talks to.
+    # `strings -g http` answered with the strings and `xrefs string` with the readers
+    # of one of them, one command for each. `behavior` gives both under `network`: the
+    # host, the string that states it, and who loads that string. A string held in a
+    # const instance is found too, with the constant named, since the function then
+    # loads the constant and never the string.
+    #
+    # The corpus app states no host, so two of its strings are set to one here: a
+    # string a function loads from its own pool slot, and the language code inside
+    # the const Locale at pool_0xc28.
+    _needs_capstone()
+    import io
+    import contextlib
+    import json
+    from jadart import cli
+    from jadart.disasm import (build_pool_map, load_instructions, pool_byte_offset,
+                               pool_xrefs)
+    image, fr, hdr = load_instructions(CLEAN)
+    held = build_pool_map(fr, image.arch).held
+    inst = fr.instances[held.ref(0xc28)]
+    (locale,) = [v for _o, raw, v in held._slots(inst[1], inst[2])
+                 if not raw and fr.strings.get(v) == "und"]
+    direct = next(
+        (pool_byte_offset(i, image.arch), v) for i, (k, v) in enumerate(fr.pool)
+        if k == "ref" and fr.strings.get(v) == "flags")
+    loaders = pool_xrefs(image, {direct[0], 0xc28})
+    assert loaders[direct[0]] and loaders[0xc28]
+
+    def run(*argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main(["behavior", CLEAN, *argv])
+        assert rc == 0
+        return buf.getvalue()
+
+    # As it is, the app states none, and the document says so with an empty list.
+    doc = json.loads(run("-j"))
+    assert {c["id"]: c.get("hosts") for c in doc["categories"]}["network"] == []
+    assert "hosts" not in run()
+
+    fr.strings[direct[1]] = "https://api.example.com/v1/login"
+    fr.strings[locale] = "cdn.example.net"
+    monkeypatch.setattr(cli, "_load", lambda args: (image, fr, hdr))
+    doc = json.loads(run("-j"))
+    for c in doc["categories"]:
+        assert ("hosts" in c) == (c["id"] == "network"), c["id"]
+    hosts = {c["id"]: c for c in doc["categories"]}["network"]["hosts"]
+    assert [h["host"] for h in hosts] == ["api.example.com", "cdn.example.net"], hosts
+    (url,), (bare,) = hosts[0]["strings"], hosts[1]["strings"]
+    assert url["value"] == "https://api.example.com/v1/login", url
+    (slot,) = url["held_by"]
+    assert slot["pool_offset"] == direct[0] and slot["constant"] is None, slot
+    assert [r["pc_offset"] for r in slot["referenced_by"]] == sorted(
+        cr.pc_offset for cr in loaders[direct[0]]), slot
+    assert all(r["va"] is not None and r["name"] for r in slot["referenced_by"]), slot
+    (slot,) = bare["held_by"]
+    assert slot["pool_offset"] == 0xc28, slot
+    assert slot["constant"].startswith("const Locale{"), slot
+    assert [r["pc_offset"] for r in slot["referenced_by"]] == [
+        cr.pc_offset for cr in loaders[0xc28]], slot
+
+    text = run()
+    lines = text.splitlines()
+    at = next(i for i, ln in enumerate(lines) if ln.strip().startswith("hosts"))
+    assert "2 that a string of the snapshot states" in lines[at], lines[at]
+    assert lines[at + 1].strip() == "api.example.com", lines[at + 1]
+    assert '"https://api.example.com/v1/login"' in lines[at + 2], lines[at + 2]
+    assert f"pool_0x{direct[0]:x}" in lines[at + 2], lines[at + 2]
+    assert lines[at + 3].split()[1] == url["held_by"][0]["referenced_by"][0]["name"]
+    rest = "\n".join(lines[at:])
+    assert "cdn.example.net" in rest and "inside const Locale{" in rest, rest[:1500]
+    # The host list belongs to the network part and ends before the next heading.
+    assert text.index("hosts") < text.index("TLS and certificates"), text[:3000]
+
+
 def test_behavior_gives_a_virtual_call_only_when_it_can_land_on_one_target():
     # A virtual site is a call to the target only when every row of the dispatch table
     # at its selector offset is that target. The graph's own set keeps the name that

@@ -278,6 +278,46 @@ call or a load of a reference to the function. The categories are data,
 On an obfuscated build most code has no library, so the report says how many functions
 it could not place. It never says a category is absent.
 
+The network part ends with the hosts the snapshot states, each with the strings that
+state it and the functions that load them:
+
+```
+  hosts  2 that a string of the snapshot states, by the form of the string
+    api.example.com
+      "https://api.example.com/v1/login"  pool_0x47b8
+        0x2e2018  ApiClient.login  package:shop/api.dart
+    cdn.example.net
+      inside const Endpoint{name: "cdn.example.net", port: 443}  pool_0xc28
+        0x13811c  Loader.fetch  package:shop/loader.dart
+```
+
+Only the form of a string decides whether it is a host:
+
+- A URL: the whole string is `scheme://host` with or without a user, a port, a path
+  and a query. Any scheme counts but the ones that name no host (`file:`, `package:`,
+  `dart:`, `asset:`, `content:`, `data:`). A host with no dot (`http://localhost`)
+  counts under `http`, `https`, `ws`, `wss` and `ftp` only: under an app's own scheme
+  that place holds a route (`myapp://settings/theme`). A sentence with a link in it
+  is not a URL.
+- A name alone: lowercase labels joined by dots, with or without a port, that ends
+  in `com`, `net`, `org`, `edu`, `gov`, `mil`, `int`, `io`, `dev`, `xyz`, `biz` or a
+  two-letter country code. The country codes that are also a word a key or a file name
+  ends in do not count (`user.id`, `dialog.no`, `README.md`, `libapp.so`), nor does a
+  name whose first label starts a reversed domain, as a package or a channel is
+  written (`com.example.app`, `plugins.flutter.io/path`), nor a date pattern
+  (`mm.ss`, `dd.mm.yyyy`).
+- Under any other ending a name is a host only inside a URL, and so are `localhost`,
+  an address in digits and a name with a capital letter. The keys of an app's
+  translations look like host names (`shared.buttons.add`, `common.dates.today`), and
+  `10.0.2.2` alone reads the same as a version number.
+
+So a host an app builds at run time from parts is not in the list, and a string of the
+right form is, whatever the app does with it: the XML namespace
+`http://schemas.android.com/apk/res/android` is listed like any API. A string held by a
+const instance or a const list is listed with that constant, and the functions are
+the ones that load the constant. A string no pool slot leads to is listed with that
+said. With `-j` the list is `hosts` in the `network` category.
+
 ## Names for other tools: `symbols` and `hook`
 
 ```bash

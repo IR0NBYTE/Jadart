@@ -1815,10 +1815,10 @@ def cmd_ffi(args) -> int:
 def cmd_behavior(args) -> int:
     """What the app does, for a security review: library code by category, and the
     app functions that call it (#447). behavior.py says what counts and why."""
-    from .behavior import load, report, plain, qualified
+    from .behavior import load, report, plain, qualified, stated_hosts
     from .callgraph import call_sites, function_table, range_classes, range_names
     from .disasm import (addr_label, build_pool_map, load_instructions, pool_xrefs,
-                         sub_label, va_of)
+                         pool_byte_offset, sub_label, va_of)
     try:
         image, fr, hdr = _load(args)
     except JadartError as e:
@@ -1830,7 +1830,8 @@ def cmd_behavior(args) -> int:
     names, libs = range_names(image, fr), {f.pc_offset: f.library for f in rows}
 
     # The shared objects `ffi` reports, with the functions that load their names.
-    pool = build_pool_map(fr, getattr(image, "arch", None))
+    arch = getattr(image, "arch", None)
+    pool = build_pool_map(fr, arch)
     sos = {off: lab for off, lab in pool.items() if _soname_re().search(lab)}
     refs = pool_xrefs(image, sos) if sos else {}
     sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
@@ -1844,6 +1845,30 @@ def cmd_behavior(args) -> int:
                                                    key=lambda c: c.pc_offset)]}
                   for off in sorted(sos)]
 
+    def loaders(off_refs):
+        return [{"name": qualified(classes.get(cr.pc_offset, ""),
+                                   names.get(cr.pc_offset, ("",))[0]),
+                 "library": libs.get(cr.pc_offset, ""), "pc_offset": cr.pc_offset,
+                 "va": va_of(image, cr.pc_offset)}
+                for cr in sorted(off_refs, key=lambda c: c.pc_offset)]
+
+    # The hosts the snapshot states, with the functions that load each string, or the
+    # constant it is in.
+    hosts = stated_hosts(fr, pool.held, lambda i: pool_byte_offset(i, arch))
+    slots = {h["pool_offset"] for row in hosts for st in row["strings"]
+             for h in st["held_by"]}
+    try:
+        loads = pool_xrefs(image, slots) if slots else {}
+    except JadartError as e:
+        # No code is read on this target, so the hosts are listed without their users.
+        loads, host_error = {}, e
+    else:
+        host_error = None
+    for row in hosts:
+        for st in row["strings"]:
+            for h in st["held_by"]:
+                h["referenced_by"] = loaders(loads.get(h["pool_offset"], ()))
+
     def sites_of(pcs):
         nonlocal graph_error
         if graph_error is not None:
@@ -1855,8 +1880,12 @@ def cmd_behavior(args) -> int:
             return {}
 
     from .disasm import MissingDisassembler, UnsupportedArch
-    doc = report(rows, classes, sites_of, load(), lambda pc: va_of(image, pc), sonames)
+    doc = report(rows, classes, sites_of, load(), lambda pc: va_of(image, pc), sonames,
+                 hosts)
     notes = list(notes)
+    if host_error is not None and hosts:
+        notes.append(f"the hosts are listed without the functions that load them: "
+                     f"{host_error}")
     if graph_error is not None:
         notes.append(f"no call graph, so no callers are listed: {graph_error}")
     notes += doc.pop("notes")
@@ -1880,7 +1909,8 @@ def cmd_behavior(args) -> int:
         print()
         print(bold(c["title"]) + dim(f"   {c['about']}"))
         sos_here = c.get("shared_objects") or []
-        if not c["present"] and not sos_here:
+        hosts_here = c.get("hosts") or []
+        if not c["present"] and not sos_here and not hosts_here:
             # This does not say "absent": on an --obfuscate build its libraries may be
             # here under no name, which the notes at the end count.
             print(dim("  no function the snapshot places in its libraries"))
@@ -1922,6 +1952,28 @@ def cmd_behavior(args) -> int:
         if not c["calls"]:
             print(dim("  no call or reference from outside Dart, Flutter and its own "
                       "libraries"))
+        if hosts_here:
+            n = len(hosts_here)
+            print(f"  {heading('hosts')}  " + dim(
+                f"{n} that a string of the snapshot states, by the form of the string"))
+        for row in hosts_here:
+            print(f"    {row['host']}")
+            for st in row["strings"]:
+                # A URL says more than its host. A name alone is the line above.
+                shown = "" if st["value"] == row["host"] else f'"{st["value"]}"  '
+                if not st["held_by"]:
+                    print(f"      {shown}" + dim("in no pool slot, so no function is "
+                                                 "shown to load it"))
+                for h in st["held_by"]:
+                    where = f"pool_0x{h['pool_offset']:x}"
+                    if h["constant"] is not None:
+                        where = f"inside {h['constant']}  {where}"
+                    print(f"      {shown}" + dim(where))
+                    for r in h["referenced_by"]:
+                        print(f"        {addr_label(image, r['pc_offset']):<9} {label(r)}"
+                              + (dim(f"  {r['library']}") if r["library"] else ""))
+                    if not h["referenced_by"]:
+                        print(dim("        no function loads this slot by itself"))
         if c["callers_without_library"]:
             n, named = c["callers_without_library"], c["callers_without_library_named"]
             print(dim(f"  {n} call{'' if n == 1 else 's'} or reference"
