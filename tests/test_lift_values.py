@@ -384,21 +384,25 @@ def test_the_low_doubleword_lane_of_a_v_register_reads_what_dn_holds():
         return [ln.strip() for ln in lift_function(
             [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)])]
 
-    # A double read from memory, then its bits read through the lane: the read says what
-    # was loaded, where it printed the register the body never assigns.
+    # A double read from memory, then its bits read through the lane. The row moves bits
+    # and not a number, so it prints raw as `fmov x0, d0` does, and its note says what
+    # d0 holds, where it once named a register the body never assigns.
     out = lift([("ldur", "d0, [x1, #0x17]"), ("mov", "x0, v0.d[0]"),
                 ("stur", "x0, [x2, #7]"), ("ret", "")])
-    assert out[0] == "x2.field_0x8 = x1.field_0x18;", out
+    assert out[:2] == ["mov x0, v0.d[0]   // d0 holds x1.field_0x18",
+                       "x2.field_0x8 = x0;"], out
     # The shape the fixtures have, the isInfinite test on a double a call returned: the
     # lane carries the call's result and not the register it came back in.
     out = lift([("bl", "#0x100"), ("mov", "x0, v0.d[0]"),
                 ("and", "x0, x0, #0x7fffffffffffffff"),
-                ("stur", "x0, [x2, #7]"), ("ret", "")])
-    assert "x2_unknown.field_0x8 = t1 & 0x7fffffffffffffff;" in out, out
-    # An expression, not only a name: the lane reads whatever d0 holds.
+                ("mov", "x17, #0x7ff0000000000000"), ("cmp", "x0, x17"),
+                ("cset", "x1, eq"), ("stur", "x1, [x2, #7]"), ("ret", "")])
+    assert "x2_unknown.field_0x8 = isInfinite(t1) ? 1 : 0;" in out, out
+    # An expression, not only a name: the note reads whatever d0 holds.
     out = lift([("fadd", "d0, d0, d1"), ("mov", "x0, v0.d[0]"),
                 ("stur", "x0, [x2, #7]"), ("ret", "")])
-    assert out[0] == "x2.field_0x8 = d0 + d1;", out
+    assert out[:2] == ["mov x0, v0.d[0]   // d0 holds d0 + d1",
+                       "x2.field_0x8 = x0;"], out
     # The write side, which neither fixture holds: an insert into the lane overwrites the
     # whole of d0, and it used to land on a key nothing reads, leaving d0 reading as the
     # entry value with no printed assignment anywhere.
@@ -411,6 +415,49 @@ def test_the_low_doubleword_lane_of_a_v_register_reads_what_dn_holds():
         out = lift([("ldur", "d0, [x1, #0x17]"), (mn, "v0.d[0], x3"),
                     ("stur", "d0, [x2, #7]"), ("ret", "")])
         assert out[:2] == [f"{mn} v0.d[0], x3", "x2.field_0x8 = d0;"], (mn, out)
+
+
+def test_a_test_of_a_doubles_bits_prints_the_test_and_other_reads_stay_raw():
+    """`d.isInfinite` compiles to a move of the double's bits into an integer register,
+    a mask of the sign and a compare with the bits of infinity (il_arm64.cc:3952 in
+    3.12.2). Lifted as a move it printed `(d & 0x7fffffffffffffff) ==
+    0x7ff0000000000000`, integer arithmetic on a double, and `d0 + d1 + 1` for the bits
+    of a sum plus one. The test prints as the test. Any other read of the bits stays
+    the raw row, as `fmov x0, d0` does."""
+    from jadart.expr import lift_function
+
+    def lift(rows):
+        return [ln.strip() for ln in lift_function(
+            [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)], arch="arm64")]
+
+    def test(mask, cc, mov="mov", src="v0.d[0]"):
+        return lift([("ldur", "d0, [x1, #7]"), (mov, "x0, " + src),
+                     ("and", f"x0, x0, #{mask}"), ("mov", "x17, #0x7ff0000000000000"),
+                     ("cmp", "x0, x17"), ("cset", "x2, " + cc), ("mov", "x0, x2"),
+                     ("ret", "")])
+    inf, exp = "0x7fffffffffffffff", "0x7ff0000000000000"
+    assert test(inf, "eq") == ["return isInfinite(x1.field_0x8) ? 1 : 0;"]
+    assert test(inf, "ne") == ["return !(isInfinite(x1.field_0x8)) ? 1 : 0;"]
+    # The exponent alone is all ones for an infinity and for a NaN, and for no other.
+    assert test(exp, "eq") == ["return !(isFinite(x1.field_0x8)) ? 1 : 0;"]
+    assert test(exp, "ne") == ["return isFinite(x1.field_0x8) ? 1 : 0;"]
+    assert test(inf, "eq", "fmov", "d0") == ["return isInfinite(x1.field_0x8) ? 1 : 0;"]
+    # A branch reads the same compare.
+    out = lift([("ldur", "d0, [x1, #7]"), ("mov", "x0, v0.d[0]"),
+                ("and", "x0, x0, #" + inf), ("mov", "x17, #" + exp), ("cmp", "x0, x17"),
+                ("b.eq", "#0x20"), ("mov", "x0, #1"), ("ret", ""),
+                ("mov", "x0, #2"), ("ret", "")])
+    assert out[0] == "if (!(isInfinite(x1.field_0x8))) {", out
+    # Refused: an order, another mask, another constant, and bits that reach arithmetic.
+    assert test(inf, "lt")[0].startswith("mov x0, v0.d[0]")
+    assert test("0xfffffffffffff", "eq")[0].startswith("mov x0, v0.d[0]")
+    out = lift([("ldur", "d0, [x1, #7]"), ("mov", "x0, v0.d[0]"),
+                ("and", "x0, x0, #" + inf), ("mov", "x17, #0x7ff"), ("cmp", "x0, x17"),
+                ("cset", "x2, eq"), ("mov", "x0, x2"), ("ret", "")])
+    assert out[0].startswith("mov x0, v0.d[0]"), out
+    out = lift([("fadd", "d0, d0, d1"), ("mov", "x0, v0.d[0]"), ("add", "x0, x0, #1"),
+                ("ret", "")])
+    assert out == ["mov x0, v0.d[0]   // d0 holds d0 + d1", "return x0 + 1;"], out
 
 
 def test_a_32_bit_destination_clears_the_top_half():
