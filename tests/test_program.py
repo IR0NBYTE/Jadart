@@ -145,6 +145,29 @@ def test_user_classes_uses_the_epoch_boundary():
     assert "Vector4" in names, "class at the epoch cid boundary is being dropped"
 
 
+def test_a_class_the_vm_predefines_can_be_decompiled():
+    """`export` prints `class Object {` with the three methods compiled for it, and
+    `decompile F Object` said no class of that name was recovered: it looked among the
+    classes past the predefined ids only. Those come first still."""
+    if not _capstone_available():
+        _skip("capstone")
+    from jadart.program import classes_named, decompile_class
+    prog = recover_program(CLEAN)
+    user = {k.ref for k in prog.user_classes()}
+    for name, methods in (("Object", ["hash("]), ("Null", ["toString("]),
+                          ("_GrowableList", ["[]("])):
+        hit = classes_named(prog, name)
+        assert len(hit) == 1 and hit[0].ref not in user, name
+        text = decompile_class(CLEAN, name)
+        assert text.splitlines()[1].startswith(f"class {hit[0].name}")
+        for m in methods:
+            assert f"\n  {m}" in text, (name, m)
+    assert classes_named(prog, "NoSuchClassHere") == []
+    assert decompile_class(CLEAN, "NoSuchClassHere") is None
+    # A class of the app is found as before, and alone.
+    assert [k.ref in user for k in classes_named(prog, "BenchAccount")] == [True]
+
+
 def test_this_is_not_bound_for_a_static_function():
     """`receiver={'x1': 'this'}` was passed unconditionally, so ~450 static and top-level
     functions printed a receiver they were never handed; x1 there is the first real
