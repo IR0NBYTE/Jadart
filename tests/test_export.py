@@ -994,6 +994,43 @@ print("ok")
 """
 
 
+def test_an_export_that_was_stopped_can_be_replaced(tmp_path):
+    """Only the summary, written last, said a tree was an export's. An export stopped
+    by Ctrl-C or a full disk so left a directory that a second run refused, with
+    `--replace` too, and told the user to give another."""
+    _needs_capstone()
+    from jadart.errors import InputError
+    from jadart.export import UNFINISHED, export
+    out = str(tmp_path / "out")
+
+    def stop(done, total, rel):
+        if done == 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        export(CLEAN, out, app_only=True, progress=stop)
+    with open(os.path.join(out, "summary.txt"), encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    assert lines[0].startswith("source ") and lines[1].startswith("epoch ")
+    assert lines[2:] == [UNFINISHED]
+    # Not written over unasked, and called what it is.
+    with pytest.raises(InputError, match="already holds an unfinished export"):
+        export(CLEAN, out, app_only=True)
+    stats = export(CLEAN, out, app_only=True, replace=True)
+    with open(os.path.join(out, "summary.txt"), encoding="utf-8") as fh:
+        text = fh.read()
+    assert "unfinished" not in text and f"libraries   {stats['libraries']}\n" in text
+    with pytest.raises(InputError, match="already holds an export "):
+        export(CLEAN, out, app_only=True)
+    # A tree with no summary at all is still not jadart's to remove.
+    mine = tmp_path / "mine"
+    (mine / "sources").mkdir(parents=True)
+    (mine / "sources" / "keep.txt").write_text("the user's")
+    with pytest.raises(InputError, match="no summary.txt of an export"):
+        export(CLEAN, str(mine), app_only=True, replace=True)
+    assert (mine / "sources" / "keep.txt").read_text() == "the user's"
+
+
 def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
     # bench --check no longer judges the time of `export` (#603), and `lift` holds
     # the work it spreads only body by body. What is left is the spreading: a worker

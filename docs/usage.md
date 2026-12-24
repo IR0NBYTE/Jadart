@@ -31,6 +31,8 @@ out/
   files are the same whatever the number.
 - A folder that already holds an export is refused. `--replace` removes the earlier
   export first, and only the names listed above.
+- An export that was stopped, by Ctrl-C or a full disk, leaves a `summary.txt` that says
+  `unfinished`. Run it again with `--replace`.
 
 Every piece of code in the binary is printed once. Code with no function, or with no
 known library, goes to `sources/_ranges/`, 300 bodies to a file named after its first

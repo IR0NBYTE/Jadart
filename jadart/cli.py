@@ -264,6 +264,10 @@ def cmd_export(args) -> int:
         if not quiet:
             print()
         return _fail(e)
+    except KeyboardInterrupt:
+        if not quiet:
+            print()                     # end the progress line before the last word
+        raise
     if as_json:
         return emit({"ok": True, "out": args.out, "tier": args.tier, **stats})
     if not quiet:
