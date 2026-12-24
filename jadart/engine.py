@@ -189,3 +189,81 @@ def flutter_release(src: Source, epoch=None) -> dict:
     out.update(status=KNOWN, releases=[r for r, _d in rows],
                dart=darts[0] if len(darts) == 1 else None)
     return out
+
+
+def candidates(epoch) -> list:
+    """The stable Flutter releases whose Dart release writes this snapshot's hash,
+    oldest first: where the engine does not say which one, it is one of these."""
+    if epoch is None or not (getattr(epoch, "releases", "") or
+                             re.fullmatch(r"\d+\.\d+\.\d+", epoch.dart or "")):
+        return []
+    return sorted((r for r, (_c, dart) in RELEASES.items() if _dart_agrees(dart, epoch)),
+                  key=_version_key)
+
+
+def obfuscated(src):
+    """Whether Dart's obfuscator ran on the snapshot in `src`: it renames the
+    libraries too, to words that are not urls. None where the snapshot cannot be walked
+    to its libraries.
+
+    The isolate snapshot is walked without the vm snapshot: a library url is the
+    isolate's own string, and a vm snapshot that cannot be read is no reason for
+    `info` to say anything."""
+    from .clusters import walk_alloc
+    from .errors import JadartError
+    from .fillwalk import walk_fill
+    from .macho import open_container
+    from .snapshot import images, parse_blob
+    from .stream import ReadStream
+    try:
+        container = open_container(src.data)
+        blob = container.symbol_bytes(images(container, src.label).data)
+        hdr = parse_blob(blob, "isolate", strict=True)
+        if hdr.epoch is None:
+            return None
+        st = ReadStream.at_clusters(hdr.epoch, blob)
+        clusters = walk_alloc(st, hdr.num_base_objects, hdr.num_objects,
+                              hdr.num_clusters, epoch=hdr.epoch, is_root_unit=True,
+                              arch=hdr.arch)
+        fr = walk_fill(st, clusters, hdr.epoch, arch=hdr.arch)
+    except (JadartError, ImportError):
+        return None
+    urls = [u for u in fr.library_urls.values() if u]
+    if not urls:
+        return None
+    # Most, not any: read without the vm snapshot a few urls of a build with names
+    # are not whole, and the obfuscator keeps the `dart:` urls and a few more.
+    return 2 * sum(":" not in u for u in urls) > len(urls)
+
+
+def next_steps(src, release: dict, epoch) -> list:
+    """What to run to bring names back to an obfuscated Android build: the lines of a
+    recipe, the commands indented. Empty where this is no Android snapshot."""
+    name = (src.member or src.path or "").replace(os.sep, "/")
+    if not name.endswith("libapp.so"):
+        return []
+    if release["status"] == KNOWN:
+        sig = f"flutter-{release['releases'][-1]}.sig"
+        which = f"Flutter {' or '.join(release['releases'])}"
+    else:
+        some = candidates(epoch)
+        if not some:
+            return []
+        sig = "reference.sig"
+        which = (f"one of Flutter {some[0]} to {some[-1]} (no engine says which; "
+                 f"these ship this Dart)" if len(some) > 1 else f"Flutter {some[0]}")
+    apk = "ref/build/app/outputs/flutter-apk/app-release.apk"
+    return [
+        "this build is obfuscated. A reference build with names brings back the names",
+        "of library code and the identifiers this app shares with it:",
+        f"1. build any app with {which}:",
+        "     flutter create ref",
+        "     (cd ref && flutter build apk --release --target-platform android-arm64)",
+        "2. keep what it can name:",
+        f"     jadart signatures {apk} -o {sig}",
+        "3. use it:",
+        f"     jadart export APP -o out --sigs {sig}",
+        f"     jadart symbols APP --sigs {sig} --identifiers",
+        "A reference that uses the packages this app uses names more, and so do",
+        "more references of the same release.",
+    ]

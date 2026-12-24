@@ -729,6 +729,45 @@ def test_notices_packages_and_asset_sniffing():
         assert n is notable, f"{name}: notable={n}, expected {notable}"
 
 
+def test_info_says_what_to_run_next_on_an_obfuscated_build(tmp_path, capsys):
+    """The Flutter release the reference has to be built with, and the commands. With
+    no engine beside the snapshot it is the releases that ship the snapshot's Dart."""
+    import json
+    import zipfile
+    from jadart import cli
+    apk = str(tmp_path / "obf.apk")
+    with zipfile.ZipFile(apk, "w") as z:
+        z.write(OBF, "lib/arm64-v8a/libapp.so")
+        z.writestr("lib/arm64-v8a/libflutter.so", _engine(_E_3_44_4))
+    assert cli.main(["info", apk]) == 0
+    out = capsys.readouterr().out
+    assert "[names]\n  this build is obfuscated." in out
+    assert "  1. build any app with Flutter 3.44.4:\n" in out
+    assert ("       jadart signatures ref/build/app/outputs/flutter-apk/app-release.apk "
+            "-o flutter-3.44.4.sig\n") in out
+    assert "       jadart symbols APP --sigs flutter-3.44.4.sig --identifiers\n" in out
+    assert cli.main(["info", OBF]) == 0
+    out = capsys.readouterr().out
+    assert "  1. build any app with one of Flutter 3.44.1 to 3.44.9 (no engine" in out
+    assert "-o reference.sig\n" in out
+    assert cli.main(["info", "-j", OBF]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["obfuscated"] is True and len(doc["next"]) >= 10
+
+
+def test_info_gives_no_next_step_where_names_were_not_obfuscated(tmp_path, capsys):
+    import json
+    from jadart import cli
+    from jadart.engine import candidates
+    for target in (CLEAN, _apk(tmp_path, _engine(_E_3_44_4))):
+        assert cli.main(["info", target]) == 0
+        assert "[names]" not in capsys.readouterr().out
+        assert cli.main(["info", "-j", target]) == 0
+        doc = json.loads(capsys.readouterr().out)
+        assert doc["obfuscated"] is False and doc["next"] == []
+    assert candidates(None) == []
+
+
 def test_overlapping_tables_cannot_make_a_container_cost_more_than_its_size(tmp_path):
     # A name, a symbol table and a segment's sections are each found by an offset or a
     # count the file gives, and nothing stops them from overlapping (#95). One long name

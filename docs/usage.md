@@ -26,6 +26,11 @@ Jadart ships the commits of the stable releases from 3.7.0 on. Several Flutter r
 share one Dart release, so this line says more than the version hash does: it names the
 framework source the app was compiled with.
 
+On a build the obfuscator ran on, `info` then prints under `[names]` what to run next:
+the Flutter release to build a reference with, and the `signatures` and `--sigs`
+commands that use it ([below](#obfuscated-builds-signatures-and---sigs)). `info -j`
+has `obfuscated` and the same lines under `next`.
+
 `release unknown:` and a reason is printed where there is no engine beside the snapshot,
 where its commit is not in the table (a newer release, a beta, an engine built
 elsewhere), and where the engine belongs to another Dart release than the snapshot. Two
