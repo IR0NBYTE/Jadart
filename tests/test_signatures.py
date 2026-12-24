@@ -1185,3 +1185,117 @@ def test_a_build_with_names_is_told_that_no_identifier_was_looked_for(_clean_sig
     assert "// " + said in buf.getvalue()
     assert _symbols(OBF, "--sigs", _clean_sig)["identifiers_skipped"] is None
     assert _symbols(CLEAN)["identifiers_skipped"] is None
+
+
+def _run(*argv):
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    from jadart import cli
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_a_recovered_name_is_asked_for_as_printed_unmarked_or_as_the_binary_has_it():
+    from types import SimpleNamespace
+    from jadart.identifiers import Identifier, Recovered, spellings
+    found = Recovered(names={
+        "Xy": Identifier("Xy", "State", "class", 3, 1),
+        "_kb": Identifier("_kb", "_Completer", "class", 2, 1),
+        "ha": Identifier("ha", "alignment", "argument", 2, 1)})
+    fr = SimpleNamespace(recovered=found)
+    assert spellings(fr, "State~") == ["State~"]
+    assert spellings(fr, "State") == ["State", "State~"]
+    assert spellings(fr, "Xy") == ["Xy", "State~"]
+    assert spellings(fr, "Xy.build") == ["Xy.build", "State~.build"]
+    assert spellings(fr, "State.build")[-1] == "State~.build"
+    assert spellings(fr, "_kb@123.complete")[-1] == "_Completer~@123.complete"
+    assert spellings(fr, "_Completer.complete")[-1] == "_Completer~.complete"
+    # one part as the binary has it and one recovered and unmarked
+    assert "State~.alignment~" in spellings(fr, "Xy.alignment")
+    # not a part of a longer name, and an address is left alone
+    assert spellings(fr, "StateMachine") == ["StateMachine"]
+    assert spellings(fr, "0x1eebac") == ["0x1eebac"]
+    # a build with nothing recovered: the name as typed, nothing else
+    assert spellings(SimpleNamespace(), "Xy") == ["Xy"]
+    assert spellings(SimpleNamespace(recovered=Recovered()), "State") == ["State"]
+
+
+def test_every_command_prints_and_finds_a_recovered_class_the_same_way(_clean_sig):
+    """`decompile --sigs` printed a class under the name the obfuscator gave it and
+    did not find it under the recovered one, `classes` took no `--sigs`, and no
+    command found `State` for `State~` or took the obfuscated name back."""
+    import json
+    doc = _symbols(OBF, "--sigs", _clean_sig)
+    classes = {i["name"]: i["recovered"] for i in doc["identifiers"]
+               if i["kind"] == "class"}
+    assert len(classes) >= 100
+    # a recovered class with a method of its own that has code
+    back = {v + "~": k for k, v in classes.items()}
+    owned = {}
+    for f in doc["functions"]:
+        # an obfuscated build keeps the record of few functions: one that it kept
+        if (f.get("owner") in back and f.get("origin") == "snapshot"
+                and f.get("kind") in ("RegularFunction", "GetterFunction")):
+            owned.setdefault(f["owner"], f["name"])
+    marked, method = sorted(owned.items())[0]
+    plain, obf = marked[:-1], back[marked]
+
+    texts = []
+    for asked in (marked, plain, obf):
+        code, out, err = _run("decompile", OBF, asked, "-t", "2", "--sigs", _clean_sig)
+        assert code == 0, (asked, err)
+        assert f"\nclass {marked}" in out, asked
+        texts.append(out)
+    assert texts[0] == texts[1] == texts[2]
+    code, out, _err = _run("decompile", OBF, plain, "-t", "2", "-j", "--sigs",
+                           _clean_sig)
+    assert code == 0 and json.loads(out)["ok"] is True
+    # without the reference the obfuscated name is the only one there is
+    assert _run("decompile", OBF, obf, "-t", "1")[0] == 0
+    assert _run("decompile", OBF, marked, "-t", "1")[0] != 0
+
+    for command in (("disasm", OBF), ("lift", OBF), ("xrefs", OBF, "function")):
+        seen = []
+        for cls in (marked, plain, obf):
+            code, out, err = _run(*command, f"{cls}.{method}", "--sigs", _clean_sig)
+            assert code == 0, (command, cls, err)
+            seen.append(out)
+        assert seen[0] == seen[1] == seen[2], command
+
+    code, out, _err = _run("classes", OBF, "--sigs", _clean_sig, "-f", marked)
+    assert code == 0 and f"class {marked}" in out and "identifiers recovered" in out
+    for asked in (plain, obf):
+        again = _run("classes", OBF, "--sigs", _clean_sig, "-f", asked)
+        assert again[0] == 0 and f"class {marked}" in again[1], asked
+    code, out, _err = _run("classes", OBF, "-j", "--sigs", _clean_sig, "-f", marked)
+    assert marked in {k["name"] for k in json.loads(out)["classes"]}
+    # a build with names is asked as before
+    assert _run("classes", CLEAN, "--sigs", _clean_sig, "-f", "MyApp")[0] == 0
+
+
+def test_two_classes_recovered_as_one_name_are_listed_and_none_is_chosen(
+        _clean_sig, monkeypatch):
+    import json
+    program = sys.modules["jadart.program"]
+    real = program.classes_named
+
+    def two(prog, class_name, fr=None):
+        got = real(prog, class_name, fr)
+        if got and got[0].name.endswith("~"):
+            from dataclasses import replace
+            return [got[0], replace(got[0], ref=got[0].ref + 1, library="Bgd")]
+        return got
+    doc = _symbols(OBF, "--sigs", _clean_sig)
+    name = next(i["recovered"] for i in doc["identifiers"] if i["kind"] == "class")
+    monkeypatch.setattr(program, "classes_named", two)
+    code, out, err = _run("decompile", OBF, name, "-t", "2", "--sigs", _clean_sig)
+    assert code != 0 and "class " not in out
+    assert f"is the recovered name of 2 classes, and none is chosen: {name}~ in " in err
+    assert f"{name}~ in Bgd" in err
+    code, out, _err = _run("decompile", OBF, name, "-t", "2", "-j", "--sigs",
+                           _clean_sig)
+    got = json.loads(out)
+    assert code != 0 and got["ok"] is False and len(got["matches"]) == 2
+    assert got["lines"] == []

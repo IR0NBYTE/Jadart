@@ -646,16 +646,29 @@ def recover_program(path) -> Program:
 
 class SeveralClasses(LookupError):
     """A class name given without its library key that more than one private class has.
-    `names` are their full names, each of which picks one."""
+    `names` are their full names, each of which picks one.
 
-    def __init__(self, asked: str, names: list):
+    Or, with `same` set, a recovered name that more than one class has: the obfuscator
+    gives one word to a name wherever it is declared, so two libraries' classes of one
+    name are recovered as one. `names` then says where each is, and none is picked."""
+
+    def __init__(self, asked: str, names: list, same: bool = False):
         super().__init__(asked)
-        self.asked, self.names = asked, names
+        self.asked, self.names, self.same = asked, names, same
 
 
-def classes_named(prog, class_name: str) -> list:
+def classes_named(prog, class_name: str, fr=None) -> list:
     """The user classes called `class_name`: by the exact name, else by the name with
-    its library key left out, the way a function is found (disasm.same_name)."""
+    its library key left out, the way a function is found (disasm.same_name). With the
+    FillResult `fr` a recovered name is also found unmarked and under the name the
+    binary has (identifiers.spellings)."""
+    if fr is not None:
+        from .identifiers import spellings
+        for spelled in spellings(fr, class_name):
+            got = classes_named(prog, spelled)
+            if got:
+                return got
+        return []
     from .disasm import same_name
     user = prog.user_classes()
     # Last, the classes the VM predefines (Object, String, _GrowableList). They hold
@@ -669,7 +682,8 @@ def classes_named(prog, class_name: str) -> list:
 
 def decompile_class(path, class_name: str, max_methods: int = None,
                     structured: bool = True, tier: int = 3,
-                    sigs: str | None = None) -> str | None:
+                    sigs: str | None = None,
+                    sigs_any_release: bool = False) -> str | None:
     """The class named `class_name` as text, its header and each method's body, or None
     where the program has no such class. The body is printed at the requested tier:
 
@@ -694,14 +708,23 @@ def decompile_class(path, class_name: str, max_methods: int = None,
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
     require_tier(image, 1 if not structured else tier)
+    if sigs:
+        # the identifiers too, so that a class is printed here as everywhere else
+        from .signatures import with_identifiers
+        fr = with_identifiers(path, image, fr, hdr, sigs, sigs_any_release)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
-    targets = classes_named(prog, class_name)
+    targets = classes_named(prog, class_name, fr)
     if not targets:
         return None                      # not found: caller decides how to report
     if len({kk.name for kk in targets}) > 1:
         raise SeveralClasses(class_name, sorted({kk.name for kk in targets}))
+    from .identifiers import MARK
+    if len(targets) > 1 and MARK in targets[0].name:
+        raise SeveralClasses(
+            class_name, [f"{kk.name} in {kk.library or 'a library with no url'}"
+                         for kk in targets], same=True)
     k = targets[0]
     my_ref = k.ref
     method_refs = [(S.get(nr, ""), ref, kt) for ref, nr, ow, kt in fr.functions
