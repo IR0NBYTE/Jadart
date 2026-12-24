@@ -211,7 +211,8 @@ def test_a_store_that_may_alias_is_treated_as_one_that_does():
     elem = body([("add", "x4, x1, x2, lsl #2"), ("ldur", "x0, [x4, #0xf]"),
                  ("add", "x5, x1, x3, lsl #2"), ("stur", "x6, [x5, #0xf]"),
                  ("add", "x0, x0, #1"), ("ret", "")])
-    assert "var t0 = x1[x2];" in elem and "return t0 + 1;" in elem, elem
+    # The index steps by four and the access moves eight bytes, so it is in halves.
+    assert "var t0 = x1[x2 / 2];" in elem and "return t0 + 1;" in elem, elem
 
     # A call can write anything, so anything memory-derived that survives it is named
     # first. x20 is callee-saved, so `_clobber_call` leaves it alone and only this does.
@@ -714,8 +715,9 @@ def test_a_write_to_any_view_of_a_simd_register_reaches_the_double_in_it():
 
 
 def test_a_constant_is_not_printed_as_the_base_of_an_element():
-    # `mov x17, #0x238; add x17, x17, x3; str x1, [x17]` is x3 plus 0x238, element 0x238
-    # of x3 as `add x17, x3, x17` has always read, not element x3 of the number 0x238.
+    # `mov x17, #0x238; add x17, x17, x3; str x1, [x17]` is x3 plus 0x238, the eight
+    # bytes 0x238 on from x3 as `add x17, x3, x17` has always read, which is element 71
+    # of x3 and not element x3 of the number 0x238.
     # A shifted index off a number or two numbers is no element address and prints as
     # the sum it is (#328).
     from jadart.expr import lift_function
@@ -725,7 +727,7 @@ def test_a_constant_is_not_printed_as_the_base_of_an_element():
             [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows + [("ret", "")])])]
     a = lift([("mov", "x17, #0x238"), ("add", "x17, x17, x3"), ("str", "x1, [x17]")])
     b = lift([("mov", "x17, #0x238"), ("add", "x17, x3, x17"), ("str", "x1, [x17]")])
-    assert a == b == ["x3[0x238] = x1;", "return x0;"], (a, b)
+    assert a == b == ["x3[71] = x1;", "return x0;"], (a, b)
     assert lift([("mov", "x17, #0x238"), ("add", "x2, x17, x3"),
                  ("mov", "x0, x2")]) == ["return 0x238 + x3;"]
     for rows in ([("mov", "x17, #0x238"), ("add", "x17, x17, x3, lsl #3"),
@@ -1098,7 +1100,7 @@ def test_an_element_access_off_the_data_offset_prints_the_address_it_reads():
     assert " ".join(_lift_rows([
         ("add", "x2, x29, x4, lsl #2"), ("ldr", "x0, [x2, #0x18]"),
         ("ldr", "x1, [x2, #6]"), ("add", "x0, x0, x1"), ("ret", "")])) == (
-        "return FP[x4 + 6] + (FP + (x4 << 2)).field_0x7;")
+        "return FP[(x4 + 6) / 2] + (FP + (x4 << 2)).field_0x7;")
 
 
 def test_an_ldp_off_an_element_address_or_the_pool_loads_both_registers():
@@ -1113,7 +1115,7 @@ def test_an_ldp_off_an_element_address_or_the_pool_loads_both_registers():
     assert _lift_rows([add, ("ldp", "x0, x1, [x2]")] + tail) == [
         "return x3[x4] + x3[x4 + 1];"]
     assert _lift_rows([add, ("ldp", "w0, w1, [x2]")] + tail) == [
-        "return x3[x4] + (x3 + (x4 << 3)).field_0x5;"]
+        "return x3[x4 * 2] + (x3 + (x4 << 3)).field_0x5;"]
     # Each word of an `ldpsw` extended, as the machine has it (#403).
     assert _lift_rows([("add", "x2, x3, x4, lsl #2"), ("ldpsw", "x0, x1, [x2]")]
                       + tail) == [
@@ -1173,7 +1175,7 @@ def test_an_stp_off_an_element_address_prints_both_stores():
     assert _lift_rows([add, ("stp", "x5, x6, [x2]")] + tail) == [
         "x3[x4] = x5;", "x3[x4 + 1] = x6;", "return x0;"]
     assert _lift_rows([add, ("stp", "w5, w6, [x2]")] + tail) == [
-        "x3[x4] = x5;", "(x3 + (x4 << 3)).field_0x5 = x6;", "return x0;"]
+        "x3[x4 * 2] = x5;", "(x3 + (x4 << 3)).field_0x5 = x6;", "return x0;"]
     # 0x17 and 0x1f are both data offsets on some release, so neither is shown to be.
     assert _lift_rows([add, ("stp", "x5, x6, [x2, #0x17]")] + tail) == [
         "(x3 + (x4 << 3)).field_0x18 = x5;", "(x3 + (x4 << 3)).field_0x20 = x6;",
@@ -2021,7 +2023,7 @@ def test_a_signed_load_into_a_w_register_is_extended_to_32_bits():
     assert ret([("ldursw", "x0, [x13, #7]")]) == "return x13.field_0x8 << 32 >> 32;"
     slot = [("sturh", "w5, [x29, #-8]"), ("ldursh", "w0, [x29, #-8]")]
     assert ret(slot) == "return (x5 << 48 >> 48).toUnsigned(32);"
-    assert ret([("ldrsh", "w0, [x9, x7]")]) == (
+    assert ret([("ldrsh", "w0, [x9, x7, lsl #1]")]) == (
         "return (x9[x7] << 48 >> 48).toUnsigned(32);")
     # What the w register holds, read by a 64-bit add, a 32-bit one and a compare.
     load = [("ldursh", "w1, [x13, #7]")]
@@ -2047,8 +2049,9 @@ def test_a_signed_load_of_an_element_into_an_x_register_is_extended():
     each word of an `ldpsw`, the element now reads extended as a field does. Into a w
     register it stops at 32 bits (#374), and an unsigned load reads it as it is."""
     ret = lambda rows: _lift_rows(list(rows) + [("ret", "")])[-1]
-    for ld in ("x0, [x9, x7]", "x0, [x9, x7, lsl #2]", "x0, [x9, w7, sxtw #2]"):
-        assert ret([("ldrsw", ld)]) == "return x9[x7] << 32 >> 32;", ld
+    for ld, at in (("x0, [x9, x7]", "x7 / 4"), ("x0, [x9, x7, lsl #2]", "x7"),
+                   ("x0, [x9, w7, sxtw #2]", "x7.toSigned(32)")):
+        assert ret([("ldrsw", ld)]) == f"return x9[{at}] << 32 >> 32;", ld
     assert ret([("ldrsh", "x0, [x9, x7, lsl #1]")]) == "return x9[x7] << 48 >> 48;"
     assert ret([("ldrsb", "x0, [x9, x7]")]) == "return x9[x7] << 56 >> 56;"
     elem = [("add", "x11, x9, x7, lsl #2")]
@@ -2072,7 +2075,7 @@ def test_a_signed_load_of_an_element_into_an_x_register_is_extended():
         assert ret([(mn, ld)]) == "return x9[x7];", ld
     # The printed value is the one the register holds: `<< 32 >> 32` on Dart's 64-bit
     # ints is `.toSigned(32)`.
-    text = ret([("ldrsw", "x0, [x9, x7]")])[len("return "):-1]
+    text = ret([("ldrsw", "x0, [x9, x7, lsl #2]")])[len("return "):-1]
     text = text.replace("x9[x7] << 32 >> 32", "e.toSigned(32)")
     for word in (0, 1, 0x7fffffff, 0x80000000, 0x91780000, 0xffffffff):
         assert _dart_int(text, {"e": word}) == _sx(word, 32) & (1 << 64) - 1, (text, word)
@@ -2262,7 +2265,7 @@ def test_an_element_off_a_computed_base_is_the_access_at_a_computed_address():
         assert lift(ld, *made, el, st, ret) == [
             "var t0 = x13.field_0x8;", text + " = x1;", "return t0;"], made
     assert lift(ld, ("sub", "x9, x13, #0x20"), ("add", "x16, x9, x8"), st, ret) == [
-        "var t0 = x13.field_0x8;", "(x13 - 32)[x8] = x1;", "return t0;"]
+        "var t0 = x13.field_0x8;", "(x13 - 32)[x8 / 8] = x1;", "return t0;"]
     assert lift(("ldur", "x4, [x12, #-1]"), ("sub", "x9, x13, #0x20"), el, st, ret) == [
         "var t0 = x12.tags;", "(x13 - 32)[x8] = x1;", "return t0;"]
     # Computed on one way in only: the walk has lost the value, and the rows say.
@@ -2313,23 +2316,25 @@ def test_an_element_whose_index_is_built_from_an_object_is_at_a_computed_address
     lift = _lift_329
     ld, ret = ("ldur", "x2, [x13, #7]"), ("mov", "x0, x2")
     st = ("stur", "x1, [x16, #0x17]")
-    for el, text in ((("add", "x16, x8, x9"), "x8[x13 - 32]"),
-                     (("add", "x16, x8, w9, sxtw"), "x8[(x13 - 32).toSigned(32)]"),
-                     (("add", "x16, x8, w9, uxtw"), "x8[(x13 - 32).toUnsigned(32)]")):
+    # The index is in bytes and the store moves eight, so it prints in eighths.
+    for el, text in ((("add", "x16, x8, x9"), "x8[(x13 - 32) / 8]"),
+                     (("add", "x16, x8, w9, sxtw"), "x8[(x13 - 32).toSigned(32) / 8]"),
+                     (("add", "x16, x8, w9, uxtw"),
+                      "x8[(x13 - 32).toUnsigned(32) / 8]")):
         assert lift(ld, ("sub", "x9, x13, #0x20"), el, st, ret) == [
             "var t0 = x13.field_0x8;", text + " = x1;", "return t0;"], el
     # A read of such an element is named before a store to the object's field.
     assert lift(("sub", "x9, x13, #0x20"), ("add", "x16, x8, x9"),
                 ("ldur", "x2, [x16, #0x17]"), ("stur", "x1, [x13, #7]"), ret) == [
-        "var t0 = x8[x13 - 32];", "x13.field_0x8 = x1;", "return t0;"]
+        "var t0 = x8[(x13 - 32) / 8];", "x13.field_0x8 = x1;", "return t0;"]
     # The object itself as the index, where a live value reads a field of it.
     assert lift(ld, ("add", "x16, x8, x13"), st, ret) == [
-        "var t0 = x13.field_0x8;", "x8[x13] = x1;", "return t0;"]
+        "var t0 = x13.field_0x8;", "x8[x13 / 8] = x1;", "return t0;"]
     # A plain index, and a register no live value reads through, are as they were.
     assert lift(ld, ("add", "x16, x8, x9"), st, ret) == [
-        "x8[x9] = x1;", "return x13.field_0x8;"]
+        "x8[x9 / 8] = x1;", "return x13.field_0x8;"]
     assert lift(("ldur", "x2, [x12, #7]"), ("add", "x16, x8, x13"), st, ret) == [
-        "x8[x13] = x1;", "return x12.field_0x8;"]
+        "x8[x13 / 8] = x1;", "return x12.field_0x8;"]
     # A shifted index is an index: the base is the first register.
     assert lift(ld, ("add", "x16, x8, x13, lsl #3"), st, ret) == [
         "x8[x13] = x1;", "return x13.field_0x8;"]
@@ -2345,9 +2350,9 @@ def test_an_element_at_a_constant_index_below_zero_is_at_a_computed_address():
     lift = _lift_329
     ld, ret = ("ldur", "x2, [x13, #7]"), ("mov", "x0, x2")
     st = ("stur", "x1, [x16, #0x17]")
-    for made, at in (((("mov", "x9, #-0x10"), ("add", "x16, x13, x9")), "x13[-16]"),
-                     ((("mov", "x9, #-0x10"), ("add", "x16, x9, x13")), "x13[-16]"),
-                     ((("mov", "w9, #-0x10"), ("add", "x16, x13, w9, sxtw")), "x13[-16]"),
+    for made, at in (((("mov", "x9, #-0x10"), ("add", "x16, x13, x9")), "x13[-2]"),
+                     ((("mov", "x9, #-0x10"), ("add", "x16, x9, x13")), "x13[-2]"),
+                     ((("mov", "w9, #-0x10"), ("add", "x16, x13, w9, sxtw")), "x13[-2]"),
                      ((("mov", "x9, #-0x2"), ("add", "x16, x13, x9, lsl #3")), "x13[-2]"),
                      ((("mov", "w9, #-0x2"), ("add", "x16, x13, w9, sxtw #3")),
                       "x13[-2]")):
@@ -2356,12 +2361,12 @@ def test_an_element_at_a_constant_index_below_zero_is_at_a_computed_address():
     # A load through it, before a store to the word it read.
     assert lift(("mov", "x9, #-0x10"), ("add", "x16, x13, x9"),
                 ("ldur", "x2, [x16, #0x17]"), ("stur", "x1, [x13, #7]"), ret) == [
-        "var t0 = x13[-16];", "x13.field_0x8 = x1;", "return t0;"]
+        "var t0 = x13[-2];", "x13.field_0x8 = x1;", "return t0;"]
     # Zero or more is an element as it was, and so is a 32-bit word zero-extended.
     assert lift(ld, ("mov", "x9, #0x10"), ("add", "x16, x13, x9"), st, ret) == [
-        "x13[16] = x1;", "return x13.field_0x8;"]
+        "x13[2] = x1;", "return x13.field_0x8;"]
     assert lift(ld, ("mov", "w9, #-0x10"), ("add", "x16, x13, w9, uxtw"), st, ret) == [
-        "x13[0xfffffff0] = x1;", "return x13.field_0x8;"]
+        "x13[0x1ffffffe] = x1;", "return x13.field_0x8;"]
 
 
 def test_lift_json_fields_are_kept_when_the_body_is_printed_flat():
@@ -3015,3 +3020,95 @@ def test_a_w_copy_of_a_four_byte_load_prints_the_load():
                     "mov w0, w5\nret\n")
     assert got == ["var t0 = x1.field_0x8 & 255;", "x1.field_0x8 = x6;",
                    "return t0;"], got
+
+
+def test_an_index_counts_elements_of_the_width_the_access_moves():
+    """`lsl x1, x2, #1; add x16, x3, x1, lsl #1; ldur w0, [x16, #0xf]` printed
+    `x3[x2 << 1]`, twice the element it reads, and `ldr x0, [x1, x2]`, a byte offset,
+    printed `x1[x2]` as `ldr x0, [x1, x2, lsl #3]` does. `a[i]` is element i: the index
+    is counted in the bytes the access moves, and one in another unit is divided or
+    multiplied out exactly, never rounded."""
+    ret = lambda *rows: _lift_rows(list(rows) + [("ret", "")])[-1]
+    add = lambda mod: ("add", "x16, x3, x2" + mod)
+    # The step is the width: the register is the index.
+    for mod, ld in ((", lsl #2", ("ldur", "w0, [x16, #0xf]")),
+                    (", lsl #3", ("ldur", "x0, [x16, #0x17]")),
+                    (", lsl #1", ("ldurh", "w0, [x16, #0xf]")),
+                    ("", ("ldurb", "w0, [x16, #0x17]"))):
+        assert ret(add(mod), ld) == "return x3[x2];", (mod, ld)
+    # A shift the rows made themselves is part of the step.
+    assert ret(("lsl", "x1, x2, #1"), ("add", "x16, x3, x1, lsl #1"),
+               ("ldur", "w0, [x16, #0xf]")) == "return x3[x2];"
+    assert ret(("lsl", "x1, x2, #2"), ("str", "w0, [x3, x1]")) == "return x0;"
+    assert _lift_rows([("lsl", "x1, x2, #2"), ("str", "w0, [x3, x1]"),
+                       ("ret", "")])[0] == "x3[x2] = x0;"
+    # A smaller step than the width divides, and a larger one multiplies.
+    assert ret(add(", lsl #1"), ("ldur", "w0, [x16, #0xf]")) == "return x3[x2 / 2];"
+    assert ret(add(""), ("ldur", "x0, [x16, #0x17]")) == "return x3[x2 / 8];"
+    assert ret(add(", lsl #3"), ("ldurb", "w0, [x16, #0x17]")) == "return x3[x2 * 8];"
+    assert ret(("ldr", "x0, [x3, x2]")) == "return x3[x2 / 8];"
+    assert ret(("ldrh", "w0, [x3, x2]")) == "return x3[x2 / 2];"
+    assert ret(("ldr", "x0, [x3, x2, lsl #3]")) == "return x3[x2];"
+    # A constant index is the element's number, and no element where it is not whole.
+    assert ret(("mov", "x2, #6"), add(", lsl #1"),
+               ("ldur", "w0, [x16, #0xf]")) == "return x3[3];"
+    assert ret(("mov", "x2, #3"), add(", lsl #1"),
+               ("ldur", "w0, [x16, #0xf]")) == "return (x3 + (3 << 1)).field_0x10;"
+    # The next element is one width on, and a step that is no width is none.
+    assert ret(add(", lsl #2"), ("ldur", "w0, [x16, #0xf]"), ("ldur", "w1, [x16, #0x13]"),
+               ("add", "x0, x0, x1")) == "return x3[x2] + x3[x2 + 1];"
+    assert ret(add(", lsl #1"), ("ldur", "w0, [x16, #0xf]"), ("ldur", "w1, [x16, #0x13]"),
+               ("add", "x0, x0, x1")) == "return x3[x2 / 2] + x3[(x2 + 2) / 2];"
+    # The value a tag holds is the index, whatever made the tag.
+    assert ret(("sbfiz", "x1, x2, #1, #31"), ("add", "x16, x3, x1, lsl #1"),
+               ("ldur", "w0, [x16, #0xf]")) == "return x3[x2.toSigned(31)];"
+    # The pool is named by its byte offsets, as `pool_0x10` is.
+    assert ret(("ldr", "x0, [x27, x1]")) == "return PP[x1];"
+
+
+def test_a_sign_extended_index_is_a_tagged_smi_under_compressed_pointers():
+    """Under compressed pointers the VM sign-extends an index register from 32 bits
+    where it holds a tagged Smi, whose upper half is not kept, and nowhere else
+    (`expr._smi_index` cites the lines). `add x16, x3, w2, sxtw #1; ldur w0, [x16,
+    #0xf]` reads element `x2 >> 1` of four bytes, and printed `x3[x2.toSigned(32)]`.
+    An `add` that does not shift is also what an untagged index has, and a build
+    without compressed pointers emits none of these, so neither proves a tag."""
+    load = lambda rows, **kw: _lift_415(rows + "ret\n", **kw)[-1]
+    smi = "x2.toSigned(32) >> 1"
+    for rows in ("add x16, x3, w2, sxtw #1\nldur w0, [x16, #0xf]\n",
+                 "add x16, x3, w2, sxtw #2\nldur x0, [x16, #0x17]\n",
+                 "ldrh w0, [x3, w2, sxtw]\n"):
+        assert load(rows) == f"return x3[{smi}];", rows
+        assert smi not in load(rows, compressed=False), rows
+    assert load("add x16, x3, w2, sxtw #1\nldur w0, [x16, #0xf]\n",
+                compressed=False) == "return x3[x2.toSigned(32) / 2];"
+    # An argument off the frame, il_arm64.cc:108: the count is tagged and a slot is
+    # eight bytes.
+    assert load("add x1, x29, w2, sxtw #2\nldr x0, [x1, #0x10]\n") == (
+        f"return FP[({smi}) + 2];")
+    # A constant index is the element's number, and an odd one is no Smi.
+    assert load("mov x2, #0x102\nadd x16, x3, w2, sxtw #1\nldur w0, [x16, #0xf]\n") == (
+        "return x3[129];")
+    assert load("mov x2, #0x103\nadd x16, x3, w2, sxtw #1\nldur w0, [x16, #0xf]\n") == (
+        "return (x3 + (0x103 << 1)).field_0x10;")
+    # No shift, or a width that is not twice the step: the unit is the machine's.
+    assert load("add x16, x3, w2, sxtw\nldurh w0, [x16, #0xf]\n") == (
+        "return x3[x2.toSigned(32) / 2];")
+    assert load("add x16, x3, w2, sxtw #1\nldur x0, [x16, #0x17]\n") == (
+        "return x3[x2.toSigned(32) / 4];")
+    assert load("ldr w0, [x3, w2, sxtw #2]\n") == "return x3[x2.toSigned(32)];"
+
+
+def test_a_character_of_a_string_is_at_its_index_one_byte_or_two():
+    """`String.[]` in the fixture reads a one-byte string with `sbfx x1, x1, #1, #0x1f;
+    ldrb w1, [x0, x1]` and a two-byte one with `ldrh w1, [x0, w1, sxtw]`. The source
+    reads the same character of both, and the two-byte read printed the tagged index,
+    `(t1 + 15)[t0]`, twice the one beside it."""
+    _needs_capstone()
+    body = [ln.strip() for f in jadart.decompile(CLEAN, "0x142cec") for ln in f["body"]]
+    reads = {m for ln in body for m in re.findall(r"\(t1 \+ 15\)\[([^\]]+)\]", ln)}
+    assert reads == {"t0.toSigned(32) >> 1"}, body
+    # benchDecodeFlag: `bytes[i] ^ 0x42` with i counting from 0 by 1.
+    body = [ln.strip() for f in jadart.decompile(CLEAN, "benchDecodeFlag")
+            for ln in f["body"]]
+    assert "var t7 = t3[t6] ^ 66;" in body and "t6 += 1;" in body, body

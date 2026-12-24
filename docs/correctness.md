@@ -86,7 +86,12 @@ corpus, which CI does not have.
 - `irfuzz` assembles generated code, runs it on an emulated arm64 with random register
   values, and evaluates the text Jadart printed for it with the same values. It has
   modes for straight-line code, whole control flow graphs (`--cfg`), memory (`--mem`,
-  `--cfgmem`) and scalar floating point (`--fp`). `--x64` does the same for x86_64.
+  `--cfgmem`), the index of an element access (`--index`) and scalar floating point
+  (`--fp`). `--x64` does the same for x86_64.
+- `pbfuzz --index` adds element accesses to its programs and reads `a[i]` as the
+  bytes of element `i`. Both index checks give a sign-extended index register an even
+  value, as a tagged Smi is: that the compiler extends no other index this way is
+  read from its source and is not something the emulator can show.
 - `semdiff` holds the lift of the test app to nine checks written from its Dart source,
   on every build in the corpus. arm64 passes 9 of 9 on every release. arm32 does not,
   which is why `lift` refuses arm32.
