@@ -7589,10 +7589,13 @@ class Lifter:
         self._fp_read_set = None         # `_fp_read`, once a function (#591)
         #: name of an `if`'s join -> the register whose bare name it starts from.
         self._from_bare: dict = {}
-        #: The loops that a slot enters holding a read of memory, where a trip stores to
-        #: memory. What a reload of the slot prints there is not what a later trip loads,
-        #: so no name is set from one on `lost_reads` alone. See `_render_loop`.
-        self.exit_unsure: set = set()
+        #: {loop: (slot, text) of each slot that enters it holding a read of memory},
+        #: where a trip stores to memory. Then the pairs of any slot still to be reloaded
+        #: whose text a store may have made wrong. See `exit_unsure`.
+        self.exit_reads: dict = {}
+        self._reads_changed: set = set()
+        #: {loop: registers it leaves holding what no line can say}, from the walk before.
+        self.unsaid: dict = {}
         #: {offset off FP: width} of the frame slots a loop forgot at its header, which
         #: the text then reads as memory: from there on a store to their bytes prints,
         #: where a spill prints nothing (#582). See _render_loop and _cell_stores.
@@ -8942,8 +8945,10 @@ class Lifter:
         v = st.slot.get(key)
         if v is not None:
             sites = self._slot_site.get((key, v.text))
-            if sites and (key.startswith(_frame_regs()[0])
-                          or self._slot_live_after(key)):
+            if (sites or (key, v.text) not in self._reads_changed) and (
+                    key.startswith(_frame_regs()[0]) or self._slot_live_after(key)):
+                self._reads_changed.add((key, v.text))
+                sites = sites or ()
                 self._slot_found.update(s for s in sites if s not in self.slot_more)
                 # On record now, so a later drop of the same text pays only for the
                 # stores made since: a slot saved and overwritten n times would
@@ -8951,6 +8956,13 @@ class Lifter:
                 # move of SP files one set under more than one key.
                 self._slot_site[(key, v.text)] = set()
         st.forget_slot(key)
+
+    def exit_unsure(self) -> set:
+        """The loops where a reload of a slot may print what a later trip does not load,
+        as a store changed the memory the slot's text reads and no name stands for the
+        read. So no name is set from one on `lost_reads` alone."""
+        return {h for h, reads in self.exit_reads.items()
+                if not reads.isdisjoint(self._reads_changed)}
 
     def _backward(self, step, live_in: dict, empty) -> None:
         """Run a backward dataflow to its fixed point: `step(b)` is block b's answer from
@@ -16231,6 +16243,21 @@ class Lifter:
         # phi record is about that edge (`_join_write`).
         st.src, st.via = (preds[0] if carry is not None else None), None
 
+    def _from_dominator(self, addr, st: State, regs) -> None:
+        """Read each of `regs` that `st` holds bare at the label `addr` as what the
+        label's immediate dominator left in it. The caller proves that no block between
+        the two writes one."""
+        left = self._exit.get(self._idom.get(addr))
+        if left is None:
+            return
+        # Less the roles, which `_join_kill` leaves out whether or not a block writes one.
+        for r in sorted(regs - _SPECIAL):
+            v = left.reg.get(r)
+            if v is not None and self._gone:
+                v = self._untaken(v)
+            if v is not None and (r not in st.reg or st.reg[r].text == r):
+                st.reg[r] = v
+
     def _ungone(self, st: State) -> None:
         """`_untaken` for all that `st` holds. Where the value a name stood for is not
         known to be the one here, a slot reads as the memory it is and a register as one
@@ -17151,17 +17178,7 @@ class Lifter:
                     # goto out of a loop past a joined test needs it to name a value the
                     # block before the loop loaded (#425).
                     if not alive and len(self._preds.get(s[1], ())) > 1:
-                        left = self._exit.get(self._idom.get(s[1]))
-                        # Less the roles, which `_join_kill` leaves out of `kill`
-                        # whether or not a block between writes one.
-                        if left is not None:
-                            for r in sorted(live - kill - _SPECIAL):
-                                v = left.reg.get(r)
-                                if v is not None and self._gone:
-                                    v = self._untaken(v)
-                                if v is not None and (r not in st.reg
-                                                      or st.reg[r].text == r):
-                                    st.reg[r] = v
+                        self._from_dominator(s[1], st, live - kill)
                     for r in sorted(kill):
                         if r in phis:
                             self._join_bound.add((s[1], r))
@@ -17332,7 +17349,9 @@ class Lifter:
                         and self._anchors_itself(s[1])):
                     self._loop_before = s[1]
                 came = st.ways() if head_join else None
-                if alive and (s[1] in self.roots or self._unjustified(s[1], st)):
+                # What stands above a section says nothing of the loop the section starts
+                # with, as for a block above.
+                if not alive or s[1] in self.roots or self._unjustified(s[1], st):
                     self._reenter(s[1], st)      # the same way in, into a loop head
                 if head_join:
                     # The label stands above the loop's names, and a goto to it runs their
@@ -17356,6 +17375,8 @@ class Lifter:
                     for role in [*roles, *(r for r in also if r not in roles)]:
                         self._role_stale(st, role, None)
                     live = _mask_regs(self._livein.get(s[1], 0))
+                    if not alive:
+                        self._from_dominator(s[1], st, live - kill - more)
                     self._join_phi_set.setdefault(s[1], set()).update(
                         r for r in kill | more if r in live)
                     phis = self.join_phi.get(s[1], frozenset())
@@ -17783,18 +17804,13 @@ class Lifter:
             carried |= self.carry_more.get(header, frozenset())     # see below
             self.carried[header] = carried
         written = self._written(nodes) - (_SPECIAL - {_lr()})
-        # A slot holding a read of memory keeps its text into the loop. After a trip that
-        # stores to memory and reloads the slot's register, the slot still holds the first
-        # value while its text reads the new one. A name set from it on the way out, for
-        # the code after the loop alone, would print that wrong value, so such a loop sets
-        # none (#468).
-        if header not in self.exit_unsure and self._writes_heap(self._trip_body(header)):
-            self._slot_crossings()
-            bit, live_in = self._slot_live
-            live = live_in.get(header, (0, 0))[0]
-            if live and any(bit.get(k, 0) & live and self._reads_mem(v.text)
-                            for k, v in st.slot.items()):
-                self.exit_unsure.add(header)
+        # A slot holding a read of memory keeps its text into the loop. Where a trip
+        # stores to what it reads, the slot still holds the first value on the next trip
+        # while its text reads the new one. The next walk names the read where it was
+        # saved (`_forget_read`), and only a loop where one is still not named is unsure.
+        if st.slot and self._writes_heap(self._trip_body(header)):
+            self.exit_reads.setdefault(header, set()).update(
+                (k, v.text) for k, v in st.slot.items() if self._reads_mem(v.text))
         pre = self._pin_loop(st, header, carried)
         # A loop-carried register is a phi. It is bound to a name before the loop with its
         # entry value, read by that name in the body, and assigned at the bottom.
@@ -17866,8 +17882,11 @@ class Lifter:
         trip = self._trip_body(header)
         writes = self._written(trip) - (_SPECIAL - {_lr()}) - carried
         marks = self._unset[header] = {}
+        unsaid = self.unsaid.get(header, frozenset()) - carried
         for r in sorted(writes - self._reloads(header, trip, st, writes)):
             loop_st.forget(r)
+            if r in unsaid:
+                self._bind_lost(header, r, loop_st)
             marks[r] = [loop_st.reg[r]]
         # The outgoing area is dropped too, where a trip may write it or a call in it
         # takes it: the next trip starts with what the last one left there, and
@@ -18090,6 +18109,8 @@ class Lifter:
             for r in sorted(hit & self._written(apart)
                             - carried - own - st.opaque - self._printed_regs):
                 self._bind_lost(header, r, st)
+        for r in sorted(unsaid):
+            self._bind_lost(header, r, st)
         # A loop around this one may have forgotten such a register at its own header.
         # From here on it holds what this loop left in it, which is no more a value of
         # this trip than the one the header forgot. So its mark moves to the register as
@@ -23245,6 +23266,9 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     #: Whether a walk spells what a label lost as an unknown (`_join_unproved`). Only from
     #: the second one on, as the first says which registers to name instead.
     spell = [False]
+    #: {loop: the registers lost in it that a walk found it cannot name}, see
+    #: `Lifter.exit_unsure`. They read as unknown from the next walk on.
+    unsaid = [{}]
     #: What the walk just made showed: the rows it printed raw and the back edges it took.
     seen_before = [None, {}]
     #: The slots each loop's ways in from above write, as the walks find them.
@@ -23395,6 +23419,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.pool_at = pool_at
         lifter.refused = refuse
         lifter.slot_more = slot_more[0]
+        lifter.unsaid = unsaid[0]
         lifter.head_fills = head_fills
         lifter.cells_given = cells_more[0]
         lifter._materialized = dict(cells_more[0])
@@ -23455,7 +23480,8 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                           frozenset((join_phi or {}).items()),
                           printed_prior or frozenset(), phi_shown or frozenset(),
                           slot_more[0], frozenset(head_fills.items()),
-                          frozenset(cells_more[0].items()))
+                          frozenset(cells_more[0].items()),
+                          frozenset(unsaid[0].items()))
         lifter.hoist = (hoist if hoist and hoist_on[0] == lifter._naming
                         else frozenset())
         if asks:
@@ -23577,8 +23603,11 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     shown = printed
     if any(r - printed for r in lifter.exit_hazards.values()):
         shown = printed | lifter.lost_reads
-    carry = {h: frozenset(r & (printed if h in lifter.exit_unsure else shown))
+    unsure = lifter.exit_unsure()
+    carry = {h: frozenset(r & (printed if h in unsure else shown))
              for h, r in lifter.exit_hazards.items()}
+    unsaid[0] = {h: r for h in unsure if (r := frozenset(
+        lifter.exit_hazards.get(h, set()) & lifter.lost_reads - printed))}
     carry = {h: r for h, r in carry.items() if r}
     # Which registers a goto-reached join needs a phi for (#123): each one the ways in
     # disagree about and the code after it reads, where the walk prints every edge into
@@ -23604,13 +23633,13 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         bare &= {canon(r) for ln in lines for r in _REG_RE.findall(ln)}
     moved = None
     if hoist and not (keep is not None or carry or join_phi or printed_prior
-                      or phi_shown or bare):
+                      or phi_shown or bare or unsaid[0]):
         # Nothing but declarations to move: the lines of the walk just made, rewritten.
         moved = hoisted(lifter, lines, hoist)
         if moved is not None:
             lines = moved
     if moved is None and (keep is not None or carry or join_phi or printed_prior
-                          or hoist or phi_shown or bare):
+                          or hoist or phi_shown or bare or unsaid[0]):
         facts = lifter.join_facts(join_phi) if join_phi else None
         lifter = lines = None               # not held while the second walk runs
         lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist, phi_shown,
@@ -23630,8 +23659,9 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         walks = max(_CARRY_WALKS, len(lifter._unset))
         for _ in range(walks):
             shown = printed | lifter.lost_reads
+            unsure = lifter.exit_unsure()
             more = {h: carry.get(h, frozenset())
-                    | (r & (printed if h in lifter.exit_unsure else shown))
+                    | (r & (printed if h in unsure else shown))
                     for h, r in lifter.exit_hazards.items()}
             more = {h: r for h, r in more.items() if r - carry.get(h, frozenset())}
             if not more:

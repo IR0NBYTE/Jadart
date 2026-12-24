@@ -847,8 +847,9 @@ def test_a_copy_of_a_register_a_loop_wrote_keeps_its_name_past_a_write_to_it():
     printed `sub_0x100(x2, x5)`, the store `x3.field_0x8 = x2;` and a branch in a
     later block `if (x2 == 0)`, each on the x2 the function came in with. Named, a
     call's list with a lost register beside it printed that for the first time
-    where it had been `(...)` (#468). Where no name is set the list stays `...`
-    and the branch reads `?`."""
+    where it had been `(...)` (#468). So too past a loop that a slot enters holding a
+    read of memory and that stores to another field, where the list was `...` and the
+    branch read `?`."""
     loop = [("and", "x2, x4, #1"), ("sub", "x7, x7, #1"), ("cbnz", "x7, #0x0")]
     copy = [("mov", "x1, x2"), ("mov", "x2, x5")]
     two = dict(arity=lambda pc: 2)
@@ -869,12 +870,51 @@ def test_a_copy_of_a_register_a_loop_wrote_keeps_its_name_past_a_write_to_it():
               ("add", "x2, x4, #8"), ("ldur", "x7, [x29, #-8]"),
               ("stur", "x7, [x1, #15]"), ("sub", "x9, x9, #1"), ("cbnz", "x9, #0x8")]
     got = _lift_rows(unsure + copy + [("bl", "#0x100"), ("ret", "")], **two)
-    assert got[-1] == "return sub_0x100(...);", got
+    assert "t0 = x4 + 8;" in got and got[-1] == "return sub_0x100(t0, x5);", got
     got = _lift_rows(unsure + [("mov", "x3, x2"), ("mov", "x2, #9"),
                                ("cbnz", "x3, #0x2c"), ("mov", "x4, #5"),
                                ("add", "x0, x4, x2"), ("ret", "")])
-    assert got[-5:] == ["var t1 = x4;", "if (? == 0) {", "t1 = 5;", "}",
-                        "return t1 + 9;"], got
+    assert got[-5:] == ["var t2 = x4;", "if (t0 == 0) {", "t2 = 5;", "}",
+                        "return t2 + 9;"], got
+
+
+def test_a_loop_that_stores_to_memory_names_what_the_code_after_it_reads():
+    """The slot enters the loop holding a read of memory and a trip stores to memory.
+    Such a loop set no name for a register only the code after it reads, and that code
+    printed the bare `x2`, the value the function came in with, where every trip had
+    set it to x4 + 8. So too where the store is to the field the slot's text reads: the
+    read is named where it was saved, and the reload past the loop has that name."""
+    from unittest import mock
+    from jadart.expr import Lifter
+
+    def lift(field, *after):
+        return _lift_rows([
+            ("ldur", "x7, [x1, #7]"), ("stur", "x7, [x29, #-8]"), ("add", "x2, x4, #8"),
+            ("ldur", "x6, [x29, #-8]"), ("stur", f"x3, [x1, #{field}]"),
+            ("sub", "x9, x9, #1"), ("cbnz", "x9, #0x8"), *after, ("ret", "")])
+    for field in (7, 15):
+        got = lift(field, ("mov", "x0, x2"))
+        assert "t0 = x4 + 8;" in got and got[-1] == "return t0;", got
+        got = lift(field, ("stur", "x2, [x1, #0x17]"))
+        assert "t0 = x4 + 8;" in got and got[-2] == "x1.field_0x18 = t0;", got
+    after = ("mov", "x0, x6")
+    got = lift(7, after)
+    assert got[0] == "var t0 = x1.field_0x8;", got
+    assert "t1 = t0;" in got and got[-1] == "return t1;", got
+    # Where no walk gets to name the read, no line can say what x6 holds.
+    with mock.patch.object(Lifter, "_slot_crossings", _no_crossings(Lifter)):
+        got = lift(7, after)
+    assert got[0] == "var x6_unknown;" and got[-1] == "return x6_unknown;", got
+
+
+def _no_crossings(lifter):
+    """`_slot_crossings` that works out the slots' liveness and finds none to name."""
+    asked = lifter._slot_crossings
+
+    def none(self):
+        asked(self)
+        return frozenset()
+    return none
 
 
 def test_a_throw_out_of_two_loops_writes_the_name_of_neither_back():
