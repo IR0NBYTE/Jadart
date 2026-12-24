@@ -12222,6 +12222,8 @@ class Lifter:
         # up. Most are a tear-off getter that reads its receiver off the caller's stack.
         if ctx is not None and (_REG_RE.fullmatch(ctx.text)
                                 or not self._exact(st, [ctx])):
+            # One a loop left there has a name once the loop carries the register.
+            self._lost_text(ctx.text, st.opaque | st.stale)
             ctx = None
         if fn is None and ctx is None:
             return "..."
