@@ -207,6 +207,26 @@ def test_the_decompiler_prints_code_addresses_as_virtual_addresses():
     assert "adr x10, 0x2d93f8" in lines, buf.getvalue()
 
 
+def test_decompile_prints_every_method_of_a_class():
+    """It printed the first 40 by name and stopped without a word: RenderObject has 47
+    methods, and the ones from `showOnScreen` on were missing. `export` prints them
+    all, and so does this now. A caller's own limit is said in the class."""
+    if not _capstone_available():
+        _skip("capstone")
+    from jadart.program import decompile_class
+    head = re.compile(r"^  \S.*\{  // 0x[0-9a-f]+, \d+ bytes", re.M)
+    full = decompile_class(CLEAN, "RenderObject", tier=1)
+    names = head.findall(full)
+    assert len(names) == 43 and len(set(names)) == 43
+    assert "\n  showOnScreen(" in full and "more methods left out" not in full
+    cut = decompile_class(CLEAN, "RenderObject", tier=1, max_methods=40)
+    assert head.findall(cut) == names[:36]          # four of the 40 have no code
+    assert cut.splitlines()[-2:] == [
+        "  // 7 more methods left out: max_methods is 40", "}"]
+    small = decompile_class(CLEAN, "BenchAccount", max_methods=40)
+    assert "left out" not in small and small == decompile_class(CLEAN, "BenchAccount")
+
+
 def test_an_incoming_argument_is_named_by_the_register_it_arrived_in():
     """The body read its arguments as the registers they came in, `if (x2 > ...)`, while
     the arity pass already knew x2 was the second register argument. The source is in
