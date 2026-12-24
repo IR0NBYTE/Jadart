@@ -807,6 +807,57 @@ def test_cfgcheck_counts_the_blocks_tier3_leaves_out():
     assert cfgcheck.tier3_left_out(main) == ({0x2c}, {0x18}, {0x24})
 
 
+def test_cfgcheck_reads_where_a_break_to_a_label_goes():
+    """cfgcheck --spelling reads the text with `break L;` and the text with `goto L;`
+    and holds each jump to the same line. A label put on the wrong statement, a
+    `continue` where the jump left the loop, and a jump whose label no statement
+    around it carries are each reported."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import cfgcheck
+    from jadart.expr import label_breaks
+    old = ["if (a) {", "  while (true) {", "    if (b) {", "      goto L_0x40;", "    }",
+           "    t0 += 1;", "  }", "  f();", "}", "L_0x40:", "return 2;"]
+    new = label_breaks(old)
+    assert any(ln == "      break L_0x40;" for ln in new), new
+    assert cfgcheck.jumps_read(old) == cfgcheck.jumps_read(new)
+    assert cfgcheck.jumps_read(new)[1] == [9], cfgcheck.jumps_read(new)
+    # the label on the loop: the jump would go on with `f();`
+    wrong = [ln[len("L_0x40: "):] if ln.startswith("L_0x40: ") else ln for ln in new]
+    wrong[1] = "  L_0x40: while (true) {"
+    assert cfgcheck.jumps_read(wrong)[0] == cfgcheck.jumps_read(old)[0]
+    assert cfgcheck.jumps_read(wrong)[1] == [7]
+    # a continue where the jump left
+    again = [ln.replace("break L_0x40;", "continue L_0x40;") for ln in wrong]
+    assert cfgcheck.jumps_read(again)[1] == [1]
+    # a label the jump does not stand under
+    out = ["L_0x40: if (a) {", "}", "break L_0x40;"]
+    assert cfgcheck.jumps_read(out)[1] == [None]
+
+
+def test_cfgcheck_spelling_is_clean_on_the_fixture_and_sees_a_planted_defect():
+    """On every 100th function of the clean fixture no `break L;` goes anywhere but
+    where its goto went. With label_breaks made to respell every goto in a statement
+    its label follows, whatever else names the label, the same run reports it."""
+    _needs_capstone()
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import cfgcheck
+    from jadart import expr
+    r = cfgcheck.spelling(CLEAN, 100)
+    assert r["bad"] == 0 and r["breaks"] > 0, r
+    assert r["breaks"] + r["continues"] + r["left"] == r["gotos"], r
+    real = expr.label_breaks
+
+    def planted(lines):
+        out = real(lines)
+        return [ln.replace("break L_0x", "continue L_0x") for ln in out]
+    expr.label_breaks = planted
+    try:
+        r = cfgcheck.spelling(CLEAN, 100)
+    finally:
+        expr.label_breaks = real
+    assert r["bad"] > 0 and r["first"] is not None, r
+
+
 def test_census_reads_a_note_after_a_throw_as_no_statement():
     """pbfuzz's census counts a line under a `throw` as code no path reaches, and must
     stay 0. The note tier 3 now prints over a section no edge leads into is not code, and
@@ -866,6 +917,30 @@ def test_fncheck_reads_the_printed_text_as_dart_reads_it():
     call = f.Program(["  var t0 = -(x1, x2);"]).stmt(0)[3]
     assert call[0] == "call" and call[1] == "-" and len(call[3]) == 2
     assert f.Program(["  var t0 = -(x1 + x2);"]).stmt(0)[3][0] == "un"
+
+
+def test_fncheck_follows_a_break_to_a_label_as_dart_does():
+    """`break L;` goes on after the statement that carries `L`, through every loop
+    between, and `continue L;` to the top of the loop that carries it. A break out of
+    the wrong statement returns another value, and one whose label no statement around
+    it carries is a claim Dart refuses."""
+    f = _fncheck()
+    ret = lambda v: [([], ("ret", v, 0))]
+    text = ["  L_0x40: if (x1 == 1) {", "    while (true) {", "      if (x2 == 2) {",
+            "        break L_0x40;", "      }", "      return 5;", "    }",
+            "    return 6;", "  }", "  return 7;"]
+    regs = {"x1": 1, "x2": 2}
+    assert _fn_run(text, ret(7), regs)["the value returned"] == 1
+    assert isinstance(_fn_run(text, ret(6), regs), f.Bad)
+    on_loop = [text[0][len("  L_0x40: "):], "    L_0x40: while (true) {"] + text[2:]
+    assert _fn_run(on_loop, ret(6), regs)["the value returned"] == 1
+    assert isinstance(_fn_run(on_loop, ret(7), regs), f.Bad)
+    again = ["  var t0 = 0;", "  L_0x10: while (true) {", "    t0 += 1;",
+             "    if (t0 == 3) {", "      return t0;", "    }", "    while (true) {",
+             "      continue L_0x10;", "    }", "  }"]
+    assert _fn_run(again, ret(3))["the value returned"] == 1
+    out = ["  L_0x40: if (x1 == 1) {", "  }", "  break L_0x40;", "  return 7;"]
+    assert isinstance(_fn_run(out, ret(7), regs), f.Bad)
 
 
 def test_fncheck_tells_a_wrong_line_from_one_it_cannot_score():

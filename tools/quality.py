@@ -9,6 +9,8 @@ make Tier 3 read like a disassembly rather than like source, and each is countab
   field      a field rendered by byte offset (`this.field_0x8`)
   ellipsis   a call whose argument list could not be reconstructed, `f(...)`
   goto       an unstructured jump, plus the share of functions that emit one
+  leave      such a jump printed as `break L;` or `continue L;`: Dart reads it, and it
+             is a jump all the same, so it is counted beside the gotos
   rawasm     an instruction the lifter does not model, printed as arm64
 
 Percentages are of all lifted lines, so a change that trades one symptom for another is
@@ -41,6 +43,8 @@ DEFAULT_LIB = os.path.join(ROOT, "tests/fixtures/clean/lib/arm64-v8a/libapp.so")
 #: `regline` read as unaffected (#209).
 _REG_RE = re.compile(r"\b([wx](?:3[01]|[12]\d|\d)|[dsqvhb](?:3[01]|[12]\d|\d))\b")
 _GOTO_RE = re.compile(r"\bgoto L_0x")
+_LEAVE_RE = re.compile(r"^\s*(?:break|continue) L_0x")
+_LABEL_RE = re.compile(r"^\s*L_0x[0-9a-f]+:(?:$| (?:if|while) \()")
 #: `field16_0x8` as well as `field_0x8`: a 16-byte access says its width in the
 #: spelling, and a line whose only field read is one of those counted as carrying none
 #: (#209).
@@ -85,7 +89,7 @@ def measure(path):
     casts = recover_casts(image, fr, layout)
 
     c = dict(functions=0, lines=0, regline=0, field=0, ellipsis=0, goto=0,
-             rawasm=0, goto_funcs=0, label=0)
+             rawasm=0, goto_funcs=0, label=0, leave=0)
     for cr in image.all_ranges:
         dis = disassemble_range(image, cr)
         if not dis:
@@ -111,7 +115,9 @@ def measure(path):
             if _GOTO_RE.search(ln):
                 c["goto"] += 1
                 had_goto = True
-            if ln.strip().startswith("L_0x") and ln.strip().endswith(":"):
+            if _LEAVE_RE.match(ln):
+                c["leave"] += 1
+            if _LABEL_RE.match(ln):
                 c["label"] += 1
             if is_raw_asm(ln):
                 c["rawasm"] += 1
@@ -123,6 +129,7 @@ ROWS = [("lines with a bare machine register", "regline", "lines"),
         ("lines with a byte-offset field", "field", "lines"),
         ("lines with an unreconstructed call `(...)`", "ellipsis", "lines"),
         ("goto lines", "goto", "lines"),
+        ("lines that break or continue to a label", "leave", "lines"),
         ("functions emitting at least one goto", "goto_funcs", "functions"),
         ("raw arm64 lines", "rawasm", "lines"),
         ("labels defined", "label", "lines")]
@@ -141,7 +148,7 @@ def report(c, base=None):
         n, d = c[key], c[denom]
         line = f"{title:<{w}} {n:>9} {100.0 * n / d:>7.1f}%"
         if base:
-            bn, bd = base[key], base[denom]
+            bn, bd = base.get(key, 0), base[denom]    # a run older than the row
             bp = 100.0 * bn / bd
             delta = 100.0 * (n - bn) / bn if bn else 0.0
             line += f" {bn:>9} {bp:>7.1f}% {delta:>+8.1f}%"

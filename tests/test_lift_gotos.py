@@ -2,6 +2,7 @@
 import re
 
 from helpers import (
+    _jumps_to, _lands_at,
     _CHECK_423, CLEAN, _JOIN_ASM, _LABEL_506, _LEAF_425, _MONO_ROWS, _RANGE_424,
     _STACK_424, _THROW_424, _ann, _callee_358, _capstone_available, _checks_485,
     _gotos_kept, _lift_485, _lift_noted, _lift_rows, _no_gotos_425, _noted_509, _rows_485,
@@ -573,6 +574,51 @@ def test_a_jump_through_what_is_no_longer_the_slot_word_stays_the_raw_line():
     assert got == ["return THR.field_0x280(...);"], got
 
 
+#: A loop in an `if`, a second way out of the loop to the code after the `if`, and the
+#: label that code carries: what `_evaluateAt`'s caller at 0x1542e4 on the clean
+#: fixture prints, cut down.
+_BREAK_TEXT = ["  if (a) {", "    return 1;", "  } else {", "    while (true) {",
+               "      if (b) {", "        goto L_0x40;   // a note", "      }",
+               "      t0 += 1;", "    }", "  }", "  L_0x40:", "  return 2;"]
+
+
+def test_a_goto_out_of_the_statement_its_label_follows_prints_as_a_break():
+    """`goto L;` to the label right after the statement it stands in is what Dart
+    writes `break L;` for, with the label on the statement. It printed as a goto, the
+    one jump Dart cannot read. The lines stay as they were but for the label."""
+    from jadart.expr import label_breaks
+    new = label_breaks(_BREAK_TEXT)
+    assert new == ["  L_0x40: if (a) {", "    return 1;", "  } else {",
+                   "    while (true) {", "      if (b) {",
+                   "        break L_0x40;   // a note", "      }", "      t0 += 1;",
+                   "    }", "  }", "  return 2;"], new
+    # a goto to the label right before the loop it stands in is a continue
+    loop = ["  L_0x10:", "  while (true) {", "    while (true) {", "      if (a) {",
+            "        goto L_0x10;", "      }", "      if (b) break;", "    }",
+            "    return 0;", "  }"]
+    assert label_breaks(loop) == ["  L_0x10: while (true) {", "    while (true) {",
+                                  "      if (a) {", "        continue L_0x10;",
+                                  "      }", "      if (b) break;", "    }",
+                                  "    return 0;", "  }"], label_breaks(loop)
+
+
+def test_guard_a_goto_dart_has_no_statement_for_stays_a_goto():
+    """A label stays a line of its own, with every goto to it, where one of them is
+    not in the statement: a second goto from before the statement, from after the
+    label, or one printed inside another line. So does a label a line stands between
+    it and the brace, and one after a brace that closes no `if` or loop."""
+    from jadart.expr import label_breaks
+    for at, line in ((0, "  goto L_0x40;"), (12, "  goto L_0x40;"),
+                     (0, "  if (c) goto L_0x40;"), (10, "  t1 = 0;")):
+        text = list(_BREAK_TEXT)
+        text.insert(at, line)
+        assert label_breaks(text) == text, (at, line)
+    backward = ["  L_0x10:", "  t0 = 1;", "  while (true) {", "    goto L_0x10;", "  }"]
+    assert label_breaks(backward) == backward
+    unused = ["  if (a) {", "    return 1;", "  }", "  L_0x40:", "  return 2;"]
+    assert label_breaks(unused) == unused
+
+
 @_gotos_kept
 def test_a_value_the_joined_tests_carry_to_a_label_is_named_on_both_ways():
     """Two tests in a loop that both leave for the store, joined as one condition, and
@@ -681,9 +727,9 @@ def test_a_goto_that_copies_no_name_still_names_the_value_its_target_reads():
                     "ldr x0, [x6, x3, lsl #3]\ncmp x0, x5\n"
                     "b.eq Lg\nb L1\nLout:\nmov x0, #0\nret\nLg:\nadd x0, x0, #7\nret\n"
                     "LT0:\nbl THROW\n")
-    at = got.index("goto L_0x1034;")
+    (at,) = _jumps_to(got, "L_0x1034")
     assert got[at - 1] == "t2 = x6[t0 + 1];", got
-    assert got[got.index("L_0x1034:") + 1] == "return t2 + 7;", got
+    assert got[_lands_at(got, "L_0x1034")] == "return t2 + 7;", got
 
 
 def test_a_goto_that_puts_a_register_back_keeps_what_the_other_way_set():
@@ -966,8 +1012,11 @@ def test_a_copy_that_saves_no_goto_is_put_back():
         L1:
         ldur x3, [x20, #7]
         """)
-    assert len([ln for ln in got if ln.startswith("goto L_")]) == 1, got
-    assert got.count("return x0;") == 2 and got[-2:-1] == ["L_0x1020:"], got
+    # one jump is left, out of the `if` to the code after it: a `break L_0x1020;`
+    assert len(_jumps_to(got, r"L_0x[0-9a-f]+")) == 1, got
+    assert len(_jumps_to(got, "L_0x1020")) == 1, got
+    assert got.count("return x0;") == 2, got
+    assert _lands_at(got, "L_0x1020") == len(got) - 1, got
 
 
 def test_no_goto_names_the_address_of_a_copy():

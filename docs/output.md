@@ -36,6 +36,8 @@ can be searched for and counted.
 | `x4_unknown` | a register read after a call that may have changed it |
 | `csel x2, x16, x2, ls` | an instruction the lifter does not model, printed as it is |
 | `goto L_0x248;` | a jump that the structuring could not turn into a block |
+| `break L_0x248;` | such a jump out of the statement labelled `L_0x248:`, as in Dart |
+| `continue L_0x248;` | such a jump back to the top of the loop labelled `L_0x248:` |
 | `runtime_0x470(...)` | a call into the VM runtime, named by its slot in the thread |
 | `pool_0x9760` | an object pool entry that resolves to no name |
 | `f();  // no code` | a function the snapshot lists with no body in the binary |

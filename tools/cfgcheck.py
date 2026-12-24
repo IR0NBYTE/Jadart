@@ -11,6 +11,7 @@ which arm is the branch taken (#110).
 
     python3 tools/cfgcheck.py [BINARY]        # 0 violations is the contract
     python3 tools/cfgcheck.py --synthetic     # the exit check on fixed arm32 and x86_64
+    python3 tools/cfgcheck.py --spelling [BINARY]   # `break L;` against `goto L;`
 
 Reported separately:
 
@@ -50,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -590,6 +592,93 @@ _X64_RANGES = (
 )
 
 
+_JUMP = re.compile(r"^\s*(goto|break|continue) (L_0x[0-9a-f]+);")
+_OWN_LABEL = re.compile(r"^\s*(L_0x[0-9a-f]+):$")
+_ON_STATEMENT = re.compile(r"^(\s*)(L_0x[0-9a-f]+): (\S.*)$")
+
+
+def jumps_read(lines):
+    """(the lines with no label and each jump as the one word `jump`, where each jump
+    goes), read as Dart reads them: `goto L;` goes on with the line after the line
+    `L:`, `break L;` with the line after the brace that closes the statement labelled
+    `L`, `continue L;` with the loop labelled `L`, which has to be a `while (true)`.
+    A place is the number of the line in the first list, or None where the text does
+    not say one: the label is missing, or stands on a statement the jump is not in."""
+    plain, at, on, ends = [], {}, {}, {}
+    for ln in lines:
+        m = _OWN_LABEL.match(ln)
+        if m:
+            at.setdefault(m.group(1), len(plain))
+            continue
+        m = _ON_STATEMENT.match(ln)
+        if m:
+            on[m.group(2)] = (len(plain), m.group(1), m.group(3))
+            ln = m.group(1) + m.group(3)
+        plain.append(ln)
+    for name, (k, pad, _text) in on.items():
+        ends[name] = next((e for e in range(k + 1, len(plain)) if plain[e] == pad + "}"),
+                          None)
+    goes = []
+    for k, ln in enumerate(plain):
+        m = _JUMP.match(ln)
+        if m is None:
+            continue
+        word, name = m.groups()
+        where = None
+        if word == "goto":
+            where = at.get(name)
+        elif name in on and ends[name] is not None and on[name][0] < k < ends[name]:
+            if word == "break":
+                where = ends[name] + 1
+            elif on[name][2] == "while (true) {":
+                where = on[name][0]
+        goes.append(where)
+        plain[k] = _JUMP.sub("jump;", ln)
+    return plain, goes
+
+
+def spelling(path, step=1):
+    """How many jumps tier 3 prints as `break L;` or `continue L;`, and how many of
+    them go anywhere but where the `goto L;` they replace went. Each function is lifted
+    twice, with expr.label_breaks and without, and both texts are read by jumps_read:
+    the lines have to be the same but for the labels, and every jump has to go on with
+    the same line."""
+    from jadart import expr
+    from jadart.branches import row_kinds
+    from jadart.disasm import (load_instructions, disassemble_range, annotate,
+                               build_pool_map, function_name_by_pc, monomorphic_entry)
+    image, fr, _hdr = load_instructions(path)
+    arch = getattr(image, "arch", None)
+    pc_to_name, pool_map = function_name_by_pc(image, fr), build_pool_map(fr, arch)
+    out = dict(n=0, gotos=0, left=0, breaks=0, continues=0, bad=0, first=None)
+    real = expr.label_breaks
+    for cr in image.all_ranges[::step]:
+        dis = disassemble_range(image, cr)
+        if not dis:
+            continue
+        ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+        both = []
+        for spell in (lambda lines: lines, real):
+            expr.label_breaks = spell
+            try:
+                both.append(list(expr.lift_function(
+                    ann, pool_map, arch=arch, mono=monomorphic_entry(image, cr))))
+            finally:
+                expr.label_breaks = real
+        old, new = (jumps_read(t) for t in both)
+        out["n"] += 1
+        out["gotos"] += len(old[1])
+        words = [m.group(1) for m in map(_JUMP.match, both[1]) if m]
+        out["left"] += words.count("goto")
+        out["breaks"] += words.count("break")
+        out["continues"] += words.count("continue")
+        if old != new or None in new[1]:
+            out["bad"] += 1
+            if out["first"] is None:
+                out["first"] = cr.pc_offset
+    return out
+
+
 def synthetic_x64():
     """(violations, violations with build_cfg told of no traps) over _X64_RANGES. As for
     `synthetic`: the first must be 0 and the second must not."""
@@ -641,7 +730,20 @@ def main(argv=None):
     ap.add_argument("--synthetic", action="store_true",
                     help="run the exit check on fixed arm32 and x86_64 code instead of "
                          "a binary")
+    ap.add_argument("--spelling", action="store_true",
+                    help="check the jumps tier 3 prints as `break L;` and "
+                         "`continue L;` instead of the graphs")
+    ap.add_argument("--step", type=int, default=1,
+                    help="with --spelling, read every STEP-th function")
     a = ap.parse_args(argv)
+    if a.spelling:
+        r = spelling(a.lib, a.step)
+        print(f"{r['n']} functions: {r['gotos']} jumps to a label, {r['breaks']} "
+              f"printed as break, {r['continues']} as continue, {r['left']} as goto; "
+              f"{r['bad']} functions where one goes somewhere else")
+        if r["first"] is not None:
+            print(f"  first at .text+0x{r['first']:x}")
+        return 1 if r["bad"] else 0
     if a.synthetic:
         good, broken = synthetic()
         print(f"{len(_A32_RANGES)} synthetic arm32 ranges: {good} exit violations; "

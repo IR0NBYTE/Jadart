@@ -102,6 +102,7 @@ editor or a script built on a Dart parser can read it.
 | `<anonymous closure>` | `$anonymous_closure$` | a closure |
 | `a u< b` | `ult(a, b)` | an unsigned compare; also `ule`, `ugt`, `uge` |
 | `goto L_0x248;` | `goto(#L_0x248);` | a jump |
+| `break L_0x248;` | `break L_0x248;` | a jump Dart has a statement for, kept as it is |
 | `L_0x248:` | `L_0x248:;` | a label |
 | `csel x2, x16, x2, ls` | `asm("csel x2, x16, x2, ls");` | an instruction not modelled |
 | `const C{f: v}` | `const C(f: v)` | a constant object |

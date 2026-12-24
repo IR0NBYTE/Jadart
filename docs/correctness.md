@@ -73,6 +73,7 @@ version is read from the file, and nothing else in the bytes contradicts it.
 | check | compares | in CI |
 |---|---|---|
 | `tools/cfgcheck.py` | every edge the structured output shows with the CFG | yes |
+| `tools/cfgcheck.py --spelling` | where each `break L;` goes with its `goto L;` | no |
 | determinism | the output under two values of `PYTHONHASHSEED` | yes |
 | `tools/irfuzz.py` | printed values with an emulated CPU, on generated code | short run |
 | `tools/pbfuzz.py` | printed bodies with an emulated CPU, on generated code | short run |

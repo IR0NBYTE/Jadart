@@ -110,6 +110,31 @@ def _gotos_kept(test):
     return run
 
 
+def _jumps_to(lines, label) -> list:
+    """Where the lines that jump to `label` stand, however the jump is spelled:
+    `goto L;`, or `break L;` and `continue L;` where Dart has the statement
+    (expr.label_breaks)."""
+    return [i for i, ln in enumerate(lines)
+            if re.match(rf"\s*(goto|break|continue) {label};", ln)]
+
+
+def _lands_at(lines, label) -> int:
+    """The line a jump to `label` goes on with: the one after the line `L:`, or, where
+    a statement carries the label and the jump is a `break L;`, the one after the brace
+    that closes it."""
+    own = [i for i, ln in enumerate(lines) if ln.strip() == label + ":"]
+    if own:
+        return own[0] + 1
+    at = next(i for i, ln in enumerate(lines) if ln.strip().startswith(label + ": "))
+    depth = 0
+    for i in range(at, len(lines)):
+        ln = lines[i].strip()
+        depth += ln.endswith("{") - ln.startswith("}")
+        if not depth:
+            return i + 1
+    raise AssertionError(f"{label} is on a statement that does not close")
+
+
 def _needs_capstone():
     """Skip the calling test, by name, when capstone is not installed. CI runs the suite
     with no capstone, and every test that decodes an instruction has to skip there, not

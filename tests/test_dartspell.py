@@ -466,6 +466,19 @@ def test_generated_statements_read_back_through_the_dart_spelling():
     assert not bad, (len(bad), bad[:3])
 
 
+def test_a_break_to_a_label_is_dart_as_it_is_printed():
+    """`L_0x40: if (c) {`, `break L_0x40;` and `continue L_0x40;` are Dart already.
+    The label made the word after it a name, `if$n$`, and the jump a name too."""
+    from jadart import dartspell
+    for line, dart in (
+            ("  L_0x40: if (a u< b) {", "  L_0x40: if (ult(a, b)) {"),
+            ("  L_0x40: while (true) {", "  L_0x40: while (true) {"),
+            ("    break L_0x40;", "    break L_0x40;"),
+            ("    continue L_0x40;   // a note", "    continue L_0x40;   // a note")):
+        assert dartspell._spell_line(line) == dart, dartspell._spell_line(line)
+        assert dartspell._unspell_line(dart) == line
+
+
 def test_a_constant_cut_for_length_is_not_counted_as_an_unknown():
     """`const C{...}` is a constant the binary holds whole and the printer cut, and it
     came out `const C(unknownArgs)`, the word for an argument list that was never

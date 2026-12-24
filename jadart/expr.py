@@ -20883,6 +20883,71 @@ def _spells_own(text: str) -> bool:
     return any(w in more or _OWN_WORD.fullmatch(w) for w in _WORD_RE.findall(text))
 
 
+_LABEL_LINE = re.compile(r"^(\s*)(L_0x[0-9a-f]+):$")
+_GOTO_LINE = re.compile(r"^(\s*)goto (L_0x[0-9a-f]+);(.*)$")
+_LABEL_USE = re.compile(r"\bL_0x[0-9a-f]+\b")
+
+
+def label_breaks(lines: list) -> list:
+    """`lines` with each jump Dart has a statement for spelled as that statement.
+
+    `goto L;` in a statement whose closing brace the line `L:` follows goes where
+    `break L;` goes once the statement carries the label: a labelled break goes on with
+    what follows the labelled statement (Dart specification, section Break), and that
+    is the line the label stood on. `goto L;` in a `while (true)` loop that the line
+    `L:` stands right before goes where `continue L;` goes: back to the top of the
+    body, since the loop has no condition and no update to run first.
+
+    Only the spelling changes. No line moves but the label, which goes from its own
+    line onto the statement, and no jump is added or removed. A label that a jump from
+    anywhere else names too is left as it is with all its gotos, so that a label is
+    either a line of its own or a statement's, never both."""
+    uses = collections.Counter()
+    for ln in lines:
+        if not _LABEL_LINE.match(ln):
+            uses.update(_LABEL_USE.findall(ln))
+    out = list(lines)
+    drop = set()
+    for i, ln in enumerate(lines):
+        m = _LABEL_LINE.match(ln)
+        if m is None or not uses[m.group(2)]:
+            continue
+        pad, name = m.groups()
+        # the statement that closes right above the label, or the loop right below
+        j = i - 1
+        if i and lines[i - 1] == pad + "}":
+            while j >= 0 and (len(lines[j]) - len(lines[j].lstrip()) > len(pad)
+                              or lines[j].startswith(pad + "}")
+                              or not lines[j].strip()):
+                j -= 1
+            span, word = range(j + 1, i - 1), "break"
+        elif i + 1 < len(lines) and lines[i + 1] == pad + "while (true) {":
+            j = i + 1
+            end = next((k for k in range(j + 1, len(lines)) if lines[k] == pad + "}"),
+                       None)
+            if end is None:
+                continue
+            span, word = range(j + 1, end), "continue"
+        else:
+            continue
+        if (j < 0 or j in drop or not lines[j].startswith(pad)
+                or not re.match(r"(while \(true\) \{|if \(.*\) \{)$", lines[j][len(pad):])
+                or out[j] != lines[j]):
+            continue
+        inside = [k for k in span if (g := _GOTO_LINE.match(lines[k]))
+                  and g.group(2) == name]
+        # every use is a goto in the statement, each on a line of its own
+        if len(inside) != uses[name] or any(
+                len(_LABEL_USE.findall(lines[k])) != 1 for k in inside):
+            continue
+        for k in inside:
+            g = _GOTO_LINE.match(lines[k])
+            out[k] = f"{g.group(1)}{word} {name};{g.group(3)}"
+        out[j] = f"{pad}{name}: {lines[j][len(pad):]}"
+        drop.add(i)
+    return [ln for i, ln in enumerate(out) if i not in drop]
+
+
 def _name_unknown(lines: list, left_in: dict) -> list:
     """`lines` with each name for what a call left in a register spelled by that register.
 
@@ -23378,7 +23443,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         pad = indent * depth
         out = [f"{pad}var {n};" for n in sorted(missing, key=lambda n: int(n[1:]))] + out
     out = _name_unknown(out, lifter.left_in)
-    out = _name_statics(out, getattr(allocs, "statics", None))
+    out = label_breaks(_name_statics(out, getattr(allocs, "statics", None)))
     if rec is not None:
         rec["lifter"] = lifter
     return out
