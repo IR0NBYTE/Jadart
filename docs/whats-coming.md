@@ -2,7 +2,8 @@
 
 Three lines of work in dart-lang/sdk change what a Dart binary can hold. This page says
 what each is at one commit, what Jadart does with it today, and the test its refusal by
-name makes.
+name makes. A fourth section lists what `main` has already changed in the ordinary AOT
+snapshot.
 
 SDK paths are at commit `f3f72dd63911938effc75feacc86f52022216c67` of `main`
 (2026-11-13, version 3.15.0, `tools/VERSION:26-29`). Flutter paths are at flutter/flutter
@@ -112,6 +113,43 @@ Refusal test: the token `arm64e`, or cputype arm64 with that subtype.
 
 Reading it takes the word read as arm64, both opcodes decoded as `blr` and `br`, and a
 gate on a real build.
+
+## The next change to the snapshot itself
+
+The three items above are new kinds of input. This one is the ordinary kind: `main`
+already writes an AOT snapshot that no registered grammar reads. Paths here are at
+commit `f9b547fb9487eb4a27e58cfae40b35175963e62b` of `main` (2026-12-23, still version
+3.15.0), compared with the tag 3.15.0-235.1.beta. Its version hash is
+`6eeef7ee1ec1681fbf3fb0709058f164`, and the hash moves with every commit to the fifteen
+files it covers, so no build of `main` is registered or will be.
+
+- The `Namespace` class is gone and `LibraryDependency` takes the place of
+  `LibraryPrefix` (`runtime/vm/class_id.h:35`, `73`). There are 176 predefined class
+  ids where 3.15 has 177. `Namespace` was 14, so every id above it is one lower:
+  `LibraryDependency` is 46 where `LibraryPrefix` was 47, and the typed data classes
+  start at 113.
+- A `Library` is written through `loading_unit` where it was written through `exports`,
+  two references fewer (`runtime/vm/raw_object.h:1917-1920`), and the `uint16`
+  `num_imports_` is no longer among its scalars
+  (`runtime/vm/app_snapshot.cc:2404-2410`).
+- A `LibraryDependency` is `target` and `prefix_name` and one `uint8` of flags
+  (`runtime/vm/raw_object.h:2956-2971`, `runtime/vm/app_snapshot.cc:4987-4988`). A
+  `LibraryPrefix` was two references, a `uint16` and a `bool`.
+- The roots are 1,691 where 3.15.0-235.1.beta has 1,694: 175 stubs and 161 classes,
+  the class table from root 1,359 (`runtime/vm/object_store.h`,
+  `runtime/vm/stub_code_list.h`).
+
+In Jadart a build of it is refused by its hash before anything is read, with the
+message for a hash that no released tag writes. Nothing was added for it: the change is
+not in a released tag, and it can change again before it is. The first beta tag that
+carries it fails `tools/tagwatch.py` by name, and the list above is where its
+registration starts: a class id table, a fill row for `LibraryCid` and one for
+`LibraryDependencyCid`, the `NamespaceCid` row dropped, and a root layout.
+`deferred as` imports are what a `LibraryPrefix` held, so a deferred app is the build
+to test it on.
+
+Not established: whether anything Jadart decodes by bit moved on `main`. Only the
+cluster readers, the class ids and the roots were compared.
 
 ## Smaller items
 
