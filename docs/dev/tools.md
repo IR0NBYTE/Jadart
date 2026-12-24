@@ -30,12 +30,14 @@ Each prints its options with `--help`.
 | `gen_cids.py` | expands `CLASS_ID_LIST` to one release's class id table |
 | `gen_objstore.py` | one release's object store roots |
 | `gen_thread_slots.py` | one release's Thread offsets |
+| `gen_engines.py` | the engine commit of each stable Flutter release |
 | `build_corpus.py` | builds the test app with several pinned SDKs |
 | `engine_corpus.py` | builds small programs with a Flutter release's own compilers |
 | `appsweep.py` | fetches `libapp.so` from published open source apps and runs the gates |
 
-`build_corpus.py`, `engine_corpus.py` and `appsweep.py` download toolchains and apps.
-Nothing else in the repository uses the network.
+`build_corpus.py`, `engine_corpus.py` and `appsweep.py` download toolchains and apps, and
+`gen_engines.py` reads Flutter's release list. Nothing else in the repository uses the
+network.
 
 ## The benchmark
 

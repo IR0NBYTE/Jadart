@@ -5,6 +5,30 @@ Every command takes the app first: an APK, an IPA, an extracted `lib/` folder or
 command. The examples use the test app in `tests/fixtures/`, written `libapp.so` for
 short. [output.md](output.md) explains the text the commands print.
 
+## Which build is this: `info`
+
+`info` prints the Dart release the snapshot states, the target and the object counts.
+Given an APK, an IPA or a folder that also holds the engine (`libflutter.so`, or
+`Flutter.framework/Flutter` on iOS), it prints the Flutter release too:
+
+```
+[flutter]
+  release         3.44.4  (Dart 3.12.2)
+  engine          a10d8ac38de835021c8d2f920dbf50a920ccc030
+```
+
+The engine holds the commit it was built from, and each Flutter tag pins one commit.
+Jadart ships the commits of the stable releases from 3.7.0 on. Several Flutter releases
+share one Dart release, so this line says more than the version hash does: it names the
+framework source the app was compiled with.
+
+`release unknown:` and a reason is printed where there is no engine beside the snapshot,
+where its commit is not in the table (a newer release, a beta, an engine built
+elsewhere), and where the engine belongs to another Dart release than the snapshot. Two
+tags that pin the same engine are both named. The release is what the file states, as
+the version hash is: nothing else in the bytes confirms it. `info -j` has the same under
+`flutter`.
+
 ## Export the whole app
 
 ```

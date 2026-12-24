@@ -84,7 +84,7 @@ recovered.
 
 | command | prints |
 |---|---|
-| `info` | the Dart release, the target and the object counts |
+| `info` | the Dart and Flutter release, the target and the object counts |
 | `export` | the whole app as a folder: sources, assets, strings, constants |
 | `classes`, `libraries` | the class tree, and the libraries the app was built from |
 | `functions` | every function, with its address, size and callers |

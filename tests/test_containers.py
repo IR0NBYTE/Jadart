@@ -1967,6 +1967,127 @@ def test_the_vm_snapshots_stub_code_is_read_whole_or_not_at_all(monkeypatch):
     assert read(container, blob, end, vm, codes, refs) == ()
 
 
+# --- the Flutter release, from the engine beside the snapshot ----------------------
+
+
+def _engine(*commits) -> bytes:
+    return b"\x7fELF" + b"".join(b"\0pad\0" + c.encode() + b"\0" for c in commits)
+
+
+def _apk(tmp_path, engine: bytes, name="app.apk", deflate=False):
+    import zipfile
+    path = str(tmp_path / name)
+    how = zipfile.ZIP_DEFLATED if deflate else zipfile.ZIP_STORED
+    with zipfile.ZipFile(path, "w", how) as z:
+        z.write(CLEAN, "lib/arm64-v8a/libapp.so")
+        if engine is not None:
+            z.writestr("lib/arm64-v8a/libflutter.so", engine)
+    return path
+
+
+_E_3_44_4 = "a10d8ac38de835021c8d2f920dbf50a920ccc030"     # Dart 3.12.2, the fixture's
+_E_3_27_4 = "82bd5b7209295a5b7ff8cae0df96e7870171e3a5"     # Dart 3.6.2
+_E_3_7_12 = "1a65d409c7a1438a34d21b60bf30a6fd5db59314"     # also 3.7.11
+
+
+def test_info_names_the_flutter_release_from_the_engine_in_the_apk(tmp_path, capsys):
+    """The engine holds the commit its Flutter tag pins, beside other commits (Skia's,
+    Dart's) that the table does not have."""
+    import json
+    from jadart import cli
+    other = "e9ed4fc9f1544c58d8a9347c1fc9471d8dd7c465"
+    for deflate in (False, True):
+        apk = _apk(tmp_path, _engine(other, _E_3_44_4), deflate=deflate)
+        assert cli.main(["info", apk]) == 0
+        out = capsys.readouterr().out
+        assert ("[flutter]\n  release         3.44.4  (Dart 3.12.2)\n"
+                f"  engine          {_E_3_44_4}\n[addresses]") in out
+        assert cli.main(["info", "-j", apk]) == 0
+        got = json.loads(capsys.readouterr().out)["flutter"]
+        assert got == {"status": "known", "releases": ["3.44.4"], "dart": "3.12.2",
+                       "engine": _E_3_44_4, "reason": None,
+                       "engine_file": apk + "!lib/arm64-v8a/libflutter.so"}
+
+
+def test_the_flutter_release_is_unknown_where_the_engine_does_not_say(tmp_path, capsys):
+    """No engine, a commit the table lacks, two releases' commits in one engine, and an
+    engine of another Dart release than the snapshot's: each is unknown, with why."""
+    from jadart import cli
+    from jadart.engine import flutter_release
+    from jadart.source import open_source
+    from jadart.snapshot import parse_libapp
+    epoch = parse_libapp(CLEAN)["isolate"].epoch
+    cases = (
+        (None, "no libflutter.so beside it"),
+        (_engine("0123456789abcdef0123456789abcdef01234567"), "holds no commit of the"),
+        (_engine(_E_3_44_4, "83675ed27633283e7fc296c8bca22e841224c096"),
+         "the commits of more than one release"),
+        (_engine(_E_3_27_4), "the engine is Flutter 3.27.4 (Dart 3.6.2) and the "
+                             "snapshot is Dart 3.12.1 to 3.12.2"),
+        # 41 digits is not a commit
+        (_engine(_E_3_44_4 + "a"), "holds no commit of the"),
+    )
+    for k, (engine, why) in enumerate(cases):
+        apk = _apk(tmp_path, engine, name=f"c{k}.apk")
+        got = flutter_release(open_source(apk), epoch)
+        assert got["status"] == "unknown" and got["releases"] == [], (k, got)
+        assert why in got["reason"], (k, got["reason"])
+        assert cli.main(["info", apk]) == 0
+        assert "  release         unknown: " in capsys.readouterr().out
+    # a bare library has no engine beside it
+    got = flutter_release(open_source(CLEAN), epoch)
+    assert got["status"] == "unknown" and got["reason"] == "no libflutter.so beside it"
+
+
+def test_the_flutter_release_of_a_directory_an_ipa_and_a_shared_engine(tmp_path):
+    import shutil
+    import zipfile
+    from jadart.engine import engine_name, flutter_release
+    from jadart.source import Source, open_source
+    d = tmp_path / "lib" / "arm64-v8a"
+    d.mkdir(parents=True)
+    shutil.copy(CLEAN, d / "libapp.so")
+    (d / "libflutter.so").write_bytes(_engine(_E_3_44_4))
+    for target in (str(tmp_path), str(d / "libapp.so")):
+        assert flutter_release(open_source(target))["releases"] == ["3.44.4"]
+    # An IPA keeps both in Frameworks. No iOS snapshot is committed, so the Source is
+    # made by hand: only its member name and its archive are read.
+    app = "Payload/Runner.app/Frameworks/App.framework/App"
+    assert engine_name(app) == "Payload/Runner.app/Frameworks/Flutter.framework/Flutter"
+    ipa = str(tmp_path / "a.ipa")
+    with zipfile.ZipFile(ipa, "w") as z:
+        z.writestr(app, b"")
+        z.writestr(engine_name(app), _engine(_E_3_7_12))
+    got = flutter_release(Source(data=b"", origin=ipa, member=app))
+    # two tags pin this engine: both are named, neither is chosen
+    assert got["status"] == "known" and got["releases"] == ["3.7.11", "3.7.12"]
+    assert got["dart"] == "2.19.6"
+
+
+def test_a_broken_engine_member_is_unknown_and_not_a_traceback(tmp_path):
+    import zipfile
+    from jadart.engine import flutter_release
+    from jadart.source import open_source
+    apk = _apk(tmp_path, _engine(_E_3_44_4) * 400, deflate=True)
+    with zipfile.ZipFile(apk) as z:
+        info = z.getinfo("lib/arm64-v8a/libflutter.so")
+    raw = bytearray(open(apk, "rb").read())
+    at = info.header_offset + 30 + len(info.filename) + 20
+    raw[at:at + 40] = b"\xff" * 40                  # inside the deflate stream
+    open(apk, "wb").write(bytes(raw))
+    got = flutter_release(open_source(apk))
+    assert got["status"] == "unknown" and "cannot read" in got["reason"]
+
+
+def test_a_commit_across_two_chunks_is_found_once():
+    from jadart.engine import commits_in
+    blob = b"x" * 70 + b"\0" + _E_3_44_4.encode() + b"\0" + b"y" * 70
+    for cut in range(60, 125):
+        assert commits_in([blob[:cut], blob[cut:]]) == [_E_3_44_4], cut
+    assert commits_in([_E_3_44_4.encode()]) == [_E_3_44_4]
+    assert commits_in([_E_3_44_4.encode(), b"a"]) == []
+
+
 def test_a_kind_3_snapshot_through_3_12_is_still_read_and_only_the_module_bytes_refuse():
     """Kind 3 is kFullAOT through Dart 3.12, so kind alone must not refuse: the clean
     fixture, 3.12.2 with kind 3, reads as before. Its own header with byte 20 made 0x81

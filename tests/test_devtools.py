@@ -556,6 +556,34 @@ def test_fencecheck_refuses_html_in_a_line_of_markdown():
     assert lines("---\ntitle: <table><tr><td>\n---\n\nrest\n") == [(2, "unsupported")]
 
 
+def test_the_engine_table_is_what_its_generator_writes():
+    """jadart/enginetable.py is generated: tools/gen_engines.py renders the committed
+    rows to the committed bytes, and each row is a release, a commit and a Dart
+    release."""
+    import importlib.util
+    import re
+    from jadart.enginetable import RELEASES
+    root = os.path.join(os.path.dirname(__file__), "..")
+    spec = importlib.util.spec_from_file_location(
+        "gen_engines", os.path.join(root, "tools", "gen_engines.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    with open(os.path.join(root, "jadart", "enginetable.py"), encoding="ascii") as f:
+        assert f.read() == gen.render(RELEASES)
+    assert len(RELEASES) >= 129
+    for release, (commit, dart) in RELEASES.items():
+        assert re.fullmatch(r"\d+\.\d+\.\d+", release), release
+        assert re.fullmatch(r"[0-9a-f]{40}", commit), release
+        assert re.fullmatch(r"\d+\.\d+\.\d+", dart), release
+    listing = {"releases": [
+        {"channel": "stable", "version": "3.44.4", "dart_sdk_version": "3.12.2"},
+        {"channel": "stable", "version": "v3.7.0", "dart_sdk_version": "2.19.0 (x)"},
+        {"channel": "beta", "version": "3.45.0-0.1.pre", "dart_sdk_version": "3.13.0"},
+        {"channel": "stable", "version": "3.3.10", "dart_sdk_version": "2.18.6"},
+    ]}
+    assert gen.stable_releases(listing) == {"3.44.4": "3.12.2", "3.7.0": "2.19.0"}
+
+
 def test_fencecheck_refuses_a_block_element_left_open():
     """A top-level table, div or p left open to the end of the file holds the rest of the
     page, and nothing reported it (#48). Each of them now ends with its own end tag, in
