@@ -2564,6 +2564,30 @@ def _looks_legacy(argv: list[str]) -> bool:
     return not (head.startswith("-") or head in _COMMANDS)
 
 
+def _mistyped_command(head: str) -> bool:
+    """Whether the first word of a line that names no command is a command typed wrong
+    and not the file of the older form: a bare word, with no dot and no separator, that
+    is not there as a file. The older form with such a file missing reports the file."""
+    return (head.isidentifier() and head.isascii() and not os.path.lexists(head))
+
+
+def _unknown_command(argv: list[str]) -> int:
+    """Refuse a line whose first word is no command, naming the nearest ones. The
+    older form's usage, which is what its parser prints, names no command at all."""
+    import difflib
+    near = difflib.get_close_matches(argv[0].lower(), _COMMANDS, n=3, cutoff=0.5)
+    hint = ("did you mean " + " or ".join(near) + "?" if near
+            else "the commands are " + ", ".join(sorted(_COMMANDS)))
+    message = (f"unknown command {argv[0]!r}; {hint} "
+               f"(`jadart --help` lists them)")
+    if _JSON[0]:
+        _write_json({"ok": False, "error": message, "type": "UsageError",
+                     "exit": EXIT_USAGE})
+        return EXIT_USAGE
+    error(message)
+    return EXIT_USAGE
+
+
 def _pos(name: str) -> list[str]:
     """Guard a rewritten positional whose value could start with a dash."""
     return ["--", name] if name.startswith("-") else [name]
@@ -2617,6 +2641,8 @@ def main(argv=None) -> int:
         if "-h" in argv or "--help" in argv:
             parser.print_help()
             return EXIT_OK
+        if _mistyped_command(argv[0]):
+            return _unknown_command(argv)
         argv = _translate_legacy(argv)
 
     args = parser.parse_args(argv)
