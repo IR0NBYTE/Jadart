@@ -463,6 +463,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     file is written (#595)."""
     from .branches import exits, row_kinds
     from .vmstubs import thread_jumps
+    from .disasm import shared_bodies, shared_label, shared_note
     from .disasm import (load_instructions, disassemble_range, build_pool_map,
                          render_body, annotate, truncated_by, addr_label, rebaser,
                          cut_end, monomorphic_entry, MAX_INSNS, sub_label,
@@ -495,9 +496,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     arity = make_arity_resolver(image) if tier >= 3 else None
     returns = make_return_resolver(image, fr) if tier >= 3 else None
     selectors = recover_selectors(image, fr, hdr) if tier >= 3 else None
-    from .program import EntryNames
+    from .program import EntryNames, _elsewhere
     entry = EntryNames(image, fr, hdr.epoch, arity) if tier >= 3 else None
-    layout = recover_fields(fr, getattr(image, "arch", None))
+    layout = recover_fields(fr, getattr(image, "arch", None)).unshare(image, fr)
     layout.add_accessor_names(recover_accessors(image, fr, layout))
     allocs = recover_allocations(image, fr, layout) if tier >= 3 else None
     casts = recover_casts(image, fr, layout) if tier >= 3 else None
@@ -509,11 +510,14 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         if nm:
             methods.setdefault(ow, []).append((nm, ref, kt))
 
+    shared = shared_bodies(image, fr)
+
     def render(k) -> tuple:
         """(text, bodies in it, bytes of code they print, what of it is kept as text,
         bodies cut at MAX_INSNS) for a class or a _Code. The fourth is _kept's count
         with `dart`, else None."""
-        if isinstance(k, _Code):
+        lone = isinstance(k, _Code)
+        if lone:
             out, rows = [f"// {k.note}"] if k.note else [], [k]
             # Nothing else prints this code, so it is not cut at MAX_INSNS.
             pad, depth, most = "", 1, (k.cr.size or 512) + 1 if k.cr else 0
@@ -525,7 +529,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         for disp, ref, cr, _note in rows:
             dis = disassemble_range(image, cr, most) if cr is not None else None
             if not dis:
-                out.append(f"{pad}{disp}();  // no code (inlined, abstract, or no range)")
+                out.append(f"{pad}{disp}();  // " + (_elsewhere(image, fr, ref) or
+                           "no code (inlined, abstract, or no range)"))
                 continue
             cut = truncated_by(cr, dis, most)
             end = getattr(dis, "end", None)     # the rows of x86_64 are of any length
@@ -533,6 +538,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             cuts += bool(cut)
             printed += min(cr.size, 4 * len(dis) if end is None else end - cr.pc_offset)
             note = f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions" if cut else ""
+            if not lone and cr.pc_offset in shared:
+                note += f", the code of {len(shared[cr.pc_offset])} functions"
             body = None
             if tier >= 3:
                 ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
@@ -541,9 +548,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                      arity=arity, indent="  ", depth=depth,
                                      selectors=selectors,
                                      arch=getattr(image, "arch", None),
-                                     fields=layout.for_function(ref),
+                                     fields=(layout.for_function(ref) if lone
+                                             else layout.for_member(ref)),
                                      allocs=allocs, casts=casts,
-                                     show=rebaser(image), cut_end=cut_end(cr, dis, most),
+                                     show=rebaser(image, fr),
+                                     cut_end=cut_end(cr, dis, most),
                                      returns=returns,
                                      mono=monomorphic_entry(image, cr),
                                      stack=entry.stack(cr), thread=thread)
@@ -641,6 +650,19 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     homeless = []                               # functions no library is known for
     home = {}                                   # owner of a Code -> its library
     placed = set()                              # the ranges a library's file has or cut
+    placed_by = {}                              # function -> where it sorts in a file
+
+    def outside(nm, ref, cr, ow) -> _Code:
+        """The function `ref` as a _Code. Where its body is other functions' too, the
+        comment over it says whose, and the name is its own only if it is theirs
+        (disasm.shared_bodies)."""
+        placed_by[ref] = (note(ow, ref).split(", ")[0], nm)
+        if cr is None or cr.pc_offset not in shared:
+            return _Code(nm, ref, cr, note(ow, ref))
+        if cr.pc_offset not in shared.named:
+            nm = shared_label(image, cr.pc_offset)
+        return _Code(nm, ref, cr, shared_note(image, fr, cr.pc_offset))
+
     for ref, nr, ow, _kt in fr.functions:
         url = library_of.get(owner_class(fr, ow))
         if url == MIXIN_DEDUP:
@@ -654,16 +676,18 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         nm = S.get(nr, "")
         if url not in libs:
             if not url and not app_only:
-                homeless.append(_Code(nm, ref, cr, note(ow, ref)))
+                homeless.append(outside(nm, ref, cr, ow))
             continue
         if cr is not None:
             placed.add(cr.pc_offset)
         if ow not in shown or not nm:
             nm = nm or (sub_label(image, cr.pc_offset) if cr else "")
             if nm:
-                beside.setdefault(url, []).append(_Code(nm, ref, cr, note(ow, ref)))
+                beside.setdefault(url, []).append(outside(nm, ref, cr, ow))
     for codes in beside.values():
-        codes.sort(key=lambda c: (c.note.split(", ")[0], c.name, c.ref))
+        # By what the snapshot says of the function, the note of a shared body aside,
+        # so that a body stays where its function is looked for.
+        codes.sort(key=lambda c: (*placed_by[c.ref], c.ref))
 
     # The rest has an address and perhaps a name, the one `lift` gives it. Under `-a` only
     # what belongs to a library of the app is kept, such as its allocation stubs.
@@ -684,7 +708,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         nm, origin = names.get(cr.pc_offset, ("", ""))
         (stubs if origin == "roots" else rest).append(_Code(
             nm or sub_label(image, cr.pc_offset), cr.owner_ref, cr,
-            lost.get(cr.owner_ref) or stub_note(cr.owner_ref)))
+            lost.get(cr.owner_ref) or stub_note(cr.owner_ref)
+            or shared_note(image, fr, cr.pc_offset)))
     nowhere = sum(c.cr is None for c in homeless)
 
     # The earlier export is removed only here, once every input (`--sigs` too) has been

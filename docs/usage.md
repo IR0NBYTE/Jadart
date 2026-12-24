@@ -168,7 +168,8 @@ A function is given by name, by `Class.method`, or by an address Jadart printed.
 private name may leave out the key after its `@`: `_HomeState.build` finds
 `_HomeState@1234.build`. A name that more than 8 functions carry, `build` for one, is
 answered with the list of them and their addresses, and exit code 1; `--all` prints every
-one. `xrefs`, `hook` and `decompile` take the same spellings.
+one. `xrefs`, `hook` and `decompile` take the same spellings. A body that several
+functions share ([output.md](output.md#names)) is found by the name of any of them.
 `disasm --graph` prints the blocks of one function and the edges between them, and
 `--dot` the same as Graphviz.
 

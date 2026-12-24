@@ -1128,9 +1128,12 @@ def test_branch_class_tables_follow_the_field_layout():
 #: each `ldr x27, [x26, #0x6e0]`, lost `; = "cX"`, a note taken from the x27 it writes,
 #: and `-j` lost the same 5 notes. Checked line by line and key by key: the obf sample
 #: keeps its 15,931 lines and nothing else differs; the clean sample does not move.
+#: Both moved once since: a body several functions share is listed as shared, which is
+#: 2 headers and 1 callee note of the clean sample, 2 headers of the obf one, and the
+#: `-j` record of each.
 _ARM64_DISASM_SAMPLE_SHA = {
-    "clean": "984942e24c2257fac7f02f2ff2e295dda7337e2a4f44c23373516ebb41faebdf",
-    "obf": "643b9ac66ad6be301c5d2844347c2f7a12e7879d4d34f517b05fc38e46094955",
+    "clean": "9c3e6d629cc58c5343308848076ce2b5f406e0fd2bcb1c7e5bdd86b00b63f562",
+    "obf": "27b004741434ec3fffe5f022ed6920da27639a7b703eff73ab9c07c8d78e4d99",
 }
 
 

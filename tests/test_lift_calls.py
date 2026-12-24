@@ -2253,3 +2253,108 @@ def test_a_call_through_another_slot_of_the_thread_is_no_write_barrier():
         got = _lift_485(f"mov {reg}, #7\n" + _BARRIER_509 % (via % "0x208")
                         + f"stur {reg}, [x20, #0x17]\nret\n")
         assert got == _lost(reg), got
+
+
+# -- the class of a direct call's callee (callgraph.callee_names) ---------------------
+
+def _cli_lift(target):
+    import contextlib
+    import io
+    from jadart import cli
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        assert cli.main(["lift", CLEAN, target]) == 0, target
+    return out.getvalue()
+
+
+def test_a_direct_call_names_the_class_of_its_callee():
+    """tests/fixtures/app/lib/constructs.dart, `benchRunAll`: `b.writeln(...)` on a
+    StringBuffer, `acct.benchWithdraw(seed.length ~/ 2)` on a BenchAccount,
+    `b.toString()`, and the top-level `benchCheckSecret(seed)`. `benchDecodeFlag` calls
+    `base64.decode` and `utf8.decode`, and `benchFetchToken` returns an interpolated
+    string, which the VM builds with the static `_StringBase._interpolate`
+    (sdk/lib/_internal/vm/lib/string_patch.dart). Each printed as a bare name, and
+    `decode(...)` twice for two different functions."""
+    _needs_capstone()
+    text = _cli_lift("benchRunAll")
+    assert re.search(r"var t\d+ = BenchAccount#benchWithdraw\((t\d+), .* ~/ 2\);",
+                     text), text
+    assert text.count("StringBuffer#writeln(") == 7, text
+    assert re.search(r"return StringBuffer#toString\(t0\);", text), text
+    # A top-level function has no class, and a constructor's name already has its own.
+    assert re.search(r"var t\d+ = benchCheckSecret\(a0\);", text), text
+    assert "  StringBuffer.(t0);" in text.splitlines(), text
+    assert not re.search(r"(?<![\w#.@])(writeln|benchWithdraw|toString)\(", text), text
+    text = _cli_lift("benchDecodeFlag")
+    assert "= Base64Codec#decode(" in text, text
+    assert re.search(r"return Utf8Codec#decode\(const Utf8Codec\{.*\}, t\d+\);",
+                     text), text
+    assert "_GrowableList@0150898#_growToNextCapacity@0150898(" in text, text
+    text = _cli_lift("benchFetchToken")
+    assert re.search(r"return _StringBase@0150898\._interpolate@0150898\(t\d+\);",
+                     text), text
+    # x86_64 prints through the same printer, behind the one that marks its addresses.
+    import os
+    from helpers import CLEAN_X64
+    if os.path.exists(CLEAN_X64):
+        import contextlib
+        import io
+        from jadart import cli
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert cli.main(["lift", CLEAN_X64, "benchRunAll"]) == 0
+        assert "= BenchAccount#benchWithdraw(t" in out.getvalue(), out.getvalue()
+        assert out.getvalue().count("StringBuffer#writeln(") == 7, out.getvalue()
+    # The same spelled to parse: `#` is `$h$`, one identifier, and it reads back.
+    from jadart.dartspell import spell_body, unspell_body
+    line = "  var t10 = BenchAccount#benchWithdraw(t9, a1);"
+    assert spell_body([line]) == ["  var t10 = BenchAccount$h$benchWithdraw(t9, a1);"]
+    for line in (line, "  return _Double@0150898#unary-(t0);",
+                 "  if (BoxDecoration#==(this, a1)) {",
+                 "  var t3 = ui.TextStyle#get:hashCode(t1);"):
+        (dart,) = spell_body([line])
+        assert re.fullmatch(r"[\w$ .=(),;{}]+", dart), dart
+        assert unspell_body([dart]) == [line], dart
+
+
+def test_a_callee_has_a_class_only_where_the_snapshot_states_one():
+    """A guard for each refusal of callgraph.callee_names."""
+    _needs_capstone()
+    from types import SimpleNamespace as NS
+    from jadart import callgraph as cg
+    from jadart.disasm import load_instructions, named_ranges, rebaser
+    image, fr, _hdr = load_instructions(CLEAN)
+    names = cg.callee_names(image, fr)
+
+    def at(name):
+        return [names.get(cr.pc_offset) for _nm, cr in named_ranges(image, fr, name)]
+    assert at("benchWithdraw") == ["BenchAccount#benchWithdraw"]
+    assert at("benchRunAll") == [None]                      # top level: no class
+    assert at("StringBuffer.") == [None]                    # a constructor
+    # A body two functions share (shared_bodies): not one class, not one name.
+    a = image.anchor_va
+    assert names.get(0x1cecb4 - a) is None and names.get(0x2c4548 - a) is None
+    assert not [v for v in names.values() if "<anonymous closure>" in v]
+    # dart:ui and Flutter each have a TextStyle, so those two say which, and only they.
+    styles = {v.split("#")[0] for v in names.values()
+              if v.endswith("TextStyle#get:hashCode")}
+    assert styles == {"ui.TextStyle", "flutter.TextStyle"}, styles
+    assert not [v for v in names.values() if v.startswith(("core.", "flutter.Widget"))]
+    # Without the snapshot's functions the printer names no class, as every caller
+    # that hands the lifter rows of its own has it.
+    assert rebaser(image).callee(next(iter(names))) is None
+    assert rebaser(image, fr).callee(next(iter(names))) == next(iter(names.values()))
+    # No static bit, no claim: a build whose kind tags do not calibrate.
+    blind = NS(functions=[(r, n, o, 0) for r, n, o, _k in fr.functions],
+               classes=fr.classes, names=fr.names, strings=fr.strings,
+               func_code_index=fr.func_code_index, patch_class=fr.patch_class,
+               library_urls=fr.library_urls, class_library=fr.class_library)
+    assert cg.callee_names(NS(code_ranges=image.code_ranges, pcs=image.pcs), blind) == {}
+    # A class named like a value of the text is not written before a callee.
+    assert cg._VALUE_WORD.match("a1") and cg._VALUE_WORD.match("this")
+    assert not cg._VALUE_WORD.match("BenchAccount") and not cg._VALUE_WORD.match("aB")
+    # Two classes of one name in one library have no prefix that tells them apart.
+    two = NS(classes=[(1, 10, 0, 0), (2, 10, 0, 0), (3, 11, 0, 0)],
+             names={10: "Twin", 11: "Lone"}, class_library={1: 7, 2: 7, 3: 7},
+             library_urls={7: "package:app/a.dart"})
+    assert cg._class_spellings(two) == {3: "Lone"}

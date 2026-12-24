@@ -414,12 +414,20 @@ def _many_matches(args, image, fr, ranges):
     return EXIT_MISS
 
 
+def _shared_by(image, fr, cr) -> dict:
+    """`{"shared_by": [...]}` for a `-j` record of a body several functions run, with
+    the `Class.name` of each, and {} for any other (disasm.shared_bodies)."""
+    from .disasm import shared_names
+    names = shared_names(image, fr, cr.pc_offset)
+    return {"shared_by": names} if names else {}
+
+
 def cmd_lift(args) -> int:
     """Tier 3 for a single function, including top-level ones that belong to no class."""
     from .disasm import (load_instructions, named_ranges, disassemble_range, annotate,
                          build_pool_map, addr_label, va_of, monomorphic_entry)
     from .branches import row_kinds
-    from .disasm import rebaser, every_insn, body_reads
+    from .disasm import rebaser, every_insn, body_reads, shared_note
     from .signatures import names_with_signatures
     from .expr import lift_function, make_arity_resolver, make_return_resolver
     from .dispatch import recover_selectors
@@ -470,7 +478,7 @@ def cmd_lift(args) -> int:
                              arch=getattr(image, "arch", None),
                              fields=layout.for_function(cr.owner_ref),
                              allocs=allocs, casts=casts,
-                             show=rebaser(image), cut_end=None,
+                             show=rebaser(image, fr), cut_end=None,
                              returns=returns, mono=monomorphic_entry(image, cr),
                              stack=entry.stack(cr), thread=thread)
         # The names the body reads its arguments by, so that every `a1` in it is declared.
@@ -486,20 +494,26 @@ def cmd_lift(args) -> int:
                 starts = frozenset(c.pc_offset for c in image.all_ranges)
             out.append({"name": nm, "pc_offset": cr.pc_offset,
                         "va": va_of(image, cr.pc_offset), "size": cr.size,
+                        **_shared_by(image, fr, cr),
                         "instructions": len(dis),
                         "params": parameters(params) if text else params,
                         "body": [ln.strip() for ln in (text[1:-1] if text else body)],
                         **({"dart": True} if text else {}),
                         **body_reads(body, image, starts)})
             continue
+        shared = shared_note(image, fr, cr.pc_offset)
         if text:
             if not out:
                 print("\n".join(PREAMBLE) + "\n")
             out.append(nm)
+            if shared:
+                print(comment(f"// {shared}"))
             print("\n".join(text) + "\n")
             continue
         print(comment(f"// {nm}({params})  {addr_label(image, cr.pc_offset)}  "
                       f"({cr.size} bytes)"))
+        if shared:
+            print(comment(f"// {shared}"))
         for ln in body:
             print(ln)
         print()
@@ -514,7 +528,7 @@ def cmd_disasm(args) -> int:
     from .branches import row_kinds
     from .disasm import (load_instructions, disassemble_range, named_ranges,
                          annotate, build_pool_map, addr_label, rebase_operand, va_of,
-                         target_va, every_insn)
+                         target_va, every_insn, shared_note)
     from .signatures import names_with_signatures
     try:
         image, fr, _hdr = _load(args)
@@ -555,6 +569,7 @@ def cmd_disasm(args) -> int:
         if as_json:
             out.append({"name": nm, "pc_offset": cr.pc_offset,
                         "va": va_of(image, cr.pc_offset), "size": cr.size,
+                        **_shared_by(image, fr, cr),
                         # `addr` is the pc_offset every other field is keyed on, and `va`
                         # is the same instruction's virtual address. `operands` is what
                         # capstone rendered, unchanged, for consumers that parse it. Where
@@ -568,6 +583,9 @@ def cmd_disasm(args) -> int:
             continue
         print(dim("// ") + bold(nm)
               + dim(f"  @ {addr_label(image, cr.pc_offset)}  ({cr.size} bytes)"))
+        shared = shared_note(image, fr, cr.pc_offset)
+        if shared:
+            print(comment(f"// {shared}"))
         for addr, mn, op, note in ann:
             print("  " + dim(addr_label(image, addr))
                   + f"  {mn:<7} {rebase_operand(image, addr, op)}" + dim(note))
@@ -789,12 +807,12 @@ def _cut_bodies(text: str) -> list:
     (program.decompile_class). A name cannot spell that line's end."""
     import re
     return re.findall(r"\{  // ((?:isolate\+)?0x[0-9a-f]+), \d+ bytes, TRUNCATED: "
-                      r"\d+ of \d+ instructions$", text, re.M)
+                      r"\d+ of \d+ instructions(?:, the code of \d+ functions)?$", text, re.M)
 
 
 def cmd_functions(args) -> int:
     """List every code range in the image, with its size, its name and its call counts."""
-    from .disasm import load_instructions, addr_label, va_of
+    from .disasm import load_instructions, addr_label, va_of, shared_names
     from .callgraph import function_table, ORIGINS
 
     # The filters that need no call graph pick the rows first, and the graph is built for
@@ -836,7 +854,9 @@ def cmd_functions(args) -> int:
                                     "library": f.library, "callers": f.callers,
                                     "callees": f.callees, "indirect": f.indirect,
                                     "virtual_callers": f.virtual_callers,
-                                    "overloads": f.overloads}
+                                    "overloads": f.overloads,
+                                    **({"shared_by": shared_names(image, fr, f.pc_offset)}
+                                       if f.origin == "shared" else {})}
                                    for f in shown]})
 
     from collections import Counter
@@ -1472,7 +1492,7 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
     from .disasm import addr_label, va_of
     pattern = args.pattern if pattern is None else pattern
 
-    from .disasm import named_ranges
+    from .disasm import named_ranges, shared_names, shared_note
     from .callgraph import callers_of
     try:
         ranges = named_ranges(image, fr, pattern)
@@ -1499,6 +1519,8 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
         r = found[pc]
         fns.append({
             "name": targets[pc], "pc_offset": pc, "va": va_of(image, pc),
+            **({"shared_by": shared_names(image, fr, pc)}
+               if shared_names(image, fr, pc) else {}),
             "overloads": r["overloads"],
             "called_by": [{"pc_offset": c.pc_offset, "va": va_of(image, c.pc_offset),
                            "size": c.size, **who(c.pc_offset)} for c in r["direct"]],
@@ -1514,6 +1536,8 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
                      "functions": fns})
     for f in fns:
         print(comment(f"// {f['name']}  {addr_label(image, f['pc_offset'])}"))
+        if shared_note(image, fr, f["pc_offset"]):
+            print(comment(f"// {shared_note(image, fr, f['pc_offset'])}"))
         if f["called_by"]:
             n = len(f["called_by"])
             print(heading(f"  {n} direct call site{'' if n == 1 else 's'}"))
@@ -1630,7 +1654,7 @@ def cmd_ffi(args) -> int:
                                      arch=getattr(image, "arch", None),
                                      fields=layout.for_function(cr.owner_ref),
                                      allocs=allocs, casts=casts,
-                                     show=rebaser(image), returns=returns,
+                                     show=rebaser(image, fr), returns=returns,
                                      mono=monomorphic_entry(image, cr),
                                      stack=entry.stack(cr), thread=thread)
             except JadartError:

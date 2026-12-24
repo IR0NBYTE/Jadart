@@ -483,7 +483,8 @@ def test_a_function_that_hands_back_its_double_argument_returns_d0():
     assert jadart.decompile(CLEAN, "0x28a6c4")[0]["body"] == ["return d0;"]
     body = [ln.strip() for ln in jadart.decompile(CLEAN, "0x177bdc")[0]["body"]]
     # Curve.transform, whose two compares are one condition (#592)
-    assert body == ["if (d0 != 0.0 && d0 != 1.0) {", "return transform(this);",
+    assert body == ["if (d0 != 0.0 && d0 != 1.0) {",
+                    "return ParametricCurve#transform(this);",
                     "} else {", "return d0;", "}"], body
 
 

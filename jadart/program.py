@@ -155,6 +155,16 @@ def instance_function_refs(fr) -> frozenset:
     return frozenset(r for r, _n, _o, _kt in fr.functions if r not in static)
 
 
+def _not_all_instance(image, fr) -> frozenset:
+    """The refs of the Functions whose body is also the body of a function that is not
+    stated to be an instance one (disasm.shared_bodies). x1 is `this` for the one and the
+    first parameter for the other, so in that body it is a register."""
+    from .disasm import shared_bodies
+    shared = shared_bodies(image, fr)
+    return frozenset(ref for pc, refs in shared.items()
+                     if shared.static.get(pc) is not False for ref in refs)
+
+
 def receiver_for(owner_ref: int, *, instance_refs: frozenset) -> dict:
     """The lifter's `receiver` argument: `{"x1": "this"}` where the code is an instance
     method's, and {} everywhere else.
@@ -214,7 +224,7 @@ class EntryNames:
         tgt = TARGETS.get(arch) if arch in LIFTABLE_ARCHS else None
         self._fpu = tgt.fpu_args if tgt is not None else ()
         self._arity = arity
-        self._instance = instance_function_refs(fr)
+        self._instance = instance_function_refs(fr) - _not_all_instance(image, fr)
         self._owners, self._discarded = _function_code(image, fr, epoch)
         #: Empty where tier 3 does not lift the target or the release has no register
         #: convention. The resolver is then never asked.
@@ -648,6 +658,7 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
 
     `structured=False` forces tier 1."""
     from .branches import exits, row_kinds
+    from .disasm import shared_bodies
     from .disasm import (load_instructions, disassemble_function, build_pool_map,
                          render_body, annotate, truncated_by, addr_label, rebaser,
                          cut_end, monomorphic_entry)
@@ -699,7 +710,8 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
         disp = nm.split(":", 1)[1] if nm.startswith(("get:", "set:")) else nm.rstrip(".")
         dis = disassemble_function(image, ref)
         if not dis:
-            lines.append(f"  {disp}();  // no code (inlined / abstract / no range)")
+            lines.append(f"  {disp}();  // " + (_elsewhere(image, fr, ref) or
+                         "no code (inlined / abstract / no range)"))
             continue
         cr = image.code_ranges[ref]
         cut = truncated_by(cr, dis)
@@ -714,9 +726,9 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
                                  arity=arity, indent="  ", depth=2,
                                  selectors=selectors,
                                  arch=getattr(image, "arch", None),
-                                 fields=layout.for_function(ref),
+                                 fields=layout.for_member(ref),
                                  allocs=allocs, casts=casts,
-                                 show=rebaser(image), cut_end=cut_end(cr, dis),
+                                 show=rebaser(image, fr), cut_end=cut_end(cr, dis),
                                  returns=returns,
                                  mono=monomorphic_entry(image, cr),
                                  stack=entry.stack(cr), thread=thread)
@@ -729,12 +741,26 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
             body = render_body(dis, pc_to_name, pool_map, indent="      ",
                                kinds=row_kinds(image, dis), show=rebaser(image))
         params = entry.params(cr, body) if entry is not None else ""
+        n = len(shared_bodies(image, fr).owners(cr.pc_offset))
+        note += f", the code of {n} functions" if n else ""
         lines.append(f"  {disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
                      f"{cr.size} bytes{note}")
         lines.extend(body)
         lines.append("  }")
     lines.append("}")
     return "\n".join(lines)
+
+
+def _elsewhere(image, fr, ref) -> str:
+    """What to print for a function with no Code of its own whose `code_index` names a
+    body another function owns (disasm.shared_bodies): where that body is. "" for any
+    other function."""
+    from .disasm import addr_label, shared_bodies
+    for pc, refs in shared_bodies(image, fr).items():
+        if ref in refs:
+            return (f"no code (of its own: the body at {addr_label(image, pc)}, "
+                    f"with other functions)")
+    return ""
 
 
 def emit_tier0(prog: Program, name_filter: str | None = None) -> str:

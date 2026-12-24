@@ -1730,7 +1730,8 @@ def test_the_resolver_reads_which_parameters_a_signature_lets_be_doubles():
     for n in ("OneByteStringCid", "MintCid", "BoolCid"):
         assert t.get(n, -1) not in could, n
     body = [ln for fn in jadart.decompile(CLEAN, "0xa4ca4") for ln in fn["body"]]
-    assert "this.field_0x8 = /(a1.field_0x14.field_0x14, a1.field_0x14.field_0xc);" in (
+    assert ("this.field_0x8 = Size#/(a1.field_0x14.field_0x14, "
+            "a1.field_0x14.field_0xc);") in (
         body), body
 
 

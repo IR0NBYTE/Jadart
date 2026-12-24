@@ -482,20 +482,30 @@ class Side:
         written and without the per-build key of a private name, else None. Every
         closure can have the same name, so one has no key."""
         fr, image = self.fr, self.image
+        from .disasm import shared_bodies
         raw = function_name_by_pc(image, fr, raw=True)
-        owner = {}
-        for ref, _nr, ow, _kt in fr.functions:
+        shared = shared_bodies(image, fr)
+        owner, own_name = {}, {}
+        for ref, nr, ow, _kt in fr.functions:
             cr = image.code_ranges.get(ref)
             if cr is not None:
+                own_name[cr.pc_offset] = fr.strings.get(nr, "")
                 at = self._class.get(fr.patch_class.get(ow, ow))
                 if at is not None:
                     owner[cr.pc_offset] = at
-        self.owner = owner
         self.keys = keys = [None] * self.n
         for i, pc in enumerate(self.starts):
             nm = raw.get(pc)
+            if pc in shared and pc not in shared.named:
+                # The printed name holds this build's address (shared_label). The key is
+                # the function that owns the Code, which is one function in both builds
+                # or the ranges do not pair by name.
+                nm = own_name.get(pc)
             if nm and not nm.startswith("<anonymous closure"):
                 keys[i] = owner.get(pc, ("", "")) + (base_name(nm),)
+        # What is printed: no class for a body that functions of several classes run.
+        self.owner = {pc: at for pc, at in owner.items()
+                      if pc not in shared or pc in shared.classed}
         self.raw = raw
 
     def _field_keys(self) -> None:

@@ -152,7 +152,8 @@ _ESC = r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|[\\nrt])"
 _NAME_HEAD = rf"[^\W\d]|[$#]|[^\x00-\x7f]|{_ESC}"
 _NAME_CHAR = rf"(?:[\w$]|[^\x00-\x7f]|{_ESC})"
 #: One token of the default text. A name takes its `@key`, and the `:`, `#`, `|` and `&`
-#: that join its parts with no space: `get:iterator`, `_State&TickerProviderStateMixin`.
+#: that join its parts with no space: `get:iterator`, `_State&TickerProviderStateMixin`,
+#: and `Class#name`, the callee that is an instance function (`_Double#unary-`).
 #: The operators of an expression are printed with a space on both sides, so they are not
 #: taken. A name also takes any character past ASCII and any escape, since no operator is
 #: spelled with one.
@@ -164,7 +165,8 @@ _TOKEN = re.compile(
     r"|(?P<uop>u[<>]=?(?= ))"
     rf"|(?P<name>unary-(?=\()|(?:{_NAME_HEAD}){_NAME_CHAR}*"
     rf"(?:@\d+|[:#|&@](?=[\w$#]){_NAME_CHAR}*"
-    r"|[:|#](?:\[\]=?|[-+*/%<>=~&|^]+)(?=[(@])|\\\.\.\. \(\d+ chars\))*)"
+    r"|[:|#](?:\[\]=?|[-+*/%<>=~&|^]+)(?=[(@])|(?<=#unary)-(?=\()"
+    r"|\\\.\.\. \(\d+ chars\))*)"
     r"|(?P<op>" + "|".join(re.escape(o) for o in _OPS) + r"|.)", re.S)
 #: A token of the respelled text: Dart's own.
 _DART = re.compile(

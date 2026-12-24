@@ -2148,6 +2148,8 @@ class _Show:
         self.show = show
         if hasattr(show, "label"):
             self.label = show.label
+        if hasattr(show, "callee"):         # a callee is a range of its own, by pc_offset
+            self.callee = show.callee
 
     def __call__(self, addr, op):
         return op

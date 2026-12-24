@@ -9505,7 +9505,7 @@ class Lifter:
                                         values=True))
         args = self._call_args(target, st, pushed, self._plans.get(addr))
         self.called.append((to, "tail", target))
-        return [f"return {to}({args});"]
+        return [f"return {self._callee(to, target)}({args});"]
 
     @staticmethod
     def _tail_jump(blk) -> bool:
@@ -9543,6 +9543,14 @@ class Lifter:
             return None
         m = _THR_SLOT.fullmatch(v.text)
         return self.thread_jumps.get(int(m.group(1), 16)) if m else None
+
+    def _callee(self, name: str, target) -> str:
+        """How the direct call to `target` names its callee: with the class the
+        snapshot states for it where the printer knows one (callgraph.callee_names),
+        else `name`. Only the printed line reads it, so every rule that goes by a
+        callee's name still sees the name."""
+        said = getattr(self.show, "callee", None)
+        return (said(target) if said is not None and target is not None else None) or name
 
     def _sub(self, pc_offset: int) -> str:
         """The label of a range with no name, the same one the rest of the output uses
@@ -12981,12 +12989,13 @@ class Lifter:
             # follows. Printed as a call, the arm reads as going on into the code
             # after its `if`, which the machine never reaches from it.
             if self._before_brk():
-                return pins + [f"throw {call}({args});"]
+                return pins + [f"throw {self._callee(call, target)}({args});"]
             # The receiver is kept in `pushed`, unlike in the dispatch case. A `blr`
             # prints its receiver as the base of the call (`x.foo(...)`); a direct call
             # has no base, so the receiver has to be listed as argument zero.
             #
             # Operator == returns a bool by the language, whatever its code shows.
+            call = self._callee(call, target)
             return pins + self._result(st, f"{call}({args})", two=two,
                                        callee="==" if name == "==" else target)
         if mn in ("blr", "blx"):

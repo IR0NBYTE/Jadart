@@ -45,7 +45,7 @@ class CodeSymbol:
     file_offset: int
     entry_offset: int | None    # bytes from va to the entry calls land on; None = no entry
     name: str                   # "" when the snapshot and the symbol table have none
-    origin: str                 # snapshot | symtab | signature | anonymous
+    origin: str                 # snapshot | shared | symtab | signature | anonymous
     owner: str                  # the class the code belongs to, when the snapshot says
     library: str
     kind: str                   # the Function kind (RegularFunction, ClosureFunction, ...)
@@ -54,6 +54,10 @@ class CodeSymbol:
     #: means AOT_ENTRY_OFFSET has no offset for the architecture, which is a limit of
     #: Jadart. The two are reported in different words.
     entry_error: str = ""
+    #: `Class.name` of each Function this body is the code of, when it is the code of
+    #: several (disasm.shared_bodies). `owner`, `library`, `kind` and `static` then say
+    #: only what all of them agree on.
+    shared_by: tuple = ()
 
     @property
     def entry_va(self) -> int | None:
@@ -93,6 +97,8 @@ class CodeSymbol:
                "static": self.static}
         if self.name and ("name" in cut or (self.owner and "owner" in cut)):
             cut["qualified"] = len(self.name) + (len(self.owner) + 1 if self.owner else 0)
+        if self.shared_by:
+            out["shared_by"] = [n[:NAME_CUT] for n in self.shared_by]
         if cut:
             out["cut"] = cut
         return out
@@ -115,7 +121,7 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
         raise InputError(
             f"this binary has no {image.anchor_symbol} symbol, so there is no anchor to "
             f"give addresses against")
-    from .disasm import function_name_by_pc
+    from .disasm import function_name_by_pc, shared_bodies, shared_names
     from .program import build_program, static_bit, _FUNCTION_KINDS
     from .signatures import MARK
 
@@ -142,12 +148,22 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
     def klass(ref):
         return by_ref.get(ref) or by_ref.get(fr.patch_class.get(ref, -1))
 
+    shared = shared_bodies(image, fr)
+
+    def agreed(pc, what):
+        """`what(owner, kind tag)` of the Functions that share the body at `pc`, where
+        it is one value for all of them, else None."""
+        got = [what(*func[ref]) for ref in shared[pc]]
+        return got[0] if all(g is got[0] or g == got[0] for g in got) else None
+
     out = []
     dropped = 0
     for cr in image.all_ranges:
         pc = cr.pc_offset
         nm = names.get(pc, "")
-        if nm and pc in snapshot_pcs:
+        if nm and pc in shared and pc not in shared.named:
+            origin = "shared"
+        elif nm and pc in snapshot_pcs:
             origin = "snapshot"
         elif nm and pc in recovered_pcs:
             origin = "identifier"
@@ -159,7 +175,17 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
             origin = "snapshot" if nm else "anonymous"
         owner = library = kind = ""
         static = None
-        if cr.owner_ref in func:
+        if pc in shared:
+            # Only what every function of the body says is said of the body.
+            k = agreed(pc, lambda ow, kt: klass(ow))
+            if k is not None:
+                owner = k.name
+            library = agreed(pc, lambda ow, kt: getattr(klass(ow), "library", "")) or ""
+            idx = agreed(pc, lambda ow, kt: kt & 0x1F)
+            if idx is not None and idx < len(_FUNCTION_KINDS):
+                kind = _FUNCTION_KINDS[idx]
+            static = shared.static.get(pc)
+        elif cr.owner_ref in func:
             ow, kt = func[cr.owner_ref]
             k = klass(ow)
             if k is not None:
@@ -204,7 +230,8 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
         out.append(CodeSymbol(pc_offset=pc, size=size, va=image.anchor_va + pc,
                               file_offset=image.anchor_file_offset + pc, entry_offset=entry,
                               name=nm, origin=origin, owner=owner, library=library,
-                              kind=kind, static=static, entry_error=entry_error))
+                              kind=kind, static=static, entry_error=entry_error,
+                              shared_by=tuple(shared_names(image, fr, pc, raw=True))))
     if dropped and not out:
         raise InputError(
             f"all {dropped} code ranges this snapshot declares start outside the "
@@ -299,6 +326,11 @@ def _comment(sym: CodeSymbol) -> str:
     parts = [f"Dart: {_shown_name(sym)}"]
     if sym.library:
         parts.append(f"library: {_shown(sym.library)}")
+    if sym.shared_by:
+        names = list(dict.fromkeys(sym.shared_by))
+        parts.append(f"one body of {len(sym.shared_by)} functions: "
+                     + ", ".join(_shown(n) for n in names[:6])
+                     + (", ..." if len(names) > 6 else ""))
     parts.append(f"name from: {sym.origin}")
     if sym.kind:
         parts.append(f"kind: {sym.kind}")

@@ -104,6 +104,7 @@ def select(syms: list, targets: list, all_matches: bool = False):
         # A range with no name is labelled by its address (disasm.sub_label), and the
         # label is accepted as that address.
         a = t[len("sub_"):] if t[:6].lower() == "sub_0x" else t
+        a = a[len("shared_"):] if a[:9].lower() == "shared_0x" else a
         if re.fullmatch(r"0x[0-9a-fA-F]+", a):
             addr = int(a, 16)
             hit = [s for s in syms if addr in (s.va, s.entry_va)]
@@ -121,7 +122,8 @@ def select(syms: list, targets: list, all_matches: bool = False):
             bare = _PRIVATE_KEY.sub("", t)
 
             def spelled(s):
-                names = (s.name, s.qualified)
+                # A body several functions share answers to each of their names.
+                names = (s.name, s.qualified) + s.shared_by
                 return (names + tuple(visible(n) for n in names)
                         + tuple(_shown(n) for n in names) + (_shown_name(s),))
 

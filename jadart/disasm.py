@@ -732,14 +732,18 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
     from .callgraph import range_names
     listed = range_names(image, fr)
 
+    body_of = _shared_ranges(image, fr)
+
     def collect(pred):
         for ref, nr, ow, kt in fr.functions:
             nm = fr.names.get(nr)
             if nm and pred(nm):
-                cr = image.code_ranges.get(ref)
+                # A body several functions share is found by the name of any of them,
+                # and answers to the name it is printed under.
+                cr = image.code_ranges.get(ref) or body_of.get(ref)
                 if cr and cr.pc_offset not in seen_pc:
                     seen_pc.add(cr.pc_offset)
-                    out.append((nm, cr))
+                    out.append((_printed_name(image, fr, nm, cr), cr))
         for pc, nm in (image.symbol_names or {}).items():
             nm = visible(nm, limit=NAME_CUT)
             if pred(nm) and pc not in seen_pc and pc in by_pc:
@@ -786,9 +790,10 @@ def _owned_ranges(image: InstrImage, fr, name: str) -> list:
     Class that owns the Function, through its PatchClass where it has one."""
     from .callgraph import owner_class
     cls = {ref: fr.names.get(nr, "") for ref, nr, _cid, _s in fr.classes}
+    body_of = _shared_ranges(image, fr)
     rows = []
     for ref, nr, ow, _kt in fr.functions:
-        nm, cr = fr.names.get(nr), image.code_ranges.get(ref)
+        nm, cr = fr.names.get(nr), image.code_ranges.get(ref) or body_of.get(ref)
         owner = cls.get(owner_class(fr, ow))
         if nm and owner and cr is not None:
             rows.append((owner, nm, cr))
@@ -801,10 +806,27 @@ def _owned_ranges(image: InstrImage, fr, name: str) -> list:
                 if (match(want_cls, owner) and match(want, nm)
                         and cr.pc_offset not in seen):
                     seen.add(cr.pc_offset)
-                    out.append((nm, cr))
+                    out.append((_printed_name(image, fr, nm, cr), cr))
         if out:
             return out
     return []
+
+
+def _shared_ranges(image: InstrImage, fr) -> dict:
+    """Function ref -> the CodeRange of its body, for the Functions of a shared body
+    (shared_bodies). `image.code_ranges` has it under the Code's owner alone."""
+    by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
+    return {ref: by_pc[pc] for pc, refs in shared_bodies(image, fr).items()
+            if pc in by_pc for ref in refs}
+
+
+def _printed_name(image: InstrImage, fr, name: str, cr) -> str:
+    """`name`, or the label of the body at `cr` where functions of several names share
+    it (shared_label): the name a range found by `name` is printed under."""
+    shared = shared_bodies(image, fr)
+    if cr.pc_offset in shared and cr.pc_offset not in shared.named:
+        return shared_label(image, cr.pc_offset)
+    return name
 
 
 def va_of(image: InstrImage, pc_offset: int):
@@ -894,11 +916,18 @@ def sub_label(image: InstrImage, pc_offset: int) -> str:
 class Printer:
     """How the decompiler writes a code address. Called as (pc_offset, operand), it
     gives the operand as `disasm` prints it, with a code address written as a virtual
-    address (#43). `.label(pc_offset)` names a range with no name (sub_label). Every
+    address (#43). `.label(pc_offset)` names a range with no name (sub_label), and
+    `.callee(pc_offset)` a function with its class. Every
     tier prints through one, so capstone's pc_offsets never reach the output."""
 
-    def __init__(self, image: InstrImage):
+    def __init__(self, image: InstrImage, callees: dict = None):
         self.image = image
+        self.callees = callees or {}
+
+    def callee(self, pc_offset: int):
+        """`Class.name` or `Class#name` for the function at `pc_offset`, None where
+        the snapshot does not state its class (callgraph.callee_names)."""
+        return self.callees.get(pc_offset)
 
     def __call__(self, pc_offset: int, op: str) -> str:
         return rebase_operand(self.image, pc_offset, op)
@@ -913,9 +942,20 @@ class Printer:
         return f"0x{pc_offset if va is None else va:x}"
 
 
-def rebaser(image: InstrImage) -> Printer:
-    """The Printer for this image; see Printer."""
-    return Printer(image)
+def rebaser(image: InstrImage, fr=None) -> Printer:
+    """The Printer for this image; see Printer. With `fr`, the snapshot's functions, a
+    direct call is printed with its callee's class."""
+    if fr is None:
+        return Printer(image)
+    had = getattr(image, "_callees", None)
+    if had is None or had[0] is not fr:
+        from .callgraph import callee_names
+        had = (fr, callee_names(image, fr))
+        try:
+            image._callees = had
+        except AttributeError:
+            pass
+    return Printer(image, had[1])
 
 
 def _parse_addr(text: str, image: "InstrImage | None" = None):
@@ -930,7 +970,8 @@ def _parse_addr(text: str, image: "InstrImage | None" = None):
       virtual address, so both readings can always be written.
     - `0x1234` or `1234`. A virtual address when it is inside the image, which is the form
       every command prints. Outside it, a pc_offset.
-    - `sub_0x1234`, the name of a range with no name (sub_label), read as its number.
+    - `sub_0x1234`, the name of a range with no name (sub_label), read as its number,
+      and `shared_0x1234`, the name of a body several functions share (shared_label).
 
     The two readings of a bare number overlap, because the image is longer than the
     address it starts at. The virtual address wins there: it is what Jadart prints, and an
@@ -939,6 +980,8 @@ def _parse_addr(text: str, image: "InstrImage | None" = None):
     t = text.strip()
     if t[:6].lower() == "sub_0x":
         t = t[len("sub_"):]
+    elif t[:9].lower() == "shared_0x":
+        t = t[len("shared_"):]
     forced_va = False
     for prefix in ("va+", "va:"):
         if t.startswith(prefix):
@@ -1012,7 +1055,133 @@ _WRAPPER_ENTRY = 0x20
 _WRAPPER_ENTRY_BY_ARCH = {"x64": 13}
 
 
-def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
+class Shared(dict):
+    """`shared_bodies`: pc -> the refs of the Functions whose code that body is, for the
+    bodies two or more Functions have. `named` and `classed` are the pcs where those
+    Functions agree on their name, and on their class."""
+
+    named: frozenset = frozenset()
+    classed: frozenset = frozenset()
+    static: dict = {}
+    spelled: dict = {}      # what shared_names has answered
+
+    def owners(self, pc) -> tuple:
+        """The refs of the Functions `pc` is the body of, () where it has one or none."""
+        return self.get(pc, ())
+
+
+def shared_bodies(image: InstrImage, fr) -> Shared:
+    """The code bodies more than one Function runs, as a Shared.
+
+    The compiler keeps one copy of instructions that several functions compile to
+    (dedup_instructions), and each of those Functions names it by its own `code_index`:
+    instructions-table slot `code_index - 1` (Deserializer::GetCodeByIndex, the rule
+    fields.function_slots and verify's G7 read). `image.code_ranges` knows the body
+    under one owner only, so that owner's name, class and receiver would be printed for
+    a body that is as much another function's. A getter of one class and a getter of
+    another with the field at the same offset are one body.
+
+    What every one of the Functions agrees on is true of the body, and is all that is
+    printed for it: `named` has the pcs where they share one name, `classed` where they
+    share one class, and `static` gives True or False where they are all static or all
+    instance functions."""
+    from .callgraph import owner_class
+    # Asked once per printed function, so the answer stays with the image it is of.
+    had = getattr(image, "_shared", None)
+    if had is not None and had[0] is fr:
+        return had[1]
+    pcs = getattr(image, "pcs", None) or ()
+    index = getattr(fr, "func_code_index", None) or {}
+    by, facts = {}, {}
+    statics = _static_refs(fr)
+    for ref, name_ref, owner, _kt in fr.functions:
+        ci = index.get(ref, 0)
+        if not 0 < ci <= len(pcs):
+            continue
+        pc = pcs[ci - 1]
+        by.setdefault(pc, []).append(ref)
+        facts.setdefault(pc, []).append(
+            (fr.strings.get(name_ref, ""), owner_class(fr, owner),
+             None if statics is None else ref in statics))
+    out = Shared({pc: tuple(refs) for pc, refs in by.items() if len(refs) > 1})
+    named, classed, static = set(), set(), {}
+    for pc in out:
+        names, classes, bits = (set(col) for col in zip(*facts[pc]))
+        if len(names) == 1 and "" not in names:
+            named.add(pc)
+        if len(classes) == 1:
+            classed.add(pc)
+        if len(bits) == 1 and None not in bits:
+            static[pc] = bits.pop()
+    out.named, out.classed, out.static = frozenset(named), frozenset(classed), static
+    out.spelled = {}
+    try:
+        image._shared = (fr, out)
+    except AttributeError:
+        pass
+    return out
+
+
+def _static_refs(fr):
+    """The refs of the static Functions, or None where the static bit does not calibrate
+    on this snapshot (program.static_bit) and so nothing says which are."""
+    from .program import static_bit
+    b = static_bit(fr)
+    if b is None:
+        return None
+    return frozenset(r for r, _n, _o, kt in fr.functions if (kt >> b) & 1)
+
+
+def shared_label(image: InstrImage, pc_offset: int) -> str:
+    """The name of a body several functions of different names share: `shared_` and its
+    address, read back as that address like `sub_label`'s."""
+    return "shared_" + sub_label(image, pc_offset)[len("sub_"):]
+
+
+def shared_names(image: InstrImage, fr, pc_offset: int, raw: bool = False) -> list:
+    """`Class.name` of each Function the body at `pc_offset` belongs to, sorted, [] for
+    a body one Function has: one entry a Function, so two closures of one class are
+    the same name twice. Names as printed, or as written with `raw`."""
+    from .behavior import qualified
+    from .callgraph import owner_class
+    shared = shared_bodies(image, fr)
+    if pc_offset not in shared:
+        return []
+    if raw not in shared.spelled:
+        S = fr.strings if raw else fr.names
+        cls = {ref: S.get(nr, "") for ref, nr, _cid, _s in fr.classes}
+        body = {ref: pc for pc, refs in shared.items() for ref in refs}
+        got = {pc: [] for pc in shared}
+        for ref, nr, ow, _kt in fr.functions:
+            if ref in body:
+                got[body[ref]].append(
+                    qualified(cls.get(owner_class(fr, ow), ""), S.get(nr, "")) or "?")
+        shared.spelled[raw] = {pc: sorted(names) for pc, names in got.items()}
+    return list(shared.spelled[raw][pc_offset])
+
+
+#: How many of a shared body's functions a note names before it counts the rest.
+_SHARED_SHOWN = 6
+
+
+def shared_note(image: InstrImage, fr, pc_offset: int) -> str:
+    """`shared by 3 functions: A.x, B.y, C.z` for the body at `pc_offset`, "" for a body
+    one Function has. It is what a header prints beside a name that is not the body's
+    alone."""
+    names = shared_names(image, fr, pc_offset)
+    if not names:
+        return ""
+    count = {}
+    for nm in names:
+        count[nm] = count.get(nm, 0) + 1
+    said = [nm if n == 1 else f"{nm} ({n} of them)" for nm, n in count.items()]
+    left = len(said) - _SHARED_SHOWN
+    return (f"shared by {len(names)} functions: " + ", ".join(said[:_SHARED_SHOWN])
+            + (f", ... {left} more" if left > 0 else ""))
+
+
+def function_name_by_pc(image: InstrImage, fr, raw: bool = False,
+                        owned: bool = False) -> dict:
     """Map the start pc_offset of each code range to its function's name, for naming call
     targets. Returns a Names.
 
@@ -1021,6 +1190,11 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
     has neither, since no Function object owns it and a release build keeps no symbol for
     it: its name comes from the snapshot's object store roots (objstore.py, #234), and the
     lifter's stub rules depend on it.
+
+    A body several functions of different names share is named `shared_0x...`
+    (shared_bodies). With `owned` it keeps the name of the function that owns its Code,
+    for a caller that matches ranges by name and prints none: the call graph's vote, a
+    signature.
 
     Names from the binary are escaped and cut (fill.visible, #74, #94) unless `raw` is
     set. Only interop sets it: its JSON keeps names as written, and it escapes and cuts
@@ -1047,9 +1221,13 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False) -> dict:
         # after the vm snapshot's copy of the same code (vmstubs.py, #462).
         for pc, nm in vm_stub_names(image, roots).items():
             pc_to_name.setdefault(pc, nm)
+    shared = shared_bodies(image, fr)
     for owner_ref, cr in image.code_ranges.items():
         nm = fname.get(owner_ref)
-        if nm:
+        if not owned and cr.pc_offset in shared and cr.pc_offset not in shared.named:
+            # The owner's name is one of several this body goes by (shared_bodies).
+            pc_to_name[cr.pc_offset] = shared_label(image, cr.pc_offset)
+        elif nm:
             pc_to_name[cr.pc_offset] = nm      # snapshot name wins over ELF backfill
     names = Names(pc_to_name)
     pcs, first = getattr(image, "pcs", None) or (), getattr(image, "first_code", 0)

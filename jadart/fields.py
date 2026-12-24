@@ -77,6 +77,10 @@ class FieldLayout:
     by_class: dict = _dcfield(default_factory=dict)     # class ref -> {byte off -> FieldInfo}
     class_name: dict = _dcfield(default_factory=dict)   # class ref -> name
     func_owner: dict = _dcfield(default_factory=dict)   # function ref -> class ref
+    #: The same for the functions `unshare` took out of func_owner.
+    member_owner: dict = _dcfield(default_factory=dict)
+    #: A function `unshare` took out -> the classes of the functions its body is.
+    sharers: dict = _dcfield(default_factory=dict)
     offset_of: dict = _dcfield(default_factory=dict)    # Field ref -> its byte offset
     #: Counters, so a caller can report what was dropped as well as what was placed.
     declared: int = 0          # instance fields with a name and an offset
@@ -113,12 +117,42 @@ class FieldLayout:
                 added += 1
         return added
 
+    def unshare(self, image, fr) -> "FieldLayout":
+        """Stop naming one class for every function whose body functions of other
+        classes run too (disasm.shared_bodies): `this` in that body is an instance of
+        any of them, and a field name is one class's. `for_function` then gives the
+        names all of those classes have at the same offset. Returns self."""
+        from .disasm import shared_bodies
+        shared = shared_bodies(image, fr)
+        for pc, refs in shared.items():
+            if pc not in shared.classed:
+                classes = tuple(self.func_owner.get(ref) for ref in refs)
+                for ref in refs:
+                    self.sharers[ref] = classes
+                    if ref in self.func_owner:
+                        self.member_owner[ref] = self.func_owner.pop(ref)
+        return self
+
+    def for_member(self, func_ref) -> dict:
+        """`for_function` for a body printed as one function of one class, inside that
+        class's listing. The body may be other functions' too (`unshare`), but read as
+        this one its receiver is an instance of this function's class."""
+        owner = self.func_owner.get(func_ref, self.member_owner.get(func_ref))
+        return self.for_class(owner) if owner is not None else {}
+
     def for_function(self, func_ref) -> dict:
         """{byte offset -> field name} for the receiver of `func_ref`.
 
         Empty when the function's owner does not resolve to a class, which is the case
         for every code range on a dwarf_stack_traces_mode build."""
         owner = self.func_owner.get(func_ref)
+        if owner is None and func_ref in self.sharers:
+            classes = self.sharers[func_ref]
+            if None in classes:
+                return {}
+            first, *rest = (self.for_class(c) for c in classes)
+            return {off: nm for off, nm in first.items()
+                    if all(m.get(off) == nm for m in rest)}
         return self.for_class(owner) if owner is not None else {}
 
 
@@ -2125,7 +2159,7 @@ def lift_tables(image, fr, accessors: bool) -> tuple:
     other two are built over it. `lift` and `ffi` ask for that and `decompile` does
     not. The two results are kept apart, in a `jadart serve` session as well, so
     neither command's output changes with the other (keep.py)."""
-    layout = recover_fields(fr, getattr(image, "arch", None))
+    layout = recover_fields(fr, getattr(image, "arch", None)).unshare(image, fr)
     if accessors:
         layout.add_accessor_names(recover_accessors(image, fr, layout))
     allocs = recover_allocations(image, fr, layout)

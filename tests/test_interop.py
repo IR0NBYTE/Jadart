@@ -548,3 +548,32 @@ def test_no_argument_is_named_where_the_code_is_not_a_dart_functions():
     assert EntryNames(image, fr, old, arity).params(cr) == "..."
     # a resolver with no `args` (a test's lambda) names nothing and lists nothing
     assert EntryNames(image, fr, hdr.epoch, lambda pc: 2).names(cr) == {"x1": "this"}
+
+
+def test_a_shared_body_is_no_one_function_to_another_tool():
+    """`_ZoomExitTransitionState.useSnapshot` and `_RestorationScopeState.restorationId`
+    are one body in the clean fixture (the snapshot gives both the same code index).
+    `symbols` named it `_RestorationScopeState.get:restorationId` in Ghidra, r2 and
+    IDA, with that class's library, and `hook` could not be asked for the other."""
+    if not _capstone_available():
+        _skip("test_a_shared_body_is_no_one_function_to_another_tool (no capstone)")
+    from jadart.disasm import load_instructions
+    from jadart import hooks, interop
+    image, fr, hdr = load_instructions(CLEAN)
+    syms = interop.code_symbols(image, fr, hdr)
+    (s,) = [s for s in syms if s.va == 0x1cecb4]
+    both = ("_RestorationScopeState@63384654.get:restorationId",
+            "_ZoomExitTransitionState@91490068.get:useSnapshot")
+    assert (s.name, s.origin, s.owner, s.library) == ("shared_0x1cecb4", "shared", "", "")
+    assert s.shared_by == both and s.as_json()["shared_by"] == list(both)
+    # Both are getters of an instance, so that much is said of the body.
+    assert (s.kind, s.static) == ("GetterFunction", False)
+    assert "one body of 2 functions: " + ", ".join(both) in interop._comment(s)
+    for asked in (*both, "_ZoomExitTransitionState.get:useSnapshot", "shared_0x1cecb4",
+                  "0x1cecb4"):
+        chosen, problems = hooks.select(syms, [asked])
+        assert chosen == [s] and not problems, (asked, problems)
+    # A guard: a body one function has says nothing new.
+    (own,) = [x for x in syms if x.qualified == "BenchAccount.benchWithdraw"]
+    assert own.shared_by == () and "shared_by" not in own.as_json()
+    assert (own.origin, own.owner) == ("snapshot", "BenchAccount")

@@ -691,8 +691,10 @@ def test_a_function_named_in_the_vm_snapshot_prints_by_its_name():
     # 6,017 before, and 6,926 until the nine stubs an async or sync* function calls
     # took the names of the vm snapshot's copies (#462).
     assert sum(names.values()) == 6935, sum(names.values())
+    # 9 of the 461 bodies of a closure are also the body of a function with another
+    # name, and are listed as shared (disasm.shared_bodies).
     assert [names[n] for n in ("==", "[]=", "<anonymous closure>", "add")] == [
-        176, 68, 461, 40]
+        176, 68, 452, 40]
     # A pool slot holding a base string is that string, where it was `pool_0x408`.
     assert build_pool_map(fr)[0x408] == '"."'
 
