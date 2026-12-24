@@ -28,6 +28,15 @@ from a release that was read wrong at first:
 - A renumbered enum or a repacked bitfield leaves every length unchanged. Compare
   values, not only byte counts.
 
+The gates do not catch such a change. Dart 3.15 removed one function kind, which
+renumbers three others and makes the kind field of `Function.kind_tag` four bits wide
+where it was five. Read with the 3.14 settings, 78 builds passed every Tier A gate
+while some fifty functions in each were taken for record field getters and the static
+bit was not found. `gen_epoch.py` prints `function_kinds` where a release's list is not
+`versions.FUNCTION_KINDS`; the Epoch carries it and the fill pass maps it. Any other
+bit jadart decodes (`program.static_bit`, the Class and Field flags) has to be compared
+by hand in `raw_object.h` and `object.h`.
+
 [../snapshot-format.md](../snapshot-format.md#what-changed-between-releases) lists every
 change so far.
 
@@ -55,7 +64,8 @@ stable and beta tag, then hashes any tag newer than the table, and with
 tags given instead.
 
 A tag that is recorded and not read also goes in `versions._NOT_READ`, so that the
-refusal names it; a test holds that table to `tools/tagwatch_hashes.json`.
+refusal names it, and comes out of it when it is registered; a test holds that table to
+`tools/tagwatch_hashes.json`.
 
 ## Adding a target
 

@@ -573,6 +573,9 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
     is_func = (cl.name == "FunctionCid")
     is_field = (cl.name == "FieldCid")
     is_patch = (cl.name == "PatchClassCid")
+    # A release that numbers its function kinds differently (Epoch.function_kinds).
+    kind_map = (meta["epoch"].function_kind_map()
+                if meta is not None and is_func else None)
     # FunctionType's `parameter_types`, whose slot moved at 3.1
     # (Epoch.ftype_params_index). Asked of the epoch only where there is a FunctionType to
     # read.
@@ -609,6 +612,12 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
                 got.append(v)
             if is_func and op == T:
                 kind_tag = v            # Function's last T scalar is kind_tag
+                if kind_map is not None:
+                    # into the layout every reader knows: the kind as
+                    # versions.FUNCTION_KINDS numbers it in five bits, and above it
+                    # the bits this release wrote above its own kind field
+                    bits, to = kind_map
+                    kind_tag = (v >> bits) << 5 | to[v & ((1 << bits) - 1)]
             elif is_func and op == U:
                 code_index = v          # Function's U scalar is its Code's code_index
             elif is_field and op == T:

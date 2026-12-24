@@ -76,21 +76,14 @@ class Program:
 
 
 # FOR_EACH_RAW_FUNCTION_KIND, raw_object.h, in declaration order. Function.kind_tag
-# carries the index in its low five bits, so inserting a kind would renumber everything
-# after it. All 19 registered releases, 2.19.0-444.2.beta through 3.13.0, declare exactly
-# this list. When a release newer than 3.13 is registered, repeat the check:
+# carries the index in its low five bits, so removing a kind renumbers everything after
+# it, which Dart 3.15 did. The list is versions.FUNCTION_KINDS, the numbering of 2.19.0
+# to 3.14.5, and the fill pass rewrites the kind of any release that declares another
+# list into it (Epoch.function_kinds), so every reader below sees one numbering. When a
+# release is registered, compare its list:
 #
-#   from tools.sdk_source import fetch
-#   re.findall(r"V\((\w+)\)", fetch(tag, "raw_object.h").decode())  # inside the macro
-#
-# If the list differs, this table moves onto Epoch beside the cid table.
-_FUNCTION_KINDS = (
-    "RegularFunction", "ClosureFunction", "ImplicitClosureFunction", "GetterFunction",
-    "SetterFunction", "Constructor", "ImplicitGetter", "ImplicitSetter",
-    "ImplicitStaticGetter", "FieldInitializer", "MethodExtractor",
-    "NoSuchMethodDispatcher", "InvokeFieldDispatcher", "IrregexpFunction",
-    "DynamicInvocationForwarder", "FfiTrampoline", "RecordFieldGetter",
-)
+#   python3 tools/gen_epoch.py --tag TAG      # prints function_kinds where it differs
+_FUNCTION_KINDS = versions.FUNCTION_KINDS
 _KIND_INDEX = {name: i for i, name in enumerate(_FUNCTION_KINDS)}
 #: The kinds whose implicit parameter is the closure they were called through.
 _CLOSURE_KINDS = frozenset({_KIND_INDEX["ClosureFunction"],

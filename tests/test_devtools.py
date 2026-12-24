@@ -982,8 +982,8 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
 def test_tagwatch_recorded_table_matches_the_registry():
     """The shipped table covers every stable and beta tag from 2.19.0 up and records the
     stable 3.14 releases under the registered 3.14 hash. Every tag versions.py cannot
-    read is acknowledged with a reason except the 3.15 betas, so a run today
-    fails naming them, and a new Dart tag that moves the format fails it the same way."""
+    read is acknowledged with a reason, the three 3.15 betas are read, and a run today
+    passes. A new Dart tag that moves the format fails it by name."""
     from jadart import versions
     tw = _tagwatch()
     table, acked = tw.load_table(), tw.load_acknowledged()
@@ -998,13 +998,12 @@ def test_tagwatch_recorded_table_matches_the_registry():
     for tag, why in acked.items():
         assert why.strip() and tag in table and table[tag] not in known, (tag, why)
     assert "3.15.0-118.1.beta" not in acked
+    assert table["3.15.0-118.1.beta"] == "3d20a5ddcccc3190bf086bc37d678162"
+    assert (table["3.15.0-235.1.beta"] == table["3.15.0-235.2.beta"]
+            == "413824795eb22e1d23e2f5b9bec5c0f8")
+    assert {table[t] for t in table if t.startswith("3.15.")} <= known
     rc, out = _tagwatch_run(["--offline"])
-    named = [ln.split()[2:4] for ln in out.splitlines()
-             if ln.startswith("NOT REGISTERED")]
-    assert rc == 1 and named == [
-        ["3.15.0-118.1.beta", "3d20a5ddcccc3190bf086bc37d678162"],
-        ["3.15.0-235.1.beta", "413824795eb22e1d23e2f5b9bec5c0f8"],
-        ["3.15.0-235.2.beta", "413824795eb22e1d23e2f5b9bec5c0f8"]], out
+    assert rc == 0 and "NOT REGISTERED" not in out and " 0 not registered" in out, out
 
 
 def test_the_thread_slot_tool_reads_what_x86_64_keeps_in_the_thread():

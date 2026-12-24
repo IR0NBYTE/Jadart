@@ -115,6 +115,11 @@ number of header words of an instance, and the number of 32-bit reads per unboxe
 - **3.12 to 3.13**: the VM and isolate snapshots merge (app_snapshot.cc, roots.h).
 - **3.13 to 3.14**: one class id is inserted at 28, and the roots grow from 1,689 to
   1,698 (class_id.h, object_store.h).
+- **3.14 to 3.15** (betas): `IrregexpFunction` leaves the function kinds, so
+  `DynamicInvocationForwarder`, `FfiTrampoline` and `RecordFieldGetter` are one lower,
+  the kind field of `Function.kind_tag` is four bits where it was five and every field
+  above it sits one bit lower (raw_object.h). The roots shrink from 1,698 to 1,694
+  (object_store.h).
 
 Through 3.12 only the 3.4 change alters how many bytes a cluster reads. The others move
 a cutoff, repack a bitfield or renumber an enum: every length still agrees and the
@@ -158,6 +163,7 @@ encoding, the instructions table, the dispatch table, the argument registers and
 entry offsets.
 
 Dart 3.14 is 3.13 with LocalVarDescriptor inserted at class id 28 and nine more roots.
+Dart 3.15 reads every cluster as 3.14 does and gives a Function's kind another meaning.
 
 ## Machine code conventions
 

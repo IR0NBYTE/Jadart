@@ -964,10 +964,13 @@ def test_a_dart_3_13_library_reads_end_to_end(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("word", (8, 4))
-@pytest.mark.parametrize("release", (DART_3_13, DART_3_14_BETA))
+@pytest.mark.parametrize("release", (DART_3_13, DART_3_14_BETA,
+                                     "3d20a5ddcccc3190bf086bc37d678162",
+                                     "413824795eb22e1d23e2f5b9bec5c0f8"))
 def test_an_uncompressed_dart_3_13_or_3_14_library_reads_end_to_end(tmp_path, word,
                                                                     release):
-    """Dart 3.13 and 3.14 as an iOS or an arm32 build writes them (uncompressed).
+    """Dart 3.13, 3.14 and the 3.15 betas as an iOS or an arm32 build writes them
+    (uncompressed).
 
     The strings are not in the stream there: the String cluster is a
     RODataDeserializationCluster, an offset per object into the data image
@@ -1296,14 +1299,15 @@ def test_every_entry_names_the_stable_releases_that_write_its_hash():
         "arm64/uncompressed-pointers")
 
 
-def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path):
+def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path,
+                                                                    monkeypatch):
     """The refusal of a hash with no entry names the release where the hash is a known
     one, and gives commands that can be run as printed.
 
     It named a script with `<candidate SDK tags>` to fill in, which an installed
     package does not have, for a hash the repository itself had recorded as a 3.15
-    beta. Only what the tables prove is said: "newer than every release read" when
-    every tag of the hash is, never for a hash no tag writes."""
+    beta before 3.15 was read. Only what the tables prove is said: "newer than every
+    release read" when every tag of the hash is, never for a hash no tag writes."""
     import json
     from jadart import cli, versions
     from helpers import _merged_elf
@@ -1329,13 +1333,18 @@ def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path):
         assert cli.main(["info", str(path)]) == 2
         text = str(e.value)
         assert version_hash in text and "<" not in text, text
-        assert "jadart reads Dart 2.19.0 through 3.14." in text
+        assert "jadart reads Dart 2.19.0 through 3.15." in text
         return text
 
-    newer = refusal("413824795eb22e1d23e2f5b9bec5c0f8")
-    assert "Dart 3.15.0-235.1.beta or 3.15.0-235.2.beta" in newer
+    # Every recorded hash newer than what is read is read today, so a made-up one
+    # stands for the next beta.
+    monkeypatch.setitem(versions._NOT_READ, "ab" * 16,
+                        "3.16.0-10.1.beta 3.16.0-10.2.beta")
+    newer = refusal("ab" * 16)
+    assert "Dart 3.16.0-10.1.beta or 3.16.0-10.2.beta" in newer
     assert "newer than every release this jadart reads" in newer
     assert versions.REPOSITORY in newer and "sdk_source" not in newer
+    monkeypatch.delitem(versions._NOT_READ, "ab" * 16)
 
     between = refusal("7a1ea3f6f5cf1089a7f6e55d7f20dbfd")
     assert "Dart 3.14.0-95.1.beta or 3.14.0-95.2.beta" in between
