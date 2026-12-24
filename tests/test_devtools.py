@@ -1072,3 +1072,87 @@ def test_identify_needs_no_list_of_tags(monkeypatch, capsys):
         "Dart 3.12.1", "Dart 3.12.2"]
     assert sdk_source.main(["--identify", "0" * 32, "--offline"]) == 1
     assert "--flutter VERSION" in capsys.readouterr().out
+
+
+def test_the_app_sweep_reads_the_gates_and_not_the_wording_of_the_report(tmp_path):
+    """`tools/appsweep.py --verify` counts a snapshot as passing when every Tier A gate
+    that ran passed. It matched the report line by a pattern, the line was reworded,
+    and the sweep said that none of the apps pass. It reads the JSON now."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import appsweep
+
+    assert appsweep.place(CLEAN) == ("pass", "3.12.2")
+    cut = tmp_path / "cut.so"
+    with open(CLEAN, "rb") as fh:
+        cut.write_bytes(fh.read(3000))
+    status, dart = appsweep.place(str(cut))
+    assert status != "pass" and dart == "-"
+
+    def gate(tier="A", status="PASS"):
+        return {"gate": "G5 ref ids in range", "tier": tier, "status": status,
+                "passed": status == "PASS"}
+
+    def answers(doc):
+        return lambda args: doc if args[0] == "verify" else {
+            "snapshots": {"isolate": {"dart": "3.9.2"}}}
+    ok = {"ok": True, "gates": [gate(), gate(status="SKIP"), gate("B", "FAIL")]}
+    assert appsweep.place("x", answers(ok)) == ("pass", "3.9.2")
+    # Nothing ran, or one gate failed: not a pass, whatever `ok` says.
+    assert appsweep.place("x", answers({"ok": True, "gates": [gate(status="SKIP")]}))[
+        0] == "no Tier A gate ran"
+    bad = {"ok": False, "gates": [gate(), gate(status="FAIL")]}
+    assert appsweep.place("x", answers(bad)) == ("gate fails: G5 ref ids in range", "-")
+    unknown = {"ok": False, "type": "UnknownEpoch",
+               "error": "unknown format epoch: version_hash='" + "ab" * 16 + "'"}
+    assert appsweep.place("x", answers(unknown)) == ("unknown epoch abababab", "-")
+    grammar = {"ok": False, "type": "FillError",
+               "error": "no fill grammar for cid 51 (LibraryPrefixCid)"}
+    assert appsweep.place("x", answers(grammar))[0] == "missing grammar: LibraryPrefixCid"
+
+
+def test_the_engine_corpus_tool_builds_what_a_flutter_release_builds(monkeypatch):
+    """tools/engine_corpus.py names the Dart tag of a Flutter release, stable or beta,
+    and runs the front end and gen_snapshot with the flags flutter_tools gives a
+    release build. Its programs stay at language level 2.19, which every registered
+    release compiles. Nothing here touches the network."""
+    import urllib.request
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import engine_corpus as ec
+
+    def no_network(*a, **k):
+        raise AssertionError("engine_corpus reached for the network")
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+
+    rows = [{"version": "3.50.3", "dart_sdk_version": "3.14.3",
+             "release_date": "2026-12-10"},
+            {"version": "3.50.4", "dart_sdk_version": "3.14.4",
+             "release_date": "2026-12-21"},
+            {"version": "3.50.2", "dart_sdk_version": "3.14.3",
+             "release_date": "2026-12-05"},
+            {"version": "3.52.0-0.2.pre", "release_date": "2026-12-19",
+             "dart_sdk_version": "3.15.0 (build 3.15.0-235.1.beta)"}]
+    assert [ec.dart_of(r) for r in rows] == [
+        "3.14.3", "3.14.4", "3.14.3", "3.15.0-235.1.beta"]
+    assert ec.dart_of({}) == ""
+    assert ec.channel_of("3.14.4") == "stable"
+    assert ec.channel_of("3.15.0-235.1.beta") == "beta"
+    assert ec.flutter_for(rows, "3.14.3") == "3.50.3", "the newest that ships it"
+    assert ec.flutter_for(rows, "3.15.0-235.1.beta") == "3.52.0-0.2.pre"
+    assert ec.flutter_for(rows, "3.14.0") is None
+
+    cmd = ec.kernel_command("/sdk", "/p/platform_strong.dill", "a.dart", "a.dill")
+    assert cmd[0] == "/sdk/bin/dart", "no AOT front end in this made-up SDK"
+    assert cmd[2:] == ["--target=flutter", "--platform", "/p/platform_strong.dill",
+                       "--aot", "--tfa", "-Ddart.vm.product=true", "-o", "a.dill",
+                       "a.dart"]
+    arm = ec.snapshot_command("gs", "arm", "a.dill", "a.so", True)
+    assert arm == ["gs", "--deterministic", "--snapshot_kind=app-aot-elf",
+                   "--elf=a.so", "--strip", "--no-sim-use-hardfp",
+                   "--no-use-integer-division", "--obfuscate", "a.dill"]
+    assert "--obfuscate" not in ec.snapshot_command("gs", "x64", "a.dill", "a.so", False)
+
+    programs = sorted(f for f in os.listdir(ec.PROGRAMS) if f.endswith(".dart"))
+    assert programs == ["classic.dart", "natives.dart", "ui.dart"]
+    for name in programs:
+        with open(os.path.join(ec.PROGRAMS, name)) as fh:
+            assert "// @dart = 2.19\n" in fh.read(), name

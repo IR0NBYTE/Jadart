@@ -49,6 +49,19 @@ python3 tools/build_corpus.py --build 3.38.9   # by Flutter version; add --obfus
 
 The support rule asks for three independent builds, one with `--obfuscate`.
 
+`build_corpus.py` needs the Flutter SDK and the Android toolchain. Without them,
+`tools/engine_corpus.py` builds the three programs in `tests/fixtures/programs` with
+the release's own `gen_snapshot` for Android arm32, arm64 and x86_64 and runs the gates
+on each. It needs a Linux x64 machine, the network and about 900 MB of temporary disk:
+
+```bash
+python3 tools/engine_corpus.py 3.50.4          # by Flutter version, stable or beta
+python3 tools/engine_corpus.py --registered    # one release per registered entry
+```
+
+Its programs are plain Dart with `dart:ui`, not Flutter apps, so a published app is
+still the better witness where there is one (`tools/appsweep.py`).
+
 **4. Fill `grammars` and prove it.** Start from the closest release, run `jadart verify`
 on each binary, and fix the readers until every Tier A gate passes. Then run
 `tools/semdiff.py` for tier 3.

@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Build small Dart programs with the gen_snapshot of a Flutter release, with no
+Flutter install, and run the gates on each.
+
+tools/build_corpus.py builds the test app with `flutter build`, which needs the Flutter
+SDK, the Android toolchain and a JDK for each release. The support rule asks for less:
+binaries built by the release's own compiler. Three downloads give that for any Flutter
+release, stable or beta, on a Linux x64 machine:
+
+  * the Dart SDK the release pins, from the dart-archive (about 250 MB), for the front
+    end that turns Dart into kernel;
+  * `flutter_patched_sdk_product.zip` of the release's engine, the platform file that
+    has dart:ui in it;
+  * `android-{arm,arm64,x64}-release/linux-x64.zip` of the engine, each one a
+    gen_snapshot that writes the snapshot an Android build of that ABI ships.
+
+android-arm is uncompressed and 32-bit, android-arm64 and android-x64 compressed, so one
+run covers three targets. The uncompressed 64-bit grammar of iOS is not among them: the
+darwin gen_snapshot runs on macOS only. The Dart SDK's own
+`gen_snapshot_linux_x64_linux_arm64` in the dart-archive writes that pointer model, as
+ELF or as a Mach-O dylib (`--snapshot_kind=app-aot-macho-dylib`), from Dart 3.13 on.
+
+The programs are tests/fixtures/programs/*.dart. They are written at language level
+2.19 so that every registered release compiles them, and each is built plain, and
+with --obfuscate when `--obfuscate` names it. They are Dart programs, not Flutter apps:
+a widget tree, package:flutter and deferred components are not in them.
+
+    python3 tools/engine_corpus.py 3.50.4                  # build and verify
+    python3 tools/engine_corpus.py 3.50.4 3.47.9 --out DIR --keep
+    python3 tools/engine_corpus.py --registered            # one release per entry
+
+About 900 MB of temporary disk per release, removed after each unless --keep.
+
+DEV-TIME ONLY: nothing under jadart/ imports this. It downloads and runs compilers from
+storage.googleapis.com/dart-archive and storage.googleapis.com/flutter_infra_release.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+PROGRAMS = os.path.join(ROOT, "tests", "fixtures", "programs")
+RELEASES = ("https://storage.googleapis.com/flutter_infra_release/releases/"
+            "releases_linux.json")
+DART_SDK = ("https://storage.googleapis.com/dart-archive/channels/{channel}/release/"
+            "{dart}/sdk/dartsdk-linux-x64-release.zip")
+ENGINE = "https://storage.googleapis.com/flutter_infra_release/flutter/{engine}/{name}"
+ENGINE_VERSION = ("https://raw.githubusercontent.com/flutter/flutter/{flutter}/bin/"
+                  "internal/engine.version")
+#: target -> the flags flutter_tools adds for it (build.dart, AOTSnapshotter.build).
+TARGETS = {"arm": ["--no-sim-use-hardfp", "--no-use-integer-division"],
+           "arm64": [], "x64": []}
+_BUILD = re.compile(r"build ([^)]+)\)")
+
+
+def dart_of(row: dict) -> str:
+    """The Dart tag a row of the Flutter release list names.
+
+    A stable row says `3.14.4`; a beta row says `3.15.0 (build 3.15.0-235.1.beta)`, and
+    the build is the tag."""
+    text = row.get("dart_sdk_version", "")
+    m = _BUILD.search(text)
+    return m.group(1) if m else text.split()[0] if text else ""
+
+
+def channel_of(dart: str) -> str:
+    return "beta" if dart.endswith(".beta") else "dev" if "-" in dart else "stable"
+
+
+def flutter_for(releases: list, dart: str) -> str | None:
+    """The newest Flutter release that ships exactly this Dart tag."""
+    rows = [r for r in releases if dart_of(r) == dart]
+    rows.sort(key=lambda r: r.get("release_date", ""))
+    return rows[-1]["version"] if rows else None
+
+
+def kernel_command(sdk: str, platform: str, source: str, dill: str) -> list:
+    """The front end run, as flutter_tools runs it for a release build. From Dart 3.x
+    the SDK ships the front end as an AOT snapshot, before that as a JIT one."""
+    bin_ = os.path.join(sdk, "bin")
+    aot = os.path.join(bin_, "snapshots", "gen_kernel_aot.dart.snapshot")
+    runner = ([os.path.join(bin_, "dartaotruntime"), aot] if os.path.exists(aot) else
+              [os.path.join(bin_, "dart"),
+               os.path.join(bin_, "snapshots", "gen_kernel.dart.snapshot")])
+    return runner + ["--target=flutter", "--platform", platform, "--aot", "--tfa",
+                     "-Ddart.vm.product=true", "-o", dill, source]
+
+
+def snapshot_command(gen_snapshot: str, target: str, dill: str, out: str,
+                     obfuscate: bool) -> list:
+    return ([gen_snapshot, "--deterministic", "--snapshot_kind=app-aot-elf",
+             "--elf=" + out, "--strip"] + TARGETS[target]
+            + (["--obfuscate"] if obfuscate else []) + [dill])
+
+
+def _get(url: str, dest: str) -> str:
+    with urllib.request.urlopen(url, timeout=600) as resp, open(dest, "wb") as fh:
+        shutil.copyfileobj(resp, fh)
+    return dest
+
+
+def _unzip(archive: str, dest: str) -> str:
+    """Extract with the mode bits, which zipfile drops and the compilers need."""
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            path = z.extract(info, dest)
+            mode = info.external_attr >> 16
+            if mode and not os.path.isdir(path):
+                os.chmod(path, mode & 0o777)
+    os.remove(archive)
+    return dest
+
+
+def build(flutter: str, releases: list, out: str, work: str, obfuscate=(),
+          keep: bool = False) -> list:
+    """Build every program for every target with `flutter`'s compilers.
+    Returns [(file or program, "ok" or the failure)]."""
+    row = next((r for r in releases if r["version"] == flutter), None)
+    if row is None:
+        return [(flutter, "not in the Flutter release list")]
+    dart = dart_of(row)
+    engine = urllib.request.urlopen(ENGINE_VERSION.format(flutter=flutter),
+                                    timeout=60).read().decode().strip()
+    w = os.path.join(work, flutter)
+    os.makedirs(w, exist_ok=True)
+    os.makedirs(out, exist_ok=True)
+    results = []
+    try:
+        sdk = os.path.join(_unzip(_get(
+            DART_SDK.format(channel=channel_of(dart), dart=dart),
+            os.path.join(w, "dart.zip")), os.path.join(w, "dart")), "dart-sdk")
+        platform = os.path.join(_unzip(_get(
+            ENGINE.format(engine=engine, name="flutter_patched_sdk_product.zip"),
+            os.path.join(w, "sdk.zip")), os.path.join(w, "sdk")),
+            "flutter_patched_sdk_product", "platform_strong.dill")
+        gen = {}
+        for target in TARGETS:
+            name = f"android-{target}-release/linux-x64.zip"
+            gen[target] = os.path.join(_unzip(_get(
+                ENGINE.format(engine=engine, name=name),
+                os.path.join(w, target + ".zip")), os.path.join(w, target)),
+                "gen_snapshot")
+            os.chmod(gen[target], 0o755)
+        for source in sorted(os.listdir(PROGRAMS)):
+            if not source.endswith(".dart"):
+                continue
+            prog = source[:-5]
+            dill = os.path.join(w, prog + ".dill")
+            r = subprocess.run(kernel_command(sdk, platform,
+                                              os.path.join(PROGRAMS, source), dill),
+                               capture_output=True, text=True)
+            if r.returncode or not os.path.exists(dill):
+                results.append((prog, "kernel: " + (r.stdout + r.stderr)[-300:]))
+                continue
+            for obf in [False] + ([True] if prog in obfuscate else []):
+                for target in TARGETS:
+                    path = os.path.join(out, f"{dart}_{flutter}_{prog}"
+                                             f"{'-obf' if obf else ''}_{target}.so")
+                    r = subprocess.run(snapshot_command(gen[target], target, dill,
+                                                        path, obf),
+                                       capture_output=True, text=True)
+                    results.append((path, "ok" if os.path.exists(path) else
+                                    "gen_snapshot: " + (r.stdout + r.stderr)[-300:]))
+    finally:
+        if not keep:
+            shutil.rmtree(w, ignore_errors=True)
+    return results
+
+
+def gates(path: str) -> str:
+    """"pass" when every Tier A gate that ran on `path` passed, or what failed."""
+    r = subprocess.run([sys.executable, "-m", "jadart.cli", "-j", "verify", path],
+                       capture_output=True, text=True, cwd=ROOT)
+    try:
+        doc = json.loads(r.stdout)
+    except ValueError:
+        return "no answer: " + (r.stderr or r.stdout).strip()[-120:]
+    ran = [g for g in doc.get("gates", [])
+           if g.get("tier") == "A" and g.get("status") != "SKIP"]
+    failed = [g["gate"] for g in ran if not g.get("passed")]
+    if doc.get("ok") and ran and not failed:
+        return "pass"
+    return ("gate fails: " + failed[0] if failed else
+            str(doc.get("error", "no Tier A gate ran")).split("\n")[0][:120])
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("flutter", nargs="*", help="Flutter versions, stable or beta")
+    ap.add_argument("--registered", action="store_true",
+                    help="one Flutter release for the Dart of every registered entry")
+    ap.add_argument("--out", help="where the snapshots go (default: a temporary "
+                                  "folder, removed at the end)")
+    ap.add_argument("--work", help="where the compilers are unpacked")
+    ap.add_argument("--keep", action="store_true", help="keep the compilers")
+    ap.add_argument("--obfuscate", nargs="*", default=["classic", "ui"],
+                    help="programs to build a second time with --obfuscate")
+    ap.add_argument("--no-verify", action="store_true")
+    args = ap.parse_args(argv)
+
+    with urllib.request.urlopen(RELEASES, timeout=60) as resp:
+        releases = json.load(resp)["releases"]
+    wanted = list(args.flutter)
+    if args.registered:
+        sys.path.insert(0, ROOT)
+        from jadart import versions
+        for epoch in versions.known_epochs():
+            fv = flutter_for(releases, epoch.dart)
+            if fv is None:
+                print(f"no Flutter release ships Dart {epoch.dart}")
+            elif fv not in wanted:
+                wanted.append(fv)
+    if not wanted:
+        ap.print_help()
+        return 2
+    tmp = None if args.out and args.work else tempfile.mkdtemp(prefix="jadart-engine-")
+    out = args.out or os.path.join(tmp, "out")
+    work = args.work or os.path.join(tmp, "work")
+    bad = 0
+    try:
+        for flutter in wanted:
+            try:
+                results = build(flutter, releases, out, work, args.obfuscate, args.keep)
+            except Exception as e:      # one release must not hide the rest
+                results = [(flutter, f"{type(e).__name__}: {e}")]
+            for path, status in results:
+                if status == "ok" and not args.no_verify:
+                    status = gates(path)
+                bad += status not in ("ok", "pass")
+                print(f"{os.path.basename(path):<44} {status}", flush=True)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print(f"engine_corpus: {bad} not passing")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

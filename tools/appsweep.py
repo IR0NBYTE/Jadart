@@ -147,7 +147,46 @@ def fetch(n: int):
             print(f"  {st:<28} {size / 1048576:7.1f} MB  {pn}")
 
 
-_UNKNOWN = re.compile(r"--identify (\w+)")
+_HASH = re.compile(r"\b[0-9a-f]{32}\b")
+
+
+def _json(args) -> dict:
+    """What `jadart -j ARGS` answers, or the reason it gave none."""
+    r = subprocess.run([sys.executable, "-m", "jadart.cli", "-j", *args],
+                       capture_output=True, text=True, cwd=ROOT)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {"ok": False, "type": "NoAnswer",
+                "error": (r.stderr or r.stdout).strip()[-200:]}
+
+
+def place(path: str, ask=_json) -> tuple:
+    """(status, Dart release) for one snapshot: "pass", or why it does not.
+
+    Read from the JSON `verify` prints, not from its report. The report's wording has
+    changed twice, and each time a pattern here stopped matching and the sweep said that
+    no app passes: first "Tier A: 8/8" when a gate was added, then "Tier A: N/M passed"
+    when the line became "Tier A 12/12, Tier B 3/3". A gate that was skipped does not
+    count against a file, and a file with no Tier A gate run does not pass."""
+    doc = ask(["verify", path])
+    gates = [g for g in doc.get("gates", [])
+             if g.get("tier") == "A" and g.get("status") != "SKIP"]
+    if doc.get("ok") and gates and all(g.get("passed") for g in gates):
+        info = ask(["info", path]).get("snapshots", {})
+        dart = next((v.get("dart") for v in info.values() if v.get("dart")), "?")
+        return "pass", dart
+    failed = [g["gate"] for g in gates if not g.get("passed")]
+    if failed:
+        return "gate fails: " + failed[0], "-"
+    error = str(doc.get("error", ""))
+    if "no fill grammar" in error:
+        cl = re.search(r"cid \d+ \((\w+)\)", error)
+        return "missing grammar: " + (cl.group(1) if cl else "?"), "-"
+    if doc.get("type") == "UnknownEpoch":
+        h = _HASH.search(error)
+        return "unknown epoch " + (h.group(0)[:8] if h else "?"), "-"
+    return (error.strip().split("\n")[0] or "no Tier A gate ran")[:48], "-"
 
 
 def verify():
@@ -155,31 +194,13 @@ def verify():
     files = sorted(f for f in os.listdir(d)) if os.path.isdir(d) else []
     rows, epochs, missing = [], {}, {}
     for f in files:
-        path = os.path.join(d, f)
-        r = subprocess.run([sys.executable, "-m", "jadart.cli", "verify", path],
-                           capture_output=True, text=True, cwd=ROOT)
-        out = r.stdout + r.stderr
-        # Match "every applicable Tier-A gate passed", not a fixed count. The literal
-        # "Tier A: 8/8" was here, and it stopped matching the moment a tenth gate was
-        # added: the sweep then reported 0 of 48 passing and nobody read it as a bug in
-        # the sweep. A gate count is not a constant and must not be spelled as one.
-        m_ok = re.search(r"Tier A: (\d+)/(\d+) passed", r.stdout)
-        if m_ok and m_ok.group(1) == m_ok.group(2) and m_ok.group(1) != "0":
-            i = subprocess.run([sys.executable, "-m", "jadart.cli", "info", path],
-                               capture_output=True, text=True, cwd=ROOT).stdout
-            m = re.search(r"epoch\s+(\S+)\s+\(dart (\S+)\)", i)
-            ep = m.group(2) if m else "?"
+        st, ep = place(os.path.join(d, f))
+        rows.append((st, ep, f))
+        if st == "pass":
             epochs[ep] = epochs.get(ep, 0) + 1
-            rows.append(("pass", ep, f))
-        elif "no fill grammar" in out:
-            cl = re.search(r"cid \d+ \((\w+)\)", out)
-            key = cl.group(1) if cl else "?"
+        elif st.startswith("missing grammar: "):
+            key = st.split(": ", 1)[1]
             missing[key] = missing.get(key, 0) + 1
-            rows.append(("missing grammar: " + key, "-", f))
-        elif h := _UNKNOWN.search(out):
-            rows.append(("unknown epoch " + h.group(1)[:8], "-", f))
-        else:
-            rows.append((out.strip().split("\n")[-1][:48], "-", f))
 
     ok = sum(1 for r in rows if r[0] == "pass")
     print(f"{len(rows)} real apps: {ok} pass every applicable Tier-A gate, "
