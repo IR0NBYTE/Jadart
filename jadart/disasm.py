@@ -15,7 +15,7 @@ first_entry_with_code + i. pc_offset is the byte offset into the instructions im
 from __future__ import annotations
 
 from .errors import InputError, JadartError
-from .keep import in_session, kept
+from .keep import in_session, kept, settled
 
 import bisect
 import re
@@ -259,6 +259,12 @@ class InstrImage:
     #: The ref each of those is in the vm snapshot, in the same order: what a Type
     #: of this snapshot holds as the stub that tests it (#445).
     vm_stub_refs: tuple = ()
+
+    def __getstate__(self):
+        # What cache.py writes of an image. An answer a function keeps on the image
+        # it was asked about (`_callees` of rebaser, `_shared` of shared_bodies) is
+        # not part of it: the next command works it out as this one did.
+        return {k: v for k, v in vars(self).items() if not k.startswith("_")}
 
 
 def check_image_size(text: bytes, pcs: list, arch, symbol: str) -> None:
@@ -1062,7 +1068,6 @@ def _parse_addr(text: str, image: "InstrImage | None" = None):
     return n
 
 
-@kept
 class Names(dict):
     """What `function_name_by_pc` returns: the name at each pc, and four facts beside
     them.
@@ -1226,10 +1231,11 @@ def shared_note(image: InstrImage, fr, pc_offset: int) -> str:
             + (f", ... {left} more" if left > 0 else ""))
 
 
+@kept
 def function_name_by_pc(image: InstrImage, fr, raw: bool = False,
                         owned: bool = False) -> dict:
     """Map the start pc_offset of each code range to its function's name, for naming call
-    targets. Returns a Names.
+    targets. Returns a Names, which no caller may write to.
 
     Snapshot names win. ELF .symtab names (image.symbol_names) fill the gaps, which is
     where the names come from on dwarf_stack_traces_mode builds. A runtime stub usually
@@ -1416,6 +1422,7 @@ def build_pool_map(fr, arch=None) -> dict:
     for off, val in at:
         if seen[val] is not None:
             descs[off] = seen[val][0]
+    m.strs = settled(strs)
     return m
 
 

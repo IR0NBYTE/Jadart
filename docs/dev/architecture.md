@@ -57,6 +57,7 @@ export.py                     the source tree and the files beside it
 | `behavior.py`, `diff.py`, `hooks.py` | the commands of those names |
 | `interop.py` | symbol files and scripts for other tools |
 | `serve.py`, `keep.py` | the server, and what it keeps between commands |
+| `cache.py` | the same tables on disk, from one command to the next |
 | `errors.py` | the exception types and their exit codes |
 | `cli.py`, `console.py` | the command line and its formatting |
 

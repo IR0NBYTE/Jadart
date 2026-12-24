@@ -487,9 +487,52 @@ obfuscated build is most of it.
 clean and an obfuscated build of one source, `--only position` and `--only unchanged`
 show where each named function went. arm64 only.
 
+## The second command on a binary: the cache
+
+A command's time is mostly tables that depend on the binary alone: the snapshot walk, the
+pool map, the selector map, the call graph. The first command that builds one leaves it
+on disk, and later commands on the same binary read it back. Output, exit code and stderr
+are those of a command with no cache, byte for byte.
+
+- **Where.** `~/.cache/jadart`, or `$XDG_CACHE_HOME/jadart`, or a directory `jadart` in
+  the one `JADART_CACHE_DIR` names. One directory per binary and per build of Jadart,
+  one file per table.
+- **What is in it.** The parsed snapshot and tables made from it, so the names and
+  strings of the app you analysed, and its code. Treat the directory as you treat the
+  binary. It is private to you (0700, files 0600).
+- **How large.** Up to four or five times the size of `libapp.so`; 38 MB after one `lift`
+  on an 18 MB library. The whole cache stays under 1 GB (`JADART_CACHE_MB` sets another
+  bound); the binaries used longest ago go first.
+- **Turning it off.** `--no-cache` on a command, or `JADART_CACHE=0` in the environment,
+  neither reads nor writes it. Only the `jadart` command uses it: the Python API reads and
+  writes none.
+- **What it deletes.** Only what it made: over the bound, the tables of the binaries
+  used longest ago, and at any time a half-written table more than an hour old. It
+  looks only into directories named as it names a binary's (48 hex digits with a dash)
+  and removes there only files named as its own (`<32 hex digits>.tbl`, the same with
+  `.<pid>.tmp`, `writer.lock`); such a directory goes once it is empty. Any other file
+  or directory in the cache's place is never counted or touched.
+- **Deleting it.** Remove `~/.cache/jadart` at any time. Nothing else refers to it.
+- **Never stale.** A table is found only under a hash of the binary's bytes and of the
+  program itself: a changed binary, another Jadart, another Python or another capstone
+  start afresh. A file that is cut, changed, not yours, writable by others or behind a
+  link is not read, and the command builds its tables as if there were none.
+- **Not in the way.** The files are written by a process that outlives the command by a
+  moment, so the first command ends when its answer is out (`JADART_CACHE=wait` writes
+  before it ends, for a script that runs the next command at once). That process runs at
+  low priority and stops after five minutes whatever it has written. Of many commands
+  started together on a new binary, one writes and the others write nothing. Where the
+  directory cannot be written the command runs as it does without it. There is no cache
+  on Windows.
+- **Under sudo.** A directory is made only below one that the running user owns. As root
+  with another user's `HOME` nothing is made in that home and there is no cache.
+- **`jadart serve`.** A server keeps its tables in memory and neither reads nor writes
+  the cache, and a command answered by a server does not either.
+
 ## Many commands on one binary: `serve`
 
-A command reads the binary from the start, which on a large app is most of its time.
+A command reads the binary from the start, which on a large app is most of its time. The
+cache above saves most of that; a server saves the rest, the reading back included.
 `jadart serve` keeps one binary loaded and answers commands sent to its socket:
 
 ```bash

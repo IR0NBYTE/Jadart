@@ -17,6 +17,8 @@ import bisect
 import re
 import struct
 
+from .keep import kept, settled
+
 _M64 = 0xFFFFFFFFFFFFFFFF
 #: The quiet NaN `double.nan` is on every target Dart compiles for (0.0 / 0.0 on arm64
 #: and x64 alike). Another NaN has bits no literal gives back, so it is not printed.
@@ -63,6 +65,18 @@ def double_text(bits: int):
     return repr(x)
 
 
+@kept
+def _same_text(fr, arch):
+    """The refs in the pool that `Holdings._stated` gives a text another ref of the pool
+    has too. It reads every object the pool names, so it is a table of its own."""
+    held, by = Holdings(fr, arch), {}
+    for ref in {v for k, v in fr.pool if k == "ref"}:
+        t = held._stated(ref)
+        if t is not None:
+            by.setdefault(t, []).append(ref)
+    return settled({ref for refs in by.values() if len(refs) > 1 for ref in refs})
+
+
 class Holdings:
     """What each pool slot and each object it names holds, for one FillResult.
 
@@ -86,7 +100,13 @@ class Holdings:
         self._texts = {}
         self._tables = None
         self._groups = None
-        self._stated_texts = None
+        self._same_text = None
+
+    def __getstate__(self):
+        # A copy (cache.py writes one) starts with nothing worked out: the tables hold
+        # functions, and what was asked so far depends on the command.
+        return {**vars(self), "_memo": {}, "_texts": {}, "_tables": None,
+                "_groups": None, "_same_text": None}
 
     # -- the slot ---------------------------------------------------------------------
 
@@ -201,15 +221,9 @@ class Holdings:
         got = self._stated(val)
         if got is None:
             return None
-        if self._stated_texts is None:
-            texts: dict = {}
-            for k, v in self.fr.pool:
-                if k == "ref":
-                    t = self._stated(v)
-                    if t is not None:
-                        texts.setdefault(t, set()).add(v)
-            self._stated_texts = texts
-        return got if len(self._stated_texts.get(got, ())) == 1 else None
+        if self._same_text is None:
+            self._same_text = _same_text(self.fr, self.arch)
+        return None if val in self._same_text else got
 
     def _cluster(self, ref: int):
         """(cluster name, scalars, refs) of `ref` where it is a Closure, a Type or a

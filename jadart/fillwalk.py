@@ -318,6 +318,11 @@ class _Names(Mapping):
         self.strings = strings
         self._seen = {}
 
+    def __getstate__(self):
+        # What a copy starts with (cache.py writes one): an id names nothing in
+        # another process.
+        return {"strings": self.strings, "_seen": {}}
+
     def __getitem__(self, ref):
         s = self.strings[ref]
         hit = self._seen.get(id(s))
@@ -1053,6 +1058,9 @@ class Instances(_ByRef):
         self._epoch = epoch
         self._memo: dict = {}
 
+    def __getstate__(self):
+        return {**vars(self), "_memo": {}}      # keyed by id, as _Names._seen is
+
     def add(self, start, count, cid, bitmap, shape, marks) -> None:
         self._put(start, count, (cid, bitmap, shape, marks))
 
@@ -1092,6 +1100,9 @@ class Objects(_ByRef):
         self._data = data
         self._epoch = epoch
         self._read: dict = {}
+
+    def __getstate__(self):
+        return {**vars(self), "_read": {}}      # keyed by id, as _Names._seen is
 
     def add(self, start, count, name, pos, end, grammar) -> None:
         self._put(start, count, (name, pos, end, grammar, count))

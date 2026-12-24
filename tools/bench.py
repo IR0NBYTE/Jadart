@@ -217,7 +217,10 @@ def run_once(argv, cwd):
     wrapped, scale = _rss_command(argv)
     t0 = time.perf_counter()
     try:
-        p = subprocess.run(wrapped, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # What a command costs with nothing kept from the one before (jadart/cache.py).
+        p = subprocess.run(wrapped, cwd=cwd, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE,
+                           env={**os.environ, "JADART_CACHE": "0"})
     except FileNotFoundError:
         raise SystemExit(f"bench: {wrapped[0]} is missing; on linux it is the `time` package")
     dt = time.perf_counter() - t0

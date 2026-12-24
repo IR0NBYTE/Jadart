@@ -37,7 +37,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from itertools import islice
 
-from .keep import kept
+from .keep import kept, settled
 from .stream import ReadStream, TruncatedSnapshot
 
 # Serialization constants (app_snapshot.cc; identical across the supported epochs).
@@ -184,6 +184,9 @@ class Selectors(dict):
         self.families: dict = {}
         self.entries: dict = {}
         self._under = None
+
+    def __getstate__(self):
+        return {**vars(self), "_under": None}   # worked out again where it is asked
 
     def peers(self, pc, limit=None) -> list:
         """The entry pcs of the other implementations of the selector the table places
@@ -627,7 +630,8 @@ def recover_selectors(image, fr, hdr) -> dict:
     _pos, entries, _end = found
     sel = build_selector_map(entries, fr, image)
     out = Selectors({off - origin: nm for off, nm in sel.items()})
-    out.doubles = frozenset(off - origin for off in _doubles(image, sel.impls))
+    out.doubles = settled(frozenset(
+        off - origin for off in _doubles(image, sel.impls)))
     out.reach = {off - origin: tuple(tuple((r, image.pcs[k]) for r, k in one)
                                      for one in fns)
                  for off, fns in sel.reach.items()}

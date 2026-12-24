@@ -44,7 +44,7 @@ import re
 import struct
 from dataclasses import dataclass, field as _dcfield
 
-from .keep import kept
+from .keep import kept, settled
 
 #: Field::StaticBit, object.h:4938-4940. `ConstBit` is bit 0 with no explicit position and
 #: `StaticBit = ConstBit::kNextBit`, so bit 1. The position is checked: every field this
@@ -1768,9 +1768,10 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
     special = {table.get(n, -1) for n in _NOT_A_LAYOUT}
     out.smi_cid = table.get("SmiCid", -1)
     out.null_cid = table.get("NullCid", -1)
-    out.known = frozenset(cls_cid.values())
+    out.known = settled(frozenset(cls_cid.values()))
     out.predefined = getattr(table, "num_predefined", 0) or 0
-    out.free = frozenset(abstract | {table.get(n, -1) for n in _NO_LAYOUT_CIDS})
+    out.free = settled(frozenset(
+        abstract | {table.get(n, -1) for n in _NO_LAYOUT_CIDS}))
 
     def cast_class(ref):
         if ref in out.by_class:
@@ -1791,7 +1792,8 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
             m = layout.by_class.get(ref) or {}
             got = CastClass(class_ref=ref, name=layout.class_name[ref], cid=cls_cid[ref],
                             fields={off: fi.name for off, fi in m.items()},
-                            subclasses=frozenset(subs), bound=max(bound, 0))
+                            subclasses=settled(frozenset(subs)),
+                            bound=max(bound, 0))
         out.by_class[ref] = got
         return got
 
@@ -1833,7 +1835,7 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
             bump("stubs accepting a class id outside their class")
             leaky |= bad
         else:
-            out.tts[pc] = frozenset(owners)
+            out.tts[pc] = settled(frozenset(owners))
     stats["classes refused by their own stub"] = len(leaky)
     # Only their names say the shared stubs are type-testing stubs, so each has to read as
     # one that accepts nothing but null itself and hands the rest to the runtime.
@@ -1849,7 +1851,7 @@ def recover_casts(image, fr, layout: FieldLayout) -> CastLayout:
             defaults.add(pc)
         else:
             bump("shared stubs whose code does not read as one")
-    out.defaults = frozenset(defaults)
+    out.defaults = settled(frozenset(defaults))
 
     for idx, (kind, val) in enumerate(fr.pool):
         if kind != "ref" or val not in fr.types:

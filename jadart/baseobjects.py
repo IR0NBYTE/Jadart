@@ -218,6 +218,14 @@ def base_objects(container, hdr, data=None):
         return None
 
 
+def refuse(data, why: str) -> None:
+    """Note that the vm snapshot of the file whose bytes are `data` is refused, for
+    `why`: said by a command that reads from the cache what `base_objects` gave a
+    command before it (cache.Store.built)."""
+    global _refused
+    _refused = (data, why)
+
+
 def refusal(data) -> str:
     """Why the vm snapshot of the file whose bytes are `data` was refused, or "" where
     it was read, there is none, or nothing has read that file here."""

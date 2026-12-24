@@ -6,8 +6,12 @@ Session on the bytes it read, and a function marked `kept` then runs once and re
 same result to every later call that asks the same question about the same binary. Outside
 a session `kept` calls the function and keeps nothing.
 
-A result never leaves the process. Nothing is written to disk and nothing is read back, so
-no crafted or stale file can stand in for an answer.
+A session's results never leave the process. Outside a session, a command reads the same
+results from the cache on disk and writes the ones it built when it ends (cache.py, which
+says what keeps a crafted or stale file from standing in for an answer). The rules below
+hold for both, and so does the first of them: a result is written as it is when the
+command ends, so what a class works out lazily and keys by id() it leaves out of its
+state (`__getstate__`).
 
 Only a result that no caller changes may be kept (tests/test_serve.py compares a kept
 answer with a fresh one, command by command). A table a caller does write to is built
@@ -27,6 +31,7 @@ from __future__ import annotations
 
 import functools
 
+from .cache import Miss as _Miss
 from .source import Source
 from .versions import Arch
 
@@ -34,6 +39,9 @@ _BY_VALUE = (type(None), bool, int, Arch)
 
 #: The open session, or None in every process that is not `jadart serve`.
 _live = None
+
+#: What this command reads from disk and leaves there (cache.Store), or None.
+_disk = None
 
 
 class Session:
@@ -87,13 +95,59 @@ def close_session() -> None:
     _live = None
 
 
+def open_disk(data: bytes) -> None:
+    """Read this command's tables for the binary `data` from the cache, where there is
+    one, and note the ones it builds. Not in a session, which keeps them in memory."""
+    global _disk
+    if _live is None:
+        from .cache import open_store
+        _disk = open_store(data)
+
+
+def close_disk(write: bool = True, detach: bool = False) -> None:
+    """End what open_disk began, and write the tables this command built: in a fork
+    that outlives the command where `detach` is set (cache.Store.flush)."""
+    global _disk
+    d, _disk = _disk, None
+    if d is not None and write:
+        d.flush(detach)
+
+
+def settled(members):
+    """A set of `members`, or a frozenset where that is what they are in, whose order is
+    a function of the members alone: each put in, in sorted order, to an empty set.
+
+    A set lists its members in an order that depends on how it was filled, and for
+    numbers that order is the same in every run, so code can lean on it unseen. A kept
+    table read back from disk is filled anew (cache.py). Built this way it lists its
+    members the same there as here, and the cache refuses a table holding a set that
+    was not."""
+    return (frozenset if type(members) is frozenset else set)(sorted(members))
+
+
 def kept(fn):
     """Mark `fn` as work a session does once. Outside a session it is `fn`."""
     @functools.wraps(fn)
     def call(*args, **kw):
         s = _live
         if s is None:
-            return fn(*args, **kw)
+            d = _disk
+            if d is None:
+                return fn(*args, **kw)
+            key = d.key(fn, args, kw)
+            if key is None:
+                return fn(*args, **kw)
+            if key in d.memo:
+                return d.memo[key]
+            try:
+                out = d.load(key)
+            except _Miss:
+                mark = d.mark()
+                out = fn(*args, **kw)
+                d.built(key, out, mark)
+            d.memo[key] = out
+            d.adopt(key, out)
+            return out
         key = s._key(fn, args, kw)
         if key is None:
             return fn(*args, **kw)

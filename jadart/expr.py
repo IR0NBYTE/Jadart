@@ -20333,8 +20333,41 @@ def _is_x64(image) -> bool:
 
 
 @kept
+def _bl_sites(image) -> dict:
+    """{index of a callee among the image's ranges by address: the word index of each
+    `bl` to it, as an array, with one more than _MAX_SITES for a callee over the
+    bound}. One pass over the raw words of an arm64 image. It depends on the image
+    alone, so a session and the cache keep it (make_return_resolver)."""
+    from array import array
+    from .disasm import A64Words, A64_BL, MAX_INSNS
+    import bisect
+    ranges = sorted(image.all_ranges, key=lambda cr: cr.pc_offset)
+    starts = [cr.pc_offset for cr in ranges]
+    words = A64Words(image.text)
+    out: dict = {}
+    for cr in ranges:
+        # the window disassemble_range reads for the range
+        end = min(len(image.text), cr.pc_offset + (cr.size or 512))
+        n = min(max(0, end - cr.pc_offset) // 4, MAX_INSNS)
+        for w_at, w in words.window(cr.pc_offset, n):
+            if (w & 0xFC000000) != A64_BL:
+                continue
+            imm = w & 0x03FFFFFF
+            if imm & 0x02000000:
+                imm -= 0x04000000
+            pc = w_at * 4 + imm * 4
+            k = bisect.bisect_right(starts, pc) - 1
+            if not (0 <= k and starts[k] <= pc < starts[k] + (ranges[k].size or 0)):
+                continue
+            got = out.get(k)
+            if got is None:
+                got = out[k] = array("I")
+            if len(got) <= _MAX_SITES:       # one past the bound marks it as over
+                got.append(w_at)
+    return out
 
 
+@kept
 def make_return_resolver(image, fr=None):
     """Build a cached `pc -> "x0" | "d0" | None` resolver over a whole instruction image:
     which register the code after a direct `bl` to the function covering `pc` reads the
@@ -20376,26 +20409,6 @@ def make_return_resolver(image, fr=None):
         end = min(len(image.text), cr.pc_offset + (cr.size or 512))
         return cr.pc_offset + min(max(0, end - cr.pc_offset) // 4, MAX_INSNS) * 4
 
-    def index():
-        words = A64Words(image.text)
-        out: dict = {}                     # callee range -> word index of each `bl`
-        for i, cr in enumerate(ranges):
-            for w_at, w in words.window(cr.pc_offset, (end_of(i) - cr.pc_offset) // 4):
-                if (w & 0xFC000000) != A64_BL:
-                    continue
-                imm = w & 0x03FFFFFF
-                if imm & 0x02000000:
-                    imm -= 0x04000000
-                k = covering(w_at * 4 + imm * 4)
-                if k is None:
-                    continue
-                got = out.get(k)
-                if got is None:
-                    got = out[k] = array("I")
-                if len(got) <= _MAX_SITES:       # one past the bound marks it as over
-                    got.append(w_at)
-        return out
-
     callers = x64lift.Callers(image, ranges) if x64 else None
 
     def named():
@@ -20419,7 +20432,7 @@ def make_return_resolver(image, fr=None):
         if k in cache:
             return cache[k]
         if not sites:
-            sites.append(callers.index() if x64 else index())
+            sites.append(callers.index() if x64 else _bl_sites(image))
         at = sites[0].get(k, ())
         votes = set()
         for w_at in (at if len(at) <= _MAX_SITES else ()):
@@ -20500,7 +20513,7 @@ def make_return_resolver(image, fr=None):
         if k is None or fr is None:
             return tuple(most)
         if not sites:
-            sites.append(callers.index() if x64 else index())
+            sites.append(callers.index() if x64 else _bl_sites(image))
         for w_at in sites[0].get(k, ())[:_MAX_SITES]:
             i = covering(w_at if x64 else w_at * 4)
             if i is None or i in looked:
@@ -20606,7 +20619,7 @@ def make_return_resolver(image, fr=None):
         callers that hand its x1 straight on to their own), read once."""
         if k not in direct:
             if not sites:
-                sites.append(callers.index() if x64 else index())
+                sites.append(callers.index() if x64 else _bl_sites(image))
             got, on = False, {}
             for w_at in sites[0].get(k, ()):
                 site = w_at if x64 else w_at * 4

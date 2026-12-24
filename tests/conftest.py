@@ -11,6 +11,10 @@ import sys
 if os.environ.get("JADART_TEST_NO_CAPSTONE"):
     sys.modules["capstone"] = None
 
+# Each test answers for itself: a table another run left on disk would hide what this
+# one builds. tests/test_cache.py turns the cache on, in a directory of its own.
+os.environ["JADART_CACHE"] = "0"
+
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))

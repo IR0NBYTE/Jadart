@@ -113,6 +113,7 @@ def _json_error(exc, code: int) -> int:
 
 _JSON = [False]          # set once from argv, so _fail need not be passed it
 _SOURCE = [None]         # the Source the running command reads, set by _run
+_PROCESS = [False]       # whether main answers for a process of its own, and ends it
 
 
 def _vm_note() -> str:
@@ -2718,6 +2719,10 @@ def _common() -> argparse.ArgumentParser:
                         "without the setup. Falls back to answering here, with a line "
                         "on stderr, when it cannot. JADART_SERVER sets it for every "
                         "command")
+    p.add_argument("--no-cache", action="store_true", default=argparse.SUPPRESS,
+                   help="neither read nor write the tables kept on disk between "
+                        "commands on one binary (under ~/.cache/jadart, or "
+                        "JADART_CACHE_DIR). JADART_CACHE=0 does it for every command")
     p.add_argument("--server-wait", type=_seconds, default=argparse.SUPPRESS,
                    metavar="SECONDS",
                    help="how long to wait for the server's answer before answering "
@@ -3165,6 +3170,7 @@ def main(argv=None) -> int:
             stream.reconfigure(errors="backslashreplace")
         except (AttributeError, ValueError, OSError):
             pass                      # not a real stream (a StringIO in the tests), fine
+    _PROCESS[0] = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         # The parser is inside too: its help, its version and its refusal of a line
@@ -3304,8 +3310,14 @@ def _run(args, src=None) -> int:
         args.libapp = src
 
     _SOURCE[0] = src
+    from . import keep
+    if src is not None and not getattr(args, "no_cache", False):
+        keep.open_disk(src.data)
+    done = False
     try:
-        return args.func(args)
+        code = args.func(args)
+        done = True
+        return code
     except (BrokenPipeError, KeyboardInterrupt):
         _SOURCE[0] = None             # nothing more is said to a reader that left
         raise                         # main's to handle, and a server's to stop on
@@ -3347,6 +3359,14 @@ def _run(args, src=None) -> int:
         note = _vm_note()
         if note:
             print(comment(f"// {note}"), file=sys.stderr)
+        # After the output, so that nothing printed waits for the files. A command that
+        # failed leaves none.
+        try:
+            if done:
+                sys.stdout.flush()
+        except (OSError, ValueError):
+            done = False
+        keep.close_disk(write=done, detach=_PROCESS[0])
 
 
 if __name__ == "__main__":
