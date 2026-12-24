@@ -330,3 +330,6 @@ Exit code is `0` on success, `1` when nothing in the binary matched what you ask
 an acceptance gate failed, `2` when the input will not parse or the command line is wrong,
 `3` when jadart itself has a bug, which is never your file's fault, and `130` when
 interrupted.
+
+Output that cannot be written, to a full disk say, is one line on stderr and exit code
+`2`, with `-j` too: stdout is what failed.
