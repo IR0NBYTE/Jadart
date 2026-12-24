@@ -762,6 +762,44 @@ def test_bench_compare_fails_only_past_the_tolerance_and_the_floor():
     assert failures == [] and rows[1][3] == ["skip"]
 
 
+def test_the_descriptor_bit_tool_reads_both_spellings_of_the_widths():
+    """tools/gen_descriptor_bits.py reads the width of a PcDescriptors entry's kind and
+    of its try index: two constants in the older releases of raw_object.h, BitFields
+    over the number of kinds in the newer."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import gen_descriptor_bits as g
+    kinds = "".join(f"  V({k}, 1)  \\\n" for k in (
+        "Deopt", "IcCall", "UnoptStaticCall", "RuntimeCall", "OsrEntry", "Rewind",
+        "BSSRelocation", "Other"))
+    head = ("class UntaggedPcDescriptors : public UntaggedObject {\n"
+            "#define FOR_EACH_RAW_PC_DESCRIPTOR(V)  \\\n" + kinds
+            + "  V(AnyKind, -1)\n\n")
+    tail = "  RAW_HEAP_OBJECT_IMPLEMENTATION(PcDescriptors);\n};\n"
+    old = head + ("    static const intptr_t kKindShiftSize = 3;\n"
+                  "    static const intptr_t kTryIndexSize = 10;\n") + tail
+    assert g.descriptor_bits(old) == (3, 10)
+    new = head + (
+        "    using KindShiftBits =\n        BitField<uint32_t, intptr_t, 0,\n"
+        "            Utils::BitLength(Utils::ShiftForPowerOfTwo<int>(kLastKind))>;\n"
+        "    using TryIndexBits =\n"
+        "        BitField<uint32_t, intptr_t, KindShiftBits::kNextBit, 12>;\n") + tail
+    assert g.descriptor_bits(new) == (3, 12)
+    # Nine kinds need a fourth bit, and a constant too narrow for them is refused.
+    nine = new.replace("  V(AnyKind", "  V(Extra, 1)  \\\n  V(AnyKind")
+    assert g.descriptor_bits(nine) == (4, 12)
+    with pytest.raises(ValueError):
+        g.descriptor_bits(old.replace("  V(AnyKind", "  V(Extra, 1)  \\\n  V(AnyKind"))
+    writes = ("void DescriptorList::AddDescriptor(intptr_t pc_offset) {\n"
+              "  if (!FLAG_precompiled_mode || try_index != -1) {\n"
+              "    encoded_data_.WriteSLEB128(kind_and_metadata);\n"
+              "    encoded_data_.WriteSLEB128(pc_offset - prev_pc_offset);\n"
+              "    if (!FLAG_precompiled_mode) {\n"
+              "      encoded_data_.WriteSLEB128(deopt_id - prev_deopt_id);\n"
+              "    }\n  }\n}\n")
+    assert g.writes_two_sleb(writes)
+    assert not g.writes_two_sleb(writes.replace("WriteSLEB128(kind", "WriteLEB128(kind"))
+
+
 def test_bench_check_does_not_judge_the_time_of_a_workload_spread_over_every_core():
     # `export` and `exportobf` run one process per core, so their time follows whatever
     # else the machine runs: a change to README.md alone failed --check at 2.4x and 3.1x

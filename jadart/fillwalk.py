@@ -175,6 +175,17 @@ class FillResult:
     #: two refs of UntaggedCallSiteData (raw_object.h:2719-2726 at 3.12.2). The pool
     #: slot beside a switchable call's entry holds one until the call first runs.
     unlinked_calls: dict = field(default_factory=dict)
+    #: ExceptionHandlers ref -> (whether the Code is an async function's, or None in a
+    #: release that does not say; its entries, each (handler pc offset, outer try index,
+    #: needs_stacktrace, has_catch_all, is_generated)), the fields of
+    #: ExceptionHandlerInfo (raw_object.h:2540-2560 at 3.12.2). An entry's place is its
+    #: try index.
+    handlers: dict = field(default_factory=dict)
+    #: PcDescriptors ref -> its encoded bytes (handlers.decode_descriptors).
+    descriptors: dict = field(default_factory=dict)
+    #: Code ref -> (its ExceptionHandlers ref, its PcDescriptors ref), for the Codes of
+    #: `codes`.
+    code_tables: dict = field(default_factory=dict)
     #: Function ref -> its `signature` ref, and FunctionType ref -> its `parameter_types`
     #: Array ref. An instance function's first parameter type is its receiver's. Another
     #: cluster than the function's owner writes it, so fields.py can check a PatchClass
@@ -365,7 +376,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     libraries: list = []
     meta = {"field": {}, "patch": {}, "fdata": {}, "fsig": {}, "ftparams": {},
             "fcount": {}, "pscript": {}, "script": {}, "cscript": {}, "cparent": {},
-            "ucall": {}, "epoch": epoch,
+            "ucall": {}, "handlers": {}, "pcdesc": {}, "ctables": {}, "epoch": epoch,
             # ref -> length of each TypeArguments, which the alloc pass read
             "talen": {c.start_ref + k: n for c in clusters
                       if c.name == "TypeArgumentsCid" and c.lengths
@@ -396,6 +407,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             if cl.name in ("StringCid", "OneByteStringCid", "TwoByteStringCid"):
                 _rodata_strings(st.data, cl, strings, epoch.cid_table, arch, rodata_text,
                                 epoch)
+            elif cl.name == "PcDescriptorsCid":
+                _rodata_descriptors(st.data, cl, meta["pcdesc"], arch, epoch)
         elif cl.name == "StringCid":
             seen_lengths = []
             for i in range(n):
@@ -423,10 +436,11 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 _fill_code_inline(st, cl, codes, instr_index, code_payload_info,
                                   code_offsets,
                                   getattr(epoch, "code_state_in_fill", False),
-                                  deferred_owners)
+                                  deferred_owners, meta["ctables"])
             else:
                 pair = _fill_code(st, cl, codes, instr_index, code_payload_info,
-                                  epoch.code_stub_refs, deferred_owners)
+                                  epoch.code_stub_refs, deferred_owners,
+                                  meta["ctables"])
             if pair is not None:
                 code_stub_refs.append(pair)
         elif name == "ObjectPoolCid":
@@ -464,13 +478,16 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 for _ in range(ln):
                     st.read_ref_id()
         elif name == "ExceptionHandlersCid":
-            for _ in range(n):
+            for i in range(n):
                 raw = st.read_unsigned()
                 length = raw >> 1 if epoch.handlers_packed else raw
                 st.read_ref_id()       # handled_types_data
-                for _ in range(length):
-                    st.read_int(); st.read_int()   # pc_offset, outer_try_index
-                    st.byte(); st.byte(); st.byte()  # needs_stacktrace, has_catch_all, is_generated
+                # pc_offset, outer_try_index, then needs_stacktrace, has_catch_all and
+                # is_generated, a byte each (app_snapshot.cc:3845-3850 at 3.12.2).
+                rows = tuple((st.read_int(), st.read_int(), st.byte(), st.byte(),
+                              st.byte()) for _ in range(length))
+                meta["handlers"][cl.start_ref + i] = (
+                    bool(raw & 1) if epoch.handlers_packed else None, rows)
         elif name == "ContextCid":
             for _ in range(n):
                 ln = st.read_unsigned()
@@ -496,9 +513,12 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             grammar = ("sized",) + tuple(epoch.fill_sized[name])
             sized_lengths[cl.index] = _fill_sized(st, cl, epoch.fill_sized[name])
         elif name in _INLINE_BYTES:
-            for _ in range(n):
+            keep = meta["pcdesc"] if name == "PcDescriptorsCid" else None
+            for i in range(n):
                 ln = st.read_unsigned()
-                st.read_bytes(ln)
+                raw = st.read_bytes(ln)
+                if keep is not None:
+                    keep[cl.start_ref + i] = bytes(raw)
         elif name == "CompressedStackMapsCid":
             # flags_and_size and then the payload, whose length is the word's bits from
             # 2 up (CompressedStackMapsSerializationCluster::WriteFill,
@@ -586,6 +606,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       code_payload_info=code_payload_info,
                       func_data=meta["fdata"], closure_parent=meta["cparent"],
                       unlinked_calls=meta["ucall"],
+                      handlers=meta["handlers"], descriptors=meta["pcdesc"],
+                      code_tables=meta["ctables"],
                       func_signature=meta["fsig"], ftype_params=meta["ftparams"],
                       ftype_counts=meta["fcount"],
                       arrays=arrays, doubles=doubles, simd128=simd128,
@@ -662,6 +684,32 @@ def _rodata_strings(blob: bytes, cl, strings: dict, table, arch=None,
                     f"{decoded.chars} characters in a {len(blob)} byte file")
         if decoded[base] is not None:
             strings[cl.start_ref + i] = decoded[base]
+
+
+def _rodata_descriptors(blob: bytes, cl, out: dict, arch=None, epoch=None) -> None:
+    """Read a RO data PcDescriptors cluster's bytes out of the RO data image into `out`.
+
+    The object is its tags word, `uword length_` in bytes and the data
+    (raw_object.h:2315-2322 at 3.12.2). One that runs past the file is left out, and
+    so is all that follows once the bytes kept come to more than the file has."""
+    import struct as _struct
+    word = arch.word_size if arch else 8
+    fmt = "<Q" if word == 8 else "<I"
+    header_length = _struct.unpack_from("<q", blob, 4)[0] + 4      # Snapshot::length()
+    align = getattr(epoch, "data_image_align", 64)
+    image = (header_length + align - 1) & ~(align - 1)
+    kept = 0
+    for i, off in enumerate(cl.rodata_offsets or ()):
+        base = image + off
+        if base < 0 or base + 2 * word > len(blob):
+            continue
+        length, = _struct.unpack_from(fmt, blob, base + word)
+        if base + 2 * word + length > len(blob):
+            continue
+        kept += length
+        if kept > len(blob):
+            return
+        out[cl.start_ref + i] = bytes(blob[base + 2 * word:base + 2 * word + length])
 
 
 def _rodata_string(blob: bytes, base: int, head: int, len_off: int, len_fmt: str, table,
@@ -1120,7 +1168,7 @@ def _fill_sized(st, cl, spec):
 
 
 def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets,
-                      state_in_fill=False, deferred=None):
+                      state_in_fill=False, deferred=None, tables=None):
     """Read one Code cluster's fill as 2.15 writes it (Epoch.code_text_inline), and
     append to `offsets` where the instructions of each Code of the root unit start.
 
@@ -1151,16 +1199,18 @@ def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets,
             if st.read_int() >> 3 & 1:
                 continue
         owner_ref = st.read_ref_id()
-        for _ in range(5 if state_in_fill else 6):
-            st.read_ref_id()
+        # Handlers and descriptors are the first two in either form.
+        rest = [st.read_ref_id() for _ in range(5 if state_in_fill else 6)]
         if index >= 0:
             codes.append((cl.start_ref + i, owner_ref, index))
+            if tables is not None:
+                tables[cl.start_ref + i] = (rest[0], rest[1])
         elif deferred is not None:
             deferred.append(owner_ref)
 
 
 def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False,
-               deferred=None):
+               deferred=None, tables=None):
     """Read one Code cluster's fill. Returns the two stub refs a 3.13 one opens with,
     or None for an older release, which writes none.
 
@@ -1184,13 +1234,14 @@ def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False,
                 payload_info[instr_index[0]] = info
             cluster_index = instr_index[0]
             instr_index[0] += 1
-        owner_ref = -1
-        for j in range(6):
-            r = st.read_ref_id()        # owner, exc_handlers, pc_descriptors, catch_entry, inlined_id, code_source_map
-            if j == 0:
-                owner_ref = r
+        # owner, exception handlers, pc descriptors, catch entry, inlined ids and
+        # code source map
+        refs = [st.read_ref_id() for _ in range(6)]
+        owner_ref = refs[0]
         if cluster_index >= 0:
             codes.append((cl.start_ref + i, owner_ref, cluster_index))
+            if tables is not None:
+                tables[cl.start_ref + i] = (refs[1], refs[2])
         elif deferred is not None:
             deferred.append(owner_ref)
     return pair
