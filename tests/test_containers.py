@@ -834,10 +834,12 @@ def test_the_magic_scan_refuses_more_snapshots_than_a_library_holds(
     d = open(CLEAN, "rb").read()
     real = parse_libapp(CLEAN)
 
-    # The fixture with its section headers gone has no symbols to find the snapshots by,
-    # and the scan finds the same two headers they name.
+    # The fixture with its section headers and its program headers gone has no symbols
+    # to find the snapshots by (the dynamic table alone would name them), and the scan
+    # finds the same two headers they name.
     bare = bytearray(d)
     struct.pack_into("<HHH", bare, 0x3A, 0, 0, 0)
+    struct.pack_into("<H", bare, 0x38, 0)                          # e_phnum
     path = tmp_path / "stripped.so"
     path.write_bytes(bare)
     got = parse_libapp(str(path))
@@ -1226,6 +1228,162 @@ def test_a_merged_layout_library_is_refused_for_its_epoch_by_every_command(tmp_p
         "_kDartSnapshotText", "macho", 16)
 
 
+def test_an_elf_is_read_by_its_segments_and_its_dynamic_table(tmp_path):
+    # Once a library is mapped, the loader finds everything through the PT_LOAD
+    # segments and the table PT_DYNAMIC names (bionic, linker/linker_phdr.cpp:1141 and
+    # linker/linker.cpp:2865 at android-14.0.0_r1). jadart followed the section
+    # headers, so a file could run one program and show another: with the .rodata
+    # header moved to a copy of the data in which one name was changed, verify passed
+    # 11 of 11 and `classes` printed the changed name. bionic checks that there are
+    # section headers and that the SHT_DYNAMIC one agrees with PT_DYNAMIC
+    # (linker_phdr.cpp:365, :392), and neither check looks at .rodata or .dynsym.
+    from jadart.elf import Elf
+    from jadart.errors import ContainerError
+    from jadart.macho import open_container
+    from jadart.program import recover_program
+    from jadart.verify import verify_file
+
+    d = open(CLEAN, "rb").read()
+    path = tmp_path / "libapp.so"
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    names = [s.name for s in Elf(d).sections]
+    rodata, dynsym, spare = (shoff + 64 * names.index(n)
+                             for n in (".rodata", ".dynsym", ".eh_frame"))
+    _n, _t, _f, ro_addr, ro_off, ro_size = struct.unpack_from("<IIQQQQ", d, rodata)
+    decoy = bytearray(d[ro_off:ro_off + ro_size])
+    at = decoy.index(b"benchWithdraw")
+    decoy[at:at + 13] = b"DECOYDECOYDEC"
+
+    def methods(data):
+        path.write_bytes(data)
+        prog = recover_program(str(path))
+        return {m.name for k in prog.classes if k.name == "BenchAccount"
+                for m in k.members}
+
+    assert methods(d) == {"benchWithdraw"}
+
+    # a section header that puts the data image somewhere else
+    moved = bytearray(d) + bytes(-len(d) % 64)
+    struct.pack_into("<Q", moved, rodata + 24, len(moved))
+    moved += decoy
+    assert methods(bytes(moved)) == {"benchWithdraw"}
+
+    # a .dynsym section header on another symbol table, whose data symbols are in a
+    # section of the decoy; DT_SYMTAB still names the real one
+    other = bytearray(d) + bytes(-len(d) % 64)
+    at_decoy = len(other)
+    other += decoy
+    _n, _t, _f, _a, sym_off, sym_size = struct.unpack_from("<IIQQQQ", d, dynsym)
+    table = bytearray(d[sym_off:sym_off + sym_size])
+    for i in range(1, sym_size // 24):
+        name, info, vis, _ndx, value, size = struct.unpack_from("<IBBHQQ", table, 24 * i)
+        if ro_addr <= value < ro_addr + ro_size:
+            struct.pack_into("<IBBHQQ", table, 24 * i, name, info, vis,
+                             names.index(".eh_frame"), 0x400000 + value, size)
+    struct.pack_into("<IIQQQQ", other, spare, 0, 1, 2, 0x400000 + ro_addr, at_decoy,
+                     ro_size)
+    struct.pack_into("<Q", other, dynsym + 24, len(other))
+    other += table
+    assert methods(bytes(other)) == {"benchWithdraw"}
+    assert Elf(bytes(other)).symbols["_kDartIsolateSnapshotData"].value == \
+        Elf(d).symbols["_kDartIsolateSnapshotData"].value
+
+    # No section headers at all. bionic does not load such a file
+    # (linker_phdr.cpp:365), but a dump of a loaded library looks like this and other
+    # loaders take it. Everything is still read, and the gates pass.
+    bare = bytearray(d)
+    struct.pack_into("<Q", bare, 0x28, 0)
+    struct.pack_into("<HHH", bare, 0x3A, 0, 0, 0)
+    assert methods(bytes(bare)) == {"benchWithdraw"}
+    assert Elf(bytes(bare)).sections == []
+    assert list(parse_libapp(str(path))) == ["vm", "isolate"]
+    assert verify_file(str(path)).supported
+
+    # Refused, not guessed: an address two segments map from different places, a
+    # symbol that runs out of its segment, and a dynamic table with no symbol table
+    # or no hash table (the loader could look nothing up in either).
+    str_off = struct.unpack_from("<Q", d, shoff + 64 * names.index(".dynstr") + 24)[0]
+
+    def refused(data, said):
+        with pytest.raises(ContainerError) as e:
+            c = open_container(bytes(data))
+            c.symbol_bytes("_kDartIsolateSnapshotData")
+        assert said in str(e.value), e.value
+
+    loads = [64 + 56 * i for i in range(7)
+             if struct.unpack_from("<I", d, 64 + 56 * i)[0] == 1]
+    twice = bytearray(d)
+    # the text segment made a second mapping of the data segment's addresses
+    struct.pack_into("<QQ", twice, loads[1] + 8, 0x120000, 0)
+    refused(twice, "is in two loadable segments")
+    short = bytearray(d)
+    struct.pack_into("<QQ", short, loads[0] + 32, 0x8000, 0x8000)     # filesz, memsz
+    refused(short, "bytes of the file from there")
+    dyn_at = shoff + 64 * names.index(".dynamic")
+    _n, _t, _f, _a, dyn_off, dyn_size = struct.unpack_from("<IIQQQQ", d, dyn_at)
+    for tag, said in ((6, "names no symbol table"), (4, "neither DT_HASH nor")):
+        cut = bytearray(d)
+        for e in range(dyn_off, dyn_off + dyn_size, 16):
+            if struct.unpack_from("<q", d, e)[0] == tag:
+                struct.pack_into("<q", cut, e, 0x6FFFFFFF)            # a tag nobody reads
+        refused(cut, said)
+
+    # Where the file leaves open which table or which symbol the loader would use,
+    # it is refused. PT_DYNAMIC's file offset is what bionic reads before mapping
+    # and its address what it reads after (linker_phdr.cpp:409 and :1147), so the
+    # two must be one place:
+    heads = [64 + 56 * i for i in range(7)]
+    (pt_dynamic,) = [h for h in heads if struct.unpack_from("<I", d, h)[0] == 2]
+    moved = bytearray(d) + bytes(-len(d) % 16)
+    struct.pack_into("<Q", moved, pt_dynamic + 8, len(moved))            # p_offset
+    moved += d[dyn_off:dyn_off + dyn_size]
+    refused(moved, "names two dynamic tables")
+    # a second PT_DYNAMIC somewhere else (bionic uses the first in one place and the
+    # last in another, linker_phdr.cpp:1147 and :409)
+    (pt_note,) = [h for h in heads if struct.unpack_from("<I", d, h)[0] == 4]
+    second = bytearray(d)
+    second[pt_note:pt_note + 56] = d[pt_dynamic:pt_dynamic + 56]
+    assert methods(bytes(second)) == {"benchWithdraw"}                  # the same one
+    struct.pack_into("<Q", second, pt_note + 16, 0x1000)                 # p_vaddr
+    refused(second, "two PT_DYNAMIC program headers")
+    # a tag given twice: prelink_image keeps the last value (linker.cpp:2865-2916)
+    entries = {struct.unpack_from("<q", d, e)[0]: e
+               for e in range(dyn_off, dyn_off + dyn_size, 16)}
+    assert {4, 5, 6, 10, 11} <= set(entries)
+    again = bytearray(d)
+    again[entries[11]:entries[11] + 16] = d[entries[6]:entries[6] + 16]  # DT_SYMTAB
+    assert methods(bytes(again)) == {"benchWithdraw"}                   # the same value
+    struct.pack_into("<Q", again, entries[11] + 8, 0x400000)
+    refused(again, "gives DT_SYMTAB twice")
+    # An image symbol defined twice. A lookup takes the first its hash chain reaches
+    # (linker_soinfo.cpp:385-407), which is not the first in the table.
+    by_name = {}
+    for i in range(1, sym_size // 24):
+        name, = struct.unpack_from("<I", d, sym_off + 24 * i)
+        end = d.index(b"\x00", str_off + name)
+        by_name[d[str_off + name:end].decode()] = sym_off + 24 * i
+    spare, data = by_name["_kDartSnapshotBuildId"], by_name["_kDartIsolateSnapshotData"]
+    twice = bytearray(d)
+    twice[spare:spare + 4] = d[data:data + 4]                # the same name offset
+    refused(twice, "defines _kDartIsolateSnapshotData twice")
+    twice[spare:spare + 24] = d[data:data + 24]              # and the same place: one
+    assert methods(bytes(twice)) == {"benchWithdraw"}
+    local = bytearray(d)
+    local[spare:spare + 4] = d[data:data + 4]
+    local[spare + 4] &= 0x0F                                 # STB_LOCAL: not dlsym's
+    assert methods(bytes(local)) == {"benchWithdraw"}
+    # the same name spelled a second time in the string table
+    spelled = bytearray(d)
+    at = d.index(b"_kDartSnapshotBuildId\x00")
+    spelled[at:at + 22] = b"_kDartVmSnapshotData\x00\x00"
+    refused(spelled, "defines _kDartVmSnapshotData twice")
+
+    # A file with no program header is not one a loader takes, and is read by its
+    # sections as before (the hand-written libraries of this suite are such files).
+    blob = _dart_3_13_snapshot()[0]
+    assert open_container(_merged_elf(blob)).symbol_bytes("_kDartSnapshotData") == blob
+
+
 def test_a_library_with_no_snapshot_symbol_is_told_what_is_true(tmp_path):
     # "If this is a Flutter app, the snapshot is in libapp.so, not here" was said to
     # every file the isolate symbol was missing from, and for two of these three it
@@ -1252,10 +1410,16 @@ def test_a_library_with_no_snapshot_symbol_is_told_what_is_true(tmp_path):
         assert len(set(errors)) == 1, errors
         return errors[0]
 
-    # Its section headers gone, the fixture has no symbols and still holds the
-    # snapshot: the header is readable from the magic, the images are not locatable.
+    # Its section headers and its dynamic table gone, the fixture has no symbols and
+    # still holds the snapshot: the header is readable from the magic, the images are
+    # not locatable. (The section headers alone are not needed: see
+    # test_an_elf_is_read_by_its_segments_and_its_dynamic_table.)
     bare = bytearray(d)
     struct.pack_into("<HHH", bare, 0x3A, 0, 0, 0)
+    dynamic = [64 + 56 * i for i in range(7)
+               if struct.unpack_from("<I", d, 64 + 56 * i)[0] == 2]
+    assert len(dynamic) == 1
+    struct.pack_into("<I", bare, dynamic[0], 0)                    # PT_NULL
     path.write_bytes(bare)
     assert list(parse_libapp(str(path))) == ["blob0", "blob1"]
     said = refused(MissingSymbol)
