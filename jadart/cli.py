@@ -1410,6 +1410,10 @@ def cmd_strings(args) -> int:
         print("\n" + heading(f"grep '{args.grep}': {len(hits)} hits"))
         for s in hits[:40]:
             print(f"  {printable(s)}")
+        if len(hits) > 40:
+            # The count above is of all of them, so say that the list is not.
+            print(dim(f"  ... {len(hits) - 40} more (-p prints every one, and nothing "
+                      f"else)"))
     return EXIT_OK
 
 
@@ -1856,13 +1860,21 @@ def _xrefs_pool_matches(pool, kind, needle, exact=False):
 def _xrefs_filter_class(fr, hdr, refs, class_name):
     from .program import build_program
 
+    from .callgraph import owner_class
+    from .disasm import same_name
+
     prog = build_program(fr, hdr)
-    class_ref = next((k.ref for k in prog.classes if k.name == class_name), None)
-    if class_ref is None:
+    # Every class of that name, not the first: two libraries can each have a `Row`, and
+    # each library has a `::` for its top-level functions, which is the class `xrefs`
+    # prints for them. A private name counts with its library key or without.
+    class_refs = {k.ref for k in prog.classes
+                  if k.name and same_name(class_name, k.name)}
+    if not class_refs:
         return None, 0
 
+    # The class a PatchClass stands for is the owner, as `xrefs` names it.
     owner_by_ref = {
-        ref: owner_ref
+        ref: owner_class(fr, owner_ref)
         for ref, _name_ref, owner_ref, _kind_tag in fr.functions
     }
 
@@ -1880,7 +1892,7 @@ def _xrefs_filter_class(fr, hdr, refs, class_name):
             owner = owner_by_ref.get(cr.owner_ref)
             if owner is None:
                 unattributed += 1
-            elif owner == class_ref:
+            elif owner in class_refs:
                 keep.append(cr)
 
         if keep:

@@ -1350,6 +1350,33 @@ def test_xrefs_graph_dot_survives_hostile_names():
             assert n["name"].replace("\n", "\\x0a") in nodes[f"0x{n['va']:x}"]["label"]
 
 
+def test_xrefs_class_keeps_every_class_of_that_name():
+    """`--class NAME` kept the references of the first class called NAME and dropped
+    those of any other: dart:ui and the framework each have a TextStyle, and every
+    library has a `::` for its top-level functions, the class `xrefs` prints for them."""
+    import json
+    from helpers import _fresh
+
+    def refs(*argv):
+        rc, out, _err = _fresh(["-j", "xrefs", CLEAN, *argv])
+        doc = json.loads(out)
+        return rc, sorted(r["va"] for e in doc["entries"] for r in e["referenced_by"])
+
+    rc, everyone = refs("string", "decoration", "--exact")
+    rc, styled = refs("string", "decoration", "--exact", "--class", "TextStyle")
+    assert rc == 0 and len(styled) == 2 and set(styled) <= set(everyone)
+    rc, top = refs("string", "str_literal_compare", "--class", "::")
+    assert rc == 0 and len(top) == 1
+    # A private class is named with its library key or without, never by a prefix.
+    rc, keyed = refs("string", "access a nat", "--class", "_TextLayout@44105366")
+    assert rc == 0 and keyed and refs("string", "access a nat", "--class",
+                                      "_TextLayout") == (0, keyed)
+    assert refs("string", "access a nat", "--class", "_TextLayou") == (1, [])
+    # A class that reads no such string, and a name no class has, are still misses.
+    assert refs("string", "decoration", "--exact", "--class", "BenchAccount") == (1, [])
+    assert refs("string", "decoration", "--exact", "--class", "TextStyl") == (1, [])
+
+
 def test_xrefs_graph_is_bounded_and_says_what_it_cut():
     """The callers of every `toString` are more than a screen: the graph keeps -n nodes
     and five times as many edges, nearest first, and says how many it left out, in
