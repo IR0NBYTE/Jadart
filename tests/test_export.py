@@ -900,6 +900,55 @@ def test_export_prints_a_range_as_lift_does_and_says_what_it_is(tmp_path, capsys
             assert "\n".join(want) in texts[bodies[at][0]], head
 
 
+def test_the_users_own_paths_are_written_and_printed_escaped(tmp_path):
+    """A file name can hold a newline and an escape code. summary.txt took the source
+    path raw: a newline in it added lines that read as the export's own, and moved
+    the `epoch` line from second place, after which `--replace` refused the directory
+    as not an export's. container.txt, the report on stdout, the line that names the
+    archive and the refusals took the paths raw too."""
+    import zipfile
+    from helpers import _fresh
+    if os.name == "nt":
+        _skip("a Windows file name cannot hold a newline or an escape code")
+    _needs_capstone()
+    apk = str(tmp_path / "b\nsource evil\x1b[2J.apk")
+    with open(CLEAN, "rb") as fh, zipfile.ZipFile(apk, "w") as z:
+        z.writestr("lib/arm64-v8a/libapp.so", fh.read())
+    out = str(tmp_path / "o\nu\x1b[2Jt")
+    argv = ["export", apk, "-o", out, "--app", "-t", "1", "--jobs", "1"]
+    shown_apk = "b\\u000asource evil\\u001b[2J.apk"
+    shown_out = str(tmp_path) + "/o\\u000au\\u001b[2Jt"
+
+    def clean(text):
+        return "\x1b" not in text and "\nsource evil" not in text and "\nu" not in text
+
+    rc, stdout, stderr = _fresh(argv)
+    assert rc == 0 and clean(stdout) and clean(stderr)
+    assert stderr.splitlines()[0] == f"// lib/arm64-v8a/libapp.so from {shown_apk}"
+    assert f" to {shown_out}/" in stdout and f"  {shown_out}/summary.txt  " in stdout
+    with open(os.path.join(out, "summary.txt"), encoding="utf-8") as fh:
+        summary = fh.read()
+    assert summary.splitlines()[0] == f"source      {tmp_path}/{shown_apk}"
+    assert summary.splitlines()[1].startswith("epoch ") and clean(summary)
+    with open(os.path.join(out, "container.txt"), encoding="utf-8") as fh:
+        assert fh.readline().startswith(shown_apk + ": 1 members")
+    # The refusal of a second export names the directory the same way, and the
+    # summary still proves the directory is an export's, so it can be replaced.
+    rc, stdout, stderr = _fresh(argv)
+    assert rc == 2 and clean(stderr)
+    assert stderr.splitlines()[1].startswith(
+        f"jadart: {shown_out}: already holds an export")
+    assert _fresh(argv + ["--replace"])[0] == 0
+    rc, stdout, stderr = _fresh(["export", apk, "-o", apk + "/x"])
+    assert rc == 2 and clean(stderr) and stderr.rstrip().endswith(
+        f"{shown_apk} is not a directory")
+    # A path with nothing to escape is written as it is, a backslash included.
+    from jadart.export import _shown
+    for path in ("/home/u/my app (1)/a.apk", "C:\\Users\\x\\a.apk",
+                 "\u00e9/\u65e5\u672c.apk"):
+        assert _shown(path) == path
+
+
 def test_export_says_what_a_limit_on_methods_left_out(tmp_path):
     """`max_methods` cuts a class only where a caller passes it, and then the class and
     summary.txt say how many methods it left out."""
