@@ -147,6 +147,10 @@ def identify_anywhere(version_hash: str, cache_dir: str = CACHE, flutter: str = 
     import tagwatch
     table = tagwatch.load_table()
     found = [f"Dart {tag}" for tag, h in table.items() if h == version_hash]
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from jadart import versions
+    if version_hash in versions._OLDER:
+        found.append(f"Dart {versions._OLDER[version_hash]}, older than jadart reads")
     if found or not online:
         return found
     try:

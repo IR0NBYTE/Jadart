@@ -447,6 +447,26 @@ _UNIDENTIFIED = {
     "853774151675607809640123f1ab2cab": "Dart 3.5.x-3.8.x dev, arm64 android (com.open_usos)",
 }
 
+#: Stable Dart releases from before 2.19.0, the oldest jadart reads, by the hash they
+#: write: Flutter 1.12 (Dart 2.7) to Flutter 3.3 (Dart 2.18). Apps of that age are still
+#: published: 18 of 64 taken from F-Droid in December 2026 carry one of these hashes.
+#: Each hash was computed from the first and the last tag named, and from every tag
+#: between that exists, with tools/sdk_source.py --tag TAG --hash.
+_OLDER = {
+    "20e5c4f7dc44368ac5a17643b93665f6": "2.7.2",
+    "be7d304ff826e2dfac63538e227c3cc5": "2.8.4",
+    "04645b6182fad3d68350d84669869ce5": "2.9.3",
+    "8ee4ef7a67df9845fba331734198a953": "2.10.0 to 2.10.5",
+    "5b97292b25f0a715613b7a28e0734f77": "2.12.0 to 2.12.4",
+    "e4a09dbf2bb120fe4674e0576617a0dc": "2.13.0 to 2.13.4",
+    "9cf77f4405212c45daf608e1cd646852": "2.14.0 to 2.14.4",
+    "adf563436d12ba0d50ea5beb7f3be1bb": "2.15.0 to 2.15.1",
+    "d56742caf7b3b3f4bd2df93a9bbb5503": "2.16.0 to 2.16.2",
+    "1441d6b13b8623fa7fbf61433abebd31": "2.17.0 to 2.17.7",
+    "b0e899ec5a90e4661501f0b69e9dd70f": "2.18.0 to 2.18.5",
+    "b6d0a1f034d158b0d37b51d559379697": "2.18.6 to 2.18.7",
+}
+
 #: Released Dart tags jadart does not read, by the hash they write: every stable and
 #: beta tag from 2.19.0 on that is recorded in tools/tagwatch_hashes.json and has no
 #: entry above. They are here so that a refusal can name the release. A test holds this
@@ -726,12 +746,13 @@ def place_unknown(version_hash: str) -> list:
     """What is known about a hash with no entry, and what its owner can do: the lines
     of the unknown-epoch refusal after its first.
 
-    Three cases, told apart by what the tables prove. A hash a released tag writes is
+    Four cases, told apart by what the tables prove. A hash a released tag writes is
     named; where every such tag is later than the newest release read, the build is
     newer than this jadart, and otherwise it is a beta from between releases that are
-    read. Any other hash is no stable or beta release from 2.19.0 to NEWEST_TAG_KNOWN,
-    which leaves an older or a later release, or a build that is not a release. Nothing
-    here says which, so the text does not either."""
+    read. A stable release from before the oldest one read is named too (_OLDER).
+    Any other hash is no stable or beta release from 2.19.0 to NEWEST_TAG_KNOWN, which
+    leaves an older or a later release, or a build that is not a release. Nothing here
+    says which, so the text does not either."""
     known = known_epochs()
     lo = (known[0].releases or known[0].dart).split()[0]
     hi = (known[-1].releases or known[-1].dart).split()[-1]
@@ -752,6 +773,12 @@ def place_unknown(version_hash: str) -> list:
                       f"with stable Flutter is too. To have this beta read, open an "
                       f"issue at {REPOSITORY} with this hash."]
         return lines
+    if version_hash in _OLDER:
+        return lines + [
+            f"This build is Dart {_OLDER[version_hash]}, older than every release "
+            f"jadart reads: its app was built with a Flutter from before 3.7.0. No "
+            f"version of jadart has read a release that old. A build of the app made "
+            f"with Flutter 3.7.0 or later is read."]
     if len(version_hash) != 32 or set(version_hash) - set("0123456789abcdef"):
         return lines + ["The hash is not 32 hex digits, so this header was not written "
                         "by a Dart release build, or the file is damaged."]

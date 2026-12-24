@@ -1350,6 +1350,16 @@ def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path,
     assert "Dart 3.14.0-95.1.beta or 3.14.0-95.2.beta" in between
     assert "newer than" not in between and "between two releases" in between
 
+    # Dart 2.18.6, the Dart of Flutter 3.3.9: a stable release older than any read.
+    older = refusal("b6d0a1f034d158b0d37b51d559379697")
+    assert "This build is Dart 2.18.6 to 2.18.7, older than every release" in older
+    assert "before 3.7.0" in older and "newer than" not in older
+    assert "sdk_source" not in older and "Get the newest jadart" not in older
+    assert not set(versions._OLDER) & (set(versions._NOT_READ)
+                                       | set(versions.known_hashes()))
+    assert all(versions._release_order(t) < versions._release_order("2.19.0")
+               for tags in versions._OLDER.values() for t in tags.split(" to "))
+
     nowhere = refusal("0123456789abcdef0123456789abcdef")
     assert "newer than" not in nowhere and "This build is Dart" not in nowhere
     assert "No stable or beta Dart release from 2.19.0 to 3.15.0-235.2.beta" in nowhere

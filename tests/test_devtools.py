@@ -1070,6 +1070,9 @@ def test_identify_needs_no_list_of_tags(monkeypatch, capsys):
         "Dart 3.15.0-235.1.beta", "Dart 3.15.0-235.2.beta"]
     assert sdk_source.identify_anywhere(KNOWN_HASH, online=False) == [
         "Dart 3.12.1", "Dart 3.12.2"]
+    assert sdk_source.identify_anywhere("b0e899ec5a90e4661501f0b69e9dd70f",
+                                        online=False) == [
+        "Dart 2.18.0 to 2.18.5, older than jadart reads"]
     assert sdk_source.main(["--identify", "0" * 32, "--offline"]) == 1
     assert "--flutter VERSION" in capsys.readouterr().out
 
