@@ -2932,7 +2932,9 @@ def _run(args, src=None) -> int:
         if src.member:
             from .source import shown
             inner = f"{shown(src.inner)} in " if src.inner else ""
-            print(comment(f"// {shown(os.path.basename(src.member))} from {inner}"
+            # The path in the archive: an APK can hold one library per ABI, and which
+            # one was read decides every address printed.
+            print(comment(f"// {shown(src.member)} from {inner}"
                           f"{os.path.basename(src.origin)}"), file=sys.stderr)
             # Keep the container itself: `export` unpacks the assets and the Android side
             # out of it, and the Source carries only the member it read.
