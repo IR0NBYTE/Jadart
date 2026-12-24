@@ -17,47 +17,150 @@ recovered, so compare two exports only when the same version made both.
 
 - Tier 3 reads x86_64: `lift`, `decompile`, `export` and `ffi` print pseudo code for an
   x86_64 build. `diff` and `hook` still read arm64 only (#589).
+- Older apps are read: Dart 2.13 to 2.18, which is Flutter 2.2 to 3.3. `classes`,
+  `functions`, `strings`, `disasm`, `xrefs`, `verify` and `decompile -t 2` work on them.
+  Dart 2.18 on arm64 is decompiled too (#731). Below it, and for 2.18 on x86_64, tier 3
+  is refused with the reason (#684, #717).
+- Stable Dart 3.14.0 to 3.14.5 and the Dart 3.15 betas are supported (#449, #674).
+- Dart 3.13 and 3.14 are read on iOS, macOS and Android arm32 too. This was tested on
+  builds made with the SDK's own compiler, not yet on an app from a store (#664).
+- `--sigs` recovers names of an obfuscated build: a class or an argument name that two
+  or more functions shared with a reference build agree on. Each one ends in `~`, and
+  `symbols --identifiers` lists what it rests on. A signature file written by an older
+  Jadart has to be built again for this (#681, #683, #693).
+- `info` names the Flutter release of an app from the engine beside the snapshot, for
+  every stable release from 2.2.0 on. On an obfuscated build it prints the commands that
+  recover names (#675, #694, #716, #719).
+- Split bundles are read: XAPK, APKM and APKS files, with nothing unpacked (#685).
+- A universal Mach-O is read through its arm64 slice, or its x86_64 one (#686).
+- Static fields, late fields, VM stubs and dynamic calls print by name:
+  `Zone._current@5048458` for `THR.field_0x78.field_0x6a1` (#699).
+- `xrefs FILE field Class.field` lists the functions that read a static field and the
+  ones that write it (#699).
+- The handler of a `try` prints as a catch entry, with the calls it covers and the
+  exception and stack trace by name (#720).
+- A call whose arguments are not read says which constants its argument registers hold:
+  `t7.sel_m0x1000(...);   // x2 holds "id"`. Strings a function loads and no line shows
+  are listed at its end (#708).
+- `behavior` lists the hosts that the strings of an app name, with the functions that
+  load each one. `docs/usage.md` says which strings count (#727).
+- `diff OLD NEW --app` lists only the functions declared outside `dart:` and
+  `package:flutter`, and says how many it leaves out (#730).
+- `decompile -l URL` picks a class by its library, where two have the same name (#728).
+- `classes --sigs` lists the classes with their recovered names (#722).
 - `export --dart` and `lift --dart` print text that parses as Dart. It is not a program:
   names stay undeclared and every unknown is still marked.
 - `bench/`, an open benchmark that scores a decompiler by running what it prints against
   a CPU. Track A uses generated programs, track B 600 functions of 12 published apps
   (#600).
-- Stable Dart 3.14.0 to 3.14.3 is supported (#449).
-- `tools/tagwatch.py` reports released Dart tags whose hash is not registered.
+- For work on Jadart: `tools/fncheck.py` runs whole functions of a real binary against
+  their text on an emulated CPU, and a sample of the test app runs in CI (#735, #737).
+  `tools/parsefuzz.py` damages a file and runs commands on it, `tools/engine_corpus.py`
+  builds test programs with the compilers of any Flutter release, `tools/tagwatch.py`
+  reports Dart tags whose hash is not registered, and `tools/appsweep.py --abi` picks
+  the ABI of the apps it fetches (#721).
 
 ### Changed
 
+- The second command on a binary is faster: the tables a command builds are kept under
+  `~/.cache/jadart`. On an 18 MB library `lift` of one function goes from 4.7 s to 0.9 s
+  and `functions` from 9.1 s to 0.4 s. The files hold names, strings and code of the app
+  and only you can read them. `--no-cache` or `JADART_CACHE=0` turns it off (#739).
 - The repository has the usual layout: the package, `tests/`, `tools/` and
   `pyproject.toml` are at the root, and the install command is `pip install '.[disasm]'`.
   `pip install ./framework` still works from a checkout. The fixtures moved from
   `flubench/artifacts/` to `tests/fixtures/`.
+- `a[i]` in tier 3 is element `i`. It was the machine's index register, which is twice
+  the element for a tagged Smi and a byte offset elsewhere (#697).
+- A double, a const closure, a type and a list of type arguments print by value where
+  tier 3 printed `pool_0x...`: `fontSize: 20.0`, `const Type{"Map<String, int>?"}`. One
+  that the snapshot does not state in full, or that reads the same as another, keeps its
+  slot (#729).
+- A direct call prints the class of the function it calls: `Uri.parse(t3)` for a static
+  one, `Encrypter#decrypt(t1, t4)` for one called on an object without a lookup (#698).
+- `lift` and `disasm` answer a name that more than 8 functions carry with the list of
+  them and exit code 1. `--all` prints every one. Where a name prints several, each says
+  its class and library (#673, #706).
+- `strings -g PATTERN` prints its hits without the overview of the pool, and says how
+  many it left out (#678, #703). It exits with 1 when nothing matches, where it exited
+  with 0 (#732).
 - `export` into a directory that already holds an export needs `--replace`, and a second
   export no longer leaves files of the first (#595).
 - A call into the runtime prints as `runtime_0x470(...)`, named by its entry (#578).
 - A tail call prints as a call that returns its result, not as `goto Name;` (#588).
-- A runtime call that never returns prints as a throw (#594).
-- Tier 3 takes about 9% less CPU than 1.5.0 and prints the same (#596).
-- `lift` of one function takes about 36% fewer CPU cycles and prints the same (#656).
+- A call that never returns prints as a throw (#594, #688).
+- A `goto` that leaves the statement around it prints as `break L;`, with the label on
+  the statement as Dart has it. That is about one in seven on the test app (#715).
+- Tier 3 takes about 9% less CPU than 1.5.0 and prints the same (#596), and `lift` of
+  one function takes about 36% fewer CPU cycles (#656).
 - `lift`, `disasm`, `xrefs` and `diff` exit with 2 on a build they do not read, as every
   other command does. They exited with 1 (#657).
+- A build from a Dart release that is not read is refused with the name of the release
+  and what to do next (#671, #680). `--version` names the releases behind each entry.
+- The line that names the library read from an archive gives its path, which says the
+  ABI (#704).
+- `summary.txt` of an export says how many bodies were cut (#682).
 
 ### Fixed
 
 - The same binary prints the same text in every run (#596).
+- A code body that several functions share is no longer named after one of them. It is
+  `shared_0x...` where they do not agree, and `lift`, `xrefs`, `functions` and the
+  others list the functions. Any of their names finds it (#698).
+- The binary Jadart reads is the one the platform would load. An ELF is read by its
+  segments and dynamic table, a Mach-O as dyld maps it, and an APK through
+  `lib/<abi>/libapp.so`. A file made to show another snapshot than the one that runs is
+  read by the one that runs, or refused (#668, #669, #686).
+- The main library of an app with deferred components is read. The code in its other
+  files is not read yet, and a function that is there says so (#707).
+- A snapshot with a const `Float64x2`, `Float32x4` or `Int32x4` is read (#695).
+- `decompile` prints every method of a class. It stopped after 40. It also finds the
+  classes the VM defines, such as `Object` (#702, #709), and a method written in a patch
+  file, as many of the core libraries are: `StackTrace` printed empty (#726).
+- `decompile` of a name that two classes have, such as `TextStyle`, lists both with their
+  libraries. It printed one and did not say so (#728).
+- `decompile`, `lift`, `disasm` and `xrefs` find a recovered name of an obfuscated build
+  with and without its `~`, and print it alike (#722).
+- `lift` and `disasm` print all of a function longer than 4,000 instructions (#690).
+- `lift`, `disasm` and `xrefs` take `Class.method`, and a private name without the key
+  after its `@` (#673).
+- `xrefs --class` keeps the references of every class of the name (#678). `xrefs string`
+  says when the string is in the snapshot and not in the object pool (#705).
+- An encrypted App Store binary is refused by name, with what to do next (#686).
+- A string that holds half of a surrogate pair is kept, and printed as an escape (#700).
+- The name of an archive's member (#660) and a path the user gave (#725, #732) are
+  printed escaped. An archive with damaged bytes is refused, not answered with a
+  traceback (#665).
+- Output that cannot be written is one line on stderr and exit code 2 (#661, #691). An
+  export that was stopped can be run again with `--replace` (#679).
+- With `-j`, a command line that is refused is a JSON document too (#662). A mistyped
+  command is answered with the nearest ones (#666).
 - `jadart serve` always stops when asked.
+- An address pasted without its `0x` is read as one where no function has that name, and
+  a line says so (#713). `hook` does the same (#732).
+- `hook` and the exported symbols have the right entry of a function in an app of Dart
+  2.13 to 2.18 on arm64 and arm. It was one instruction late (#712).
+- The script of `symbols --format r2` works in radare2 5.5.0. It refused every binary
+  there (#711). It gives a function with two entries its whole range (#723).
+- An obfuscated build whose libraries all kept their url is no longer taken for one with
+  its names. `--sigs` on a build with names says that nothing was looked for (#714).
+- `tools/gen_epoch.py` reads the layout of the object header for every release (#718).
 - `disasm` and `lift` find a VM stub by the name `functions` prints (#585).
+- Tier 3 no longer prints a value that is not proven in these places: a register or a
+  stack slot read after a loop (#572, #670, #733, #738), a register read past a check of
+  the stack or of a type (#736), a double read past a call (#734), a conversion between
+  an integer and a double of another width (#667), a double rounded to single precision
+  (#724), the bits of a double used as a number (#710), and a value one path does not
+  justify (#572, #574, #575, #582, #584, #590, #593).
+- `statusCode == 200` prints as that, where it printed the tagged word `0x190` (#687).
 - More calls list their arguments: calls through the dispatch table, calls that pass the
   caller's own arguments on, and calls through a register (#571, #573, #583).
-- Values carried around loops and across `goto` are named in more places, and a value
-  one path does not justify is no longer printed (#572, #574, #575, #582, #584, #590,
-  #593).
 - Reads through the stack and frame pointers are followed only where their position is
   known (#579, #580, #581).
-- An object allocated in line is named as `new` of its class (#576, #577).
+- An object allocated in line is named as `new` of its class (#576, #577), and a closure
+  made after a loop names its context (#692).
 - `summary.txt` of an `export --dart` says how much of the tree is kept as text (#602).
 - `tools/bench.py --check` no longer fails on machine load (#603).
-- A read of a frame slot after two nested loops shows the outer loop's value where the
-  CPU holds it, not the inner loop's (#572).
 - x86_64: `lea` of a number into a 32 bit register is not sign extended to 64 bits.
 - Without capstone, the first refused `lift` is no longer held in memory for as long as
   the process runs (#657).
