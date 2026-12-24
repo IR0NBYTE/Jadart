@@ -2004,7 +2004,7 @@ def test_a_loop_exit_into_a_throw_prints_the_throw_where_it_leaves():
     # a call and then a trap: the goto and the label stay
     body = _lift_noted(rows[:-1] + [("bl", "#0x9000", "  ; -> fail"), ("brk", "#0")])
     assert body[4] == "goto L_0x1028;", body
-    assert body[-3:-1] == ["L_0x1028:", "fail(...);"], body
+    assert body[-3:-1] == ["L_0x1028:", "throw fail(...);"], body
 
 
 def test_a_throw_printed_in_a_loop_still_names_what_an_inner_loop_left():
