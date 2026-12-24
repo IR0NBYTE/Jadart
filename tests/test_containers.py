@@ -755,14 +755,14 @@ def test_info_says_what_to_run_next_on_an_obfuscated_build(tmp_path, capsys):
     assert doc["obfuscated"] is True and len(doc["next"]) >= 10
 
 
-def test_the_next_step_names_the_flutter_releases_of_dart_2_14_to_2_18(tmp_path):
-    """The engine table began at Flutter 3.7.0, so for a snapshot of Dart 2.14 to 2.18
+def test_the_next_step_names_the_flutter_releases_of_dart_2_13_to_2_18(tmp_path):
+    """The engine table began at Flutter 3.7.0, so for a snapshot of Dart 2.13 to 2.18
     no release was named and `info` printed no next step."""
     from jadart import versions
     from jadart.engine import KNOWN, candidates, flutter_release, next_steps
     from jadart.source import open_source
-    want = {"2.14": ("2.5.0", "2.5.3"), "2.15": ("2.8.0", "2.8.1"),
-            "2.16": ("2.10.0", "2.10.5"), "2.17": ("3.0.0", "3.0.5")}
+    want = {"2.13": ("2.2.0", "2.2.3"), "2.14": ("2.5.0", "2.5.3"),
+            "2.15": ("2.8.0", "2.8.1"), "2.16": ("2.10.0", "2.10.5"), "2.17": ("3.0.0", "3.0.5")}
     seen = set()
     for epoch in versions.known_epochs():
         ends = want.get((epoch.dart or "")[:4])
