@@ -268,6 +268,11 @@ header before the data is left out. A base in parentheses, `(t1 + 15)[t0]`, is a
 address the code computed, and element 0 is at that address. The width of an element
 is not printed.
 
+`float32(d)` is `d` rounded to single precision and read back as a double. It prints
+where the code narrows a double and then uses the result as a number. A four-byte
+store of the narrowed value prints the double alone, since the field's width says
+the rounding.
+
 ## Addresses
 
 Every address Jadart prints is a virtual address: the value of the exported symbol

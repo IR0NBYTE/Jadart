@@ -304,6 +304,32 @@ def test_a_conversion_says_the_width_and_the_sign_it_reads():
         "return (x1 & 0xffff).toDouble();"]
 
 
+def test_a_round_trip_through_single_precision_says_the_rounding():
+    """`fcvt s0, d0; fcvt d1, s0` lifted as the identity, d1 = d0. The first rounds to
+    single precision and the second widens what is left, so d1 is d0 rounded. A
+    four-byte store of the single keeps the double's text: its width says the
+    rounding. Single to double alone is exact."""
+    def lift(rows):
+        rows = [("ldur", "d0, [x1, #7]")] + rows + [("mov", "x0, x2"), ("ret", "")]
+        return [ln.strip() for ln in _lift_asm(rows).split("\n")]
+    out = lift([("fcvt", "s0, d0"), ("fcvt", "d1, s0"), ("stur", "d1, [x2, #7]")])
+    assert out[0] == "x2.field_0x8 = float32(x1.field_0x8);", out
+    # Arithmetic on the widened value reads the rounded one.
+    out = lift([("fcvt", "s0, d0"), ("fcvt", "d1, s0"), ("fadd", "d4, d1, d2"),
+                ("stur", "d4, [x2, #7]")])
+    assert out[0] == "x2.field_0x8 = float32(x1.field_0x8) + d2;", out
+    # Rounded once: a second narrowing of the same value changes nothing.
+    out = lift([("fcvt", "s0, d0"), ("fcvt", "d1, s0"), ("fcvt", "s2, d1"),
+                ("fcvt", "d3, s2"), ("stur", "d3, [x2, #7]")])
+    assert out[0] == "x2.field_0x8 = float32(x1.field_0x8);", out
+    # Guards: the store of the single, and a single widened with no narrowing before.
+    out = lift([("fcvt", "s0, d0"), ("stur", "s0, [x2, #7]")])
+    assert out[0] == "x2.field_0x8 = x1.field_0x8;", out
+    out = lift([("ldur", "s3, [x1, #0xf]"), ("fcvt", "d3, s3"),
+                ("stur", "d3, [x2, #7]")])
+    assert out[0] == "x2.field_0x8 = x1.field_0x10;", out
+
+
 def test_fmov_between_int_and_fp_is_not_a_move():
     # `fmov x0, d0` reinterprets the bits; modelling it as a move would invent a numeric
     # equality between an integer and a double.
