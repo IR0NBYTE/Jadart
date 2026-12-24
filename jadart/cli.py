@@ -338,6 +338,50 @@ def cmd_libraries(args) -> int:
     return EXIT_OK
 
 
+#: How many functions one name may print before `lift` and `disasm` list them instead.
+#: A method and its tear-off, or the overrides of a small hierarchy, fit; `build` in a
+#: Flutter app is hundreds.
+MANY_MATCHES = 8
+
+
+def _many_matches(args, image, fr, ranges):
+    """The exit code for a name that matches more than MANY_MATCHES functions, after
+    listing them, or None where the command should print them: there are few, or `--all`
+    was given.
+
+    The list goes where a miss goes, stderr or the `-j` document, and the exit code is
+    the one of a miss, as `hook` answers a name that picks no single function."""
+    if len(ranges) <= MANY_MATCHES or getattr(args, "all", False):
+        return None
+    from .behavior import qualified
+    from .callgraph import range_classes, owner_class
+    from .disasm import addr_label, va_of
+    from .fill import visible
+    classes = range_classes(image, fr)
+    lib_of = {}
+    for ref, _nr, ow, _kt in fr.functions:
+        cr = image.code_ranges.get(ref)
+        if cr is not None:
+            lib_of[cr.pc_offset] = fr.library_urls.get(
+                fr.class_library.get(owner_class(fr, ow)), "")
+    rows = sorted(((cr.pc_offset, qualified(classes.get(cr.pc_offset, ""), nm),
+                    lib_of.get(cr.pc_offset, "")) for nm, cr in ranges))
+    why = (f"{args.symbol!r} names {len(rows)} functions: give Class.name or an "
+           f"address, or --all for every one")
+    if getattr(args, "json", False):
+        return emit({"ok": False, "symbol": args.symbol, "count": len(rows),
+                     "functions": [], "error": why,
+                     "matches": [{"va": va_of(image, pc), "pc_offset": pc, "name": q,
+                                  "library": lib} for pc, q, lib in rows]}, EXIT_MISS)
+    shown = rows[:40]
+    lines = [f"  {addr_label(image, pc):<10}  {q}  {visible(lib)}"
+             for pc, q, lib in shown]
+    if len(rows) > len(shown):
+        lines.append(f"  ... {len(rows) - len(shown)} more; -j lists them all")
+    error("\n".join([why + ":"] + lines))
+    return EXIT_MISS
+
+
 def cmd_lift(args) -> int:
     """Tier 3 for a single function, including top-level ones that belong to no class."""
     from .disasm import (load_instructions, named_ranges, disassemble_range, annotate,
@@ -363,6 +407,9 @@ def cmd_lift(args) -> int:
                         EXIT_MISS)
         print(f"jadart: no function named {args.symbol!r} recovered", file=sys.stderr)
         return EXIT_MISS
+    many = _many_matches(args, image, fr, ranges)
+    if many is not None:
+        return many
     try:
         pc_to_name, signote = names_with_signatures(image, fr, getattr(args, "sigs", None))
     except JadartError as e:
@@ -453,6 +500,9 @@ def cmd_disasm(args) -> int:
                          "error": "no function of that name recovered"}, EXIT_MISS)
         error(f"no function named {args.symbol!r} recovered")
         return EXIT_MISS
+    many = _many_matches(args, image, fr, ranges)
+    if many is not None:
+        return many
     try:
         pc_to_name, signote = names_with_signatures(image, fr, getattr(args, "sigs", None))
     except JadartError as e:
@@ -665,13 +715,21 @@ def _xrefs_graph(args) -> int:
 
 def cmd_decompile(args) -> int:
     """One class: its Tier 0 header with each method body at the chosen tier."""
-    from .program import decompile_class
+    from .program import decompile_class, SeveralClasses
     try:
         out = decompile_class(args.libapp, args.klass,
                               structured=args.tier >= 2, tier=args.tier,
                               sigs=getattr(args, "sigs", None))
     except JadartError as e:
         return _fail(e)
+    except SeveralClasses as e:
+        why = (f"{args.klass!r} names {len(e.names)} classes: give one with its key, "
+               + ", ".join(e.names))
+        if getattr(args, "json", False):
+            return emit({"ok": False, "class": args.klass, "tier": args.tier,
+                         "lines": [], "error": why, "matches": e.names}, EXIT_MISS)
+        error(why)
+        return EXIT_MISS
 
     if getattr(args, "json", False):
         # The body is a source listing, so it is sent as lines and `jq '.lines[]'` works.
@@ -2381,16 +2439,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_hook)
 
     p = _add(sub, common, "lift", "Tier 3 pseudo-Dart for one function")
-    p.add_argument("symbol", help="a function name, top-level ones included, or an "
-                        "address such as 0x1eebac")
+    p.add_argument("symbol", help="a function name, Class.name, or an address such "
+                        "as 0x1eebac. A private name may leave out its @key")
     p.add_argument("--dart", action="store_true", help=_DART_HELP)
+    p.add_argument("--all", action="store_true",
+                   help=f"print every function the name matches. Without it a name "
+                        f"that matches more than {MANY_MATCHES} is answered with the "
+                        f"list of them")
     _add_sigs(p)
     p.set_defaults(func=cmd_lift)
 
     p = _add(sub, common, "disasm", "annotated machine code for one symbol")
     p.add_argument("symbol", metavar="SYMBOL",
-                   help="a recovered function name, or an ELF .symtab name on "
-                        "dwarf builds")
+                   help="a function name, Class.name or an address, or an ELF .symtab "
+                        "name on dwarf builds. A private name may leave out its @key")
+    p.add_argument("--all", action="store_true",
+                   help=f"print every function the name matches. Without it a name "
+                        f"that matches more than {MANY_MATCHES} is answered with the "
+                        f"list of them")
     p.add_argument("--graph", action="store_true",
                    help="write the function's basic blocks and the edges between them, "
                         "from the graph the lifter structures, instead of its "
@@ -2401,7 +2467,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_disasm)
 
     p = _add(sub, common, "decompile", "class header plus reconstructed method bodies")
-    p.add_argument("klass", metavar="CLASS", help="name of a recovered class")
+    p.add_argument("klass", metavar="CLASS",
+                   help="name of a recovered class. A private name may leave out "
+                        "its @key")
     p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3,
                    help="3=expressions (default), 2=control flow, 1=instructions")
     _add_sigs(p)

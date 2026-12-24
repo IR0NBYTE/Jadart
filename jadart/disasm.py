@@ -682,9 +682,14 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
 
     An exact name.
 
-    Otherwise, a bare name against library-private ones. Dart appends a per-library
-    suffix to those, so a handler is `_onButtonPressed@19445826`, and
-    `_onButtonPressed` finds it. The name returned shows the full mangling."""
+    A bare name against library-private ones. Dart appends a per-library suffix to
+    those, so a handler is `_onButtonPressed@19445826`, and `_onButtonPressed` finds it.
+    The suffix may be left out wherever it stands in a name (`get:_x`, `_Box.named`).
+    The name returned shows the full mangling.
+
+    Otherwise `Class.name`, the way `xrefs` prints a caller: the functions called `name`
+    that the class `Class` owns, either part with or without its suffix. A constructor's
+    name already holds its class, and may be given with the class doubled or not."""
     out = []
     seen_pc = set()
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
@@ -736,7 +741,56 @@ def named_ranges(image: InstrImage, fr, name: str) -> list:
         # `foo` should find `foo@12345`, but must not find `foobar`: only the mangling
         # suffix may follow, never more identifier.
         collect(lambda nm: nm.startswith(name + "@"))
+    if not out and "@" not in name:
+        collect(lambda nm: "@" in nm and bare_name(nm) == name)
+    if not out and "." in name:
+        out = _owned_ranges(image, fr, name)
     return out
+
+
+#: The key Dart appends to a library-private name, `_State@1234`, wherever it stands.
+_PRIVATE_KEY = re.compile(r"@\d+")
+
+
+def bare_name(name: str) -> str:
+    """`name` without the library keys of its private parts: `_State@12.build` gives
+    `_State.build`. It is how a person types a name the output prints with its keys."""
+    return _PRIVATE_KEY.sub("", name)
+
+
+def same_name(asked: str, has: str) -> bool:
+    """Whether `asked` names `has`: as written, or with the library keys left out."""
+    return asked == has or ("@" not in asked and "@" in has and bare_name(has) == asked)
+
+
+def _owned_ranges(image: InstrImage, fr, name: str) -> list:
+    """The (name, CodeRange) pairs for `Class.name`: every split of `name` at a dot is
+    tried, since a constructor's own name holds dots (`Note.fromMap`, and `Note.` for the
+    unnamed one). Exact spellings win over ones that leave a library key out.
+
+    The class is the one `xrefs` prints before the name (callgraph.range_classes): the
+    Class that owns the Function, through its PatchClass where it has one."""
+    from .callgraph import owner_class
+    cls = {ref: fr.names.get(nr, "") for ref, nr, _cid, _s in fr.classes}
+    rows = []
+    for ref, nr, ow, _kt in fr.functions:
+        nm, cr = fr.names.get(nr), image.code_ranges.get(ref)
+        owner = cls.get(owner_class(fr, ow))
+        if nm and owner and cr is not None:
+            rows.append((owner, nm, cr))
+    cuts = [i for i, c in enumerate(name) if c == "."]
+    for match in (str.__eq__, same_name):
+        out, seen = [], set()
+        for i in cuts:
+            want_cls, want = name[:i], name[i + 1:]
+            for owner, nm, cr in rows:
+                if (match(want_cls, owner) and match(want, nm)
+                        and cr.pc_offset not in seen):
+                    seen.add(cr.pc_offset)
+                    out.append((nm, cr))
+        if out:
+            return out
+    return []
 
 
 def va_of(image: InstrImage, pc_offset: int):

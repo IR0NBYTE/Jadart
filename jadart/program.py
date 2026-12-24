@@ -625,6 +625,24 @@ def recover_program(path) -> Program:
     return build_program(fr, hdr)
 
 
+class SeveralClasses(LookupError):
+    """A class name given without its library key that more than one private class has.
+    `names` are their full names, each of which picks one."""
+
+    def __init__(self, asked: str, names: list):
+        super().__init__(asked)
+        self.asked, self.names = asked, names
+
+
+def classes_named(prog, class_name: str) -> list:
+    """The user classes called `class_name`: by the exact name, else by the name with
+    its library key left out, the way a function is found (disasm.same_name)."""
+    from .disasm import same_name
+    user = prog.user_classes()
+    return ([k for k in user if k.name == class_name]
+            or [k for k in user if same_name(class_name, k.name)])
+
+
 def decompile_class(path, class_name: str, max_methods: int = 40,
                     structured: bool = True, tier: int = 3,
                     sigs: str | None = None) -> str | None:
@@ -652,13 +670,13 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
-    targets = [k for k in prog.user_classes() if k.name == class_name]
+    targets = classes_named(prog, class_name)
     if not targets:
         return None                      # not found: caller decides how to report
+    if len({kk.name for kk in targets}) > 1:
+        raise SeveralClasses(class_name, sorted({kk.name for kk in targets}))
     k = targets[0]
-
-    cls_ref = {kk.name: kk.ref for kk in prog.classes}
-    my_ref = cls_ref.get(class_name)
+    my_ref = k.ref
     method_refs = [(S.get(nr, ""), ref, kt) for ref, nr, ow, kt in fr.functions
                    if ow == my_ref and S.get(nr)]
 
