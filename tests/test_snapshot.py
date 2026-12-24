@@ -445,6 +445,61 @@ def test_recovered_strings_are_line_safe():
         assert "\n" not in printable(s)
 
 
+def test_a_lone_surrogate_in_a_string_is_kept_and_printed_as_an_escape(tmp_path, capsys):
+    # A Dart string is UTF-16 code units, and nothing makes them pair up: half a pair
+    # is a legal string. Decoded with "replace", every such unit became U+FFFD, so two
+    # different strings read as one, and both read as a string that really holds
+    # U+FFFD. The fixture has one of those and a one character string, U+2026, whose
+    # two bytes are patched here to the unit D800.
+    import json
+    from jadart import cli
+    from jadart.fill import printable, read_string_cluster_fill
+    from jadart.fillwalk import _rodata_string
+    from jadart.stream import ReadStream
+
+    clean = recover_program(CLEAN).strings
+    ref, = (r for r, s in clean.items() if s == "\u2026")
+    real, = (r for r, s in clean.items() if s == "\ufffd")
+    data = bytearray(open(CLEAN, "rb").read())
+    # the length and width of the string, 1 << 1 | 1 as one byte, then its unit
+    at = data.index(b"\x83\x26\x20")
+    data[at + 1:at + 3] = b"\x00\xd8"
+    path = tmp_path / "libapp.so"
+    path.write_bytes(data)
+    got = recover_program(str(path)).strings
+    assert got[ref] == "\ud800" and got[real] == "\ufffd"
+    assert {r for r in clean if clean[r] != got[r]} == {ref}
+    assert (printable(got[ref]), printable(got[real])) == ("\\ud800", "\ufffd")
+
+    # It reaches the output as the escape, on a stream that could not encode it raw.
+    assert cli.main(["strings", "-p", str(path)]) == 0
+    lines = capsys.readouterr().out.split("\n")
+    assert "\\ud800" in lines and "\ufffd" in lines
+    assert cli.main(["strings", "-j", str(path)]) == 0
+    out = capsys.readouterr().out
+    out.encode("utf-8")
+    assert "\ud800" in json.loads(out)["strings"]
+
+    # The three readers of two-byte text agree: the stream's two, and the one for
+    # strings in the read-only data image. A pair still makes its one character.
+    units = b"\x00\xd8" + b"\x3d\xd8\x00\xde" + b"\x00\xdc"
+    want = "\ud800\U0001f600\udc00"
+
+    class Cluster:
+        name, count = "StringCid", 1
+
+    stream = bytes([0x80 + (4 << 1 | 1)]) + units
+    assert read_string_cluster_fill(ReadStream(stream), Cluster) == [want]
+
+    class Table:
+        @staticmethod
+        def cid(name):
+            return 95
+
+    blob = struct.pack("<QQ", 95 << 12, 4 << 1) + units
+    assert _rodata_string(blob, 0, 16, 8, "<Q", Table) == want
+
+
 def test_routing_follows_the_epoch_not_the_bundled_table():
     # Routing rules are written against class NAMES; the cid map they produce must be
     # rebuilt per epoch, or an older binary gets 3.12's numbering applied to it.

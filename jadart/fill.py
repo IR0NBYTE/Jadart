@@ -34,7 +34,7 @@ def read_string_cluster_fill(st: ReadStream, cluster: Cluster) -> list[str]:
         length, two_byte = enc >> 1, (enc & 1)
         if two_byte:
             raw = st.read_bytes(length * 2)
-            out.append(raw.decode("utf-16-le", "replace"))
+            out.append(raw.decode("utf-16-le", "surrogatepass"))
         else:
             raw = st.read_bytes(length)
             out.append(raw.decode("latin-1"))

@@ -360,8 +360,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                 length, two = enc >> 1, (enc & 1)
                 seen_lengths.append((length, two))
                 raw = st.read_bytes(length * 2 if two else length)
-                strings[cl.start_ref + i] = (raw.decode("utf-16-le", "replace") if two
-                                             else raw.decode("latin-1"))
+                strings[cl.start_ref + i] = (
+                    raw.decode("utf-16-le", "surrogatepass") if two
+                    else raw.decode("latin-1"))
             string_lengths[cl.index] = seen_lengths
         elif name in _NONE:
             pass
@@ -631,7 +632,7 @@ def _rodata_string(blob: bytes, base: int, head: int, len_off: int, len_fmt: str
     if base + head + nbytes > len(blob):
         return None
     raw = blob[base + head:base + head + nbytes]
-    return raw.decode("utf-16-le", "replace") if two else raw.decode("latin-1")
+    return raw.decode("utf-16-le", "surrogatepass") if two else raw.decode("latin-1")
 
 
 def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
