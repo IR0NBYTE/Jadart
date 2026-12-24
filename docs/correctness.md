@@ -76,6 +76,7 @@ version is read from the file, and nothing else in the bytes contradicts it.
 | determinism | the output under two values of `PYTHONHASHSEED` | yes |
 | `tools/irfuzz.py` | printed values with an emulated CPU, on generated code | short run |
 | `tools/pbfuzz.py` | printed bodies with an emulated CPU, on generated code | short run |
+| `tools/fncheck.py` | whole functions of a real binary with an emulated CPU | no |
 | `tools/semdiff.py` | the lift of the test app with its Dart source | no |
 
 The two fuzzers need `unicorn` (`pip install '.[cpu]'`). CI runs them with fixed seeds and
@@ -89,6 +90,12 @@ corpus, which CI does not have.
 - `semdiff` holds the lift of the test app to nine checks written from its Dart source,
   on every build in the corpus. arm64 passes 9 of 9 on every release. arm32 does not,
   which is why `lift` refuses arm32.
+- `fncheck` runs the bytes of real functions, one whole function at a time, and
+  interprets the text Jadart printed for it over the same memory. It compares every
+  store outside the frame, every call with the arguments the text prints, and the
+  value returned. A call is not run: it hands back a seeded value and rewrites fields
+  of the objects in play. A run that reaches a double, an element access or a line
+  kept as an instruction is counted undecided, apart from one that disagreed.
 - Each oracle is itself tested: a known defect is put back and the oracle must report
   it.
 
@@ -100,8 +107,10 @@ results ([bench/README.md](../bench/README.md)).
 - **Irreducible loops.** A loop with two entries is lifted with a value only one entry
   justifies. The Dart compiler does not emit such loops and none was found in any binary
   read, so the generators do not produce them.
-- **Calls.** The oracles generate no calls: what a call returns and what it changes in
-  memory are not claims the lifter makes.
+- **Calls.** The fuzzers generate no calls: what a call returns and what it changes in
+  memory are not claims the lifter makes. `fncheck` checks which call is made and
+  with which arguments, and reports a field that is read before a call and printed
+  as a read after it.
 - **A field store against an element read of another object.** The two are treated as
   disjoint.
 - **Stack slots across loops.** A loop that stores anywhere in the frame makes the
