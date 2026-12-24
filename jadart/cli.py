@@ -151,7 +151,11 @@ def cmd_info(args) -> int:
     except JadartError as e:    # UnknownEpoch, truncated/malformed, or not-a-Dart-lib
         return _fail(e)
     last = next(reversed(list(snaps.values())), None)
-    flutter = flutter_release(src, last.epoch if last is not None else None)
+    epoch = last.epoch if last is not None else None
+    flutter = flutter_release(src, epoch)
+    from .engine import next_steps, obfuscated
+    hidden = obfuscated(src) if epoch is not None else None
+    steps = next_steps(src, flutter, epoch) if hidden else []
 
     if getattr(args, "json", False):
         return emit({"ok": True, "file": str(args.libapp),
@@ -159,6 +163,8 @@ def cmd_info(args) -> int:
                      "flutter": {k: flutter[k] for k in (
                          "status", "releases", "dart", "engine", "engine_file",
                          "reason")},
+                     "obfuscated": hidden,
+                     "next": steps,
                      "address_rule": ("va = anchor.va + pc_offset; file_offset = "
                                       "anchor.file_offset + pc_offset")
                                      if anchor else None,
@@ -203,6 +209,10 @@ def cmd_info(args) -> int:
         print(f"  engine          {flutter['engine']}")
     else:
         print(f"  release         unknown: {visible(flutter['reason'])}")
+    if steps:
+        print(heading("[names]"))
+        for line in steps:
+            print(f"  {line}")
     if anchor:
         print(heading("[addresses]"))
         print(f"  anchor          {anchor['symbol']}")
