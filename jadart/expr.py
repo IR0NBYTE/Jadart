@@ -302,6 +302,12 @@ class Target:
     #: (TypeTestABI::kPreservedAbiRegisters).
     box_temp: str = "x1"
     closure_fn: str = "x1"
+    #: Where a stub that initializes a field takes the Field, and the one for an
+    #: instance field the instance: InitStaticFieldABI::kFieldReg, and
+    #: InitInstanceFieldABI's kFieldReg and kInstanceReg. R2 and R1, rdx and rbx on
+    #: x86_64, in each header from 2.19.0-444.2.beta to 3.14.0-315.3.beta.
+    late_field: str = "x2"
+    late_instance: str = "x1"
     stc_cache: str = "x3"
     alloc_tags: str = "x2"
     alloc_targs: str = "x1"
@@ -412,6 +418,7 @@ X64 = replace(
     arg_regs=("x1", "x2", "x3", "x5", "x6", "x7"),
     fpu_args=("d1", "d2", "d3", "d4", "d5", "d6"),
     stc_result="x6", ret_second="x3", stc_cache="x7", box_temp="x5", closure_fn="x5",
+    late_field="x3", late_instance="x5",
     closure_ctx=("x3", "x8"), alloc_tags="x6", alloc_targs="x3",
     c_homes=frozenset(x64lift._SAVED.values()),
     scratch=frozenset(("x16", "d15", x64lift._ADDR, *x64lift._TEMPS, *x64lift._FTEMPS)),
@@ -515,6 +522,11 @@ _CLOSURE_CTX = {"AllocateClosure": 0, "AllocateClosureGeneric": 0,
                 "AllocateClosureTA": 0, "AllocateClosureTAGeneric": 0,
                 "AllocateClosure1": 1, "AllocateClosure2": 1,
                 "AllocateClosure3": 1, "AllocateClosure4": 1}
+#: The stubs that run a field's initializer, by what the snapshot names them: for a
+#: static or an instance field, late or not, final or not, shared or not
+#: (GenerateInitLateStaticFieldStub and its neighbours, stub_code_compiler.cc:85-195 at
+#: 3.12.2). Group 1 says which ABI the call follows.
+_FIELD_INIT_RE = re.compile(r"Init(?:Shared)?(?:Late)?(?:Final)?(Static|Instance)Field")
 #: Symbols::AnonymousClosure (fields.ANONYMOUS_CLOSURE): a name that names nothing.
 _ANONYMOUS = "<anonymous closure>"
 
@@ -1389,6 +1401,8 @@ _UNTAGGED_ROLES: dict = {}
 #: Role name -> a matcher for it standing as a value in a text (_names_role).
 _ROLE_RE: dict = {}
 _QUOTED_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+#: A pool slot the walk gave no name, as `_pool_slot` prints it.
+_POOL_SLOT_RE = re.compile(r"pool_0x([0-9a-f]+)")
 
 
 def _names_role(v: V, role: str) -> bool:
@@ -7005,6 +7019,15 @@ class Lifter:
         #: pool byte offset -> (name, pc offset or None) of the Function in that slot
         #: (fields.closure_functions): what a closure allocation was handed.
         self.closures = getattr(allocs, "closures", None) or {}
+        #: pool byte offset -> the target name of the UnlinkedCall in that slot
+        #: (fields.dynamic_slots): the method a switchable call there looks up.
+        self.dynamic_slots = getattr(allocs, "dynamic_slots", None) or {}
+        #: pool byte offset -> the name of the VM stub whose Code is in that slot
+        #: (fields.stub_slots): what a call through that Code's entry point runs.
+        self.stub_slots = getattr(allocs, "stub_slots", None) or {}
+        #: pool byte offset -> `Class.field` of the Field in that slot
+        #: (fields.field_slots): what a stub that initializes a field was handed.
+        self.field_slots = getattr(allocs, "field_slots", None) or {}
         #: The addresses an async function returns by jumping to (`_async_return`).
         self._async_returns = frozenset(
             blk.exit_target for blk in blocks.values()
@@ -12301,6 +12324,63 @@ class Lifter:
             return None
         return res
 
+    def _dynamic_call(self, st: State, pushed, plan, tgt_val):
+        """(name, receiver or None, list or None) of the switchable call at this row
+        where its data slot holds an UnlinkedCall, or None for any other call.
+
+        `plan` says the rows are a switchable call's run and nothing else
+        (`_switch_site`). The data register, x5, then holds the pool slot beside the one
+        the entry was loaded from, and the walk has to hold both as those slots. The
+        name is the one the snapshot wrote there (fields.dynamic_slots).
+
+        The first word of the list is the receiver, which the run itself loads from
+        there, so the call prints as a virtual call does, `receiver.name(rest)`. Under a
+        type-argument vector, or where the list is not exactly known, the receiver is
+        not split off."""
+        if plan is None or plan[2] != "switch" or not self.dynamic_slots:
+            return None
+        data = st.reg.get("x5")
+        m = _POOL_SLOT_RE.fullmatch(data.text) if data is not None else None
+        e = _POOL_SLOT_RE.fullmatch(tgt_val.text) if tgt_val is not None else None
+        if m is None or e is None:
+            return None
+        off = int(m.group(1), 16)
+        name = self.dynamic_slots.get(off)
+        if name is None or abs(off - int(e.group(1), 16)) != 8:
+            return None
+        got = self._listed(plan, st, pushed)
+        if got is None or got[2] or not got[0] or not self._exact(st, got[0]):
+            return name, None, None
+        vals = got[0]
+        return name, _wrap(vals[0], P_POST), self._list_text(vals[1:], None)
+
+    def _pool_stub(self, tgt: str, tgt_val):
+        """The name of the VM stub a `blr tgt` calls where the rows prove it is the
+        entry point of a stub's Code held in the object pool, or None.
+
+        The callee register is the word at 7, `Code::entry_point_offset()`, of a
+        register loaded whole from a pool slot in this block, as `_stc_result` reads
+        it, and that slot holds the Code of a stub the snapshot names
+        (fields.stub_slots). The walk has to hold that same word in the register:
+        it prints as `.field_0x8` of the slot, by its offset or by the pool map's
+        label, and any other text is of a value this does not follow."""
+        if not self.stub_slots or not tgt or tgt_val is None:
+            return None
+        insns = self._insns
+        k = self._last_def(tgt, self._at)
+        if k is None or insns[k][1] not in ("ldr", "ldur"):
+            return None
+        lops = _split_ops(insns[k][2])
+        m = _mem(lops[1]) if len(lops) == 2 and lops[0] == tgt else None
+        if m is None or m[1] != 7 or m[2] is not None or m[4]:
+            return None
+        off = self._pool_load(m[0], k)
+        name = self.stub_slots.get(off) if off is not None else None
+        if name is None:
+            return None
+        slots = (f"pool_0x{off:x}.field_0x8", f"{self.pool_map.get(off)}.field_0x8")
+        return name if tgt_val.text in slots else None
+
     def _await(self, st: State, future: V) -> list:
         """`await <future>`, with what it completed with named where anything reads it.
         `future` is what the walk held in the result register before the call, which is
@@ -12358,6 +12438,33 @@ class Lifter:
         if fn is None and ctx is None:
             return "..."
         return f"{fn or '...'}, {ctx.text if ctx is not None else '...'}"
+
+    def _field_init_args(self, st: State, base: str) -> str:
+        """What a stub that initializes a field was handed, or `...` where the rows do
+        not prove the field.
+
+        `InitLateStaticField` and the others of `_FIELD_INIT_RE` take the Field in one
+        register, and those for an instance field the instance in another
+        (`Target.late_field`, `late_instance`). The field is the Field in the pool slot
+        that register was loaded from in this block, where the walk holds that same
+        slot's value in it, as a closure's Function is read (`_closure_args`). It prints
+        as `Class.field` (fields.field_slots). The instance prints where it is the value
+        passed (`_exact`) and not a register, and `...` in its place where it is not."""
+        m = _FIELD_INIT_RE.fullmatch(base)
+        if m is None:
+            return "..."
+        off = self._pool_load(_T.late_field)
+        held = st.reg.get(_T.late_field)
+        name = self.field_slots.get(off) if off is not None else None
+        if (name is None or held is None
+                or held.text != (self.pool_map.get(off) or f"pool_0x{off:x}")):
+            return "..."
+        if m.group(1) == "Static":
+            return name
+        obj = st.reg.get(_T.late_instance)
+        if obj is None or _REG_RE.fullmatch(obj.text) or not self._exact(st, [obj]):
+            return f"..., {name}"
+        return f"{obj.text}, {name}"
 
     def _call_args(self, target, st: State, pushed, plan) -> str:
         """Reconstruct a direct call's argument list, or `...` when it cannot be done
@@ -13051,7 +13158,8 @@ class Lifter:
                 # Read before the call's clobber, as `exc` is: the function and the
                 # context are in registers the stub is free to destroy.
                 made = (self._closure_args(st, name)
-                        if kind == "alloc" and label == "Closure" else "")
+                        if kind == "alloc" and label == "Closure"
+                        else self._field_init_args(st, label) if kind == "keep" else "")
                 pre = self._pin_call(st) if _runs_dart(name) else []
                 pre += self._clobber_call(st, kept=kept)
                 if allocs:
@@ -13075,7 +13183,7 @@ class Lifter:
                 if self._before_brk():      # it never returns; see the direct call
                     return pre + [f"throw {terse}(...);"]
                 # terse, without the stub prefix; a stub's result is an object
-                return pre + self._result(st, f"{terse}(...)", _T.ret_int)
+                return pre + self._result(st, f"{terse}({made})", _T.ret_int)
             # A per-class allocation stub, which the snapshot names through the Code's
             # owner Class (#240). It is asked before the name because the symbol a
             # dwarf_stack_traces build has for one is a mangled stub label. `new Color()`
@@ -13122,6 +13230,8 @@ class Lifter:
                       else self._stack_args(st, drop_receiver=False, values=True))
             held, stack_args = self._indirect_args(st, pushed, self._plans.get(addr),
                                                    recv)
+            dyn = (self._dynamic_call(st, pushed, self._plans.get(addr), tgt_val)
+                   if disp is None else None)
             _drop_outgoing(st)          # consumed by this call; must not reach the next
             if disp is not None:                         # X21 dispatch-table (virtual) call
                 named = self.selectors.get(off) if off is not None else None
@@ -13185,6 +13295,25 @@ class Lifter:
             # throw, as a call to a stub that throws does (#594). Only `brk`, and only as
             # the last row: a trap elsewhere says nothing about the call before it.
             ends = self._before_brk()
+            if dyn is not None:
+                # By the name it looks up, as a dispatch call by its selector's.
+                name, base, rest = dyn
+                self.called.append((name, "virtual", None))
+                if base is not None:
+                    text, note = f"{base}.{name}({rest})", ""
+                else:
+                    text, note = f"{name}({shown})", "   // dynamic call"
+                if ends:
+                    return pins + [f"throw {text};{note}"]
+                return pins + [ln + note
+                               for ln in self._result(st, text, reg=res, two=two)]
+            stub = None if runtime is not None else self._pool_stub(tgt, tgt_val)
+            if stub is not None:
+                # By the name a `bl` to the same stub prints, and its kind (#444).
+                self.called.append((stub, "stub", None))
+                if ends:
+                    return pins + [f"throw {stub}({shown});"]
+                return pins + self._result(st, f"{stub}({shown})", reg=res, two=two)
             if tgt_val and tgt_val.prec >= P_POST and "DISPATCH" not in tgt_val.text:
                 callee = _wrap(tgt_val, P_POST)
                 self.called.append((callee, "runtime" if runtime else "indirect", None))
@@ -20586,6 +20715,43 @@ def _name_unknown(lines: list, left_in: dict) -> list:
     return out
 
 
+#: A read or a write of a word of the table a Thread slot points at, to its end: the
+#: slot's offset and the word's, as `_rebase` prints it, one past the displacement.
+_STATIC_WORD_RE = re.compile(r"\bTHR\.field_0x([0-9a-f]+)\.field_0x([0-9a-f]+)\b")
+
+
+def _name_statics(lines: list, statics) -> list:
+    """`lines` with each word of the isolate's static field table spelled by the field
+    there, `Zone._current` for `THR.field_0x78.field_0x6a1`, where `statics`
+    (fields.StaticLayout) has one field at that id.
+
+    Done on the lines that ship, as `_name_unknown` is: the lifter reads the slot's
+    spelling back to tell a static from the Thread's other words (`_heap_ref`,
+    `_stub_moves`). The text of a string constant is left alone. A word no kept Field
+    has, a word of another table and a width other than the word's keep the offsets."""
+    table = getattr(statics, "table", None)
+    names = getattr(statics, "names", None)
+    if table is None or not names:
+        return lines
+
+    def spell(m):
+        off = int(m.group(2), 16) - 1
+        if int(m.group(1), 16) != table or off % 8:
+            return m.group()
+        return names.get(off >> 3, m.group())
+    out = []
+    for ln in lines:
+        if "THR.field_0x" not in ln:
+            out.append(ln)
+            continue
+        parts, at = [], 0
+        for q in _QUOTED_RE.finditer(ln):
+            parts += [_STATIC_WORD_RE.sub(spell, ln[at:q.start()]), q.group()]
+            at = q.end()
+        out.append("".join(parts) + _STATIC_WORD_RE.sub(spell, ln[at:]))
+    return out
+
+
 #: A line that gives a temporary a value, in a declaration or not: `t1 = 3;`, `t1 += 8;`.
 _SETS_TMP_RE = re.compile(r"\s*(?:var )?(t\d+) [-+*/%&|^~<>?]*= ")
 _BARE_VAR_RE = re.compile(r"\s*var t\d+;$")
@@ -23004,6 +23170,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         pad = indent * depth
         out = [f"{pad}var {n};" for n in sorted(missing, key=lambda n: int(n[1:]))] + out
     out = _name_unknown(out, lifter.left_in)
+    out = _name_statics(out, getattr(allocs, "statics", None))
     if rec is not None:
         rec["lifter"] = lifter
     return out

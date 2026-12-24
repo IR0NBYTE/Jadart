@@ -92,7 +92,7 @@ recovered.
 | `disasm` | one function as annotated machine code |
 | `strings`, `constants` | the string pool and the constant lists |
 | `selectors` | the names recovered for virtual calls |
-| `xrefs` | what uses a string, a pool entry or a function; the call graph |
+| `xrefs` | what uses a string, a pool entry, a function or a static; the call graph |
 | `ffi` | where the app calls into native libraries |
 | `behavior` | network, crypto and file use, by caller |
 | `diff` | what changed between two builds of one app |

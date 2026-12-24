@@ -30,6 +30,17 @@ class Member:
     offset: int = -1        # fields: byte offset in the instance, -1 for a static or when
                             # this Field object did not survive with its offset (fields.py)
     unboxed: bool = False   # fields: the slot holds a raw int/double, not a tagged pointer
+    static: bool = False    # fields: a static, which has no place in an instance
+    slot: int = -1          # static fields: byte offset in the isolate's field table, -1
+                            # where the id is shared or not this table's (fields.py)
+
+    def where(self) -> str:
+        """The comment a class listing puts after a field: where its value is kept."""
+        if self.static:
+            return "   // static" + (f" @0x{self.slot:x}" if self.slot >= 0 else "")
+        if self.offset < 0:
+            return ""
+        return f"   // @0x{self.offset:x}" + (" unboxed" if self.unboxed else "")
 
 
 @dataclass
@@ -586,16 +597,21 @@ def build_program(fr, hdr, raw: bool = False) -> Program:
             owner.members.append(Member(name=nm, kind=_decode_fn_kind(kind_tag)))
     # A surviving Field still says where it lives, so Tier 0 prints the layout too
     # (fields.py).
-    from .fields import recover_fields
+    from .fields import recover_fields, recover_statics, _STATIC_BIT
     layout = recover_fields(fr, hdr.arch)
+    statics = recover_statics(hdr, fr)
     for ref, name_ref, owner_ref in fr.fields:
         owner = by_ref.get(owner_ref) or by_ref.get(fr.patch_class.get(owner_ref, -1))
         nm = S.get(name_ref, "")
         if owner and nm:
             off = layout.offset_of.get(ref, -1)
             fi = layout.by_class.get(owner.ref, {}).get(off)
-            owner.members.append(Member(name=nm, kind="field", offset=off,
-                                        unboxed=bool(fi and fi.unboxed)))
+            slot = statics.slot(ref)
+            bits = fr.field_meta.get(ref)
+            owner.members.append(Member(
+                name=nm, kind="field", offset=off, unboxed=bool(fi and fi.unboxed),
+                static=bool(bits and (bits[0] >> _STATIC_BIT) & 1),
+                slot=-1 if slot is None else slot))
 
     # Only the program's own strings: a base object's belongs to the vm snapshot
     # (baseobjects.py). It is there to resolve a name and is not part of the count
@@ -793,9 +809,9 @@ def emit_tier0(prog: Program, name_filter: str | None = None) -> str:
                 # The offset lets a reader find the slot when the receiver is a bare
                 # register and the lift could not put the field's name in: `x2.field_0x18`
                 # is this slot.
-                where = (f";   // @0x{m.offset:x}" + (" unboxed" if m.unboxed else "")
-                         if m.offset >= 0 else ";")
-                sig, suffix = nm, where
+                # A static's is its word in the table the Thread points at, which a
+                # body below tier 3 reads by that offset.
+                sig, suffix = nm, ";" + m.where()
             elif m.kind == "getter":
                 sig, suffix = f"get {nm}", ";"
             elif m.kind == "setter":

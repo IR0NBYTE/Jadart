@@ -1479,3 +1479,29 @@ def test_a_dart_from_before_2_19_gets_the_programs_at_a_level_it_compiles(tmp_pa
     # The older front end is allowed its own function and nothing else.
     read["functions"][("Tone", "toString")] = [("RegularFunction", True, "", None)]
     assert len(ec.disagreements(dict(read, dart="2.18.6"), "classic")) == 1
+
+
+def test_the_field_bit_tool_reads_both_spellings_of_the_kind_bits():
+    """tools/gen_field_bits.py counts Field's kind bits from ConstBit at 0: an enum in
+    the older releases of object.h and a chain of BitField aliases in the newer. A
+    field two bits wide moves every bit after it."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import gen_field_bits as g
+    old = "\n".join([
+        "class Field : public Object {", "  enum {", "    kConstBit = 0,",
+        "    kStaticBit,", "    kFinalBit,  // not kSharedBit", "    kIsLateBit,",
+        "  };", "};", "class Script : public Object {",
+        "  enum { kConstBit = 0, kSharedBit };"])
+    assert g.field_bits(old) == {"ConstBit": (0, 1), "StaticBit": (1, 1),
+                                 "FinalBit": (2, 1), "IsLateBit": (3, 1)}
+    kb = "BitField<decltype(UntaggedField::kind_bits_)"
+    new = "\n".join([
+        "class Field : public Object {",
+        f"  using ConstBit = {kb}, bool>;",
+        f"  using StaticBit =\n      {kb}, bool, ConstBit::kNextBit>;",
+        f"  using GuardBits = {kb},\n      intptr_t,\n      StaticBit::kNextBit,\n"
+        "      2>;",
+        f"  using SharedBit = {kb}, bool, GuardBits::kNextBit>;", "};",
+        "class Script : public Object {"])
+    got = g.field_bits(new)
+    assert got["StaticBit"] == (1, 1) and got["SharedBit"] == (4, 1), got

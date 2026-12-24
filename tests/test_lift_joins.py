@@ -1024,7 +1024,7 @@ def test_a_phi_name_nothing_reads_is_dropped():
     import jadart
     body = [ln.strip() for ln in jadart.decompile(CLEAN, "0x29ce18")[0]["body"]]
     assert not any(ln.endswith("= NULL;") for ln in body), body
-    assert "var t0 = pool_0x218.field_0x8(...);" in body, body
+    assert "var t0 = InstantiateTypeArguments(...);" in body, body
 
 
 def test_which_call_results_are_read_matches_a_walk_of_every_path():

@@ -262,7 +262,7 @@ def test_chain_future_names_the_answer_of_its_subtype_test():
     with contextlib.redirect_stdout(buf):
         assert main(["lift", CLEAN, "0x20058"]) == 0
     body = [ln.strip() for ln in buf.getvalue().splitlines()]
-    at = body.index("var t0 = pool_0x28.field_0x8(...);")
+    at = body.index("var t0 = Subtype3TestCache(...);")
     # (a name for the value its two arms leave may be declared in between)
     assert "if (t0 != NULL) {" in body[at + 1:at + 3] and "var t0;" not in body
 
