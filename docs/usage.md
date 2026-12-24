@@ -311,15 +311,21 @@ jadart symbols TheTimer.apk --sigs dart33.sig --identifiers
 ```
 
 ```
-name         recovered                                kind      witnesses refs
-yQ           AnimationController~                     class             5    2
-ha           alignment~                               argument          3    2
+name         recovered                 kind      witnesses refs  evidence
+yQ           AnimationController~      class             5    2  operand, stub
+tD           Listenable~               class             2    1  superclass
+ha           alignment~                argument          3    2  argument
 ```
 
 - An identifier is recovered when two or more functions agree on it, no function of
   any reference names another, the class has the same layout in both builds, and no
   second identifier is recovered as the same name. Anything else is left as it is.
   Nothing is shown that is only likely.
+- `evidence` says how the functions saw it: as an `operand`, as the class of the
+  allocation or type testing `stub` they call, as an `argument` name of a call. A
+  `superclass` was not seen by a function: it is the class above a recovered class in
+  the reference, taken where the layouts of both classes agree. Anonymous mixin
+  applications (`_A&B&C`) are never taken this way.
 - A recovered identifier ends in `~` wherever it is printed: as a class, in a function
   or field name, as an argument name at a call. `symbols -j` lists each under
   `identifiers` with its `witnesses` and `references`, and gives a function named this
@@ -333,11 +339,12 @@ ha           alignment~                               argument          3    2
 - References are builds with names, on arm64. A file written by an older Jadart has no
   witnesses: build it again.
 
-Measured on the obfuscated test app with two published apps of the same Dart release
-as references: 137 identifiers, of them 114 class names of 2,298 and 23 argument names.
-All 132 that the clean build of the test app can check are right. On three pairs of
-published apps, the names of one hidden: 330, 244 and 338 identifiers, none wrong. More
-references recover more.
+Measured on the obfuscated test app with the four published apps of its Dart release
+that were at hand as references: 353 identifiers, of them 326 class names of 2,298 and
+27 argument names. All 346 that the clean build of the test app can check are right.
+On 27 published apps of five Dart releases, the names of one hidden and the others of
+its release the references: 28,475 identifiers, none wrong. One reference recovers
+about 60% of what eight do.
 
 On an app that was in no reference, three references matched 4,440 functions and 99.3%
 of the names were right (measured at 1.1.0). A reference of a nearby Dart release still

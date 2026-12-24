@@ -15,6 +15,7 @@ from helpers import (
 
 # --- signature matching (Function ID for Dart AOT) ---------------------------
 
+
 def test_signature_hash_is_stable_across_processes():
     """The whole file format rests on this. Python salts hash() for strings per process,
     so using it would make a library written today miss every entry when read back."""
@@ -416,6 +417,88 @@ def test_a_long_name_from_the_symbol_table_or_a_signature_prints_cut():
     assert hooks.plan(image, hdr, fr, [sig])[0]["name"] == marked
     with pytest.raises(InputError, match=re.escape(marked)):
         hooks.plan(image, hdr, fr, [dataclasses.replace(sig, entry_offset=None)])
+
+
+def test_the_superclass_of_a_recovered_class_is_recovered_where_layouts_agree():
+    """One release compiles one class hierarchy, so above a recovered class the
+    reference's hierarchy is the app's. The layouts of both classes have to agree,
+    and a class that is not recovered gives nothing."""
+    from jadart.identifiers import (CLASS, SUPER, Reference, _superclasses, decide)
+    found = _votes(("ab", CLASS, "Widget", 0, 1), ("ab", CLASS, "Widget", 0, 2),
+                   ("zz", CLASS, "Key", 0, 3))
+    mine = {"ab": ("L1", "cd", "L0"), "cd": ("L0", "ef", "LX"), "zz": ("L5", "qq", "L4")}
+    ref = Reference(supers={"Widget": ("L1", "DiagnosticableTree", "L0"),
+                            "DiagnosticableTree": ("L0", "Object", "L9"),
+                            "Key": ("L5", "Object", "L4")})
+    for _ in range(4):
+        names, _dropped = decide(found, identity=True)
+        if not _superclasses(found, names, mine, [(0, ref)]):
+            break
+    names, _dropped = decide(found)
+    # `cd` is above `ab`. `ef` is not taken: the layout above `cd` differs. `qq` is
+    # not: `zz` has one witness and is not recovered.
+    assert sorted(names) == ["ab", "cd"]
+    got = names["cd"]
+    assert (got.recovered, got.kind, got.evidence) == (
+        "DiagnosticableTree", CLASS, (SUPER,))
+    assert names["ab"].evidence == ("operand",)
+    other = Reference(supers={"Widget": ("L2", "DiagnosticableTree", "L0")})
+    again = {"ab": dict(found["ab"])}
+    assert _superclasses(again, decide(again, identity=True)[0], mine,
+                         [(0, other)]) == 0
+
+
+def test_stub_witnesses_and_superclasses_go_through_the_file(tmp_path):
+    from jadart.identifiers import CLASS, STUB, Record, Reference, read_line
+    from jadart.signatures import Library, load, save
+    rec = Record((b"\x01" * 8, None, None), ((0, CLASS, ("Widget", "0a0b0c0d")),
+                                             (0, STUB, ("Element", "01020304"))))
+    ref = Reference(version="aa", records=[rec],
+                    supers={"Widget": ("0a0b0c0d", "DiagnosticableTree", "0000ffff")})
+    path = str(tmp_path / "a.sig")
+    save(Library(sources=[("ref.so", "3.12.2", 7)], identifiers=[ref]), path)
+    back = load(path).identifiers
+    assert len(back) == 1 and back[0].records == [rec] and back[0].supers == ref.supers
+    refs = [Reference()]
+    for bad in ("# class\tA\t00\tB", "# class\tA b\t00\tB\t00",
+                "# class\tA\t00\tB:C\t00"):
+        assert read_line(bad, refs) is False and refs[0].supers == {}, bad
+    assert read_line("# class\tA\t00\tB\t00", []) is False
+
+
+def test_a_reference_gives_no_superclass_of_a_mixin_application_or_its_own_class():
+    """An anonymous mixin application is `_X&Y&Z`. The compiler merges equal ones
+    under the name it met first, which differs between programs: one published app's
+    `_RenderA&RenderBox&ContainerRenderObjectMixin` was another's `_RenderB&...`."""
+    from jadart.diff import Side
+    from jadart.identifiers import reference
+    side = Side(CLEAN)
+    supers = reference(side).supers
+    assert len(supers) >= 500
+    assert supers["StatelessWidget"][1] == "Widget"
+    assert not any("&" in name or "&" in sup for name, (_l, sup, _s) in supers.items())
+    assert any("&" in name for _lib, name in side._class.values())
+    assert "FluBenchApp" not in supers
+
+
+def test_stubs_and_superclasses_recover_more_and_none_wrong(_clean_sig):
+    from jadart.disasm import load_instructions
+    found = _symbols(OBF, "--sigs", _clean_sig)["identifiers"]
+    _i, clean, _h = load_instructions(CLEAN)
+    _i, obf, _h = load_instructions(OBF)
+    at = re.compile(r"@\d+")
+    by_cid = {cid: at.sub("", clean.strings.get(nr, ""))
+              for _r, nr, cid, _s in clean.classes}
+    truth = {at.sub("", obf.strings.get(nr, "")): by_cid.get(cid)
+             for _r, nr, cid, _s in obf.classes}
+    classes = [i for i in found if i["kind"] == "class"]
+    assert [i for i in classes if truth.get(i["name"]) != i["recovered"]] == []
+    only_stub = [i for i in classes if i["evidence"] == ["stub"]]
+    only_super = [i for i in classes if i["evidence"] == ["superclass"]]
+    assert len(only_stub) >= 20 and len(only_super) >= 20
+    assert all(i["evidence"] for i in found)
+    assert {e for i in found for e in i["evidence"]} == {
+        "operand", "stub", "superclass", "argument"}
 
 
 def test_a_long_name_prints_the_same_however_long_it_is(monkeypatch, tmp_path):
@@ -851,7 +934,8 @@ def _votes(*sites):
     name, reference k, target range) rows."""
     found = {}
     for x, kind, y, k, j in sites:
-        found.setdefault(x, {}).setdefault((kind, y), set()).add((k, j))
+        how = "operand" if kind == "class" else kind
+        found.setdefault(x, {}).setdefault((kind, y), set()).add((k, j, how))
     return found
 
 
@@ -926,6 +1010,8 @@ def test_witness_lines_round_trip_and_a_bad_one_names_nothing(tmp_path):
 
 
 @pytest.fixture(scope="module")
+
+
 def _clean_sig(tmp_path_factory):
     _needs_capstone()
     from jadart.signatures import build, save
