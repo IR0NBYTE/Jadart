@@ -213,6 +213,14 @@ class Epoch:
     # of state and nullability (app_snapshot.cc:4178-4183 at 2.18.6). 2.19 packed both
     # into one flags word.
     type_class_id_own: bool = False
+    # Whether a Type's `arguments` is the flattened vector of its class, the
+    # superclasses' arguments first. dart-lang/sdk 7247a1b3b7 ("Avoid
+    # expanding/flattening type arguments vectors in Type objects") made it the class's
+    # own type parameters: object.cc has Type::GetInstanceTypeArguments from
+    # 3.1.0-63.1.beta, the first tag with the change, and not at 3.0.7, where
+    # Type::PrintName still cuts the own ones out of the vector (object.cc:22187-22225
+    # at 3.0.0).
+    type_args_flat: bool = False
     # Through 2.14 a Type's class id is a Smi it points at, the second of four
     # pointers, and the byte of state follows them (UntaggedType, raw_object.h:2519-2530
     # at 2.14.4; TypeDeserializationCluster::ReadFill, clustered_snapshot.cc:3868-3877).
@@ -828,7 +836,8 @@ _PRE_BEHAVIOUR = _PRE_2_19 | {"cidcanonical-2.19", "cidcanonical-3.0",
 _TAGGED_FIRST = _PRE_2_19 | {"cidcanonical-2.19", "cidcanonical-3.0",
                              "cidcanonical-3.1"}
 #: `hash` is UntaggedFunctionType's last pointer through 3.0 and UntaggedAbstractType's
-#: second from 3.1, so `parameter_types` is one slot earlier on these families.
+#: second from 3.1, so `parameter_types` is one slot earlier on these families. They are
+#: also the ones whose Types hold a flattened vector (Epoch.type_args_flat).
 _FTYPE_HASH_LAST = _PRE_2_19 | {"cidcanonical-2.19", "cidcanonical-3.0"}
 #: NullabilityBits narrowed from 2 bits to 1 at 3.5, moving TypeClassIdBits down. 2.18
 #: has the two bits and no flags word for them to shift (Epoch.type_class_id_own).
@@ -865,6 +874,7 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
         td_int8_cid=_td0, td_byte_data_view_cid=_tdv,
         td_stride=(3 if _name in _PRE_2_19 else 4),
         type_class_id_own=(_name in _PRE_2_19),
+        type_args_flat=(_name in _FTYPE_HASH_LAST),
         cid_tag_shift=(16 if _name in _PRE_2_19 else 12),
         cid_tag_bits=(16 if _name in _PRE_2_19 else 20),
         string_hash_first=(_name not in _PRE_2_19),

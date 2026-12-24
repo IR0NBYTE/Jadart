@@ -443,7 +443,8 @@ def test_lift_json_lists_each_callee_with_its_kind_address_and_count():
     assert f["strings"] == [{"text": '"FLUBENCH{async_marker}:"', "pool": "0x96f8"}]
     # a call printed with its arguments cut, `Positioned.directional(...)`
     f = _lift_json("0x23e510")
-    assert "return Positioned.directional(...);" in f["body"]
+    assert ('return Positioned.directional(...);   // x1 holds const TypeArguments{'
+            '"StackParentData"}') in f["body"]
     assert ("Positioned.directional", "direct") in [(c["name"], c["kind"])
                                                      for c in f["calls"]]
     # a virtual call: the selector as printed and no address; a throw stub

@@ -2147,6 +2147,252 @@ def test_a_const_instance_named_like_the_lifters_own_words_stays_its_slot():
         fr.strings[cname], fr.strings[vname] = keep
 
 
+def _stated_fr(pool, objects, types=None, functions=(), doubles=None):
+    """A FillResult whose refs 100 to 199 are Types, 200 to 299 TypeArguments and 300
+    to 399 Closures, each object as fillwalk.Objects reads it back. Classes 600 `int`,
+    601 `Map`, 602 `x1` and 603 `int` again, of another library."""
+    from helpers import _held_fr
+    fr = _held_fr(pool, strings={11: "int", 12: "Map", 13: "x1", 14: "lerp",
+                                 15: "parse"},
+                  classes=[(50, 11, 600, 0), (51, 12, 601, 0), (52, 13, 602, 0),
+                           (53, 11, 603, 0)], doubles=doubles)
+    fr.spans = [(100, 200, 49, "TypeCid"), (200, 300, 47, "TypeArgumentsCid"),
+                (300, 400, 57, "ClosureCid"), (400, 500, 62, "DoubleCid")]
+    fr.objects = dict(objects)
+    fr.types = dict(types or {})
+    fr.functions = list(functions)
+    return fr
+
+
+def _a_type(cid, nullable=False, args=1):
+    """A Type as its fill writes it from 3.5: `type_test_stub`, `hash`, `arguments`,
+    then `flags_` with the class id above the nullability bit and two state bits."""
+    return ("TypeCid", ((cid << 3) | (0 if nullable else 1),), (5, 6, args))
+
+
+def test_a_slot_that_holds_a_double_a_closure_or_a_type_prints_what_it_holds():
+    """`xrefs pool` said what such a slot holds and tier 3 printed `pool_0x...` for it:
+    `fontSize: pool_0xd228` for 20.0, `background: pool_0x7dd8` for the tear-off of
+    `highestSurface`, a slot for the Type a cast names."""
+    fr = _stated_fr(
+        [("ref", 400), ("ref", 300), ("ref", 100), ("ref", 101), ("ref", 102)],
+        {300: ("ClosureCid", (), (1, 1, 1, 70, 1, 9)),
+         100: _a_type(600), 101: _a_type(601, nullable=True, args=200),
+         102: _a_type(600, nullable=True),
+         200: ("TypeArgumentsCid", (2, 0, 0), (1, 100, 102))},
+        types={100: 600, 101: 601, 102: 600}, functions=[(70, 14, 50, 0)],
+        doubles={400: _bits(-20.5)})
+    pm = _held_pool_map(fr)
+    rows = [("ldr", f"x1, [x27, #{0x10 + 8 * i:#x}]") for i in range(5)]
+    rows = [r for i, ld in enumerate(rows) for r in (
+        ld, ("stur", f"w1, [x0, #{0xf + 4 * i:#x}]"))] + [("ret", "")]
+    assert _lift_rows(rows, pool_map=pm) == [
+        "x0.field_0x10 = -20.5;",
+        "x0.field_0x14 = const Closure{function: &lerp};",
+        'x0.field_0x18 = const Type{"int"};',
+        'x0.field_0x1c = const Type{"Map<int, int?>?"};',
+        'x0.field_0x20 = const Type{"int?"};', "return x0;"]
+
+
+def test_a_type_of_dart_3_0_prints_the_arguments_of_its_own_class_only():
+    """Through 3.0 a Type holds the flattened vector, the superclasses' arguments
+    first, and Type::PrintName writes NumTypeParameters() of them from index
+    NumTypeArguments() - NumTypeParameters(). A 2.19.6 app has `AssetImage`, whose
+    vector is the `<AssetBundleImageKey>` of its superclass, and it printed
+    `const Type{"AssetImage<AssetBundleImageKey>"}`: a class with no type parameter."""
+    def texts(flat=True, state=0x20, total=None, names=(11, 12), params=None):
+        # 600 `int`; 601 `Map`, a class with no type parameter under a generic one;
+        # 602 `x1` with one of its own after one inherited; 603 with two of its own
+        vec = lambda *refs: ("TypeArgumentsCid", (len(refs), 0, 0), (1, *refs))
+        objects = {100: _a_type(600), 101: _a_type(600, nullable=True),
+                   102: _a_type(601, args=200), 103: _a_type(602, args=201),
+                   104: _a_type(603, args=201), 105: _a_type(602, args=202),
+                   200: vec(100), 201: vec(100, 101), 202: vec(101, 100, 100),
+                   500: ("TypeParametersCid", (), (700, 1, 1, 1)),
+                   501: ("TypeParametersCid", (), (701, 1, 1, 1))}
+        fr = _stated_fr([("ref", r) for r in (102, 103, 104, 105, 200, 201)], objects,
+                        types={100: 600, 101: 600, 102: 601, 103: 602, 104: 603,
+                               105: 602})
+        fr.spans.append((500, 600, 8, "TypeParametersCid"))
+        fr.type_args_flat = flat
+        fr.class_state = {600: state, 601: state, 602: state, 603: state}
+        fr.class_type_args = {50: (1, 0), 51: (1, 1), 52: (500, 2), 53: (501, 2)}
+        fr.class_type_args.update(total or {})
+        fr.class_type_args.update(params or {})
+        fr.arrays = {700: names[:1], 701: names}
+        h = _held_pool_map(fr).held
+        return [h.lift_value(0x10 + 8 * i) for i in range(6)]
+    vectors = ['const TypeArguments{"int"}', 'const TypeArguments{"int, int?"}']
+    assert texts() == ['const Type{"Map"}', 'const Type{"x1<int?>"}',
+                       'const Type{"int<int, int?>"}', 'const Type{"x1<int>"}', *vectors]
+    # ...where the same objects of 3.1 state all of each vector
+    assert texts(flat=False) == [
+        'const Type{"Map<int>"}', 'const Type{"x1<int, int?>"}',
+        'const Type{"int<int, int?>"}', 'const Type{"x1<int?, int, int>"}', *vectors]
+    # A class that is not type finalized, one that does not say how many arguments it
+    # has, one the fill read no numbers of: the slot stays. So does one whose numbers
+    # do not fit the vector, and one whose TypeParameters names are not an Array read.
+    keep = [None, None, None, None, *vectors]
+    assert texts(state=0x10) == keep
+    assert texts(total={50: (1, -1), 51: (1, -1), 52: (500, -1), 53: (501, -1)}) == keep
+    assert texts(total={51: (1, 2), 52: (500, 4), 53: (501, 1)}) == keep
+    assert texts(params={51: (300, 1), 52: (502, 2), 53: (100, 2)}) == keep
+    fr = _stated_fr([("ref", 102)], {102: _a_type(601, args=200),
+                                     100: _a_type(600), 200: (
+                                         "TypeArgumentsCid", (1, 0, 0), (1, 100))},
+                    types={100: 600, 102: 601})
+    fr.type_args_flat = True
+    assert _held_pool_map(fr).held.lift_value(0x10) is None
+
+
+def test_a_nullable_dynamic_void_or_null_prints_no_question_mark():
+    """Dart writes `Null`, `dynamic` and `void`, whose Types are nullable, with no
+    `?` (AbstractType::NullabilitySuffix). `Null?` was printed for the first."""
+    from helpers import _held_fr
+    fr = _held_fr([("ref", r) for r in (100, 101, 102, 103)],
+                  strings={11: "Null", 12: "dynamic", 13: "void"},
+                  classes=[(50, 11, 600, 0), (51, 12, 601, 0), (52, 13, 602, 0),
+                           (53, 11, 603, 0)])
+    fr.spans = [(100, 200, 49, "TypeCid")]
+    fr.objects = {100 + i: _a_type(600 + i, nullable=True) for i in range(4)}
+    fr.types = {100 + i: 600 + i for i in range(4)}
+    fr.class_library = {50: 60, 53: 61}
+    fr.library_urls = {60: "dart:core", 61: "package:a/a.dart"}
+    h = _held_pool_map(fr).held
+    assert [h.lift_value(0x10 + 8 * i) for i in range(4)] == [
+        'const Type{"Null"}', 'const Type{"dynamic"}', 'const Type{"void"}',
+        'const Type{"Null?"}']
+
+
+def test_the_fixture_prints_the_tear_off_and_the_double_its_source_has():
+    """material_color_utilities 0.13.0, lib/dynamiccolor/material_dynamic_colors.dart:
+    `outlineVariant = DynamicColor.fromPalette(name: 'outline_variant', ..., background:
+    MaterialDynamicColors.highestSurface, contrastCurve: ...)` at line 206, and `shadow
+    = DynamicColor.fromPalette(..., tone: (s) => 0)` at 214, a closure that returns the
+    double 0. The body printed `background: pool_0x7dd8` and `return pool_0x5140;`."""
+    _needs_capstone()
+    import jadart
+    (fn,) = jadart.decompile(CLEAN, "0x18a1e8")        # init:outlineVariant
+    assert fn["body"][-1].strip() == (
+        'return DynamicColor.fromPalette(NULL, "outline_variant", t1, t2, background: '
+        "const Closure{function: &highestSurface}, contrastCurve: t0);"), fn["body"]
+    (fn,) = jadart.decompile(CLEAN, "0x2b7644")        # the `tone` of shadow
+    assert [ln.strip() for ln in fn["body"]] == ["return 0.0;"], fn["body"]
+
+
+def test_guard_a_slot_prints_only_what_the_snapshot_states_of_it():
+    """Each of these stays `pool_0x...`: the text would be a guess, or two objects
+    would print as one value and a join of them would lose the branch."""
+    def slots(objects, types=None, functions=(), pool=None, doubles=None):
+        fr = _stated_fr(pool or [("ref", r) for r in sorted(objects)], objects,
+                        types=types, functions=functions, doubles=doubles)
+        h = _held_pool_map(fr).held
+        return [h.lift_value(0x10 + 8 * i) for i in range(len(fr.pool))]
+    lerp, parse = (70, 14, 50, 0), (71, 15, 50, 0)
+    # two closures of one function, and two of functions that share a name
+    two = {300: ("ClosureCid", (), (1, 1, 1, 70, 1, 9)),
+           301: ("ClosureCid", (), (1, 1, 1, 70, 8, 9))}
+    assert slots(two, functions=[lerp]) == [None, None]
+    assert slots({**two, 301: ("ClosureCid", (), (1, 1, 1, 71, 1, 9))},
+                 functions=[lerp, (71, 14, 51, 0)]) == [None, None]
+    # ...where two with different names print, and one slot named twice is one object
+    assert slots({**two, 301: ("ClosureCid", (), (1, 1, 1, 71, 1, 9))},
+                 functions=[lerp, parse]) == ["const Closure{function: &lerp}",
+                                              "const Closure{function: &parse}"]
+    assert slots(two, functions=[lerp], pool=[("ref", 300), ("ref", 300)]) == [
+        "const Closure{function: &lerp}"] * 2
+    # a closure whose function has no name, or with no function among its refs
+    assert slots({300: ("ClosureCid", (), (1, 1, 1, 72, 1, 9))},
+                 functions=[lerp]) == [None]
+    # two classes of one name: `int` of one library is not `int` of another
+    assert slots({100: _a_type(600), 101: _a_type(603)},
+                 types={100: 600, 101: 603}) == [None, None]
+    # a class id the fill did not read, a legacy type, a class with no name
+    assert slots({100: _a_type(600)}, types={100: 601}) == [None]
+    assert slots({100: ("TypeCid", ((600 << 4) | 2,), (5, 6, 1))},
+                 types={100: 600}) == [None]
+    assert slots({100: _a_type(650)}, types={100: 650}) == [None]
+    # a vector with an element that is no Type, and one of another length than it says
+    assert slots({100: _a_type(601, args=200),
+                  200: ("TypeArgumentsCid", (2, 0, 0), (1, 100, 300))},
+                 types={100: 601}, pool=[("ref", 100)]) == [None]
+    assert slots({100: _a_type(601, args=200),
+                  200: ("TypeArgumentsCid", (3, 0, 0), (1, 100, 100))},
+                 types={100: 601}, pool=[("ref", 100)]) == [None]
+    # a type that names itself ends
+    assert slots({100: _a_type(601, args=200),
+                  200: ("TypeArgumentsCid", (1, 0, 0), (1, 100))},
+                 types={100: 601}, pool=[("ref", 100)]) == [None]
+    # a NaN no literal gives, a slot that is no ref, an offset that is no slot
+    assert slots({}, pool=[("ref", 400), ("imm", 5)],
+                 doubles={400: 0x7FF8000000000001}) == [None, None]
+    # a function named as the lifter names a register keeps the slot in the body. A
+    # class so named does not: a Type's name is in quotes, where no rule reads a word
+    fr = _stated_fr([("ref", 300), ("ref", 100)],
+                    {300: ("ClosureCid", (), (1, 1, 1, 70, 1, 9)), 100: _a_type(602)},
+                    types={100: 602}, functions=[(70, 13, 50, 0)])
+    pm = _held_pool_map(fr)
+    assert pm.held.lift_value(0x10) == "const Closure{function: &x1}"
+    assert _lift_rows([("ldr", "x0, [x27, #0x10]"), ("ldr", "x1, [x27, #0x18]"),
+                       ("stur", "w1, [x0, #7]"), ("ret", "")], pool_map=pm) == [
+        'pool_0x10.field_0x8 = const Type{"x1"};', "return pool_0x10;"]
+
+
+def test_a_slot_that_holds_a_vector_of_types_prints_the_types():
+    """The type argument of `<int>[]` or of `f<int>(...)` is a TypeArguments in the
+    pool, and the body printed `pool_0x810` for it. A vector prints its types
+    where each is a Type the snapshot states; one with a type parameter in it, or one
+    a second vector of the pool spells alike, keeps its slot."""
+    vec = lambda *refs: ("TypeArgumentsCid", (len(refs), 0, 0), (1, *refs))
+    objects = {100: _a_type(600), 101: _a_type(600, nullable=True),
+               102: _a_type(603), 200: vec(100, 101), 201: vec(100, 300),
+               202: vec(100), 203: vec(102),
+               300: ("ClosureCid", (), (1, 1, 1, 70, 1, 9))}
+    fr = _stated_fr([("ref", r) for r in (200, 201, 202, 203)], objects,
+                    types={100: 600, 101: 600, 102: 603})
+    h = _held_pool_map(fr).held
+    assert [h.lift_value(0x10 + 8 * i) for i in range(4)] == [
+        'const TypeArguments{"int, int?"}', None, None, None]
+    assert _lift_rows([("ldr", "x0, [x27, #0x10]"), ("ret", "")],
+                      pool_map=_held_pool_map(fr)) == [
+        'return const TypeArguments{"int, int?"};']
+
+
+def test_the_fixture_prints_the_type_argument_its_source_writes():
+    """tests/fixtures/app/lib/constructs.dart, lines 67 and 88: `final out = <int>[];`
+    and `benchFirstOrDefault<int>(seed.codeUnits, -1)`."""
+    _needs_capstone()
+    import jadart
+    (fn,) = jadart.decompile(CLEAN, "0x1ee9f0")         # benchDecodeFlag
+    assert 'var t1 = _GrowableList@0150898.(const TypeArguments{"int"}, 0);' in [
+        ln.strip() for ln in fn["body"]], fn["body"]
+    (fn,) = jadart.decompile(CLEAN, "benchRunAll")
+    assert 'var t8 = benchFirstOrDefault(const TypeArguments{"int"}, t7, -1);' in [
+        ln.strip() for ln in fn["body"]], fn["body"]
+
+
+def test_two_slots_of_one_double_join_and_two_closures_do_not():
+    """A Double is its value, so two slots that hold 20.0 are one value at a join. Two
+    Closures are two objects: where the arms load different ones the body keeps the
+    branch."""
+    fr = _stated_fr(
+        [("ref", 400), ("ref", 401), ("ref", 300), ("ref", 301)],
+        {300: ("ClosureCid", (), (1, 1, 1, 70, 1, 9)),
+         301: ("ClosureCid", (), (1, 1, 1, 71, 1, 9))},
+        functions=[(70, 14, 50, 0), (71, 15, 50, 0)],
+        doubles={400: _bits(20.0), 401: _bits(20.0)})
+    pm = _held_pool_map(fr)
+
+    def arms(a, b):
+        return _lift_rows([("cmp", "x1, x2"), ("b.eq", "#0x10"),
+                           ("ldr", f"x0, [x27, #{a:#x}]"), ("b", "#0x14"),
+                           ("ldr", f"x0, [x27, #{b:#x}]"), ("ret", "")], pool_map=pm)
+    assert arms(0x10, 0x18) == ["return 20.0;"]
+    assert arms(0x20, 0x28) == [
+        "var t0;", "if (x1 != x2) {", "t0 = const Closure{function: &lerp};",
+        "} else {", "t0 = const Closure{function: &parse};", "}", "return t0;"]
+
+
 def test_a_frame_or_stack_slot_is_spelled_at_the_offset_it_reads():
     """A frame or stack slot that fell through to the generic field spelling printed
     with the heap object's tag bias, `ldr x0, [x29, #0x10]` as `FP.field_0x11` and

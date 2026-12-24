@@ -37,6 +37,13 @@ _ENUM_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}\Z")
 #: carries its library's key after an `@`.
 _PRIVATE_ENUM = re.compile(r"_Enum(?:@\d+)?\Z")
 _PRIVATE_NAME = re.compile(r"_name(?:@\d+)?\Z")
+#: The clusters `lift_value` reads back, and the longest vector of types it spells.
+_STATED = ("ClosureCid", "TypeCid", "TypeArgumentsCid")
+_VECTOR = 8
+#: The ref of null: the first base object of every snapshot (vmstubs.NULL_REF).
+_NULL_REF = 1
+#: A class name a Type prints by: an identifier, with the key of a private one.
+_TYPE_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}(?:@\d+)?\Z")
 
 
 def double_text(bits: int):
@@ -79,6 +86,7 @@ class Holdings:
         self._texts = {}
         self._tables = None
         self._groups = None
+        self._stated_texts = None
 
     # -- the slot ---------------------------------------------------------------------
 
@@ -172,6 +180,188 @@ class Holdings:
         # Two objects can spell alike (an unboxed field prints `?`); a lift that met both
         # would join them as one value, so a text that names more than one stays a slot.
         return got if got is not None and not self._alike(val, got) else None
+
+    def lift_value(self, off: int):
+        """The text a load of slot `off` into a general register prints where the slot
+        names a Double, a const Closure, or a Type or a vector of types the snapshot
+        states in full, else None. `lift_object` is asked first, for a const instance.
+
+        A Double is its value, which two slots that spell alike share. The others are
+        objects, and a text two of them in the pool have is given to neither,
+        as for an instance: a lift that met both would join them as one value."""
+        idx = self.index(off)
+        if idx is None:
+            return None
+        kind, val = self.fr.pool[idx]
+        if kind != "ref":
+            return None
+        bits = getattr(self.fr, "doubles", {}).get(val)
+        if bits is not None:
+            return double_text(bits)
+        got = self._stated(val)
+        if got is None:
+            return None
+        if self._stated_texts is None:
+            texts: dict = {}
+            for k, v in self.fr.pool:
+                if k == "ref":
+                    t = self._stated(v)
+                    if t is not None:
+                        texts.setdefault(t, set()).add(v)
+            self._stated_texts = texts
+        return got if len(self._stated_texts.get(got, ())) == 1 else None
+
+    def _cluster(self, ref: int):
+        """(cluster name, scalars, refs) of `ref` where it is a Closure, a Type or a
+        TypeArguments, read back from the snapshot (fillwalk.Objects), else None."""
+        span = self._span(ref)
+        if span is None or span[3] not in _STATED:
+            return None
+        got = (getattr(self.fr, "objects", None) or {}).get(ref)
+        return got if got is not None and got[0] == span[3] else None
+
+    def _stated(self, ref: int):
+        """What a const Closure, a Type or a TypeArguments is, as text, or None where
+        the snapshot does not state all of it."""
+        key = ("stated", ref)
+        if key not in self._texts:
+            self._texts[key] = None
+            obj = self._cluster(ref)
+            if obj is not None and obj[0] == "ClosureCid":
+                self._texts[key] = self._closure_text(obj)
+            elif obj is not None and obj[0] == "TypeCid":
+                got = self._type_text(ref, 0)
+                # Quoted: `int?` and `Map<K, V>` are no expressions, and nothing that
+                # reads the line reads a word inside a literal.
+                self._texts[key] = None if got is None else f'const Type{{"{got}"}}'
+            elif obj is not None:
+                vec = self._vector(ref, 0)
+                self._texts[key] = (None if vec is None else
+                                    f'const TypeArguments{{"{", ".join(vec)}"}}')
+        return self._texts[key]
+
+    def _closure_text(self, obj):
+        """A Closure by its function. Of the refs a Closure writes (raw_object.h:3114-3138
+        at 3.12.2: three TypeArguments, `function`, `context`, `hash`) only `function`
+        can be a Function, so the one ref that is a Function with a name is it."""
+        fname = self._tab()["fname"]
+        fns = [r for r in obj[2] if fname.get(r)]
+        return f"const Closure{{function: &{fname[fns[0]]}}}" if len(fns) == 1 else None
+
+    def _type_text(self, ref: int, depth: int):
+        """A Type as Dart writes it: `int`, `String?`, `Map<String, int>`.
+
+        The class is the one `flags_` names (fillwalk._fill_type). Bit 0 of `flags_` is
+        NullabilityBit from 3.5 and the two low bits are NullabilityBits before
+        (raw_object.h:2973 at 3.12.2, :2632 at 2.19.6), 0 for nullable and 1 for
+        non-nullable (object.h:1195-1198, :990-993 at 2.19.6); a third value is a legacy
+        type and is not spelled. The shift is not handed to this class, so it is the one
+        of 3 and 4 that gives the class id the fill read, and where both or neither do
+        nothing is printed.
+
+        `arguments` is the one ref of a Type that can be a TypeArguments
+        (raw_object.h:2999, :2656 at 2.19.6). With none the class is written alone, as
+        Dart writes a raw type. A vector is spelled where each element that is written
+        is such a Type; which elements are is `_own_args`."""
+        obj = self._cluster(ref)
+        if obj is None or obj[0] != "TypeCid" or len(obj[1]) != 1 or depth > _DEPTH:
+            return None
+        t = self._tab()
+        cid = self.fr.types.get(ref)
+        flags = obj[1][0]
+        shifts = [s for s in (3, 4) if (flags >> s) & 0xFFFFF == cid]
+        cls = t["by_cid"].get(cid) if cid is not None else None
+        name = t["cname"].get(cls)
+        if len(shifts) != 1 or not name or not _TYPE_NAME.match(name):
+            return None
+        null = flags & ((1 << (shifts[0] - 2)) - 1)
+        if null > 1:
+            return None
+        vectors = [r for r in obj[2] if self._cluster(r) is not None
+                   and self._cluster(r)[0] == "TypeArgumentsCid"]
+        if len(vectors) > 1:
+            return None
+        if vectors:
+            elems = self._own_args(cls, cid, self._elements(vectors[0]))
+            if elems is None or len(elems) > _VECTOR:
+                return None
+            args = [self._type_text(r, depth + 1) for r in elems]
+            if None in args:
+                return None
+            if args:
+                name += f"<{', '.join(args)}>"
+        return name if null or self._no_suffix(cls, name) else name + "?"
+
+    def _no_suffix(self, cls: int, name: str) -> bool:
+        """Whether Dart writes no `?` after this class though its Type is nullable:
+        dynamic, void and Null (AbstractType::NullabilitySuffix, object.cc:22241 at
+        3.12.2, :20839 at 2.19.6). No class of an app can be named by the first two
+        words, and Null is the one of dart:core."""
+        if name in ("dynamic", "void"):
+            return True
+        urls = getattr(self.fr, "library_urls", None) or {}
+        lib = (getattr(self.fr, "class_library", None) or {}).get(cls)
+        return name == "Null" and urls.get(lib) == "dart:core"
+
+    def _elements(self, ref: int):
+        """The element refs of a TypeArguments, or None. Its fill writes the length,
+        the hash, the nullability, `instantiations` and then the elements
+        (app_snapshot.cc:1569-1577 at 3.12.2, :870-880 at 2.19.6)."""
+        obj = self._cluster(ref)
+        if obj is None or obj[0] != "TypeArgumentsCid" or not obj[1]:
+            return None
+        elems = obj[2][1:]
+        return elems if len(elems) == obj[1][0] else None
+
+    def _own_args(self, cls: int, cid: int, elems):
+        """The elements of a Type's vector that Dart writes after the class name.
+
+        From 3.1 the vector holds the class's own type parameters and all of it is
+        written. Through 3.0 it is the flattened vector, the arguments of the
+        superclasses first, and Type::PrintName writes `NumTypeParameters()` elements
+        from index `NumTypeArguments() - NumTypeParameters()` where the class is type
+        finalized (object.cc:22187-22225 at 3.0.0, :21951-21989 at 2.19.6; the change
+        is Epoch.type_args_flat). So `AssetImage`, which has no type parameter and
+        whose vector is that of `ImageProvider<AssetBundleImageKey>`, is written alone.
+
+        There the three numbers must be stated: the loading state in the class's
+        state bits (kClassLoadingPos = 4, two bits, kTypeFinalized = 2: object.h:1883
+        and raw_object.h:963-975 at 2.19.6, the same at 3.0.7), `num_type_arguments`,
+        and the length of the `names` of its TypeParameters (TypeParameters::Length,
+        object.cc:6303 at 2.19.6), which is its first pointer (raw_object.h:2597). A
+        class with no TypeParameters has none of its own. Else None."""
+        if elems is None or not elems:
+            return None
+        if not getattr(self.fr, "type_args_flat", False):
+            return elems
+        params, total = (getattr(self.fr, "class_type_args", None) or {}).get(
+            cls, (None, -1))
+        state = (getattr(self.fr, "class_state", None) or {}).get(cid)
+        if params is None or state is None or (state >> 4) & 3 != 2:
+            return None
+        if params == _NULL_REF:
+            own = 0
+        else:
+            span = self._span(params)
+            obj = (getattr(self.fr, "objects", None) or {}).get(params)
+            if (span is None or span[3] != "TypeParametersCid" or obj is None
+                    or obj[0] != span[3] or len(obj[2]) != 4):
+                return None
+            names = (getattr(self.fr, "arrays", None) or {}).get(obj[2][0])
+            if names is None:
+                return None
+            own = len(names)
+        if not 0 <= own <= total <= len(elems):
+            return None
+        return elems[total - own:total]
+
+    def _vector(self, ref: int, depth: int):
+        """The types of a TypeArguments, each as `_type_text` spells it, or None."""
+        elems = self._elements(ref)
+        if elems is None or not 0 < len(elems) <= _VECTOR:
+            return None
+        out = [self._type_text(r, depth) for r in elems]
+        return None if None in out else out
 
     def _alike(self, ref: int, text: str) -> bool:
         """Whether another instance a slot names spells as `ref` does. Only an instance

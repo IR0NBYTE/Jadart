@@ -10167,7 +10167,25 @@ class Lifter:
                 self._held_refs.add(text)
                 self.pool_vals.add(text)
                 return V(text, P_ATOM)
+            got = self._pool_value(held, off)
+            if got is not None:
+                return got
         return V(f"pool_0x{off:x}", P_ATOM)
+
+    def _pool_value(self, held, off: int):
+        """A slot that holds a Double, a const Closure or a Type, as the value it is
+        (held.Holdings.lift_value), or None. A Double prints as the number: the register
+        holds the box, and a Dart value is printed by what it is, as a Smi is."""
+        text = held.lift_value(off)
+        if text is None:
+            return None
+        if text[:6] != "const ":
+            return V(text, P_UNARY if text[:1] == "-" else P_ATOM)
+        if _spells_own(_STATED_LABEL.sub("", text)):
+            return None
+        self._held_refs.add(text)
+        self.pool_vals.add(text)
+        return V(text, P_ATOM)
 
     def _known32(self, tok: str, v: V) -> str:
         """What a 32-bit comparison knows of an operand beyond its value (`_cond32`):
@@ -20893,6 +20911,8 @@ def _own_words():
 
 _OWN_WORD = _own_words()
 _WORD_RE = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*")
+#: What held.py writes itself before the name of a Closure's function.
+_STATED_LABEL = re.compile(r"^const Closure\{function: &")
 #: The label held.py gives a field the snapshot does not name, `{field_0x8: ?}`, and the
 #: null it prints for a field that holds the null object. They are its own spellings, not
 #: words from the binary. No rule here reads a field without the dot before it

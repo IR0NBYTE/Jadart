@@ -40,6 +40,9 @@ can be searched for and counted.
 | `continue L_0x248;` | such a jump back to the top of the loop labelled `L_0x248:` |
 | `runtime_0x470(...)` | a call into the VM runtime, named by its slot in the thread |
 | `pool_0x9760` | an object pool entry that resolves to no name |
+| `const Closure{function: &lerp}` | the closure of a function, from the pool: a tear-off |
+| `const Type{"Map<String, int>?"}` | a Type the pool holds |
+| `const TypeArguments{"int, String"}` | a vector of type arguments the pool holds |
 | `f();  // no code` | a function the snapshot lists with no body in the binary |
 | `TRUNCATED` | a function of more than 4,000 instructions, cut there by `export` and `decompile`; `lift` and `disasm` print all of it |
 | `padLeft~(...)` | a name matched from a reference build with `--sigs`, not read here |
@@ -215,6 +218,28 @@ A constant stored to a field prints as the word the machine stores, and a note g
 the integer it is if the slot holds a tagged Smi: `x1.field_0xc = 8;   // 4 if Smi`.
 Under compressed pointers a tagged slot of an object is four bytes, so an eight-byte
 store into one is an unboxed number and has no note: `x1.field_0x10 = 32;` is 32.
+
+## Constants
+
+A value loaded from the object pool prints as what the snapshot says the slot holds:
+
+- a String quoted, a const instance as `const Duration{field_0x8: ?}` and an enum value
+  as `Brightness.light`;
+- a boxed double as the number, `20.0`. The register holds the box, and the line prints
+  the Dart value, as it does for a Smi;
+- a const closure as `const Closure{function: &highestSurface}`, the tear-off of that
+  function;
+- a Type as `const Type{"String?"}` or `const Type{"Map<String, int>"}`: the class
+  the Type names, `?` where it is nullable, and its type arguments where each is such
+  a Type;
+- a vector of type arguments as `const TypeArguments{"int, String"}`, which is the
+  `<int, String>` of a generic call or of a list or map literal.
+
+Anything else stays `pool_0x<offset>`, and `jadart xrefs FILE pool 0x<offset>` says
+what is known of it. So does a Type or a vector with a type parameter or a function
+type in it, a closure whose function has no name, and a Type, a vector or a closure
+whose text a second object in the pool would also print: two objects under one text
+would read as one value where the code picks between them.
 
 ## Comparisons
 

@@ -245,6 +245,11 @@ class FillResult:
     #: same lengths into Cluster.lengths. The fill stays in step whatever the alloc said,
     #: so G17 compares them.
     sized_lengths: dict = field(default_factory=dict)
+    #: Class ref -> (its `type_parameters` ref, num_type_arguments as the class states
+    #: it, -1 where it does not).
+    class_type_args: dict = field(default_factory=dict)
+    #: Whether a Type's `arguments` is the flattened vector (Epoch.type_args_flat).
+    type_args_flat: bool = False
     _names: object = field(default=None, repr=False, compare=False)
 
     @property
@@ -356,6 +361,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     objects = Objects(st.data, epoch)
     simd128: dict = {}
     class_fields: dict = {}
+    class_type_args: dict = {}
     pool_behavior: dict = {}
     functions: list = []
     fields: list = []
@@ -542,7 +548,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             _fill_class(st, cl, classes, class_sizes, class_library, class_unboxed,
                         class_state, class_interfaces, class_fields, meta["cscript"],
                         1 << epoch.cid_tag_bits,
-                        getattr(epoch, "class_user_name", False))
+                        getattr(epoch, "class_user_name", False), class_type_args)
         elif cl.name == "TypeCid":
             if getattr(epoch, "type_class_id_ref", False):
                 grammar = ("refs", 4, (B,))
@@ -612,7 +618,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       ftype_counts=meta["fcount"],
                       arrays=arrays, doubles=doubles, simd128=simd128,
                       instances=instances, objects=objects, class_fields=class_fields,
-                      pool_behavior=pool_behavior,
+                      pool_behavior=pool_behavior, class_type_args=class_type_args,
+                      type_args_flat=getattr(epoch, "type_args_flat", False),
                       spans=[(cl.start_ref, cl.start_ref + cl.count, cl.cid, cl.name)
                              for cl in clusters],
                       base_first_ref=base.first_ref if base is not None else 0,
@@ -865,7 +872,8 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
 
 def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unboxed=None,
                 class_state=None, class_interfaces=None, class_fields=None,
-                class_script=None, top_level: int = 1 << 20, user_name: bool = False):
+                class_script=None, top_level: int = 1 << 20, user_name: bool = False,
+                class_type_args=None):
     for i in range(cl.count):
         refs = [st.read_ref_id() for _ in range(15 if user_name else 13)]
         if user_name:
@@ -893,7 +901,9 @@ def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unb
             # cross-checkable against the INSTANCE cluster's alloc-pass pair (see verify.py)
             class_sizes[class_id & 0xFFFFFFFF] = (instance_size, next_field_offset)
         st.read_int()   # type_args_offset
-        st.read_int()   # num_type_arguments (int16)
+        num_type_arguments = st.read_int()   # int16
+        if class_type_args is not None:
+            class_type_args[cl.start_ref + i] = (refs[8], num_type_arguments)
         st.read_int()   # num_native_fields (uint16)
         if user_name:
             # And its two token positions are written in an AOT snapshot too

@@ -1655,7 +1655,8 @@ def test_every_dispatch_receiver_on_the_clean_build_is_where_the_pass_says():
     assert where == {"x1": 2142, "other": 523, "stack": 660, "none": 6}, where
     for name, want, wrong in (
             ("_deactivateRecursively", "a0.sel_m0xfd8(", "pool_0x2a00."),
-            ("markNeedsBuild", "sel_0x498d(pool_0x2ab8, ", "pool_0x818.")):
+            ("markNeedsBuild", "sel_0x498d(const TypeArguments{"
+             '"_RenderObjectSemantics@27266271"}, ', "pool_0x818.")):
         body = [ln for f in jadart.decompile(CLEAN, name) for ln in f["body"]]
         assert any(want in ln for ln in body), body
         assert not any(wrong in ln for ln in body), body

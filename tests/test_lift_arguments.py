@@ -57,7 +57,7 @@ def test_tier3_reconstructs_call_arguments():
     assert m, body
     got = [a.strip() for a in m.group(1).split(",")]
     assert len(got) == 3, got
-    assert got[0].startswith("pool_"), got                 # the <int> type-arguments vector
+    assert got[0] == 'const TypeArguments{"int"}', got     # the <int>, by value
     assert got[2] == "-1", got                             # the fallback, straight from source
     # and `items` is the codeUnits view allocated two lines earlier, named at its definition
     assert re.search(rf"^\s*var {re.escape(got[1])} = \w", body, re.M), body
