@@ -987,7 +987,8 @@ def test_tagwatch_recorded_table_matches_the_registry():
     from jadart import versions
     tw = _tagwatch()
     table, acked = tw.load_table(), tw.load_acknowledged()
-    for tag in ("3.14.0", "3.14.1", "3.14.2", "3.14.3", "3.14.4", "3.14.0-315.3.beta"):
+    for tag in ("3.14.0", "3.14.1", "3.14.2", "3.14.3", "3.14.4", "3.14.5",
+                "3.14.0-315.3.beta"):
         assert table[tag] == DART_3_14_BETA, tag
     assert table["3.13.0"] == DART_3_13 and table["2.19.6"]
     # Flutter 3.7.0 to 3.7.8 ship Dart 2.19.0 to 2.19.5, which the floor now covers.
@@ -1052,3 +1053,23 @@ def test_bench_the_release_holds_the_memory_of_a_workload_spread_over_every_core
     assert note is None and len(failures) == 1, failures
     assert failures[0].startswith("bench: exportobf peak RSS"), failures
     assert "release 1.5.0" in failures[0], failures
+
+
+def test_identify_needs_no_list_of_tags(monkeypatch, capsys):
+    """`sdk_source.py --identify HASH` alone looks the hash up in the recorded table,
+    with no network, before it hashes anything. The refusal of an unknown version
+    prints this command, so it has to run as printed."""
+    import urllib.request
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import sdk_source
+
+    def no_network(*a, **k):
+        raise AssertionError("identify reached for the network")
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    assert sdk_source.main(["--identify", "413824795eb22e1d23e2f5b9bec5c0f8"]) == 0
+    assert capsys.readouterr().out.split("\n")[:2] == [
+        "Dart 3.15.0-235.1.beta", "Dart 3.15.0-235.2.beta"]
+    assert sdk_source.identify_anywhere(KNOWN_HASH, online=False) == [
+        "Dart 3.12.1", "Dart 3.12.2"]
+    assert sdk_source.main(["--identify", "0" * 32, "--offline"]) == 1
+    assert "--flutter VERSION" in capsys.readouterr().out

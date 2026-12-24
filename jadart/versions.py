@@ -383,7 +383,7 @@ _RELEASES = {
     "41be3daaabd524b8aa7423bc24584957": "3.12.0",
     "ace654289f5abc240509fc941453ebc5": "3.12.1 to 3.12.2",
     "0451907c2eaa8467e848c0067bfe8ed4": "3.13.0 to 3.13.7",
-    "6b959e9909a17b8e29b0663a6d99e646": "3.14.0 to 3.14.4",
+    "6b959e9909a17b8e29b0663a6d99e646": "3.14.0 to 3.14.5",
 }
 
 #: Hashes seen in a real app and not placed. The features string of this one has
@@ -393,6 +393,50 @@ _RELEASES = {
 _UNIDENTIFIED = {
     "853774151675607809640123f1ab2cab": "Dart 3.5.x-3.8.x dev, arm64 android (com.open_usos)",
 }
+
+#: Released Dart tags jadart does not read, by the hash they write: every stable and
+#: beta tag from 2.19.0 on that is recorded in tools/tagwatch_hashes.json and has no
+#: entry above. They are here so that a refusal can name the release. A test holds this
+#: table to that file.
+_NOT_READ = {
+    "8860f13fdeacf945548b94e3293739dc": "3.0.0-218.1.beta",
+    "618084be871d017013dc342a8ecadba6":
+        "3.0.0-290.1.beta 3.0.0-290.2.beta 3.0.0-290.3.beta",
+    "36b0375d284ee2af0d0fffc6e6e48fde": "3.1.0-63.1.beta",
+    "16ad76edd19b537bf6ea64fdd31977a7": "3.1.0-163.1.beta",
+    "b63f41229f2d3db31322b62c3d39978a": "3.2.0-42.1.beta 3.2.0-42.2.beta",
+    "fd89ca26d38c62af5c097a16d3418736": "3.2.0-134.1.beta",
+    "f105cf3d66970fb41bf76f12d9b38f6d": "3.2.0-210.1.beta",
+    "2445dfd4be914b9035e6646f36970b3c": "3.3.0-91.1.beta",
+    "2fbca81aa1c7c6f0f5181417a7970d07": "3.3.0-279.1.beta",
+    "de526b6b436ed4145f228d96208f3c94": "3.4.0-99.1.beta",
+    "75f170bc3de3cc2026e3e159bef60351": "3.4.0-190.1.beta 3.4.0-190.2.beta",
+    "ee17e0dcd4903f37202fce913d63a7b8": "3.5.0-180.2.beta 3.5.0-180.3.beta",
+    "13fc296ae53a2c88d454ab149588c7bb": "3.6.0-149.3.beta",
+    "8d97f46f9e092e886d13bfafe3fc7004": "3.6.0-216.1.beta",
+    "97f52ee782b130538ba1dca8de3ad8b2": "3.7.0-209.1.beta",
+    "0a841ba78a1c491593464ebbc79a6bbb": "3.8.0-70.1.beta",
+    "3a2ef32389087437ce26ed8546143b8b": "3.8.0-171.1.beta 3.8.0-171.2.beta",
+    "23d3f13db16f63a2bdfdd5a7b1a0cf4a":
+        "3.8.0-278.1.beta 3.8.0-278.2.beta 3.8.0-278.3.beta",
+    "b3e43f5515d5dccf94e318501ab449d2": "3.9.0-100.2.beta",
+    "478acceee22b35bdc3f900f25fbf034e": "3.9.0-196.1.beta",
+    "9aae8d42a3210e23500dab9059c4c7d3": "3.10.0-75.1.beta 3.10.0-75.2.beta",
+    "c028881d8dd895fcffd491d564385ec3": "3.10.0-162.1.beta",
+    "fccec22a373dd8145ab65f9e025d1efc": "3.11.0-93.1.beta 3.11.0-93.2.beta",
+    "c7a14e8e2a87c24124d24f8c78ffdfa6": "3.11.0-200.1.beta",
+    "a59a308cdeae331199cd983d24e81440": "3.12.0-113.1.beta 3.12.0-113.2.beta",
+    "fccb1c9c3827207e1a0cd08e410ae81b": "3.12.0-210.1.beta 3.12.0-210.2.beta",
+    "0e09f558782dbc8f6f1f0b637445f2e9": "3.13.0-103.1.beta",
+    "14a89e27c9943d9a3ccf3fedc7e9261c": "3.13.0-167.1.beta",
+    "7a1ea3f6f5cf1089a7f6e55d7f20dbfd": "3.14.0-95.1.beta 3.14.0-95.2.beta",
+    "6c91ad5a9463a69a8895df0faf7c02dc": "3.14.0-211.1.beta",
+    "3d20a5ddcccc3190bf086bc37d678162": "3.15.0-118.1.beta",
+    "413824795eb22e1d23e2f5b9bec5c0f8": "3.15.0-235.1.beta 3.15.0-235.2.beta",
+}
+#: The newest tag the two tables know, which bounds what "no release writes this hash"
+#: can mean.
+NEWEST_TAG_KNOWN = "3.15.0-235.2.beta"
 
 # Epoch families that are identified but not claimed. An entry here keeps its hash in the
 # registry, so the failure names the release, and gets an empty grammar set, so nothing
@@ -617,3 +661,54 @@ def _release_order(dart: str) -> tuple:
 def known_epochs() -> list[Epoch]:
     """Every registered epoch, oldest Dart release first."""
     return sorted(_EPOCHS.values(), key=lambda e: _release_order(e.dart))
+
+
+REPOSITORY = "https://github.com/IR0NBYTE/Jadart"
+
+
+def place_unknown(version_hash: str) -> list:
+    """What is known about a hash with no entry, and what its owner can do: the lines
+    of the unknown-epoch refusal after its first.
+
+    Three cases, told apart by what the tables prove. A hash a released tag writes is
+    named; where every such tag is later than the newest release read, the build is
+    newer than this jadart, and otherwise it is a beta from between releases that are
+    read. Any other hash is no stable or beta release from 2.19.0 to NEWEST_TAG_KNOWN,
+    which leaves an older or a later release, or a build that is not a release. Nothing
+    here says which, so the text does not either."""
+    known = known_epochs()
+    lo = (known[0].releases or known[0].dart).split()[0]
+    hi = (known[-1].releases or known[-1].dart).split()[-1]
+    lines = [f"jadart reads Dart {lo} through {hi} (`jadart --version` lists every "
+             f"release)."]
+    tags = _NOT_READ.get(version_hash, "").split()
+    update = (f"Get the newest jadart ({REPOSITORY}): a later version may read it. If "
+              f"that one refuses it too, open an issue there with this hash.")
+    if tags:
+        named = " or ".join(tags) if len(tags) < 3 else f"{tags[0]} to {tags[-1]}"
+        newest = _release_order(hi)
+        if all(_release_order(t) > newest for t in tags):
+            lines += [f"This build is Dart {named}, a beta newer than every release "
+                      f"this jadart reads.", update]
+        else:
+            lines += [f"This build is Dart {named}, a beta from between two releases "
+                      f"that are read. Its stable release is read, so an app rebuilt "
+                      f"with stable Flutter is too. To have this beta read, open an "
+                      f"issue at {REPOSITORY} with this hash."]
+        return lines
+    if len(version_hash) != 32 or set(version_hash) - set("0123456789abcdef"):
+        return lines + ["The hash is not 32 hex digits, so this header was not written "
+                        "by a Dart release build, or the file is damaged."]
+    if version_hash in _UNIDENTIFIED:
+        lines += [f"Seen before and not placed: {_UNIDENTIFIED[version_hash]}."]
+    lines += [f"No stable or beta Dart release from {lo} to {NEWEST_TAG_KNOWN} writes "
+              f"this hash. So the build is older, or from a later release, or from one "
+              f"that is not a release: Flutter's main channel, a dev tag or a custom "
+              f"engine.",
+              update,
+              f"To find the release yourself, in a checkout of that repository:  "
+              f"python3 tools/sdk_source.py --identify {version_hash}  (add --flutter "
+              f"VERSION if you know the Flutter version; needs network).",
+              "`jadart info --lenient FILE` prints the header fields of a build it "
+              "does not read."]
+    return lines

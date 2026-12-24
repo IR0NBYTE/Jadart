@@ -35,7 +35,7 @@ builds made here, not an app from a store: see below.
 
 ## Dart releases
 
-Dart 2.19.0 to 3.14.4 are read, which is every Dart a Flutter stable release from 3.7.0
+Dart 2.19.0 to 3.14.5 are read, which is every Dart a Flutter stable release from 3.7.0
 on has shipped: twenty format entries, each tested on a real binary. `jadart --version`
 names the stable releases behind each entry.
 
@@ -47,7 +47,7 @@ names the stable releases behind each entry.
   by that of the Dart 3.13.7 and 3.14.4 SDKs for linux arm and arm64, the arm64 ones as
   ELF and as Mach-O dylibs. No iOS app built by Xcode has been read for these two
   releases.
-- The 3.14 entry covers stable 3.14.0 to 3.14.4 and the beta 3.14.0-315.3.beta, which all
+- The 3.14 entry covers stable 3.14.0 to 3.14.5 and the beta 3.14.0-315.3.beta, which all
   carry one hash.
 - Three entries were registered from beta builds: 2.19.0-444.2.beta, 3.3.0-174.2.beta
   and 3.14. A Flutter beta pins a Dart build of its own, and an app published from it
@@ -72,8 +72,10 @@ Jadart stops with exit code 2 and a message instead of parsing with a grammar th
 be wrong. A wrong grammar does not crash: it produces a plausible object graph that is
 false.
 
-- A version hash that is not registered: `unknown format epoch`, with the hash and the
-  `tools/sdk_source.py --identify` command that places it.
+- A version hash that is not registered: `unknown format epoch`. The message names the
+  release where the hash is that of a released Dart tag, says when it is newer than
+  every release read, and otherwise prints the `tools/sdk_source.py --identify`
+  command that places it.
 - A registered release on a target with no grammar: `UnsupportedTarget`, naming the
   target.
 - A registered release whose grammar is not tested yet: `identified but has no validated

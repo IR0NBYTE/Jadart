@@ -1276,7 +1276,7 @@ def test_every_entry_names_the_stable_releases_that_write_its_hash():
     # ships 2.19.0, whose hash is the last 2.19 beta's.
     assert versions._EPOCHS["501ef5cbd64ca70b6b42672346af6a8a"].releases == "2.19.0"
     epoch = versions._EPOCHS[DART_3_14_BETA]
-    assert epoch.releases == "3.14.0 to 3.14.4" and epoch.dart == "3.14.0-315.3.beta"
+    assert epoch.releases == "3.14.0 to 3.14.5" and epoch.dart == "3.14.0-315.3.beta"
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         try:
@@ -1285,7 +1285,7 @@ def test_every_entry_names_the_stable_releases_that_write_its_hash():
             pass
     rows = buf.getvalue().splitlines()
     row = [ln for ln in rows if "objectheader-3.14" in ln]
-    assert len(row) == 1 and "dart 3.14.0 to 3.14.4" in row[0], row
+    assert len(row) == 1 and "dart 3.14.0 to 3.14.5" in row[0], row
     assert "6b959e99" in row[0]
     assert any("dart 3.0.0 to 3.0.2" in ln and "aa64af18" in ln for ln in rows), rows
     assert any("dart 3.3.0-174.2.beta" in ln for ln in rows), "a beta-only hash"
@@ -1294,3 +1294,59 @@ def test_every_entry_names_the_stable_releases_that_write_its_hash():
     # What the Dart SDK's own gen_snapshot writes for a Mach-O dylib, which is read.
     assert str(versions.resolve(DART_3_14_BETA, feats).arch) == (
         "arm64/uncompressed-pointers")
+
+
+def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path):
+    """The refusal of a hash with no entry names the release where the hash is a known
+    one, and gives commands that can be run as printed.
+
+    It named a script with `<candidate SDK tags>` to fill in, which an installed
+    package does not have, for a hash the repository itself had recorded as a 3.15
+    beta. Only what the tables prove is said: "newer than every release read" when
+    every tag of the hash is, never for a hash no tag writes."""
+    import json
+    from jadart import cli, versions
+    from helpers import _merged_elf
+
+    with open(os.path.join(ROOT, "tools", "tagwatch_hashes.json")) as fh:
+        recorded = json.load(fh)["hashes"]
+    unread = {}
+    for tag, h in recorded.items():
+        if h not in versions._EPOCHS:
+            unread.setdefault(h, []).append(tag)
+    assert {h: t.split() for h, t in versions._NOT_READ.items()} == unread
+    assert versions.NEWEST_TAG_KNOWN == max(recorded, key=versions._release_order)
+
+    def refusal(version_hash):
+        blob = bytearray(struct.pack("<Iqq", 0xDCDCF5F5, 0, 2) + version_hash.encode()
+                         + b"product arm64 android compressed-pointers\x00"
+                         + b"\x87\x90\x81\x80\x80" + bytes(64))
+        struct.pack_into("<q", blob, 4, len(blob) - 4)
+        path = tmp_path / "libapp.so"
+        path.write_bytes(_merged_elf(bytes(blob)))
+        with pytest.raises(UnknownEpoch) as e:
+            parse_libapp(str(path))
+        assert cli.main(["info", str(path)]) == 2
+        text = str(e.value)
+        assert version_hash in text and "<" not in text, text
+        assert "jadart reads Dart 2.19.0 through 3.14." in text
+        return text
+
+    newer = refusal("413824795eb22e1d23e2f5b9bec5c0f8")
+    assert "Dart 3.15.0-235.1.beta or 3.15.0-235.2.beta" in newer
+    assert "newer than every release this jadart reads" in newer
+    assert versions.REPOSITORY in newer and "sdk_source" not in newer
+
+    between = refusal("7a1ea3f6f5cf1089a7f6e55d7f20dbfd")
+    assert "Dart 3.14.0-95.1.beta or 3.14.0-95.2.beta" in between
+    assert "newer than" not in between and "between two releases" in between
+
+    nowhere = refusal("0123456789abcdef0123456789abcdef")
+    assert "newer than" not in nowhere and "This build is Dart" not in nowhere
+    assert "No stable or beta Dart release from 2.19.0 to 3.15.0-235.2.beta" in nowhere
+    assert ("python3 tools/sdk_source.py --identify 0123456789abcdef0123456789abcdef  "
+            in nowhere)
+    assert "Seen before" in refusal("853774151675607809640123f1ab2cab")
+    assert "not 32 hex digits" in "\n".join(versions.place_unknown("zz" * 16))
+    # A hash that is read never gets here.
+    assert all(h not in versions._NOT_READ for h in versions.known_hashes())

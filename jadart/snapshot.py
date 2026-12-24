@@ -235,24 +235,15 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
     epoch = profile.epoch if profile else None
     arch = profile.arch if profile else None
     if epoch is None and strict:
-        # Say whether the build is inside the supported range and, if not, how to place
-        # it.
-        known = versions.known_epochs()
-        lo, hi = (((known[0].releases or known[0].dart).split()[0],
-                   (known[-1].releases or known[-1].dart).split()[-1])
-                  if known else ("?", "?"))
+        # Name the release where the hash is a known one, and say what to do next.
         f = versions.parse_features(features)
         target = f["arch"] or "unknown arch"
         if f["compressed"] is not None:
             target += "/compressed-pointers" if f["compressed"] else "/uncompressed-pointers"
-        raise UnknownEpoch(
-            f"unknown format epoch: version_hash={version_hash!r} ({target}).\n"
-            f"  Refusing to guess, because the wrong grammar mis-parses rather than "
-            f"failing.\n"
-            f"  Supported: Dart {lo} through {hi}, {len(known)} epochs "
-            f"(`jadart --version` lists them).\n"
-            f"  To place this build:  python3 tools/sdk_source.py --identify "
-            f"{version_hash} --tags <candidate SDK tags>")
+        raise UnknownEpoch("\n  ".join(
+            [f"unknown format epoch: version_hash={version_hash!r} ({target}).",
+             "Refusing to guess, because the wrong grammar mis-parses rather than "
+             "failing."] + versions.place_unknown(version_hash)))
 
     if epoch is not None:
         _check_header(which, kind, num_base_objects, epoch)
