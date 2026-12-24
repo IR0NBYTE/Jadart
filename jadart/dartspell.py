@@ -13,8 +13,10 @@ What the text means does not change. Every unknown stays a word a reader can cou
 `unknown`, `unknownArgs`, `asm("...")`. What a constant holds and the printer cut for
 length, `const C{...}`, is `more`: the binary knows it, so it is not counted as an
 unknown. A jump is `goto(#L_0x248);`, which Dart reads as a call that never returns, since
-Dart has no jump. The result parses as Dart but is not a program: names are not resolved,
-and `dart analyze` still reports them.
+Dart has no jump. One that Dart has a statement for is printed as that already, `break
+L_0x248;` out of the statement that carries the label, and is left as it is. The result
+parses as Dart but is not a program: names are not resolved, and `dart analyze` still
+reports them.
 
 A name the parser would refuse becomes an identifier, by a code that reads back without a
 table of the names seen:
@@ -595,6 +597,10 @@ _GOTO = re.compile(r"^(\s*)goto (\S.*);$")
 _DART_GOTO = re.compile(r"^(\s*)goto\((#?)(\S.*)\);$")
 _ASM = re.compile(r'^(\s*)(asm|verbatim)\("((?:[^"\\]|\\.)*)"\);$')
 _LABEL = re.compile(r"^(\s*)(\S+):$")
+#: A statement that carries a label, and a jump Dart has a statement for
+#: (`expr.label_breaks`). Both are Dart as they are printed.
+_LABELLED = re.compile(r"^(\s*)(L_0x[0-9a-f]+: )(\S.*)$")
+_LEAVE = re.compile(r"^\s*(break|continue) L_0x[0-9a-f]+;$")
 
 
 #: The helpers a line calls when it is kept as text: `asm` for an instruction the lifter
@@ -683,6 +689,12 @@ def _respelled(line: str) -> str:
     m = _LABEL.match(code)
     if m and not m.group(2).startswith(('"', "?")):
         return f"{m.group(1)}{encode(m.group(2))}:;{rest}"
+    if _LEAVE.match(code):
+        return line
+    m = _LABELLED.match(code)
+    if m:
+        return m.group(1) + m.group(2) + _respelled(m.group(1) + m.group(3)
+                                                    )[len(m.group(1)):] + rest
     m = _GOTO.match(code)
     if m:
         to = m.group(2)
@@ -699,6 +711,12 @@ def _unspell_line(line: str) -> str:
     code, rest = _split(line)
     if not code.strip():
         return line
+    if _LEAVE.match(code):
+        return line
+    m = _LABELLED.match(code)
+    if m:
+        return m.group(1) + m.group(2) + _unspell_line(m.group(1) + m.group(3)
+                                                       )[len(m.group(1)):] + rest
     m = _DART_GOTO.match(code)
     if m:
         to = m.group(3)

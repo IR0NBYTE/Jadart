@@ -3,6 +3,7 @@ import re
 import types
 
 from helpers import (
+    _jumps_to,
     _CHECK_509, CLEAN, _FIRST_485, _KEPT_575, _LABEL_506, _LEFT_590, _RETURN_ASYNC,
     _SLOT_LOOP, _STACK_424, _STORE_485, _THROW_424, _checks_485, _count_505, _lift_485,
     _lift_asm, _lift_noted, _lift_rows, _needs_capstone, _reads_frame, _second_485,
@@ -149,7 +150,7 @@ def test_a_slot_a_loop_leaves_is_not_the_name_a_break_left_behind():
         lines, made = _slot_572(body=loop.replace("{body}", body))
         assert made and lines[-1] not in [f"return {n};" for n in made], lines
         assert "FP - 8" in lines[-2], lines
-    assert any(ln.startswith("goto ") for ln in lines), lines
+    assert _jumps_to(lines, r"L_0x[0-9a-f]+"), lines
     # A tagged word is not the number its name prints, and the untag after the loop
     # gives the number back only where the slot is known to be tagged.
     tagged = loop.replace("stur x3", "sbfiz x4, x3, #1, #0x1f\n    stur x4").replace(

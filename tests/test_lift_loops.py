@@ -3,6 +3,7 @@ import re
 import sys
 
 from helpers import (
+    _jumps_to, _lands_at,
     _CHECK_423, _CHECK_485, _FIRST_485, _FORMS_333, _LOOP_574, _MONO_ROWS, _RANGE_424,
     _SLOW_485, _STACK_424, _STORE_485, _THROW_424, _ahead_486, _capstone_available,
     _chain_584, _checks_485, _count_505, _gotos_kept, _graphs_282, _lift, _lift_340,
@@ -1760,8 +1761,11 @@ def test_a_loop_a_goto_enters_at_its_first_row_reads_its_names_under_its_label()
     assert got[at - 2:at + 3] == ["t0 = 0;", "t1 = 0;", "L_0x100c:", "t2 = t0;",
                                   "var t3 = t1;"], got
     assert "L_0x1018:" not in got and "if ((t2 + 1) < x19) {" in got, got
-    assert got[-4:] == ["L_0x1044:", "t0 = t2 + 1;", "t1 = t4 + 3;",
-                        "goto L_0x100c;"], got
+    # Back into the loop from past it: Dart has no statement for that, so it stays a
+    # goto. The jump to the code that holds it is a `break L_0x1044;`.
+    assert got[_lands_at(got, "L_0x1044"):] == ["t0 = t2 + 1;", "t1 = t4 + 3;",
+                                               "goto L_0x100c;"], got
+    assert _jumps_to(got, "L_0x1044"), got
     assert not any(re.search(r"\bx[56]\b", ln) for ln in got), got
 
 
@@ -1844,11 +1848,13 @@ def test_a_loop_whose_slow_path_comes_back_elsewhere_prints_the_check():
            + "cmp x9, #2\nb.ge LX\nadd x6, x6, #5\nadd x9, x9, #1\nb L2\nLY:\n"
            "add x0, x6, x5\nret\nLT0:\nbl THROW\nLS0:\nbl SOVF\nb LB0\n")
     got = _lift_485(two)
-    assert "if (SP u> THR.field_0x48) {" in got and "goto L_0x106c;" in got, got
+    assert "if (SP u> THR.field_0x48) {" in got and _jumps_to(got, "L_0x106c"), got
     # The first check is the compiled one and is cut. The row the shared path jumps
     # back to heads a loop, and its label is a goto join whose names the path sets: the
     # loops read their names, where they read the registers (#505, #504).
-    assert got[-4:] == ["L_0x106c:", "t3 = t9;", "t4 = t8 + 1;", "goto L_0x101c;"], got
+    # The way back into the loop stays a goto, as Dart has no statement for it.
+    assert got[_lands_at(got, "L_0x106c"):] == ["t3 = t9;", "t4 = t8 + 1;",
+                                               "goto L_0x101c;"], got
     assert "if (t0 < x19) {" in got and "t0 += 1;" in got, got
     assert not any(re.search(r"\bx[567]\b", ln) for ln in got), got
 
@@ -1872,8 +1878,9 @@ def test_loops_by_a_loop_whose_first_row_a_goto_targets_read_their_names():
     assert got[at - 2:at + 3] == ["t3 = t0;", "t4 = t1;", "L_0x1028:", "t5 = t3;",
                                   "t6 = t4;"], got
     assert "if ((t2 + 1) < 3) {" in got and "if ((t5 + 1) < x19) {" in got, got
-    assert got[-4:] == ["L_0x1054:", "t3 = t5 + 1;", "t4 = t7 + 3;",
-                        "goto L_0x1028;"], got
+    # As above: the way back into the loop stays a goto.
+    assert got[_lands_at(got, "L_0x1054"):] == ["t3 = t5 + 1;", "t4 = t7 + 3;",
+                                               "goto L_0x1028;"], got
     assert not any(re.search(r"\bx[567]\b", ln) for ln in got), got
 
 

@@ -828,6 +828,8 @@ def _comment(line):
 _JUMP = re.compile(r"br (x\d+)\s+// (.+)$")
 _LABEL = re.compile(r"(L_0x[0-9a-f]+):$")
 _GOTO = re.compile(r"goto (L_0x[0-9a-f]+);$")
+_LABELLED = re.compile(r"(L_0x[0-9a-f]+): (\S.*)$")
+_LEAVE = re.compile(r"(break|continue) (L_0x[0-9a-f]+);$")
 _VAR = re.compile(r"var ([A-Za-z_$][\w$]*)(?: = (.+))?;$")
 _ASSIGN = re.compile(r"(.+?) (>>>|<<|>>|[-+*&|^])?= (.+);$")
 
@@ -843,6 +845,13 @@ class Program:
                 lines = lines[:i]
                 break
         self.src = [_comment(ln).strip() for ln in lines]
+        # `L: while (true) {`: the statement a `break L;` or `continue L;` names
+        self.named = {}
+        for i, ln in enumerate(self.src):
+            m = _LABELLED.match(ln)
+            if m:
+                self.named[m.group(1)] = i
+                self.src[i] = m.group(2)
         # `br x16   // x16 holds THR.field_0x280` is a jump out of the function the
         # lifter kept as the instruction, with where it goes in the note.
         self.jumps = {}
@@ -931,6 +940,9 @@ class Program:
         m = _GOTO.match(s)
         if m:
             return ("goto", m.group(1))
+        m = _LEAVE.match(s)
+        if m:
+            return ("leave" if m.group(1) == "break" else "again", m.group(2))
         if not s.endswith(";"):
             raise Undecided("a line kept as an instruction")
         if s.startswith("return "):
@@ -1464,6 +1476,15 @@ class Text:
                 if p.loop[i] is None:
                     raise Undecided("a continue outside a loop")
                 i = p.loop[i]
+            elif k in ("leave", "again"):
+                j = p.named.get(s[1])
+                # Dart: the jump has to stand in the statement the label is on, and
+                # `continue` names a loop.
+                if j is None or not j < i < p.chain_end(j) or (
+                        k == "again" and p.stmt(j)[0] != "loop"):
+                    raise Bad(f"`{s[0]}` names {s[1]}, which no statement around "
+                              "it carries")
+                i = p.chain_end(j) + 1 if k == "leave" else j
             elif k == "goto":
                 if s[1] not in p.labels:
                     raise Undecided("a goto to a label that is not printed")
