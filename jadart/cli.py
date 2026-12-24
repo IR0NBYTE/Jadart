@@ -1268,10 +1268,15 @@ def cmd_symbols(args) -> int:
     if fmt == "json":
         doc = interop.symbols_document(image, hdr, shown, label, __version__)
         doc.update({"total": len(syms), "matched": len(rows), "notes": notes,
-                    "identifiers": identifiers.listing(fr)})
+                    "identifiers": identifiers.listing(fr),
+                    "identifiers_skipped":
+                        getattr(getattr(fr, "recovered", None), "skipped", "") or None})
         return emit(doc)
     if getattr(args, "identifiers", False):
         found = identifiers.listing(fr)
+        why = getattr(getattr(fr, "recovered", None), "skipped", "")
+        if why:
+            print(comment(f"// {why}"))
         print(comment(f"// {len(found)} identifiers recovered from the reference "
                       f"builds of --sigs. Each is named by `witnesses` functions that "
                       f"this binary shares with `refs` reference builds, and by none "

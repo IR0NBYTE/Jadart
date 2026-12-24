@@ -359,11 +359,10 @@ class Side:
         self.ends = [min(len(text), cr.pc_offset + cr.size) for cr in image.all_ranges]
         self.n = len(self.starts)
         self.index = {pc: i for i, pc in enumerate(self.starts)}
-        urls = [u for u in fr.library_urls.values() if u]
-        #: Whether Dart's obfuscator ran. It renames libraries too, to words that are not
-        #: urls. Where it ran, a name is a label of this one build and says nothing across
-        #: two.
-        self.obfuscated = any(":" not in u for u in urls)
+        from .fillwalk import obfuscated
+        #: Whether Dart's obfuscator ran (fillwalk.obfuscated). Where it ran, a name is
+        #: a label of this one build and says nothing across two.
+        self.obfuscated = obfuscated(fr)
         epoch = getattr(self.hdr, "epoch", None)
         self.dart = getattr(epoch, "dart", None) or "?"
         self.version = getattr(self.hdr, "version_hash", None)

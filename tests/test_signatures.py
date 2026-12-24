@@ -1113,3 +1113,75 @@ def test_a_build_with_its_names_gets_no_identifier_and_gives_the_witnesses(_clea
     assert doc["identifiers"] == []
     assert not any("~" in f.get("owner", "") for f in doc["functions"])
     assert reference(Side(OBF)).records == []
+
+
+def test_the_obfuscator_is_proven_by_a_renamed_url_of_a_library_or_a_script():
+    """One test of obfuscation for diff, info and --sigs. A program whose only library
+    holds an entry point pragma keeps every library url from Dart 2.17 on, and was read
+    as a build with names: `--sigs` then recovered nothing and said nothing. Its
+    scripts are renamed all the same."""
+    import copy
+    from types import SimpleNamespace
+    from jadart import engine
+    from jadart.diff import Side
+    from jadart.disasm import load_instructions
+    from jadart.fillwalk import obfuscated
+    from jadart.source import open_source
+    root = os.path.join(os.path.dirname(__file__), "fixtures")
+    for name, ran in (("clean", False), ("clean-x64", False), ("obf", True),
+                      ("obf-x64", True)):
+        (path,) = [os.path.join(d, "libapp.so")
+                   for d, _dirs, files in os.walk(os.path.join(root, name))
+                   if "libapp.so" in files]
+        loaded = load_instructions(path)
+        assert obfuscated(loaded[1]) is ran, name
+        # `info` reads without the vm snapshot and has to say the same
+        assert engine.obfuscated(open_source(path)) is ran, name
+    image, fr, hdr = load_instructions(OBF)
+    kept = copy.copy(fr)
+    kept.library_urls = {ref: u if ":" in u else "package:app/" + u + ".dart"
+                         for ref, u in fr.library_urls.items()}
+    assert all(":" in u for u in kept.library_urls.values() if u)
+    assert obfuscated(kept) is True
+    assert Side(OBF, loaded=(image, kept, hdr)).obfuscated is True
+
+    def build(libraries, scripts):
+        return SimpleNamespace(library_urls=dict(enumerate(libraries)),
+                               script_urls=dict(enumerate(scripts)))
+    named = ["dart:core", "package:a/b.dart", "file:///x/ui.dart", "", "dart._internal"]
+    assert obfuscated(build(named, ["dart:core/uri.dart", "package:a/b.dart"])) is False
+    assert obfuscated(build(named, [])) is False
+    assert obfuscated(build(named, ["dart:core", "XW"])) is True
+    assert obfuscated(build(named + ["Bgd"], [])) is True
+    # not a renamed word: a library with no url is listed under its dotted name
+    assert obfuscated(build(["dart.io", "a b", "x-y", "_ab"], ["dart._vm"])) is False
+
+
+def test_a_build_that_kept_its_library_urls_still_gets_its_identifiers(_clean_sig):
+    import copy
+    from jadart import identifiers
+    from jadart.disasm import load_instructions
+    from jadart.signatures import load
+    image, fr, hdr = load_instructions(OBF)
+    kept = copy.copy(fr)
+    kept.library_urls = {ref: u if ":" in u else "package:app/" + u + ".dart"
+                         for ref, u in fr.library_urls.items()}
+    out = identifiers.apply(OBF, image, kept, hdr, load(_clean_sig).identifiers)
+    assert len(out.recovered.names) >= 100 and out.recovered.skipped == ""
+
+
+def test_a_build_with_names_is_told_that_no_identifier_was_looked_for(_clean_sig):
+    import io
+    from contextlib import redirect_stdout
+    from jadart import cli
+    said = ("no identifier was looked for: the obfuscator did not run on this build, "
+            "so its names are its own")
+    doc = _symbols(CLEAN, "--sigs", _clean_sig)
+    assert doc["identifiers"] == [] and doc["identifiers_skipped"] == said
+    assert any(said in n for n in doc["notes"])
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert cli.main(["symbols", CLEAN, "--sigs", _clean_sig, "--identifiers"]) == 0
+    assert "// " + said in buf.getvalue()
+    assert _symbols(OBF, "--sigs", _clean_sig)["identifiers_skipped"] is None
+    assert _symbols(CLEAN)["identifiers_skipped"] is None
