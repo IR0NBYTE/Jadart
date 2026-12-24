@@ -658,8 +658,13 @@ def classes_named(prog, class_name: str) -> list:
     its library key left out, the way a function is found (disasm.same_name)."""
     from .disasm import same_name
     user = prog.user_classes()
+    # Last, the classes the VM predefines (Object, String, _GrowableList). They hold
+    # compiled methods too and `export` prints them, so they can be asked for.
+    core = [k for k in prog.classes if k.name and not k.name.startswith("<")]
     return ([k for k in user if k.name == class_name]
-            or [k for k in user if same_name(class_name, k.name)])
+            or [k for k in user if same_name(class_name, k.name)]
+            or [k for k in core if k.name == class_name]
+            or [k for k in core if same_name(class_name, k.name)])
 
 
 def decompile_class(path, class_name: str, max_methods: int = None,
