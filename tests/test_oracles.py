@@ -1039,13 +1039,11 @@ def test_fncheck_runs_real_functions_and_reports_each_planted_defect():
 #: defect put in a line: 0x23ca4 fills a list and copies it element by element, and
 #: 0xd9be0 compares the double fields of two points.
 _FNCHECK_ELEMENTS = {
-    0x23ca4: [("t1[t3] = t5;", "t1[t3 + 1] = t5;"),
-              ("t5 = t0[t4].toSigned(32) >> 1;", "t5 = t0[t4 << 1].toSigned(32) >> 1;"),
-              ("t5 = t0[t4].toSigned(32) >> 1;", "t5 = t0[t4 + 1].toSigned(32) >> 1;")],
-    0xd9be0: [("if (t11.field_0x10 > t5.field_0x10) {",
-               "if (t11.field_0x10 < t5.field_0x10) {"),
-              ("if (t5.field_0x10 > t11.field_0x10) {",
-               "if (t5.field_0x10 < t11.field_0x10) {")],
+    0x23ca4: [(r"(t\d+)\[(t\d+)\] = (t\d+);", r"\1[\2 + 1] = \3;"),
+              (r"= (t\d+)\[(t\d+)\]\.toSigned", r"= \1[\2 << 1].toSigned"),
+              (r"= (t\d+)\[(t\d+)\]\.toSigned", r"= \1[\2 + 1].toSigned")],
+    0xd9be0: [(r"if \((t11.field_0x10) > (t5.field_0x10)\) \{", r"if (\1 < \2) {"),
+              (r"if \((t5.field_0x10) > (t11.field_0x10)\) \{", r"if (\1 < \2) {")],
 }
 
 
@@ -1069,7 +1067,7 @@ def test_fncheck_scores_an_element_by_its_index_and_a_test_of_doubles():
         kinds = {k for r in agreed for k in r[2]}
         assert kinds & {"element reads", "element stores", "tests of doubles"}, kinds
         for old, new in planted:
-            bad = [ln.replace(old, new) for ln in lines]
+            bad = [re.sub(old, new, ln) for ln in lines]
             assert bad != lines, (hex(pc), old, lines)
             got = f.check(binary, cr, 6, 1, (ann, bad, sites, entry))
             assert sum(r[0] == "disagreed" for r in got) >= 1, (hex(pc), old, got)

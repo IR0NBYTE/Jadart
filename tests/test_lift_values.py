@@ -657,7 +657,9 @@ def test_a_double_result_read_past_the_next_instruction_is_named():
     saved = [("bl", "#0x100", "  ; -> foo"), ("mov", "x0, x1", ""),
              ("str", "q0, [x15, #-0x10]!", ""), ("bl", "#0x200", keep),
              ("ldr", "q0, [x15], #0x10", ""), ("ret", "", "")]
-    assert lift(saved, lambda pc: "d0" if pc == 0x100 else "x0")[0] == "foo(...);"
+    # (x1 past the call is nobody's, and the stub gives x0 back holding it)
+    assert lift(saved, lambda pc: "d0" if pc == 0x100 else "x0")[:3] == [
+        "var x1_unknown;", "foo(...);", "return x1_unknown;"]
     # Nor is the restore, around a stub that gives every register back, a write: the d0
     # this `ret` hands back is the call's. The `ret` itself prints `d0`, because the
     # slot the save filled is dropped as x15 moves (#147).

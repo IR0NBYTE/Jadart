@@ -2075,17 +2075,20 @@ def test_a_join_names_the_first_of_two_values_a_call_on_one_arm_handed_back():
     lost x0 at a stub. A join declines a name where an arm lost the register, but not
     where the other arm holds a name the lifter minted, and `t0.$1` was no such name
     to it: the store past the join read a bare x0 and the call's value went nowhere.
-    It is spelled only in the printed body, as the name is (#502)."""
+    It is spelled only in the printed body, as the name is (#502).
+
+    A type testing stub gives x0 back, so the other arm no longer loses it there: it
+    holds the 6 it was set to."""
     head = "stp x29, x30, [x15, #-16]!\nmov x29, x15\ncbz x2, LA\n"
     tail = "LJ:\nstur x0, [x20, #31]\nmov x15, x29\nldp x29, x30, [x15], #16\nret\n"
     call, stub, two = "bl CALL\n", "mov x0, #6\nbl TTS\n", _pair_502({0x9000})
     got = _lift_502(head + call + "b LJ\nLA:\n" + stub + tail, two)
     assert got == ["var t1;", "if (x2 != 0) {", "var t0 = foo(...);", "t1 = t0.$1;",
-                   "} else {", "t1 = x0;", "}", "x20.field_0x20 = t1;",
+                   "} else {", "t1 = 6;", "}", "x20.field_0x20 = t1;",
                    "return t1;"], got
     # The call on the other arm.
     got = _lift_502(head + stub + "b LJ\nLA:\n" + call + tail, two)
-    assert got == ["var t1;", "if (x2 != 0) {", "t1 = x0;", "} else {",
+    assert got == ["var t1;", "if (x2 != 0) {", "t1 = 6;", "} else {",
                    "var t0 = foo(...);", "t1 = t0.$1;", "}", "x20.field_0x20 = t1;",
                    "return t1;"], got
 
@@ -2116,8 +2119,9 @@ def test_guard_a_slow_path_that_is_more_than_the_stub_call_stays_after_a_throw()
     """A guard: a slow path that does more than call the stub and go back, or goes back
     elsewhere, is not one strip_boilerplate cuts, and nothing here leaves it out after
     a throw. A store on it prints, and a call to another function, each under the
-    check that leads to it; one that saves and restores a register, or goes back to a
-    row other than the one after the check, prints as it did (#423)."""
+    check that leads to it; one that saves and restores a register prints as it did
+    (#423). One that goes back to another row than the one after the check gives x0
+    back as every such stub does, so the throw there is of the value each way holds."""
     def lift(slow, back="b B"):
         return _lift_485(_CHECK_423 + "mov x0, x1\nE:\nbl THROW\nS:\n" + slow + back)
     got = lift("bl SOVF\nstr x1, [x2, #8]\n")
@@ -2125,7 +2129,8 @@ def test_guard_a_slow_path_that_is_more_than_the_stub_call_stays_after_a_throw()
     got = lift("bl CALL\n")
     assert "var t0 = foo(...);" in got, got
     assert lift("str x2, [x15, #-8]!\nbl SOVF\nldr x2, [x15], #8\n") == ["throw x1;"]
-    assert lift("bl SOVF\n", "b E") == ["throw x0;"]
+    assert lift("bl SOVF\n", "b E") == [
+        "var t0 = x0;", "if (SP u> THR.field_0x38) {", "t0 = x1;", "}", "throw t0;"]
 
 
 def test_a_chain_of_tests_whose_failures_go_to_one_block_joins_with_and():
