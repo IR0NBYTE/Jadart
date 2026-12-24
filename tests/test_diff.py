@@ -457,6 +457,56 @@ def test_diff_lists_are_bounded_and_say_what_is_left(monkeypatch, tmp_path):
     assert not [ln for ln in out.splitlines() if not ln.startswith("//")], out
 
 
+def test_diff_app_lists_only_what_is_declared_outside_dart_and_flutter(monkeypatch,
+                                                                       tmp_path):
+    """Between two releases of an app a new Flutter changes thousands of functions of
+    dart:core and package:flutter, and the lists open with them. `--app` keeps a
+    function declared in any other library, the rule of `libraries -a`, and its first
+    line says how many each list leaves out. The summary still counts everything."""
+    def build(shift, mine, core):
+        b = _d_build([(f"app{k}", _d_leaf(k + shift)) for k in range(3)]
+                     + [(f"core{k}", _d_leaf(40 + k + shift)) for k in range(5)]
+                     + [(f"ui{k}", _d_leaf(60 + k + shift)) for k in range(2)]
+                     + [(mine, _d_leaf(80 + shift)), (core, _d_leaf(90 + shift)),
+                        (None, _d_leaf(100 + shift))])
+        b = _d_with(b, strings={20: "Core", 21: "Ui"},
+                    classes=[(7, 20, 78, 0), (8, 21, 79, 0)],
+                    owners={**{k: 7 for k in (3, 4, 5, 6, 7, 11)}, 8: 8, 9: 8})
+        fr = b[1]
+        fr.class_library.update({7: 60, 8: 61})
+        fr.library_urls.update({60: "dart:core", 61: "package:flutter/widgets.dart"})
+        return b
+    _d, paths = _d_compare(monkeypatch, tmp_path, build(0, "gone", "coreGone"),
+                           build(300, "came", "coreCame"))
+    rc, out, _err = _d_cli(*paths)
+    assert rc == 0 and "--app" not in out
+    assert "changed 10" in out and "Core.core0" in out and "Ui.ui1" in out, out
+    rc, out, _err = _d_cli(*paths, "--app")
+    lines = out.splitlines()
+    assert rc == 0 and lines[0] == (
+        "// --app lists a function declared outside dart: and package:flutter, and "
+        "leaves out 7 of 10 changed, 0 of 0 undecided, 2 of 3 removed, 2 of 3 added, "
+        "0 of 0 lookalike. The counts below are of every function"), lines[0]
+    assert "// matched 10  unchanged 0  changed 10  " in out, out
+    assert "changed 3" in lines and "removed 1" in lines and "added 1" in lines, out
+    rows = [ln.split()[-1] for ln in lines if ln.startswith("0x")]
+    assert rows == ["app0", "app1", "app2", "gone", "came"], rows
+    doc = json.loads(_d_cli(*paths, "-j", "--app")[1])
+    assert doc["listed"] == {"changed": 3, "undecided": 0, "removed": 1, "added": 1,
+                             "lookalike": 0}, doc["listed"]
+    assert doc["app"]["changed"] == {"left_out": 7, "of": 10}, doc["app"]
+    assert doc["app"]["removed"] == {"left_out": 2, "of": 3}, doc["app"]
+    assert doc["summary"]["changed"] == 10
+    assert "app" not in json.loads(_d_cli(*paths, "-j")[1])
+    # With -f the count is of what -f would list, and --only empties no count. The
+    # function with no name is in no library, so it is not shown to be the app's.
+    rc, out, _err = _d_cli(*paths, "-a", "-f", "0", "--only", "added")
+    assert out.splitlines()[0].startswith(
+        "// --app lists a function declared outside dart: and package:flutter, and "
+        "leaves out 2 of 3 changed, 0 of 0 undecided, 1 of 1 removed, 1 of 1 added"), out
+    assert not [ln for ln in out.splitlines() if ln.startswith("0x")], out
+
+
 def test_diff_refuses_what_it_cannot_compare(monkeypatch, tmp_path):
     """A typed error for a file that is not there and for an architecture whose code is
     not compared, as text and as a document, and never a traceback."""
