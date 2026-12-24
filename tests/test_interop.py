@@ -125,6 +125,42 @@ def test_r2_script_guards_and_escaping():
         assert read.count("`") == 2
 
 
+def test_r2_function_of_a_range_with_an_entry_past_its_start_is_the_range():
+    """Such a range starts on the jump to the monomorphic miss handler. `af` stops at
+    that jump in radare2 5.5.0, and in 6.0.8 on x86_64: the function was the jump, 8
+    bytes, and the body was in no function. The script now adds the check and the
+    body where `af` stopped short, and gives the flag its size back."""
+    from helpers import CLEAN_X64
+    from jadart.disasm import load_instructions
+    from jadart import interop
+    for lib, eo in ((CLEAN, 0x18), (CLEAN_X64, 0x16)):
+        image, fr, hdr = load_instructions(lib)
+        syms = interop.code_symbols(image, fr, hdr)
+        lines = interop.render_r2(image, hdr, syms, lib, "test").splitlines()
+        past = [s for s in syms if s.entry_offset]
+        assert len(past) == 78 and {s.entry_offset for s in past} == {eo}
+        assert sum(ln.startswith("?- afb+ ") for ln in lines) == 2 * len(past)
+        s = next(s for s in past if s.name)
+        anchor = "obj._kDartIsolateSnapshotInstructions"
+        where, entry = f"{anchor}+0x{s.pc_offset:x}", f"{anchor}+0x{s.pc_offset + eo:x}"
+        nm = interop.safe_name(s, "dart.")
+        i = lines.index(f"af {nm} @ {where}")
+        assert lines[i - 1] == f"f {nm} {s.size} @ {where}"
+        assert lines[i + 2:i + 8] == [
+            f"f {nm}.entry 1 @ {entry}",
+            f"?= $FE-({entry}) @ {where}",
+            f"?- afb+ `?v {where}` `?v $FE @ {where}` `?v {entry}-$FE @ {where}` "
+            f"`?v {where}` `?v {entry}`",
+            f"?= $FE-({entry})-1 @ {where}",
+            f"?- afb+ `?v {where}` `?v {entry}` {s.size - eo}",
+            f"f {nm} {s.size} @ {where}"]
+        # A range that is entered at its start gets none of this.
+        plain = next(s for s in syms if s.name and not s.entry_offset)
+        j = lines.index(f"af {interop.safe_name(plain, 'dart.')} @ "
+                        f"{anchor}+0x{plain.pc_offset:x}")
+        assert lines[j + 2].startswith("e anal.from=")
+
+
 def test_scripts_refuse_a_hostile_name_on_the_command_line():
     """A name with r2 metacharacters (| > `) reaches no command line raw: it is reduced
     for the flag/function name and base64-encoded for the comment."""

@@ -447,12 +447,40 @@ def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
         else:
             lines.append(f"af @ {where}")
         if s.entry_offset:
-            lines.append(f"f {entry_label(s, 'dart.', '.')} 1 @ "
-                         f"{flag}+0x{s.pc_offset + s.entry_offset:x}")
+            entry = f"{flag}+0x{s.pc_offset + s.entry_offset:x}"
+            lines.append(f"f {entry_label(s, 'dart.', '.')} 1 @ {entry}")
+            if s.entry_offset < s.size:
+                lines += _r2_whole_range(where, entry, s.size - s.entry_offset)
+                if s.name:
+                    # af left the flag as long as the function it made.
+                    lines.append(f"f {safe_name(s, 'dart.')} {s.size} @ {where}")
     lines.append("e anal.limits=false")
     lines.append("fs-")
     lines.append(f"?e jadart: named {len(named)} functions, defined {len(syms)} ranges")
     return "\n".join(lines) + "\n"
+
+
+def _r2_whole_range(where: str, entry: str, body: int) -> list:
+    """The lines that make the function at `where` hold all of a range whose normal
+    entry is `entry`, `body` bytes before its end.
+
+    Such a range starts with the jump to the monomorphic miss handler, then the class
+    check that branches back to it, then the entry. `af` follows the code from the
+    start and stops at that jump: radare2 5.5.0, and 6.0.8 on x86_64, leave a function
+    of the jump alone, 7 or 8 bytes, with the name on it and the body outside any
+    function. The function is the range, as in the Ghidra and IDA scripts: it starts
+    where the range starts, the name is there, and the entry is a flag inside it.
+
+    `$FE` is where the function ends. Where `af` stopped before the entry, the check
+    is added as one block and the body as another; `?-` runs a command when the last
+    `?=` was negative. Where `af` reached the body (6.0.8 on arm64), nothing is added
+    and its own blocks stay."""
+    start = f"`?v {where}`"
+    return [f"?= $FE-({entry}) @ {where}",
+            f"?- afb+ {start} `?v $FE @ {where}` `?v {entry}-$FE @ {where}` {start} "
+            f"`?v {entry}`",
+            f"?= $FE-({entry})-1 @ {where}",
+            f"?- afb+ {start} `?v {entry}` {body}"]
 
 
 # ---------------------------------------------------------------------------
