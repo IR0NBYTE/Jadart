@@ -2354,6 +2354,20 @@ class State:
         if reg != d:
             self.views.setdefault(n, set()).add(reg)
 
+    def _loop_left(self, reg: str) -> bool:
+        """Whether a text held anywhere here but in `reg` itself may spell `reg` for what
+        a loop left in it and not for the value the function came in with."""
+        came, held = _CAME_IN.get(reg), [v for r, v in self.reg.items() if r != reg]
+        held += self.slot.values()
+        held += [v for v, _fresh in self.dropped.values()]
+        held += [v for e in self.elem.values() for v in e[:2]]
+        t = self.tmpc
+        lf = t.lifter() if type(t) is _Temps else None
+        if lf is not None and lf._flags is not None:
+            held += lf._flags[2].values()
+        return any(v is not came and v is not None and reg in _slot_regs(v.text)
+                   for v in held)
+
     def set(self, reg: str, v: V):
         reg = canon(reg)
         if reg == "xzr":
@@ -2379,12 +2393,20 @@ class State:
         if self.lost_slot:
             self._stale_lost(reg)
         self.lost.discard(reg)
-        if reg in self.opaque:
-            self.opaque.discard(reg)
-            if v.text != reg or v.smi:          # a tagged `x2` reads x2 as `x2 + 1` does
+        if v.text != reg or v.smi:              # a tagged `x2` reads x2 as `x2 + 1` does
+            if reg in self.opaque:
+                self.opaque.discard(reg)
                 self.stale.add(reg)
-        elif self.stale and v.text == reg and not v.smi:
+        elif reg in self.opaque or self.stale and reg in self.stale:
+            # Its own name again, from a slot or a copy. That says what the function came
+            # in with only where it is that very value and no other text here has the
+            # name for what the loop left. Else the register is unknown, as every copy of
+            # it is. `_verbatim` clears the marks where a printed line writes it.
             self.stale.discard(reg)
+            if v is _CAME_IN.get(reg) and not self._loop_left(reg):
+                self.opaque.discard(reg)
+            else:
+                self.opaque.add(reg)
         if reg in (_T.ret_int, _T.ret_fp):
             self.result = reg
 
@@ -7163,6 +7185,7 @@ class Lifter:
         self._tagged: dict = {}
         #: Names `_phi` and `_render_loop` bind at a join or loop header (#169).
         self.phi_names: set = set()
+        self.loop_names: set = set()     # the ones of those a loop carries
         #: ({slot: bit}, {block: (live, crossing) masks}) from _slot_crossings, and the
         #: block order its worklist runs in; see _backward.
         self._slot_live = ({}, {})
@@ -7309,6 +7332,8 @@ class Lifter:
         #: (`_lost_in`), as the base of a store or in a call's arguments. `_lift_function`
         #: has their loops carry them.
         self.lost_reads: set = set()
+        #: The ones of those a condition printed `?` for.
+        self.lost_tests: set = set()
         self._fp_read_set = None         # `_fp_read`, once a function (#591)
         #: name of an `if`'s join -> the register whose bare name it starts from.
         self._from_bare: dict = {}
@@ -9564,6 +9589,8 @@ class Lifter:
                 for r, v in sorted(st.reg.items())
                 if r in use_regs and (v.text != r or v.smi)]
         for r in sorted(defs):
+            st.opaque.discard(r)        # from this line on the name says what it holds
+            st.stale.discard(r)
             st.set(r, V(r, P_ATOM))
             self._printed_regs.add(r)
         self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
@@ -15968,6 +15995,7 @@ class Lifter:
             if r not in self._printed_regs and (
                     r in st.stale or (r in st.opaque and st.get(r).text == r)):
                 self.lost_reads.add(r)
+                self.lost_tests.add(r)
                 return "?"
             return m.group(0)
         return _REG_RE.sub(one, text)
@@ -17275,6 +17303,7 @@ class Lifter:
         fresh = self.carry_more.get(header, frozenset())
         self.carry_names[header] = {names[r]: r for r in fresh if r in names}
         self.phi_names.update(names.values())
+        self.loop_names.update(names.values())
         # A loop-carried name is declared at the loop, and a goto out of the loop can hand
         # it to a target outside that declaration's scope. `wants_hoist` asks
         # `phi_minted`, so the names go there to be hoistable like every other name a join
@@ -17320,9 +17349,15 @@ class Lifter:
         made = self._made.get(header)
         if made:
             own = own | made
+        # One the code after the loop writes before it reads is left out too. No text can
+        # come to spell what the loop left in it, so its name in a copy made before the
+        # loop still says the value the function came in with.
+        ways = [self._livein.get(s, 0) for n in self._breakers.get(header, ())
+                for s in self.blocks[n].succ if s not in nodes]
+        read = _or_all(ways) if ways else -1
         for r in sorted(written | carried):
             st.forget(r)
-            if r in own:
+            if r in own and read & _reg_mask((r,)):
                 st.opaque.add(r)
             if r[0] == "d" and (n := _fp_n(r)) is not None:
                 # `written` spells a V register as dN whatever the loop wrote it as, so
@@ -17356,12 +17391,25 @@ class Lifter:
                         for out_h, _names, _copied in self._carrying:
                             if s not in self._back_loop(out_h):
                                 self.exit_hazards.setdefault(out_h, set()).add(r)
+        # A section no entry reaches, or another entry's, that jumps to the head counts
+        # as a way round, so what it writes was forgotten above, and the head does not
+        # dominate it. Where a break leaves such a register holding something else,
+        # neither that value nor the bare name is what it holds on every way in, so it
+        # reads as a value nobody knows. No name is carried for it: the section sets
+        # none, and the loop would print the value from above as the only one (#278).
+        hit = self.exit_hazards.get(header)
+        if hit and (self._unled() or len(self.roots) > 1):
+            root = self._root_of.get(header)
+            apart = {b for b in nodes if b in self._unled()
+                     or self._root_of.get(b) != root and b not in self.slow_paths}
+            for r in sorted(hit & self._written(apart)
+                            - carried - own - st.opaque - self._printed_regs):
+                self._bind_lost(header, r, st)
         # A loop around this one may have forgotten such a register at its own header.
         # From here on it holds what this loop left in it, which is no more a value of
         # this trip than the one the header forgot. So its mark moves to the register as
         # it is now, and a break of the outer loop that still holds it is a hazard there
         # too (#468).
-        hit = self.exit_hazards.get(header)
         if hit and self._carrying:
             for out_h, _names, _copied in self._carrying:
                 outer = self._unset.get(out_h)
@@ -20584,6 +20632,26 @@ def _never_read(lines: list, names) -> set:
     return set(names) - read
 
 
+def _handed_round(lines: list, names, loops) -> set:
+    """Those of `names`, which loops carry, that `lines` read only in a line that sets a
+    name of `loops` nothing else reads. Two loops, one inside the other, may each hand
+    the other a register that nothing but the handing on reads."""
+    read, into = set(), {}
+    for ln in lines:
+        m = _SET_RE.match(ln)
+        if m and m.group(1) in loops and not _CALL_IN_LINE.search(ln):
+            into.setdefault(m.group(1), []).append(ln[m.end():])
+        else:
+            read.update(_TMP_RE.findall(ln[m.end():]) if m else _temps_in(ln))
+    todo = list(read)
+    while todo:
+        for text in into.pop(todo.pop(), ()):
+            new = set(_TMP_RE.findall(text)) - read
+            read |= new
+            todo += new
+    return set(names) - read
+
+
 def _drop_unread(lines: list, names: set) -> list:
     """Leave out the declaration of each of `names` that nothing else in `lines` reads.
 
@@ -22567,17 +22635,35 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         # This runs as often as the walks above may carry names: the one reader of a name
         # may be the write of another this step takes away, as at the last loop of a chain
         # whose exit copies its register where nothing reads the copy.
+        #
+        # One a condition then prints `?` for is carried again, and kept. The condition
+        # may read a copy made before the loop, which no line spells as the loop's name,
+        # and it is the register's bare name only while the loop's value has another.
+        kept = set()
         for _ in range(walks):
-            dead = _never_read(lines, {n for names in lifter.carry_names.values()
-                                       for n in names})
-            unread = {h: frozenset(r for n, r in names.items() if n in dead)
+            names = {n for names in lifter.carry_names.values() for n in names}
+            dead = _never_read(lines, names)
+            if len(dead) < len(names):
+                dead |= _handed_round(lines, names, lifter.loop_names)
+            unread = {h: frozenset(r for n, r in names.items()
+                                   if n in dead and r not in kept)
                       for h, names in lifter.carry_names.items()}
             if not any(unread.values()):
                 break
+            had = carry
             carry = {h: r - unread.get(h, frozenset()) for h, r in carry.items()}
             carry = {h: r for h, r in carry.items() if r}
             lifter = lines = None
             lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist, phi_shown)
+            back = lifter.lost_tests & frozenset().union(*unread.values())
+            if back:
+                kept |= back
+                carry = {h: r - (unread.get(h, frozenset()) - back)
+                         for h, r in had.items()}
+                carry = {h: r for h, r in carry.items() if r}
+                lifter = lines = None
+                lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist,
+                                     phi_shown)
         # A goto-join phi nothing reads says nothing, and minting its name shifted the
         # number of every later temp. The walk runs once more without the joins whose
         # names went unread, so only a join a reader wants changes the output.

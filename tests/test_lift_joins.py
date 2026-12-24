@@ -869,17 +869,13 @@ def test_a_join_reads_no_name_only_some_of_its_paths_set():
     # block before the loop put there: the loop does not write x8, so it is not
     # forgotten at the exit any more and the note has something to say (#228). And
     # x17: both ways into the label bring `x14 + 31`, the goto out of the loop and the
-    # block that falls in past the `if`, an edge the join never saw before #461. The
-    # loop carries x17 as well, as the same rows with no `if` round the loop have it
-    # do: the join of the `if` hands on the marks of the arm the loop is in (#504), so
-    # the goto out of the loop gives the label the loop's name, `x14 + 31` too.
-    assert body[-2] == "swp x8, x4, [x17]   // x17 holds t1, x8 holds x4 + 49", body
-    assert "t1 = x14 + 31;" in body and "t1 = t0;" in body, body
+    # block that falls in past the `if`, an edge the join never saw before #461.
+    assert body[-2] == "swp x8, x4, [x17]   // x17 holds t0, x8 holds x4 + 49", body
+    assert body.count("t0 = x14 + 31;") == 2 and "var t0;" in body, body
     # The loop's head writes x17 before any line reads it, and so does the block its
-    # `break` goes to: its name is set only on the goto out, whose label reads it, and
-    # starts from nothing, where the copies at the break, at the foot and on the way in
-    # were dead stores, `var t0 = x17;` the bare register (#504).
-    assert body.count("t0 = x14 + 31;") == 1 and "var t0;" in body, body
+    # `break` goes to. So nothing reads what the loop leaves there and the loop carries
+    # no name for it: the label's own name is the one name x17 has (#504).
+    assert not [ln for ln in body if ln.endswith("= x17;")], body
     # What a block that dominates the join names is set on every path, so it is kept:
     # a call's result, a phi bound above an `if` and a loop's name, each made before the
     # branches start.
