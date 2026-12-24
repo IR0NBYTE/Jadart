@@ -1,4 +1,4 @@
-# build + analysis artifacts. The four fixtures under tests/fixtures are committed on
+# build + analysis artifacts. The fixtures under tests/fixtures are committed on
 # purpose (the suite runs on them with no Flutter install); everything else that a build
 # drops there is not.
 tests/fixtures/symbols/
@@ -9,6 +9,7 @@ tests/fixtures/score_*.json
 *.apk
 *.so
 !tests/fixtures/*/lib/*/libapp.so
+!tests/fixtures/*/lib/*/libapp.so-*.part.so
 __pycache__/
 *.pyc
 

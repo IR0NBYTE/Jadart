@@ -136,6 +136,9 @@ class FillResult:
     #: image, in the order of the Code cluster, for a release that writes that with
     #: the Code (Epoch.code_text_inline). None for one with an instructions table.
     code_offsets: list | None = None
+    #: The owners of the Code of deferred units: functions whose instructions are in a
+    #: unit's own file (`libapp.so-2.part.so`), not in the one that was read.
+    deferred_owners: frozenset = frozenset()
     class_sizes: dict = field(default_factory=dict)       # class_id -> (inst_size, next_fo)
     #: cluster index -> the (length, is_two_byte) pairs the fill pass read, in order. The
     #: alloc pass read the same pairs into Cluster.lengths, and G4 compares the two
@@ -317,6 +320,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     classes: list = []
     types: dict = {}
     codes: list = []
+    deferred_owners: list = []
     code_payload_info: dict = {}
     pool: list = []
     func_code_index: dict = {}
@@ -381,10 +385,10 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             pair = None
             if inline:
                 _fill_code_inline(st, cl, codes, instr_index, code_payload_info,
-                                  code_offsets)
+                                  code_offsets, deferred_owners)
             else:
                 pair = _fill_code(st, cl, codes, instr_index, code_payload_info,
-                                  epoch.code_stub_refs)
+                                  epoch.code_stub_refs, deferred_owners)
             if pair is not None:
                 code_stub_refs.append(pair)
         elif name == "ObjectPoolCid":
@@ -526,6 +530,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       classes=classes, types=types, codes=codes, pool=pool, end_pos=st.pos,
                       code_first_ref=code_first, func_code_index=func_code_index,
                       code_offsets=code_offsets if inline else None,
+                      deferred_owners=frozenset(deferred_owners),
                       first_ref=min((cl.start_ref for cl in clusters), default=0),
                       class_sizes=class_sizes, class_unboxed=class_unboxed,
                       class_state=class_state, class_interfaces=class_interfaces,
@@ -1045,7 +1050,8 @@ def _fill_sized(st, cl, spec):
     return lengths
 
 
-def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets):
+def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets,
+                      deferred=None):
     """Read one Code cluster's fill as 2.15 writes it (Epoch.code_text_inline), and
     append to `offsets` where the instructions of each Code of the root unit start.
 
@@ -1071,18 +1077,28 @@ def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets):
             st.read_ref_id()
         if index >= 0:
             codes.append((cl.start_ref + i, owner_ref, index))
+        elif deferred is not None:
+            deferred.append(owner_ref)
 
 
-def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
+def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False,
+               deferred=None):
     """Read one Code cluster's fill. Returns the two stub refs a 3.13 one opens with,
-    or None for an older release, which writes none."""
+    or None for an older release, which writes none.
+
+    The cluster holds the Code of the root unit and then that of the deferred units
+    of an app with deferred components, and the fill has both
+    (CodeDeserializationCluster::ReadFill, app_snapshot.cc:2995-3064 at 3.14.5). A
+    deferred one has the six refs and no payload_info: its instructions are in its
+    unit's own file (Deserializer::ReadInstructions, :9897-9911). The owner of each
+    is appended to `deferred`."""
     pair = None
     if stub_refs:
         # 3.13: the LazyCompile and UnknownDartCode stubs by ref, once per cluster and
         # ahead of its objects (CodeDeserializationCluster::ReadFill). Through 3.12 the
         # deserializer took both from the vm isolate and nothing was written here.
         pair = (st.read_ref_id(), st.read_ref_id())
-    for i in range(cl.count):
+    for i in range(cl.stop_ref - cl.start_ref):
         cluster_index = -1
         if i < cl.main_count:
             info = st.read_unsigned()   # payload_info
@@ -1097,6 +1113,8 @@ def _fill_code(st, cl, codes, instr_index, payload_info=None, stub_refs=False):
                 owner_ref = r
         if cluster_index >= 0:
             codes.append((cl.start_ref + i, owner_ref, cluster_index))
+        elif deferred is not None:
+            deferred.append(owner_ref)
     return pair
 
 
