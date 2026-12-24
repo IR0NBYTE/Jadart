@@ -36,6 +36,10 @@ ROUNDS = 6
 _SIZE = 8
 
 CLASS, ARGUMENT = "class", "argument"
+#: How a witness saw the identifier: as a pool operand of a paired function, as the
+#: class of the allocation or type testing stub a paired function calls, as an argument
+#: name of a call in one, or as the superclass of a class recovered before.
+OPERAND, STUB, SUPER = "operand", "stub", "superclass"
 _PLAIN = re.compile(r"[^\s,=\x00-\x1f\x7f]+")
 _AT = re.compile(r"@\d+")
 
@@ -80,6 +84,9 @@ class Reference:
     version: str = ""            # the snapshot's version hash
     flutter: str = ""            # the Flutter release, "" where not known
     records: list = field(default_factory=list)
+    #: class name -> (its layout, its superclass's name, that one's layout), for the
+    #: names one class of the build has.
+    supers: dict = field(default_factory=dict)
 
 
 class Shapes:
@@ -95,7 +102,8 @@ class Shapes:
         side.find_static_table(words, cands)
         side.shapes(words, n4, cands, side.static_offset)
         self.side = side
-        self._slot = diff._SLOT
+        self._slot, self._call = diff._SLOT, diff._CALL
+        self._stub_owner = None
         self._smis = set(side.fr.smi_values.values())
         self._tok = {}
         self._layouts = {}
@@ -196,7 +204,41 @@ class Shapes:
                     if got and _plain(got[0]) and ":" not in got[0]:
                         out.append((k, CLASS, got))
             k += 1
+        # The stub a call lands in was made for one class (diff.Side.owners): an
+        # allocation stub for the class it allocates, a type testing stub for its type.
+        if self._stub_owner is None:
+            self._stub_owner = s.owners()
+        k = 0
+        for kind, v, _w in s.ops(i):
+            if kind != self._call:
+                continue
+            owner = self._stub_owner.get(v)
+            got = self._class_of(owner) if owner is not None else None
+            if got and _plain(got[0]) and ":" not in got[0]:
+                out.append((k, STUB, got))
+            k += 1
         return tuple(out)
+
+    def supers(self) -> dict:
+        """class name -> (layout, superclass name, its layout) for each name one class
+        has, where `_class_of` lets both be named. A name with `&` is left out: it is
+        an anonymous mixin application, and the compiler merges equal ones under the
+        name of whichever it met first, which differs from program to program."""
+        s, by = self.side, {}
+        for ref, (_lib, name) in s._class.items():
+            if name:
+                by.setdefault(name, []).append(ref)
+        out = {}
+        for name, refs in by.items():
+            if len(refs) != 1 or "&" in name or not _plain(name) or ":" in name:
+                continue
+            sup = s.class_of_type(s._super.get(refs[0]))
+            mine = self._class_of(refs[0])
+            theirs = self._class_of(sup) if sup is not None else None
+            if mine and theirs and "&" not in theirs[0] and _plain(theirs[0]) \
+                    and ":" not in theirs[0]:
+                out[name] = (mine[1], theirs[0], theirs[1])
+        return out
 
     def unique(self) -> tuple:
         """digest -> range for the exact, the deep and the body digests, each for the
@@ -254,6 +296,7 @@ def reference(side, flutter: str = "") -> Reference:
         wit = shapes.witnesses(i)
         if wit:
             ref.records.append(Record(mine, wit))
+    ref.supers = shapes.supers()
     return ref
 
 
@@ -265,6 +308,7 @@ class Identifier:
     kind: str                    # CLASS or ARGUMENT: what the witnesses saw it name
     witnesses: int
     references: int
+    evidence: tuple = ()         # how they saw it: OPERAND, STUB, ARGUMENT, SUPER
 
 
 @dataclass
@@ -289,8 +333,9 @@ def refusal(target_version: str, target_flutter: str, ref: Reference):
 
 
 def votes(shapes: Shapes, ref: Reference, k: int, into: dict) -> int:
-    """Add reference k's witnesses to `into`: (kind, target name) -> {name in the
-    reference: {(k, target range)}}. Returns how many functions were paired."""
+    """Add reference k's witnesses to `into`: target name -> {(kind, name in the
+    reference): {(k, target range, how it was seen)}}. Returns how many functions
+    were paired."""
     tables = shapes.unique()
     paired = 0
     mine = {}
@@ -304,24 +349,25 @@ def votes(shapes: Shapes, ref: Reference, k: int, into: dict) -> int:
         j = hits.pop()
         got = mine.get(j)
         if got is None:
-            got = mine[j] = {w[0]: w for w in shapes.witnesses(j)}
+            got = mine[j] = {(w[0], w[1]): w for w in shapes.witnesses(j)}
         paired += 1
         for at, kind, theirs in rec.witnesses:
-            w = got.get(at)
-            if w is None or w[1] != kind:
+            w = got.get((at, kind))
+            if w is None:
                 continue
-            if kind == CLASS:
+            how = OPERAND if kind == CLASS else kind
+            if kind in (CLASS, STUB):
                 # Another layout is another class, or another release of it.
                 if w[2][1] != theirs[1]:
                     continue
-                pairs = ((w[2][0], theirs[0]),)
+                kind, pairs = CLASS, ((w[2][0], theirs[0]),)
             elif len(w[2]) != len(theirs) or any(
                     bool(x) != bool(y) for x, y in zip(w[2], theirs)):
                 continue
             else:
                 pairs = [(x, y) for x, y in zip(w[2], theirs) if x]
             for x, y in pairs:
-                into.setdefault(x, {}).setdefault((kind, y), set()).add((k, j))
+                into.setdefault(x, {}).setdefault((kind, y), set()).add((k, j, how))
     return paired
 
 
@@ -336,10 +382,11 @@ def decide(found: dict, identity: bool = False) -> tuple:
             dropped += 1
             continue
         sites = set().union(*said.values())
-        if len({j for _k, j in sites}) < WITNESSES:
+        if len({j for _k, j, _how in sites}) < WITNESSES:
             continue
         kind, y = max(said, key=lambda key: len(said[key]))
-        names[x] = Identifier(x, y, kind, len(sites), len({k for k, _j in sites}))
+        names[x] = Identifier(x, y, kind, len(sites), len({k for k, _j, _h in sites}),
+                              tuple(sorted({how for _k, _j, how in sites})))
     taken = {}
     for x, ident in names.items():
         taken.setdefault(ident.recovered, []).append(x)
@@ -351,6 +398,32 @@ def decide(found: dict, identity: bool = False) -> tuple:
     if not identity:
         names = {x: i for x, i in names.items() if i.recovered != x}
     return names, dropped
+
+
+def _superclasses(found: dict, names: dict, mine: dict, usable) -> int:
+    """Add to `found` what the class hierarchy says: where a class is recovered and a
+    reference knows the class of that name with the same layout, the superclass here
+    is the superclass there, if their layouts agree too. One release compiles one
+    hierarchy. Returns how many witnesses were added.
+
+    Such a witness counts as two functions: it stands on the two or more that
+    recovered the class below."""
+    added = 0
+    for x, ident in names.items():
+        own = mine.get(x)
+        if ident.kind != CLASS or own is None:
+            continue
+        for k, ref in usable:
+            theirs = ref.supers.get(ident.recovered)
+            if theirs is None or theirs[0] != own[0] or theirs[2] != own[2]:
+                continue
+            sites = found.setdefault(own[1], {}).setdefault((CLASS, theirs[1]), set())
+            for half in (0, 1):
+                site = (k, (SUPER, x, half), SUPER)
+                if site not in sites:
+                    sites.add(site)
+                    added += 1
+    return added
 
 
 def recover(side, refs, flutter: str = "", force: bool = False) -> Recovered:
@@ -373,6 +446,13 @@ def recover(side, refs, flutter: str = "", force: bool = False) -> Recovered:
     for k, ref in usable:
         out.paired = max(out.paired, votes(shapes, ref, k, found))
     out.used = len(usable)
+    mine = shapes.supers()
+    # Up the hierarchy until nothing is added. A class that kept its name is a step
+    # too, so the names are decided with those in, and they are left out at the end.
+    for _ in range(64):
+        names, _dropped = decide(found, identity=True)
+        if not _superclasses(found, names, mine, usable):
+            break
     out.names, out.dropped = decide(found)
     return out
 
@@ -383,9 +463,10 @@ def recover(side, refs, flutter: str = "", force: bool = False) -> Recovered:
 
 #: Both start with `#`, which a reader of the signature format skips, so a file with
 #: these lines is still read by a version that does not know them.
-BUILD, RECORD = "# build", "# id"
+BUILD, RECORD, SUPERCLASS = "# build", "# id", "# class"
 _HEX = re.compile(r"[0-9a-f]{%d}|-" % (2 * _SIZE))
-_WITNESS = re.compile(r"(\d{1,6})=([ca]):(.+)")
+_WITNESS = re.compile(r"(\d{1,6})=([cas]):(.+)")
+_TAGS = {CLASS: "c", STUB: "s"}
 
 
 def lines(ref: Reference):
@@ -394,9 +475,11 @@ def lines(ref: Reference):
     for rec in ref.records:
         parts = [RECORD] + [h.hex() if h else "-" for h in rec.digests]
         for at, kind, value in rec.witnesses:
-            parts.append(f"{at}=c:{value[0]}:{value[1]}" if kind == CLASS else
-                         f"{at}=a:{','.join(value)}")
+            parts.append(f"{at}=a:{','.join(value)}" if kind == ARGUMENT else
+                         f"{at}={_TAGS[kind]}:{value[0]}:{value[1]}")
         yield "\t".join(parts)
+    for name, (layout, sup, sup_layout) in sorted(ref.supers.items()):
+        yield f"{SUPERCLASS}\t{name}\t{layout}\t{sup}\t{sup_layout}"
 
 
 def read_line(line: str, refs: list) -> bool:
@@ -406,6 +489,11 @@ def read_line(line: str, refs: list) -> bool:
     if cells[0] == BUILD and len(cells) == 4:
         refs.append(Reference(version="" if cells[1] == "-" else cells[1],
                               flutter="" if cells[2] == "-" else cells[2]))
+        return True
+    if cells[0] == SUPERCLASS and refs and len(cells) == 5:
+        if not all(_plain(c) and ":" not in c for c in cells[1:]):
+            return False
+        refs[-1].supers[cells[1]] = (cells[2], cells[3], cells[4])
         return True
     if cells[0] != RECORD or not refs or len(cells) < 5:
         return False
@@ -417,11 +505,11 @@ def read_line(line: str, refs: list) -> bool:
         if m is None:
             return False
         at, kind, value = int(m.group(1)), m.group(2), m.group(3)
-        if kind == "c":
+        if kind in "cs":
             name, _, layout = value.rpartition(":")
             if not _plain(name) or ":" in name or not _plain(layout):
                 return False
-            wit.append((at, CLASS, (name, layout)))
+            wit.append((at, CLASS if kind == "c" else STUB, (name, layout)))
         else:
             names = tuple(value.split(","))
             if not all(_plain(n) for n in names if n):
@@ -521,7 +609,7 @@ def listing(fr) -> list:
         return []
     return [{"name": i.name, "recovered": i.recovered, "kind": i.kind,
              "witnesses": i.witnesses, "references": i.references,
-             "origin": "identifier"}
+             "evidence": list(i.evidence), "origin": "identifier"}
             for i in sorted(found.names.values(), key=lambda i: i.recovered)]
 
 

@@ -274,7 +274,7 @@ def build(paths, window: int = WINDOW, min_score: int = MIN_SCORE,
         except UnsupportedArch:
             # Code is compared on arm64 only. The names below are still taken.
             ref = None
-        if ref is not None and ref.records:
+        if ref is not None and (ref.records or ref.supers):
             witnesses.append(ref)
         # As written in the binary. Whatever prints a name escapes it there (merge, the
         # call graph), so it is never escaped twice.
@@ -405,8 +405,9 @@ def identifier_note(fr):
     if found.names:
         parts.append(
             f"{len(found.names)} identifiers recovered from reference builds "
-            f"({found.used}), each by two or more functions that agree and none "
-            f"that does not; they end in {MARK} too, and `symbols --identifiers` "
+            f"({found.used}), each by two or more functions that agree, or as the "
+            f"superclass of such a class, and by none that does not; they end in "
+            f"{MARK} too, and `symbols --identifiers` "
             f"lists each with its witnesses")
         if found.unchecked:
             parts.append("the Flutter release of this app or of a reference is not "
@@ -544,7 +545,8 @@ def load(path: str) -> Library:
     if stat.S_ISDIR(st.st_mode):
         raise InputError(f"{path}: is a directory, not a signature file")
     from . import identifiers
-    _WITNESS_LINES = (identifiers.BUILD + "\t", identifiers.RECORD + "\t")
+    _WITNESS_LINES = tuple(tag + "\t" for tag in (
+        identifiers.BUILD, identifiers.RECORD, identifiers.SUPERCLASS))
     lib = Library()
     tables = {"c": lib.by_ctx, "p": lib.by_pooled, "b": lib.by_body}
     header = f"# {FORMAT}".encode()

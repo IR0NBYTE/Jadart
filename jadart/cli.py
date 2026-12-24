@@ -1204,11 +1204,12 @@ def cmd_symbols(args) -> int:
                       f"this binary shares with `refs` reference builds, and by none "
                       f"that names another"))
         print(heading(f"{'name':<12} {'recovered':<40} {'kind':<9} "
-                      f"{'witnesses':>9} {'refs':>4}"))
+                      f"{'witnesses':>9} {'refs':>4}  evidence"))
         for i in found:
             print(f"{interop.visible(i['name']):<12} "
                   f"{interop.visible(i['recovered']) + '~':<40} "
-                  f"{i['kind']:<9} {i['witnesses']:>9} {i['references']:>4}")
+                  f"{i['kind']:<9} {i['witnesses']:>9} {i['references']:>4}  "
+                  f"{', '.join(i['evidence'])}")
         return EXIT_OK
 
     info = interop.binary_info(image, hdr, label)
