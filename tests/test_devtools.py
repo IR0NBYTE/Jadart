@@ -942,8 +942,8 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
 
     # Betas sort before the stable release they lead to, and the floor drops 2.19.0's.
     assert tw.since(["3.15.0", "3.15.0-118.1.beta", "3.14.3", "2.19.0-444.2.beta",
-                     "2.19.6", "latest", "45692"]) == [
-        "2.19.6", "3.14.3", "3.15.0-118.1.beta", "3.15.0"]
+                     "2.19.6", "2.19.0", "2.18.7", "latest", "45692"]) == [
+        "2.19.0", "2.19.6", "3.14.3", "3.15.0-118.1.beta", "3.15.0"]
 
     # A registered tag passes, an acknowledged one passes, a new unknown one fails and
     # is named with its hash.
@@ -980,16 +980,19 @@ def test_tagwatch_names_every_tag_whose_hash_is_not_registered(tmp_path, monkeyp
 
 
 def test_tagwatch_recorded_table_matches_the_registry():
-    """The shipped table covers every stable and beta tag from 2.19.6 up and records the
+    """The shipped table covers every stable and beta tag from 2.19.0 up and records the
     stable 3.14 releases under the registered 3.14 hash. Every tag versions.py cannot
-    read is acknowledged with a reason except the current 3.15 beta, so a run today
-    fails naming it, and a new Dart tag that moves the format fails it the same way."""
+    read is acknowledged with a reason except the 3.15 betas, so a run today
+    fails naming them, and a new Dart tag that moves the format fails it the same way."""
     from jadart import versions
     tw = _tagwatch()
     table, acked = tw.load_table(), tw.load_acknowledged()
-    for tag in ("3.14.0", "3.14.1", "3.14.2", "3.14.3", "3.14.0-315.3.beta"):
+    for tag in ("3.14.0", "3.14.1", "3.14.2", "3.14.3", "3.14.4", "3.14.0-315.3.beta"):
         assert table[tag] == DART_3_14_BETA, tag
     assert table["3.13.0"] == DART_3_13 and table["2.19.6"]
+    # Flutter 3.7.0 to 3.7.8 ship Dart 2.19.0 to 2.19.5, which the floor now covers.
+    assert tw.FLOOR == "2.19.0" and table["2.19.0"] in versions.known_hashes()
+    assert all(table[f"2.19.{n}"] == table["2.19.6"] for n in range(1, 6))
     known = set(versions.known_hashes())
     for tag, why in acked.items():
         assert why.strip() and tag in table and table[tag] not in known, (tag, why)
@@ -997,8 +1000,10 @@ def test_tagwatch_recorded_table_matches_the_registry():
     rc, out = _tagwatch_run(["--offline"])
     named = [ln.split()[2:4] for ln in out.splitlines()
              if ln.startswith("NOT REGISTERED")]
-    assert rc == 1 and named == [["3.15.0-118.1.beta",
-                                  "3d20a5ddcccc3190bf086bc37d678162"]], out
+    assert rc == 1 and named == [
+        ["3.15.0-118.1.beta", "3d20a5ddcccc3190bf086bc37d678162"],
+        ["3.15.0-235.1.beta", "413824795eb22e1d23e2f5b9bec5c0f8"],
+        ["3.15.0-235.2.beta", "413824795eb22e1d23e2f5b9bec5c0f8"]], out
 
 
 def test_the_thread_slot_tool_reads_what_x86_64_keeps_in_the_thread():

@@ -695,7 +695,8 @@ def _merged_elf(blob: bytes) -> bytes:
 
 
 def _dart_3_13_snapshot(second_pool: int = 0, scope_vars: int = 0, kind: int = 2,
-                        base: int = 7, closure_alloc=(0, 2), roots=None):
+                        base: int = 7, closure_alloc=(0, 2), roots=None,
+                        uncompressed: int = 0, version_hash: str = None):
     """(blob, stream, (base, objects, clusters, fill_end)) for a small Dart 3.13 program
     snapshot, written by hand from app_snapshot.cc at 3.13.0: no 3.13 fixture can be
     built with the 3.12.2 SDK this repository pins. It holds one cluster of everything
@@ -706,9 +707,16 @@ def _dart_3_13_snapshot(second_pool: int = 0, scope_vars: int = 0, kind: int = 2
     The knobs each make one thing wrong: `second_pool` gives the empty pool entries,
     `scope_vars` the empty ContextScope variables, `kind` and `base` the header's kind
     and base-object count, `closure_alloc` the lengths the alloc pass states for the two
-    closures (the fill still reads 0 and 2), and `roots` the root run's refs."""
+    closures (the fill still reads 0 and 2), and `roots` the root run's refs.
+
+    `uncompressed` is a word size, 8 or 4, and gives the snapshot an iOS or an arm32
+    build writes: without DART_COMPRESSED_POINTERS the String cluster is a
+    RODataDeserializationCluster (app_snapshot.cc:9391), so its alloc holds an offset
+    per string, its fill is empty, and the strings are heap objects in the data image
+    behind the stream. `version_hash` writes another release's hash and class ids."""
     from jadart import versions
-    table = versions._EPOCHS[DART_3_13].cid_table
+    version_hash = version_hash or DART_3_13
+    table = versions._EPOCHS[version_hash].cid_table
 
     def tag(name, canonical=False):
         return _ws(table.cid(name) << 12 | (2 if canonical else 0))
@@ -726,13 +734,29 @@ def _dart_3_13_snapshot(second_pool: int = 0, scope_vars: int = 0, kind: int = 2
         return (_wref(name) + refs(12) + _ws(cid) + _ws(2) + _ws(2) + scalars(4)
                 + (_wu(0) if bitmap else b""))
 
+    # A String in the data image is its tags word, the hash as a field of its own on a
+    # 32-bit target (globals.h, HASH_IN_OBJECT_HEADER), the length as a Smi and the
+    # characters, padded to two words.
+    image = []
+    for t in text if uncompressed else ():
+        word = uncompressed
+        obj = (struct.pack("<I", table.cid("OneByteStringCid") << 12).ljust(word, b"\0")
+               + bytes(8 - word) + struct.pack("<I", len(t) << 1).ljust(word, b"\0")
+               + t.encode())
+        image.append(obj + bytes(-len(obj) % (2 * word)))
+
     pool = lambda n: _wu(n) + (b"\x01" + _wref(foo)) * n       # noqa: E731
     code = lambda owner: _wu(0) + _wref(owner) + refs(5)        # noqa: E731
     alloc = [
         tag("MintCid", True) + _wu(1) + _ws(0),
         tag("ObjectPoolCid") + _wu(1) + _wu(second_pool),      # the empty pool
         tag("ObjectPoolCid") + _wu(1) + _wu(2),                # the global one
-        tag("StringCid", True) + b"".join([_wu(3)] + [_wu(len(t) << 1) for t in text])
+        # an offset delta per string, in units of two words (ReadAlloc shifts each by
+        # kObjectAlignmentLog2)
+        tag("StringCid", True)
+        + (_wu(3) + _wu(0) + b"".join(_wu(len(o) // (2 * uncompressed))
+                                      for o in image[:-1]) if uncompressed else
+           b"".join([_wu(3)] + [_wu(len(t) << 1) for t in text]))
         + _wu(6) + _wu(0) + _wu(0) * 3,                        # the canonical set
         tag("ClassCid") + _wu(3),                              # ReadAllocFixedSize
         tag("ClosureCid") + _wu(2) + b"".join(_wu(n) for n in closure_alloc),
@@ -748,6 +772,7 @@ def _dart_3_13_snapshot(second_pool: int = 0, scope_vars: int = 0, kind: int = 2
         b"",
         pool(second_pool),
         pool(2),
+        b"" if uncompressed else
         b"".join(_wu(len(t) << 1) + t.encode() for t in text),
         klass(table.cid("ClassCid"), klass_name) + klass(4000, foo)
         + klass((1 << 20) + 3, 1, bitmap=False),
@@ -767,11 +792,18 @@ def _dart_3_13_snapshot(second_pool: int = 0, scope_vars: int = 0, kind: int = 2
     stream = (b"".join(alloc) + b"".join(fill) + b"".join(_wref(r) for r in run)
               + _wu(0) + _wu(0))
     objects = 7 + 1 + 2 + 3 + 3 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 3
-    head = (struct.pack("<Iqq", 0xDCDCF5F5, 0, kind) + DART_3_13.encode()
-            + b"product no-dwarf_stack_traces_mode arm64 android compressed-pointers\x00"
+    target = {0: b"arm64 android compressed-pointers",
+              8: b"arm64 ios no-compressed-pointers",
+              4: b"arm android no-compressed-pointers"}[uncompressed]
+    head = (struct.pack("<Iqq", 0xDCDCF5F5, 0, kind) + version_hash.encode()
+            + b"product no-dwarf_stack_traces_mode " + target + b"\x00"
             + _wu(base) + _wu(objects) + _wu(len(alloc)) + _wu(0) + _wu(0))
     blob = bytearray(head + stream)
     struct.pack_into("<q", blob, 4, len(blob) - 4)
+    if uncompressed:
+        # The data image starts at the next 64 byte boundary (Snapshot::length rounded
+        # up to kObjectStartAlignment).
+        blob += bytes(-len(blob) % 64) + b"".join(image)
     return bytes(blob), stream, (7, objects, len(alloc), fill_end)
 
 

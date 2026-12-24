@@ -1200,11 +1200,14 @@ def test_an_arguments_descriptor_is_read_from_its_array_in_full_or_not_at_all():
     assert len(many) == 2 and len(again.descs) == 4000 and calls[0] <= 6, calls
 
 
-def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
-    """The epoch claims arm64 and x64 compressed, the grammar the one real binary has.
+def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else(monkeypatch):
+    """The epoch claims the three targets its binaries passed the gates on.
 
-    An uncompressed 3.13 snapshot (iOS, arm32) is a known release on a target nothing
-    has read, so it is refused by name rather than parsed on the strength of android."""
+    Compressed arm64 is FluffyChat's build. The uncompressed grammar, which iOS and
+    arm32 use, is claimed since the Dart 3.13.7 gen_snapshot built three programs for
+    linux arm and arm64 and each passed. A target held back for a release is still
+    refused by name, with the missing evidence as the reason."""
+    import dataclasses
     from jadart import versions
     from jadart.cidtables import ERA_3_9, ERA_3_13
     from jadart.objstore import LAYOUTS
@@ -1213,6 +1216,18 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
     feats = "product no-dwarf_stack_traces_mode arm64 android compressed-pointers"
     got = versions.resolve(DART_3_13, feats)
     assert got.epoch is epoch and str(got.arch) == "arm64/compressed-pointers"
+    for h in (DART_3_13, DART_3_14_BETA):
+        assert versions._EPOCHS[h].grammars == versions._ALL_GRAMMARS
+        for target, arch in (("arm64 ios", "arm64"), ("arm android", "arm"),
+                             ("arm64 macos", "arm64")):
+            got = versions.resolve(h, f"product {target} no-compressed-pointers")
+            assert str(got.arch) == f"{arch}/uncompressed-pointers"
+            assert got.arch.rodata_clusters
+        # 32-bit compressed is a grammar nothing has.
+        with pytest.raises(versions.UnsupportedTarget):
+            versions.resolve(h, "product riscv32 linux compressed-pointers")
+    held = dataclasses.replace(epoch, grammars=frozenset({(8, True)}))
+    monkeypatch.setitem(versions._EPOCHS, DART_3_13, held)
     for target, arch in (("arm64 ios", "arm64"), ("arm android", "arm")):
         with pytest.raises(versions.UnsupportedTarget) as e:
             versions.resolve(DART_3_13, f"product {target} no-compressed-pointers")
@@ -1221,6 +1236,7 @@ def test_dart_3_13_is_registered_for_what_was_checked_and_nothing_else():
         assert (f"No {arch}/uncompressed-pointers build of Dart 3.13.0 has passed the "
                 f"acceptance gates") in str(e.value), str(e.value)
         assert "RODataDeserializationCluster" not in str(e.value)
+    monkeypatch.setitem(versions._EPOCHS, DART_3_13, epoch)
     order = versions.known_epochs()
     assert [e.dart for e in order[order.index(epoch) + 1:]] == ["3.14.0-315.3.beta"], (
         "3.13.0 is the newest stable release registered, and the 3.14 beta follows it")
@@ -1558,8 +1574,7 @@ def test_dart_3_14_beta_is_registered_with_its_shifted_class_ids():
     """Dart 3.14 made LocalVarDescriptor a class of its own at cid 28 (#449).
 
     Every cid from 28 up is one higher than in 3.13, so reading a 3.14 snapshot with the
-    3.13 table names every class from there on wrongly, and the roots grew by nine. The
-    beta is registered on what was checked: arm64 android compressed, nothing else."""
+    3.13 table names every class from there on wrongly, and the roots grew by nine."""
     from jadart import versions
     from jadart.cidtables import ERA_3_13, ERA_3_14
     from jadart.objstore import LAYOUTS
@@ -1585,8 +1600,8 @@ def test_dart_3_14_beta_is_registered_with_its_shifted_class_ids():
                            "product no-dwarf_stack_traces_mode arm64 android "
                            "compressed-pointers")
     assert got.epoch is epoch and str(got.arch) == "arm64/compressed-pointers"
-    with pytest.raises(versions.UnsupportedTarget):
-        versions.resolve(DART_3_14_BETA, "product arm64 ios no-compressed-pointers")
+    got = versions.resolve(DART_3_14_BETA, "product arm64 ios no-compressed-pointers")
+    assert got.epoch is epoch and str(got.arch) == "arm64/uncompressed-pointers"
 
     roots = LAYOUTS["3.14.0-315.3.beta"]
     assert epoch.roots is roots and roots.count == 1698 == LAYOUTS["3.13.0"].count + 9

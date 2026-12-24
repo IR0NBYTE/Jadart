@@ -238,7 +238,8 @@ def parse_blob(blob: bytes, which: str, *, strict: bool = True) -> SnapshotHeade
         # Say whether the build is inside the supported range and, if not, how to place
         # it.
         known = versions.known_epochs()
-        lo, hi = ((known[0].dart, (known[-1].releases or known[-1].dart).split()[-1])
+        lo, hi = (((known[0].releases or known[0].dart).split()[0],
+                   (known[-1].releases or known[-1].dart).split()[-1])
                   if known else ("?", "?"))
         f = versions.parse_features(features)
         target = f["arch"] or "unknown arch"

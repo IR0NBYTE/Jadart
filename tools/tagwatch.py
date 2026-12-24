@@ -4,13 +4,15 @@
 A new Dart release that changes the snapshot format arrives as a new version hash, and
 until someone registers it every app built with it stops at UnknownEpoch. Nothing in the
 suite notices that on its own: the suite only reads the binaries it already has. This
-tool closes the gap. For every stable and beta tag from 2.19.6 up it reads the hash from
+tool closes the gap. For every stable and beta tag from 2.19.0 up it reads the hash from
 a recorded table, or computes it from the tag's own source with tools/sdk_source.py, and
 exits 1 naming every tag whose hash versions.py does not know and that is not
 acknowledged.
 
 It reads Dart tags only, so a Flutter beta that pins a Dart build whose tag is not
-published yet (Flutter 3.52.0-0.1.pre, Dart 3.15.0-235.1.beta, on 2026-12-15) is not seen.
+published yet is not seen until the tag is: Flutter 3.52.0-0.1.pre came out three days
+before Dart 3.15.0-235.1.beta was listed. The floor is the Dart of Flutter 3.7.0, the
+oldest Flutter release read.
 
 The recorded table, tagwatch_hashes.json beside this file, holds two maps. `hashes` maps
 tag to hash; a tag is only hashed over the network when it is missing there, so a
@@ -40,7 +42,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE = os.path.join(HERE, "tagwatch_hashes.json")
-FLOOR = "2.19.6"
+FLOOR = "2.19.0"
 CHANNELS = ("stable", "beta")
 #: The release archive the SDK downloads come from. Listing a channel's release folder
 #: gives every tag published on it, plus revision-number folders and `latest`, which
