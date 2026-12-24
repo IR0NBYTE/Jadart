@@ -439,7 +439,8 @@ def _rendered(render_piece, ks: list, size, jobs):
 def export(path, outdir: str, tier: int = 3, app_only: bool = False,
            max_methods: int = None, progress=None, label: str = None,
            container: str = None, sigs: str = None, jobs: int = 1,
-           dart: bool = False, replace: bool = False) -> dict:
+           dart: bool = False, replace: bool = False,
+           sigs_any_release: bool = False) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
 
     Every code range of the binary is printed once. A function its class does not list,
@@ -481,6 +482,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
     require_tier(image, tier)
+    if sigs:
+        from .signatures import with_identifiers
+        fr = with_identifiers(path, image, fr, hdr, sigs, sigs_any_release)
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 

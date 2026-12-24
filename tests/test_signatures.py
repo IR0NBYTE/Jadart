@@ -813,3 +813,187 @@ def test_a_load_off_pp_keeps_its_pool_note():
     thunk = [("ldr", "x5, [x26, #0x270]"), ("blr", "x30")]
     assert refs(thunk, {0x270: "native"}) == ([], False)
     assert refs([("ldr", "x5, [x27, #0x270]")], {0x270: "native"})[1]
+
+
+# --- identifiers of an obfuscated build, from the references' witnesses ------------
+
+
+def _votes(*sites):
+    """found, as identifiers.votes() fills it, from (target name, kind, reference
+    name, reference k, target range) rows."""
+    found = {}
+    for x, kind, y, k, j in sites:
+        found.setdefault(x, {}).setdefault((kind, y), set()).add((k, j))
+    return found
+
+
+def test_an_identifier_needs_two_functions_that_agree_and_none_that_does_not():
+    """The rule that decides what is printed. One witness is likely and not shown."""
+    from jadart.identifiers import ARGUMENT, CLASS, decide
+    names, dropped = decide(_votes(
+        ("ab", CLASS, "Widget", 0, 10), ("ab", CLASS, "Widget", 0, 11),
+        # one function, seen by two references: still one function
+        ("cd", CLASS, "Element", 0, 20), ("cd", CLASS, "Element", 1, 20),
+        # two functions agree and a third names another class
+        ("ef", CLASS, "State", 0, 30), ("ef", CLASS, "State", 0, 31),
+        ("ef", CLASS, "Key", 1, 32),
+        ("gh", ARGUMENT, "child", 0, 40), ("gh", ARGUMENT, "child", 1, 41),
+        # never renamed: nothing was recovered
+        ("main", CLASS, "main", 0, 50), ("main", CLASS, "main", 0, 51),
+    ))
+    assert sorted(names) == ["ab", "gh"] and dropped == 1
+    got = names["gh"]
+    assert (got.recovered, got.kind, got.witnesses, got.references) == (
+        "child", ARGUMENT, 2, 2)
+    assert names["ab"].references == 1
+
+
+def test_two_identifiers_recovered_as_one_name_are_both_dropped():
+    """The obfuscator's map is one to one (precompiler.cc:3853 RenameImpl), so one of
+    the two is wrong and nothing says which."""
+    from jadart.identifiers import CLASS, decide
+    names, dropped = decide(_votes(
+        ("ab", CLASS, "Widget", 0, 1), ("ab", CLASS, "Widget", 0, 2),
+        ("cd", CLASS, "Widget", 0, 3), ("cd", CLASS, "Widget", 0, 4),
+        ("ef", CLASS, "Key", 0, 5), ("ef", CLASS, "Key", 0, 6)))
+    assert sorted(names) == ["ef"] and dropped == 2
+
+
+def test_a_reference_of_another_release_names_no_identifier():
+    from jadart.identifiers import Reference, refusal
+    ref = Reference(version="aa", flutter="3.44.4")
+    assert refusal("aa", "3.44.4", ref) is None
+    assert refusal("aa", "", ref) is None             # not known: Dart decides
+    assert "another Dart release" in refusal("bb", "3.44.4", ref)
+    assert "Flutter 3.44.4 and this app of 3.44.5" in refusal("aa", "3.44.5", ref)
+    assert refusal("aa", "3.44.5", Reference(version="aa")) is None
+
+
+def test_witness_lines_round_trip_and_a_bad_one_names_nothing(tmp_path):
+    from jadart.identifiers import ARGUMENT, CLASS, Record, Reference, read_line
+    from jadart.signatures import Library, load, save
+    rec = Record((b"\x01" * 8, None, b"\x02" * 8),
+                 ((0, CLASS, ("_State&A&B", "0a0b0c0d")),
+                  (3, ARGUMENT, ("", "child", "key"))))
+    lib = Library(by_body={3: "c"}, sources=[("ref.so", "3.12.2", 7)],
+                  identifiers=[Reference(version="aa", flutter="3.44.4",
+                                         records=[rec])])
+    path = str(tmp_path / "a.sig")
+    save(lib, path)
+    back = load(path)
+    assert back.by_body == {3: "c"}
+    assert [(r.version, r.flutter, r.records) for r in back.identifiers] == [
+        ("aa", "3.44.4", [rec])]
+    # The lines start with `#`, so a file with them is one the format before read.
+    text = open(path).read()
+    assert text.startswith("# jadart-signatures-1\n") and "\n# id\t" in text
+    refs = [Reference()]
+    for bad in ("# id\tzz\t-\t-\t0=c:A:00",              # not a digest
+                "# id\t-\t-\t" + "01" * 8 + "\t0=c:A",    # no layout
+                "# id\t-\t-\t" + "01" * 8 + "\t0=a:a b",  # a space in a name
+                "# id\t-\t-\t" + "01" * 8 + "\tx=c:A:00",
+                "# id\t-\t-\t" + "01" * 8):               # no witness
+        assert read_line(bad, refs) is False and refs[0].records == [], bad
+    assert read_line("# id\t-\t-\t" + "01" * 8 + "\t0=c:A:00", []) is False
+
+
+@pytest.fixture(scope="module")
+def _clean_sig(tmp_path_factory):
+    _needs_capstone()
+    from jadart.signatures import build, save
+    path = str(tmp_path_factory.mktemp("sig") / "clean.sig")
+    save(build([CLEAN]), path)
+    return path
+
+
+def _symbols(*argv):
+    import io
+    import json
+    from contextlib import redirect_stdout
+    from jadart import cli
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert cli.main(["symbols", "-j", "-n", "0", *argv]) == 0
+    return json.loads(buf.getvalue())
+
+
+def test_identifiers_of_the_obfuscated_build_are_recovered_and_marked(_clean_sig):
+    """The clean build of the same source is the reference, so each recovered name can
+    be checked: the two builds number their classes alike."""
+    from jadart.disasm import load_instructions
+    doc = _symbols(OBF, "--sigs", _clean_sig)
+    found = doc["identifiers"]
+    assert len(found) >= 100
+    assert all(i["witnesses"] >= 2 and i["references"] == 1 and i["origin"] ==
+               "identifier" and i["name"] != i["recovered"] for i in found)
+    assert {i["kind"] for i in found} == {"class", "argument"}
+    assert any("identifiers recovered from reference builds (1)" in n
+               for n in doc["notes"])
+    _i, clean, _h = load_instructions(CLEAN)
+    _i, obf, _h = load_instructions(OBF)
+    at = re.compile(r"@\d+")
+    truth = {}
+    by_cid = {cid: at.sub("", clean.strings.get(nr, ""))
+              for _r, nr, cid, _s in clean.classes}
+    for _r, nr, cid, _s in obf.classes:
+        truth[at.sub("", obf.strings.get(nr, ""))] = by_cid.get(cid)
+    classes = [i for i in found if i["kind"] == "class"]
+    assert len(classes) >= 60
+    wrong = [i for i in classes if truth.get(i["name"]) != i["recovered"]]
+    assert wrong == []
+    # Where a recovered identifier names a class of a function, the symbol shows it
+    # with the mark, and nothing without --sigs has the mark.
+    marked = [f for f in doc["functions"] if "~" in f.get("owner", "")]
+    assert marked
+    plain = _symbols(OBF)
+    assert plain["identifiers"] == []
+    assert not any("~" in f.get("owner", "") + f.get("name", "")
+                   for f in plain["functions"])
+
+
+def test_a_string_is_never_renamed_and_the_read_result_is_not_changed(_clean_sig):
+    """A literal can have the letters of an identifier and is the same String object,
+    so only the objects that carry a name get the recovered one."""
+    from jadart.disasm import load_instructions
+    from jadart.identifiers import FRESH
+    from jadart.signatures import with_identifiers
+    image, fr, hdr = load_instructions(OBF)
+    before = (dict(fr.strings), list(fr.classes), list(fr.functions), dict(fr.arrays))
+    out = with_identifiers(OBF, image, fr, hdr, _clean_sig)
+    assert (fr.strings, fr.classes, fr.functions, fr.arrays) == before
+    assert all(out.strings[r] == s for r, s in fr.strings.items())
+    fresh = [r for r in out.strings if r >= FRESH]
+    assert fresh and all("~" in out.strings[r] for r in fresh)
+    assert not any(r >= FRESH for r in fr.strings)
+    swapped = [(a, b) for a, b in zip(fr.classes, out.classes) if a != b]
+    assert swapped and all(a[0] == b[0] and a[2:] == b[2:] and b[1] >= FRESH
+                           for a, b in swapped)
+
+
+def test_no_identifier_from_a_reference_of_another_release_unless_forced(
+        _clean_sig, tmp_path):
+    other = str(tmp_path / "other.sig")
+    text = open(_clean_sig).read()
+    build = re.search(r"^# build\t([0-9a-f]+)\t", text, re.M)
+    assert build, "the reference states its version hash"
+    with open(other, "w") as f:
+        f.write(text.replace(build.group(0), "# build\t" + "0" * 32 + "\t", 1))
+    doc = _symbols(OBF, "--sigs", other)
+    assert doc["identifiers"] == []
+    assert any("reference builds (1) named no identifier because of their release "
+               "(it is of another Dart release); --sigs-any-release uses them" in n
+               for n in doc["notes"])
+    assert not any("~" in f.get("owner", "") for f in doc["functions"])
+    forced = _symbols(OBF, "--sigs", other, "--sigs-any-release")
+    assert len(forced["identifiers"]) >= 100
+
+
+def test_a_build_with_its_names_gets_no_identifier_and_gives_the_witnesses(_clean_sig):
+    """The feature is for a build the obfuscator ran on. On any other the names are the
+    binary's own, and an obfuscated build is no reference."""
+    from jadart.identifiers import reference
+    from jadart.diff import Side
+    doc = _symbols(CLEAN, "--sigs", _clean_sig)
+    assert doc["identifiers"] == []
+    assert not any("~" in f.get("owner", "") for f in doc["functions"])
+    assert reference(Side(OBF)).records == []

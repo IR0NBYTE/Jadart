@@ -233,6 +233,9 @@ class Library:
     by_body: dict = field(default_factory=dict)
     sources: list = field(default_factory=list)
     dropped: int = 0
+    #: One identifiers.Reference per build that gave witnesses for the identifiers of
+    #: an obfuscated build.
+    identifiers: list = field(default_factory=list)
 
     def __len__(self):
         return len(self.by_body)
@@ -254,11 +257,25 @@ def build(paths, window: int = WINDOW, min_score: int = MIN_SCORE,
     from .disasm import load_instructions
     from .source import open_source as _resolve
 
-    ctx_p, pool_p, body_p, sources = [], [], [], []
+    from . import identifiers
+    from .diff import Side, UnsupportedArch
+    from .engine import KNOWN, flutter_release
+    ctx_p, pool_p, body_p, sources, witnesses = [], [], [], [], []
     for path in paths:
         if progress:
             progress(path)
-        image, fr, hdr = load_instructions(_resolve(path))
+        src = _resolve(path)
+        image, fr, hdr = load_instructions(src)
+        release = flutter_release(src, hdr.epoch)
+        try:
+            ref = identifiers.reference(
+                Side(src, loaded=(image, fr, hdr)),
+                "/".join(release["releases"]) if release["status"] == KNOWN else "")
+        except UnsupportedArch:
+            # Code is compared on arm64 only. The names below are still taken.
+            ref = None
+        if ref is not None and ref.records:
+            witnesses.append(ref)
         # As written in the binary. Whatever prints a name escapes it there (merge, the
         # call graph), so it is never escaped twice.
         names = function_name_by_pc(image, fr, raw=True)
@@ -280,7 +297,7 @@ def build(paths, window: int = WINDOW, min_score: int = MIN_SCORE,
     by_pooled, d2 = _index(pool_p)
     by_body, d3 = _index(body_p)
     return Library(by_ctx=by_ctx, by_pooled=by_pooled, by_body=by_body,
-                   sources=sources, dropped=d1 + d2 + d3)
+                   sources=sources, dropped=d1 + d2 + d3, identifiers=witnesses)
 
 
 # ---------------------------------------------------------------------------
@@ -351,12 +368,54 @@ def names_with_signatures(image, fr, sigs_path: str | None) -> tuple:
     pc_to_name = function_name_by_pc(image, fr)
     if not sigs_path:
         return pc_to_name, None
-    lib = load(sigs_path)
+    lib = library_for(fr, sigs_path)
     merged, added = merge(pc_to_name, match(image, fr, lib))
     refs = ", ".join(sorted({d for _s, d, _n in lib.sources})) or "?"
     note = (f"{added} names matched against {len(lib)} reference shapes (dart {refs}); "
             f"they end in {MARK} and are inferred, not read from this binary")
-    return merged, note
+    more = identifier_note(fr)
+    return merged, note + more if more else note
+
+
+def library_for(fr, sigs_path: str) -> Library:
+    """The library at `sigs_path`: the one already read for `fr` where it was, so that
+    a library given as a pipe is read once."""
+    held = getattr(fr, "signature_library", None)
+    if held is not None and held[0] == sigs_path:
+        return held[1]
+    return load(sigs_path)
+
+
+def with_identifiers(src, image, fr, hdr, sigs_path: str, force: bool = False):
+    """`fr` with the identifiers of an obfuscated build that the library's references
+    name (identifiers.py), each marked. `fr` itself is not changed."""
+    from . import identifiers
+    lib = load(sigs_path)
+    out = identifiers.apply(src, image, fr, hdr, lib.identifiers, force)
+    out.signature_library = (sigs_path, lib)
+    return out
+
+
+def identifier_note(fr):
+    """What to say of the recovered identifiers of `fr`, or None."""
+    found = getattr(fr, "recovered", None)
+    if found is None or not (found.names or found.refused):
+        return None
+    parts = []
+    if found.names:
+        parts.append(
+            f"{len(found.names)} identifiers recovered from reference builds "
+            f"({found.used}), each by two or more functions that agree and none "
+            f"that does not; they end in {MARK} too, and `symbols --identifiers` "
+            f"lists each with its witnesses")
+        if found.unchecked:
+            parts.append("the Flutter release of this app or of a reference is not "
+                         "known, so only the Dart release was compared")
+    if found.refused:
+        parts.append(f"reference builds ({len(found.refused)}) named no identifier "
+                     f"because of their release ({found.refused[0][1]}); "
+                     f"--sigs-any-release uses them")
+    return "; " + "; ".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -425,6 +484,10 @@ def save(lib: Library, path: str) -> None:
                                ("b", lib.by_body)):
                 for h, nm in sorted(table.items()):
                     f.write(f"{tag}\t{h:016x}\t{nm}\n")
+            from . import identifiers
+            for ref in lib.identifiers:
+                for line in identifiers.lines(ref):
+                    f.write(line + "\n")
     except BaseException as exc:
         _discard(fd, path)
         if isinstance(exc, OSError):
@@ -480,6 +543,8 @@ def load(path: str) -> Library:
         raise InputError(f"{path}: cannot read this file: {exc.strerror}") from exc
     if stat.S_ISDIR(st.st_mode):
         raise InputError(f"{path}: is a directory, not a signature file")
+    from . import identifiers
+    _WITNESS_LINES = (identifiers.BUILD + "\t", identifiers.RECORD + "\t")
     lib = Library()
     tables = {"c": lib.by_ctx, "p": lib.by_pooled, "b": lib.by_body}
     header = f"# {FORMAT}".encode()
@@ -513,6 +578,11 @@ def load(path: str) -> Library:
                         raise InputError(f"{path}:{n}: a '# from' line needs a Dart "
                                          f"version, a count and a source, tab separated")
                     lib.sources.append((m.group(3), m.group(1), int(m.group(2))))
+                    continue
+                if line.startswith(_WITNESS_LINES):
+                    # A line of these that is not well formed names nothing, as any
+                    # other `#` line does.
+                    identifiers.read_line(line, lib.identifiers)
                     continue
                 if line.startswith("#") or not line.strip():
                     continue

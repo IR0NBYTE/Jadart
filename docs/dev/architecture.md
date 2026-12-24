@@ -53,6 +53,7 @@ export.py                     the source tree and the files beside it
 | `verify.py` | the gates of `jadart verify` |
 | `export.py`, `workers.py` | the whole-binary export, and its worker processes |
 | `signatures.py` | names for library code from reference builds |
+| `identifiers.py` | identifiers of an obfuscated build, from the same references |
 | `behavior.py`, `diff.py`, `hooks.py` | the commands of those names |
 | `interop.py` | symbol files and scripts for other tools |
 | `serve.py`, `keep.py` | the server, and what it keeps between commands |

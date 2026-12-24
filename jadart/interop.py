@@ -121,16 +121,18 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
 
     # As written: each is escaped where it is printed.
     names = function_name_by_pc(image, fr, raw=True)
-    snapshot_pcs = set()
+    from .identifiers import FRESH
+    snapshot_pcs, recovered_pcs = set(), set()
     for ref, name_ref, _ow, _kt in fr.functions:
         cr = image.code_ranges.get(ref)
         if cr is not None and fr.strings.get(name_ref, ""):
-            snapshot_pcs.add(cr.pc_offset)
+            # A name the identifier dictionary gave is not one the snapshot states.
+            (recovered_pcs if name_ref >= FRESH else snapshot_pcs).add(cr.pc_offset)
     symtab = dict(image.symbol_names or {})
     matched = {}
     if sigs:
-        from .signatures import load, match
-        matched = match(image, fr, load(sigs))
+        from .signatures import library_for, match
+        matched = match(image, fr, library_for(fr, sigs))
 
     prog = build_program(fr, hdr, raw=True)
     by_ref = {k.ref: k for k in prog.classes}
@@ -147,6 +149,8 @@ def code_symbols(image, fr, hdr, sigs: str | None = None, notes: list | None = N
         nm = names.get(pc, "")
         if nm and pc in snapshot_pcs:
             origin = "snapshot"
+        elif nm and pc in recovered_pcs:
+            origin = "identifier"
         elif nm and pc in symtab:
             origin = "symtab"
         elif pc in matched:
