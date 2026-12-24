@@ -61,10 +61,19 @@ class Source:
 
     @property
     def label(self) -> str:
-        return self.path if self.path else f"{self.origin}!{self.member}"
+        # The member's name is text out of the archive, so it is escaped as every name
+        # from the binary is: raw, an escape code in it would reach the terminal.
+        return self.path if self.path else f"{self.origin}!{shown(self.member)}"
 
     def __str__(self) -> str:
         return self.label
+
+
+def shown(member) -> str:
+    """The name of an archive's member as it is printed: with what would not show, or
+    would drive a terminal, written as an escape (fill.visible)."""
+    from .fill import visible
+    return visible(member or "")
 
 
 def read_binary(target) -> Source:
@@ -142,9 +151,10 @@ def _read_member(path: str) -> Source:
             info = z.getinfo(pick)
             if info.file_size > MAX_SNAPSHOT_BYTES:
                 raise InputError(
-                    f"{path}: {pick} claims to be {info.file_size / 1e6:.0f} MB, over the "
-                    f"{MAX_SNAPSHOT_BYTES / 1e6:.0f} MB limit for a snapshot. Unpack it "
-                    f"yourself and point jadart at the file if that is genuinely its size.")
+                    f"{path}: {shown(pick)} claims to be {info.file_size / 1e6:.0f} MB, "
+                    f"over the {MAX_SNAPSHOT_BYTES / 1e6:.0f} MB limit for a snapshot. "
+                    f"Unpack it yourself and point jadart at the file if that is "
+                    f"genuinely its size.")
             with z.open(info) as fh:
                 data = _read_member_bytes(fh, info.file_size)
     except InputError:
