@@ -792,6 +792,174 @@ def test_census_reads_a_note_after_a_throw_as_no_statement():
     assert pbfuzz._shape(["throw t0;", note, "return x0;"])["dead"] == 1
 
 
+def _fncheck():
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import fncheck
+    return fncheck
+
+
+def _fn_run(lines, segs, regs=None, sites=None, seed=7, widths=None):
+    """`lines` interpreted by tools/fncheck.py against a machine trace written by hand:
+    what it scored, or the Bad or Undecided it raised."""
+    f = _fncheck()
+    start = {f"x{i}": 0 for i in range(31)}
+    start.update(regs or {})
+    facts = {"fp": f.STACK + 0x4000, "frame": {}, "reads": {}, "framed": True}
+    text = f.Text(f.Program(lines), start, f.Image(seed), segs, facts, sites or {},
+                  widths or {}, seed)
+    try:
+        return text.run()
+    except (f.Bad, f.Undecided) as e:
+        return e
+
+
+def test_fncheck_reads_the_printed_text_as_dart_reads_it():
+    """The reader of tools/fncheck.py, on traces written by hand, so it runs without
+    unicorn. A reader that got a line wrong would report defects of its own, or miss
+    the lifter's: `&` binds tighter than `!=` in Dart, a `//` in a string is no note,
+    `-(a, b)` is a call of the operator's function, and a failed test goes to the next
+    `else if`."""
+    f = _fncheck()
+    ret = lambda v: [([], ("ret", v, 0))]
+    assert _fn_run(["  return x1 + 2;"], ret(7), {"x1": 5})["the value returned"] == 1
+    assert isinstance(_fn_run(["  return x1 + 2;"], ret(8), {"x1": 5}), f.Bad)
+    body = ["  if (x1 & 1 != 0) {", "    return 1;", "  } else if (x1 == 4) {",
+            "    return 2;", "  } else {", "    return 3;", "  }"]
+    for x1, want in ((3, 1), (4, 2), (6, 3)):
+        assert not isinstance(_fn_run(body, ret(want), {"x1": x1}), Exception), x1
+        assert isinstance(_fn_run(body, ret(want + 5), {"x1": x1}), f.Bad), x1
+    loop = ["  var t0 = 0;", "  while (true) {", "    if (t0 == 3) break;",
+            "    t0 += 1;   // \"a note\"", "  }", "  goto L_0x10;", "  return 9;",
+            "  L_0x10:", "  return t0 << 1;"]
+    assert not isinstance(_fn_run(loop, ret(6)), Exception)
+    toks, _ = f.tokens('f("a // b", x1)')
+    assert [t[1] for t in toks if t[0] == "str"] == ['"a // b"']
+    assert f._comment('x = "a // b";   // x1 holds t0') == 'x = "a // b";   '
+    call = f.Program(["  var t0 = -(x1, x2);"]).stmt(0)[3]
+    assert call[0] == "call" and call[1] == "-" and len(call[3]) == 2
+    assert f.Program(["  var t0 = -(x1 + x2);"]).stmt(0)[3][0] == "un"
+
+
+def test_fncheck_tells_a_wrong_line_from_one_it_cannot_score():
+    """The three outcomes of tools/fncheck.py, each from a planted line, on traces
+    written by hand. A store the machine does not make, a store the text leaves out,
+    two arguments swapped and a call left out disagree. A value the text declines to
+    state (`x4_unknown`) is not scored where it is stored and makes the run undecided
+    where it decides the way, and so does a line kept as an instruction: none of the
+    three may read as a defect of the lifter."""
+    f = _fncheck()
+    obj = f.OBJ[0]
+    regs = {"x1": obj, "x2": 0x2a, "x3": 0x11}
+    store = (obj + 7, 4, 0x2a, True)
+    one = [([store], ("ret", f.NULLP, 0))]
+    good = ["  x1.field_0x8 = x2;", "  return NULL;"]
+    assert _fn_run(good, one, regs)["store bytes"] == 4
+    assert isinstance(_fn_run(["  x1.field_0x8 = x3;", "  return NULL;"], one, regs),
+                      f.Bad)
+    assert isinstance(_fn_run(["  x1.field_0xc = x2;", "  return NULL;"], one, regs),
+                      f.Bad)
+    assert isinstance(_fn_run(["  return NULL;"], one, regs), f.Bad)
+    assert isinstance(_fn_run(good, [([], ("ret", f.NULLP, 0))], regs), f.Bad)
+    kept = _fn_run(["  x1.field_0x8 = x4_unknown;", "  return NULL;"], one, regs)
+    assert kept["store bytes not stated"] == 4 and "store bytes" not in kept
+    for lines in (["  if (x4_unknown == 0) {", "  }"], ["  csel x2, x16, x2, ls"]):
+        got = _fn_run(lines + ["  return NULL;"], one, regs)
+        assert isinstance(got, f.Undecided) and not isinstance(got, f.Bad), lines
+
+    now = [regs.get(f"x{i}", 0) for i in range(31)]
+    site = {0x100: [{"name": "f", "kind": "direct",
+                     "args": [("r", "x1", False), ("r", "x2", False)]}]}
+    res = f.call_result(7, 0)
+    segs = [([], ("call", 0x100, now, bytes(256), 0, True, False)),
+            ([], ("ret", res[0], res[1]))]
+    assert _fn_run(["  return f(x1, x2);"], segs, regs, site)["calls"] == 1
+    for line in ("  return f(x2, x1);", "  return g(x1, x2);", "  return x1;",
+                 "  f(x1, x2);", "  return f(x1, x2) + 2;"):
+        lines = [line] + (["  return NULL;"] if not line.startswith("  return") else [])
+        assert isinstance(_fn_run(lines, segs, regs, site), f.Bad), line
+    # A field read again after a call that may write it: the call rewrote the field,
+    # and the text that kept the value from before is the correct one.
+    at, before = next((a, f.Image(7).load(a, 4)) for a, v in f.Image(7).clobber(0)
+                      if 0 < a - obj < 0x40 and v != f.Image(7).load(a, 4))
+    field = f"x1.field_0x{at - obj + 1:x}"
+    segs = [([], ("call", 0x100, now, bytes(256), 0, True, False)),
+            ([], ("ret", f.HEAP | before, 0))]
+    keeps = [f"  var t0 = {field};", "  f(x1, x2);", "  return t0;"]
+    widths = {at - obj: {4}}
+    assert _fn_run(keeps, segs, regs, site, widths=widths)["the value returned"] == 1
+    late = ["  f(x1, x2);", f"  return {field};"]
+    assert isinstance(_fn_run(late, segs, regs, site, widths=widths), f.Bad)
+
+
+#: Two functions of the fixture that tools/fncheck.py scores in every run, and lines
+#: of their text with a defect put in: (the text as printed, the text with the defect).
+#: 0x149e94 is `var t0 = sub_0x320e0(...); SubListIterable.(t0, x1, x2, NULL); return
+#: t0;` and 0x361c8 a `List.add` with its store, its length and its grow call.
+_FNCHECK_PLANTED = {
+    0x149e94: [("(t0, x1, x2, NULL)", "(t0, x2, x1, NULL)"),
+               ("return t0;", "return x1;"),
+               ("x2, NULL)", "x2, true)")],
+    0x361c8: [("t1.field_0x8 = x2;", ""),
+              ("t2 + 1 << 1", "t2 + 2 << 1"),
+              ("var t0 = x1.field_0x10;", "var t0 = x1.field_0xc;"),
+              ("(t2 << 2) + 15", "(t2 << 2) + 19"),
+              ("if (t2 == ", "if (t2 != ")],
+}
+
+
+def test_fncheck_runs_real_functions_and_reports_each_planted_defect():
+    """tools/fncheck.py on two whole functions of the fixture: the text as printed
+    agrees with the CPU in every run, and each of eight defects put in a line of it
+    is reported. The defects are the kinds a wrong fold makes: two arguments swapped,
+    a wrong value returned, a store left out, a wrong field, a wrong constant, a test
+    the wrong way round."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_fncheck_runs_real_functions_and_reports_each_planted_defect")
+    f = _fncheck()
+    binary = f.Binary(CLEAN)
+    by_pc = {cr.pc_offset: cr for cr in binary.ranges()}
+    for pc, planted in _FNCHECK_PLANTED.items():
+        cr = by_pc[pc]
+        ann, lines, sites, entry = binary.lift(cr)
+        got = f.check(binary, cr, 6, 1, (ann, lines, sites, entry))
+        assert [r[0] for r in got] == ["agreed"] * 6, (hex(pc), got)
+        scored = sum(n for r in got for n in r[2].values())
+        assert scored >= 12, (hex(pc), got)
+        for old, new in planted:
+            bad = [ln.replace(old, new) for ln in lines]
+            assert bad != lines, (hex(pc), old, lines)
+            got = f.check(binary, cr, 6, 1, (ann, bad, sites, entry))
+            assert sum(r[0] == "disagreed" for r in got) >= 4, (hex(pc), old, got)
+
+
+def test_fncheck_reports_a_field_read_moved_past_a_call():
+    """A defect put back in the lifter, not in its text: with `_slot_crossings` empty a
+    field read kept in a frame slot over a call is spelled as the field at the reload,
+    so the text reads it after the call, which may have written it (#64). The fixture's
+    function at 0xbe6b4 passes such a read to its second call. tools/fncheck.py agrees
+    with the lift as it is and disagrees with the planted one: its calls rewrite the
+    fields of the objects in play, which is what makes the two texts differ."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_fncheck_reports_a_field_read_moved_past_a_call")
+    from jadart import expr
+    f = _fncheck()
+    binary = f.Binary(CLEAN)
+    cr = next(c for c in binary.ranges() if c.pc_offset == 0xbe6b4)
+    good = binary.lift(cr)
+    assert [r[0] for r in f.check(binary, cr, 8, 1, good)] == ["agreed"] * 8
+    keep = expr.Lifter._slot_crossings
+    expr.Lifter._slot_crossings = lambda self: frozenset()
+    try:
+        planted = binary.lift(cr)
+    finally:
+        expr.Lifter._slot_crossings = keep
+    assert planted[1] != good[1], planted[1]
+    got = f.check(binary, cr, 8, 1, planted)
+    bad = [r for r in got if r[0] == "disagreed"]
+    assert len(bad) >= 2 and all("argument 0" in r[1] for r in bad), got
+    assert binary.lift(cr)[1] == good[1]
+
+
 def test_a_trap_ends_its_block_and_nothing_runs_on_past_it():
     """A `brk` or `bkpt` ends its block with no successor.
 
