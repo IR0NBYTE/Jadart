@@ -598,6 +598,59 @@ def test_the_word_reader_finds_what_a_full_scan_finds():
 
 # ── addresses: what gets printed, and what is accepted back ──────────────────────
 
+def test_lift_and_disasm_print_all_of_a_long_function(monkeypatch):
+    """`hash` is 4,790 instructions. `export` cuts it at 4,000 and says TRUNCATED, and
+    `lift` and `disasm` cut it at the same place and said nothing, so no command
+    printed its last 790 instructions. The one function asked for is printed whole."""
+    _needs_capstone()
+    import json
+    import jadart
+    from helpers import CLEAN_X64, _fresh
+    from jadart.disasm import MAX_INSNS, every_insn, load_instructions
+    image, _fr, _hdr = load_instructions(CLEAN)
+    cr = next(c for c in image.all_ranges if c.size == 19160)
+    assert cr.size // 4 == 4790 > MAX_INSNS and every_insn(cr) > 4790
+    at = hex(image.anchor_va + cr.pc_offset)
+    last = image.anchor_va + cr.pc_offset + cr.size - 4
+    rc, out, _err = _fresh(["-j", "disasm", CLEAN, at])
+    rows = json.loads(out)["functions"][0]["instructions"]
+    assert rc == 0 and len(rows) == 4790 and rows[-1]["va"] == last
+    rc, out, _err = _fresh(["disasm", CLEAN, at])
+    assert out.count("\n") == 4792 and f"  0x{last:x}  " in out
+    rc, out, _err = _fresh(["lift", CLEAN, at])
+    assert rc == 0 and "TRUNCATED" not in out and len(out.splitlines()) > 1800
+    whole = jadart.decompile(CLEAN, at)[0]["body"]
+    assert whole == [ln.strip() for ln in out.splitlines()[1:-1]]
+    rc, out, _err = _fresh(["disasm", CLEAN, at, "--graph"])
+    assert f"..0x{last + 4:x}" in out
+    # x86_64 rows are of any length: the last one ends where the range does.
+    image, _fr, _hdr = load_instructions(CLEAN_X64)
+    cr = max(image.all_ranges, key=lambda c: c.size)
+    at = hex(image.anchor_va + cr.pc_offset)
+    rows = json.loads(_fresh(["-j", "disasm", CLEAN_X64, at])[1]
+                      )["functions"][0]["instructions"]
+    assert len(rows) > MAX_INSNS
+    end = image.anchor_va + cr.pc_offset + cr.size
+    assert rows[-1]["va"] < end <= rows[-1]["va"] + 15
+    # A class listing keeps the cut, and now says how to see the rest.
+    import sys
+    program = sys.modules["jadart.program"]   # jadart.program is a function too
+    head = "  hash(...) {  // 0x224384, 19160 bytes, TRUNCATED: 4000 of 4790 instructions"
+    text = "\n".join(["class Object {", head, "    return;", "  }",
+                      "  f() {  // 0x1000, 8 bytes", "    g(\"// 0x1, 2 bytes, "
+                      "TRUNCATED: 1 of 2 instructions\");", "  }", "}"])
+    monkeypatch.setattr(program, "decompile_class", lambda *a, **kw: text)
+    rc, out, err = _fresh(["decompile", CLEAN, "Object"])
+    assert rc == 0 and out == text + "\n"
+    assert "// 1 body is cut at 4,000 instructions" in err and " 0x224384` prints" in err
+    assert json.loads(_fresh(["-j", "decompile", CLEAN, "Object"])[1])["cut"] == [
+        "0x224384"]
+    monkeypatch.setattr(program, "decompile_class", lambda *a, **kw: "class A {\n}")
+    rc, out, err = _fresh(["decompile", CLEAN, "A"])
+    assert err == "" and json.loads(_fresh(["-j", "decompile", CLEAN, "A"])[1]
+                                    )["cut"] == []
+
+
 def test_printed_address_is_the_virtual_address_not_a_text_offset():
     """The address every command prints is `anchor + pc_offset`.
 
