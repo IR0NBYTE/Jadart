@@ -100,8 +100,10 @@ corpus, which CI does not have.
   interprets the text Jadart printed for it over the same memory. It compares every
   store outside the frame, every call with the arguments the text prints, and the
   value returned. A call is not run: it hands back a seeded value and rewrites fields
-  of the objects in play. A run that reaches a double, an element access or a line
-  kept as an instruction is counted undecided, apart from one that disagreed.
+  of the objects in play. An element `a[i]` is held to the access of the machine's
+  that index i reaches, and sums and tests of doubles are computed as the CPU
+  computes them. A run that reaches a line kept as an instruction is counted
+  undecided, apart from one that disagreed.
 - Each oracle is itself tested: a known defect is put back and the oracle must report
   it.
 

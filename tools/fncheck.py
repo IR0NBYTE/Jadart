@@ -46,8 +46,19 @@ WHAT THE TEXT LEAVES OPEN, and how it is read here:
     too and is counted apart, "as a Smi": a value wrong by exactly that shift in a
     store or a return is not reported.
   * A double prints as a word does: `a.field_0x28 -= b.field_0x28` may be an `fsub`.
-    A field the rows load into a d register reads as opaque, a store from one is
-    there but not scored, and so is the result of a function that returns in d0.
+    A value is a double here where it came from one: a d register the function came
+    in with, a field every row loads into a d register, a literal with a point, or
+    what an operation on doubles made. Sums, products, tests, `isNaN`, `isInfinite`,
+    `isFinite`, `float32`, `.toDouble()` and `.toInt()` of those are computed as the
+    CPU computes them and a store of one is scored. A NaN result is opaque, an
+    argument and a result in a d register are not scored, and a double beside a
+    word is undecided.
+  * `a[i]` is element i (docs/output.md), and states neither the element's width nor
+    where element 0 is. Both are the machine's: the access is the one of this run
+    that index i reaches at a width and a data offset the function's rows use. An
+    index that reaches no access of the machine's is a disagreement, two that fit
+    are undecided, and so is an index the image gave a pointer for where the
+    compiler proves a Smi.
   * The text prints no spill. A read of a frame slot is what the machine last wrote
     there before the call the text is past, or what the text itself stored later.
   * `new X()` is a call of an allocation stub, and also an allocation the rows make
@@ -59,9 +70,10 @@ call site has to end the callee the text spells. The lifter is watched as it lif
 learn, for each call site, the name it printed and where it read each argument from.
 That is the only thing taken from the lifter beside its text.
 
-WHAT IT CANNOT SEE. A run is undecided where a double decides a branch, at `await`,
-at a line kept as an instruction other than a jump through a register, at a store to
-an element `a[i]`, and where an integer needs a Mint: `strip_boilerplate` cuts that
+WHAT IT CANNOT SEE. A run is undecided at `await`, at a line kept as an instruction
+other than a jump through a register, at an element of the pool or one that may be a
+double, at a conversion that rounds another way than towards zero, and where an
+integer needs a Mint: `strip_boilerplate` cuts that
 half of a box, so the text makes no claim about an integer of more than 31 bits. A
 call's effect is a model: fields of the few objects of the image change, nothing else.
 The names a snapshot gives fields and selectors are left out of the lift, since
@@ -74,6 +86,7 @@ Exit code 1 if any run disagreed.
 """
 import argparse
 import collections
+import math
 import os
 import random
 import re
@@ -342,9 +355,84 @@ class Watch:
 
 #: Where a double decides a branch or is turned into a word. The text spells a double
 #: as it spells a word, so past one of these it cannot be followed.
-_FP_DECIDES = frozenset({"fcmp", "fcmpe", "fccmp", "fccmpe", "fcsel", "fcvtzs",
-                         "fcvtzu", "fcvtms", "fcvtmu", "fcvtps", "fcvtpu", "fcvtns",
-                         "fcvtas", "fcvtau"})
+def row_doubles(ann):
+    """The calls whose result the rows read out of d0: {address: True or None}.
+
+    The text names what a call hands back and does not say which register held it.
+    The rows do: the first row past the call to touch d0 reads it, and none before
+    it reads the x0 the call left. Where a branch or another call comes first the
+    answer is None, not known."""
+    out, rows = {}, list(ann)
+    for i, r in enumerate(rows):
+        if r[1] not in ("bl", "blr"):
+            continue
+        x0_gone = False
+        for a, mn, op, *_ in rows[i + 1:]:
+            if mn in ("bl", "blr", "ret", "br", "b") or mn.startswith(
+                    ("b.", "cb", "tb")):
+                if re.search(r"\b[dvq]0\b", op) is None:
+                    out[r[0]] = None
+                break
+            first, _, rest = op.partition(",")
+            write = mn not in ("str", "stur", "stp", "fcmp", "cmp", "tst")
+            read = rest if write else op
+            if re.search(r"\b[dvq]0\b", read):
+                out[r[0]] = True
+                break
+            if write and re.search(r"\b[dvq]0\b", first):
+                break
+            if not x0_gone and re.search(r"\b[xw]0\b", read):
+                break                       # the result is the one in x0
+            x0_gone = x0_gone or write and re.search(r"\b[xw]0\b", first) is not None
+    return out
+
+
+def row_elems(ann):
+    """(the (displacement, width) pairs an element's access is made with, whether an
+    element may be a double, the pairs of every other access) in this body: what
+    `a[i]` can mean there. An element's access is one off an address an `add` with
+    a shifted or extended register made, or the register-offset form, whose
+    displacement is 0. A register is taken as one address over the whole body, which
+    it need not be: where two fit, the run is undecided."""
+    pairs, plain, fp, made, low = set(), set(), False, set(), {}
+    for row in ann:
+        m = _MEMOP.search(row[2])
+        if m is not None and row[1].startswith(("ldr", "ldur", "str", "stur")):
+            # Element 0 is at the lowest displacement the rows use off an address:
+            # an access further on is `a[i + 1]`.
+            at = int(m.group(2), 0)
+            low[m.group(1)] = min(low.get(m.group(1), at), at)
+    for row in ann:
+        mn, op = row[1], row[2]
+        ops = [o.strip() for o in op.split(",")]
+        if mn == "add" and len(ops) >= 4:
+            made.add(ops[0])
+        if not mn.startswith(("ldr", "ldur", "str", "stur")):
+            continue
+        width = _WIDTH.get(mn, {"b": 1, "h": 2}.get(mn[-1], 4 if ops[0][:1] == "w"
+                                                    else 8))
+        m = _MEMOP.search(op)
+        if m is not None and m.group(1) not in ("x15", "x26", "x27", "x29", "sp"):
+            if ops[0][:1] in "xw":
+                plain.add((int(m.group(2), 0), width))
+        if m is not None and m.group(1) in made:
+            at = low[m.group(1)]
+        elif m is None and (re.search(r"\[\w+, [xw]\d+", op)
+                            or (bare := re.search(r"\[(\w+)\]", op)) and (
+                                bare.group(1) in made)):
+            at = 0                  # `[xB, xI]`, and `[xD]` off an element's address
+        else:
+            continue
+        if ops[0][:1] not in "xw":
+            fp = True
+        else:
+            pairs.add((at, width))
+    return tuple(sorted(pairs)), fp, tuple(sorted(plain - pairs))
+
+
+#: Conversions the text spells as a call (`floor`, `ceil`, `round`) or keeps raw.
+_FP_ROUNDS = frozenset({"fcvtzu", "fcvtms", "fcvtmu", "fcvtps", "fcvtpu", "fcvtns",
+                        "fcvtas", "fcvtau"})
 _MEMOP = re.compile(r"\[(\w+), #(-?0x[0-9a-f]+|-?\d+)\]")
 _WIDTH = {"ldrb": 1, "ldurb": 1, "ldrsb": 1, "ldursb": 1, "ldrh": 2, "ldurh": 2,
           "ldrsh": 2, "ldursh": 2, "ldrsw": 4, "ldursw": 4}
@@ -364,10 +452,12 @@ def row_widths(ann):
         first = op.split(",")[0].strip()
         width = _WIDTH.get(mn, 4 if first.startswith("w") else 8)
         disp = int(m.group(2), 0)
-        if first[0] not in "wx":
-            width = "fp"            # a double or a vector: no number this tool has
+        if first[0] == "d" and mn in ("ldr", "ldur"):
+            width = "d"             # a double
+        elif first[0] not in "wx":
+            width = "fp"            # a single or a vector: no number this tool has
         out[disp].add(width)
-        if mn == "ldp" and width != "fp":
+        if mn == "ldp" and width not in ("fp", "d"):
             out[disp + width].add(width)
     return out
 
@@ -375,10 +465,37 @@ def row_widths(ann):
 class Machine:
     """One function's bytes in unicorn, and the trace of a run."""
 
-    def __init__(self, image, cr, ann, sites, entry, expr):
+    def __init__(self, image, cr, ann, sites, entry, expr, held=None):
         import unicorn
         from unicorn import arm64_const as c
         self.uc_mod, self.c = unicorn, c
+        # A call of a C function of the runtime: `str TMP, [THR, #vm_tag]; blr TMP`
+        # (LeafRuntimeScope::Call, assembler_arm64.cc:1841-1857). C code gives x19 to
+        # x28 back, and compiled code keeps a value in x19 across such a call.
+        rows = list(ann)
+        self.leaf = {r[0] for prev, r in zip(rows, rows[1:])
+                     if r[1] == "blr" and prev[1] == "str"
+                     and prev[2].split(",")[0].strip() == r[2].strip()
+                     and "[x26," in prev[2]}
+        # A double the rows load from the pool prints as the literal it is, so the
+        # image holds the snapshot's word there and not a seeded one.
+        self.pool_doubles = {}
+        far = {}
+        for r in ann:
+            # `add x17, x27, #0xb, lsl #12; ldr d0, [x17, #0xc50]` past 0x8000
+            m = re.fullmatch(r"(x\d+), x27, #(0x[0-9a-f]+|\d+)(, lsl #12)?", r[2])
+            if r[1] == "add" and m:
+                far = {m.group(1): int(m.group(2), 0) << (12 if m.group(3) else 0)}
+                continue
+            m = re.fullmatch(r"d\d+, \[(x\d+), #(0x[0-9a-f]+|\d+)\]", r[2])
+            base = 0 if m and m.group(1) == "x27" else far.get(m.group(1)) if m else None
+            far = {}
+            if base is None or held is None or r[1] != "ldr":
+                continue
+            off = base + int(m.group(2), 0)
+            idx = held.index(off)
+            if idx is not None and held.fr.pool[idx][0] == "imm":
+                self.pool_doubles[off] = held.fr.pool[idx][1] & M64
         self.lo, self.hi = cr.pc_offset, cr.pc_offset + cr.size
         self.code = bytes(image.text[self.lo:self.hi])
         self.rows = {r[0]: r for r in ann}
@@ -438,6 +555,14 @@ class Machine:
                     x29=sp + 0x80, x30=RETAT, x21=DTAB, x18=0)
         for i in range(31):
             uc.reg_write(xr[i], regs[f"x{i}"])
+        g = random.Random(seed * 31 + 7)
+        some = (0.0, -0.0, 1.0, -1.0, 0.5, 2.0, 3.0, 255.0, 1e9, -2.5, 1e300, 5e-324,
+                float("inf"), float("-inf"), float("nan"), 4294967296.0, 9.3e18)
+        for i in range(32):
+            bits = (g.getrandbits(64) if g.random() < 0.2
+                    else D.of(g.choice(some)).bits)
+            regs[f"d{i}"] = bits
+            uc.reg_write(c.UC_ARM64_REG_D0 + i, bits)
         uc.reg_write(c.UC_ARM64_REG_SP, STACK + STKSZ - 0x100)
         segs, stores = [], []
         st = {"n": 0, "end": None, "fp": None, "last": None, "calls": 0,
@@ -464,7 +589,7 @@ class Machine:
                 # A store of a d or q register is of a double, which the text spells
                 # as it spells a word: there, but not scored.
                 row = self.rows.get(st["last"], (0, "", "", ""))
-                known = row[2][:1] in ("x", "w")
+                known = row[2][:1] in ("x", "w", "d", "s")
                 stores.append((addr, sz, value & ((1 << (8 * sz)) - 1), known))
 
         def on_read(uc, access, addr, sz, value, ud):
@@ -538,7 +663,9 @@ class Machine:
                 k, dart = call(addr, False)
                 g = random.Random(seed * 7919 + addr)
                 for i in DESTROYED:
-                    uc.reg_write(xr[i], g.getrandbits(64))
+                    word = g.getrandbits(64)
+                    if i < 19 or addr not in self.leaf:
+                        uc.reg_write(xr[i], word)
                 uc.reg_write(xr[30], g.getrandbits(64))
                 a, b = call_result(seed, k)
                 # A subtype test cache stub answers in a register of its own
@@ -547,6 +674,9 @@ class Machine:
                 uc.reg_write(xr[int(res[1:])], a)
                 if res == "x0":
                     uc.reg_write(xr[1], b)
+                    # A callee that returns a double returns it in d0, and the text
+                    # names the result whole: the same bits, so a store of it agrees.
+                    uc.reg_write(c.UC_ARM64_REG_D0, a)
                 if dart:
                     for at, v in img.clobber(k):
                         need(at)
@@ -556,9 +686,9 @@ class Machine:
                 return uc.emu_stop()
             if mn in ("brk", "udf"):
                 return stop(("trap", addr))
-            if mn in _FP_DECIDES or mn in ("fmov", "mov", "umov") and (
+            if mn in _FP_ROUNDS or mn in ("fmov", "umov") and (
                     op[:1] in "xw" and re.search(r"\b[dsv]\d", op)):
-                return stop(("und", "a double decides the way or becomes a word"))
+                return stop(("und", "a double rounded to an integer or made a word"))
 
         uc.hook_add(u.UC_HOOK_MEM_UNMAPPED, on_unmapped)
         uc.hook_add(u.UC_HOOK_MEM_WRITE, on_write)
@@ -566,6 +696,14 @@ class Machine:
         uc.hook_add(u.UC_HOOK_CODE, on_code)
         for p in range(STACK, STACK + STKSZ, 0x1000):
             need(p)
+        for off, word in self.pool_doubles.items():
+            need(PP + off)
+            need(PP + off + 7)
+            uc.mem_write(PP + off, struct.pack("<Q", word))
+            for a in range(PP + off, PP + off + 8):
+                page = bytearray(img.page(a & ~0xfff))
+                page[a & 0xfff] = (word >> (8 * (a - PP - off))) & 0xff
+                img.pages[a & ~0xfff] = bytes(page)
         pc = self.entry
         try:
             while st["end"] is None:
@@ -611,6 +749,48 @@ class Pair:
         return f"Pair({self.a:#x}, {self.b:#x})"
 
 
+class D:
+    """A double, by its 64 bits. The text spells one as it spells a word, so a value
+    is a double here only where it came from one: a d register the function came in
+    with, a field every row loads into a d register, a literal with a point, or what
+    an operation on doubles made."""
+    __slots__ = ("bits",)
+
+    def __init__(self, bits):
+        self.bits = bits & M64
+
+    @classmethod
+    def of(cls, x):
+        return cls(struct.unpack("<Q", struct.pack("<d", x))[0])
+
+    @property
+    def f(self):
+        return struct.unpack("<d", struct.pack("<Q", self.bits))[0]
+
+    @property
+    def nan(self):
+        return self.bits & 0x7ff0000000000000 == 0x7ff0000000000000 and (
+            self.bits & 0xfffffffffffff != 0)
+
+    def __repr__(self):
+        return f"D({self.f!r})"
+
+
+def _fp(op, a, b):
+    """`a op b` on two doubles as the CPU computes it, or OPAQUE where the result is a
+    NaN, whose bits this tool does not predict."""
+    x, y = a.f, b.f
+    try:
+        r = {"+": lambda: x + y, "-": lambda: x - y, "*": lambda: x * y,
+             "/": lambda: x / y}[op]()
+    except ZeroDivisionError:
+        if x == 0 or x != x:
+            return OPAQUE
+        neg = (a.bits ^ b.bits) >> 63
+        r = float("-inf") if neg else float("inf")
+    return OPAQUE if r != r else D.of(r)
+
+
 class Opaque:
     def __repr__(self):
         return "OPAQUE"
@@ -636,6 +816,9 @@ _PURE = {"toSigned", "toUnsigned"}
 #: What the lifter prints for an instruction on doubles (`fabs`, `fmax`, `scvtf`). Not
 #: calls, and their values are no words.
 _ON_DOUBLES = {"toDouble", "toInt", "abs", "sqrt", "max", "min"}
+#: What the lifter prints for a test of a double, and for a round trip through single
+#: precision (docs/output.md).
+_DOUBLE_TESTS = {"isNaN", "isInfinite", "isFinite", "float32"}
 _OPERATORS = frozenset({"-", "+", "*", "/", "~/", "%", "==", "<", "<=", ">", ">=", "&",
                         "|", "^", "<<", ">>", ">>>", "[]", "[]=", "~"})
 _FIELD = re.compile(r"field(\d*)_(0x[0-9a-fA-F]+)$")
@@ -756,13 +939,15 @@ class Parser:
                     if name in _PURE:
                         e = ("pure", name, e, args)
                     elif name in _ON_DOUBLES:
-                        e = ("fp", [e] + (args or []))
+                        e = ("fp", name, [e] + (args or []))
                     else:
                         e = ("call", self.text[start:end], e, args)
                 elif name:
                     e = ("attr", e, name)
                 else:
                     raise Undecided("a line this tool cannot read")
+            elif op == "(" and e[0] == "id" and e[1] in _DOUBLE_TESTS:
+                e = ("fp", e[1], self.args())
             elif op == "(":
                 end = self.t[self.i][2]
                 e = ("call", self.text[start:end], None, self.args())
@@ -779,7 +964,10 @@ class Parser:
         kind, text, _ = self.take()
         if kind == "num":
             if "." in text:
-                return ("opaque",)
+                try:
+                    return ("float", float(text))
+                except ValueError:
+                    return ("opaque",)
             return ("num", int(text, 0))
         if kind == "str":
             return ("opaque",)
@@ -789,7 +977,7 @@ class Parser:
                 if e[0] != "call":
                     raise Undecided("a line this tool cannot read")
                 return ("call", "new " + e[1]) + e[2:]
-            if text in ("await", "const", "is", "as", "isNaN"):
+            if text in ("await", "const", "is", "as"):
                 raise Undecided(f"`{text}`, which this tool does not model")
             return ("id", text)
         if text == "?":
@@ -981,6 +1169,11 @@ class Text:
         self.path = collections.deque(maxlen=16)    # the last lines run
         self.fown = {}              # its stores to the frame: byte -> (segment, value)
         self.scored = collections.Counter()
+        self.elem_ats, self.elem_fp, self.elem_plain = facts.get(
+            "elems", ((), False, ()))
+        self.in_index = 0
+        self.maybe = set()          # results of calls the rows may read as doubles
+        self.owner = {}             # a byte the text stored: its object's address
 
     # values
     def full(self, v, why):
@@ -1089,6 +1282,102 @@ class Text:
         off = int(m.group(2), 16)
         return (b + off - (0 if rooted else 1)) & M64, m.group(1), rooted, off
 
+    def element(self, e, seen):
+        """(address, width) of `a[i]`, or None where a side of it is opaque.
+
+        `a[i]` is element i of the data `a` holds (docs/output.md): i strides of the
+        access's width past element 0. The text states neither the width nor where
+        element 0 is: at the base itself for the frame and for an address the code
+        computed, past a header for an object. Both are taken from the machine: the
+        access is the one of this run (`seen`, {address: widths}) that some width and
+        some data offset the function's rows use put at index i. An index that is
+        wrong puts it where the machine made no access, which is a disagreement. Two
+        accesses that fit leave it open."""
+        _, base, idx = e
+        root = base
+        while root[0] == "bin" and root[1] in ("+", "-"):
+            root = root[2]
+        bv = self.ev(base)
+        by = 1
+        if idx[0] == "bin" and idx[1] == "/" and idx[3][0] == "num":
+            # `x1[x2 / 8]` is exact: an access `x2` bytes in where its width is 8.
+            idx, by = idx[2], idx[3][1]
+        self.in_index += 1
+        try:
+            iv = self.word(self.ev(idx))
+        finally:
+            self.in_index -= 1
+        if self.word(bv) is OPAQUE or iv is OPAQUE or isinstance(iv, bool):
+            return None
+        if root[0] == "id" and (root[1] == "PP" or root[1].startswith("pool_")):
+            raise Undecided("an element of the pool, which counts bytes")
+        b = self.address(bv)
+        i = _signed(self.full(iv, "an index"))
+        if root[0] == "id" and root[1] in ("FP", "SP"):
+            if i * 8 % by:
+                raise Undecided("an index that is no whole element")
+            return (b + 8 * i // by) & M64, 8
+        hits = set()
+        # An array the rows fill at fixed displacements prints `a[0]`, `a[1]` too:
+        # those are tried where no access off an element's address fits.
+        tries = (self.elem_ats, self.elem_plain)
+        if base[0] == "bin":
+            # An address the code computed: element 0 is there, at any width used.
+            tries = ({(0, w) for at, w in self.elem_ats + self.elem_plain},)
+        for pairs in tries:
+            for at, w in pairs:
+                if i * w % by:
+                    continue
+                a = (b + at + i * w // by) & M64
+                if w in seen.get(a, ()):
+                    hits.add((a, w))
+            if hits:
+                break
+        if not hits:
+            end = self.segs[-1][1]
+            if end[0] == "und":
+                raise Undecided(end[1])     # the machine did not get to the access
+            raise Bad(f"the element {i} of {b:#x}: the machine makes no access that "
+                      f"an index of {i} reaches")
+        if len(hits) > 1:
+            raise Undecided("an element that two accesses of the machine's fit")
+        return hits.pop()
+
+    def on_doubles(self, name, vals):
+        """What the lifter prints for an instruction on doubles, on the values."""
+        if any(v is OPAQUE for v in vals):
+            return OPAQUE
+        if name == "toDouble":
+            # scvtf of a signed 64-bit integer, to nearest even as Python converts.
+            return D.of(float(_signed(self.full(vals[0], "a conversion"))))
+        if not all(isinstance(v, D) for v in vals):
+            raise Undecided(f"`{name}` of a value that is no double here")
+        a = vals[0]
+        if name == "isNaN":
+            return any(v.nan for v in vals)
+        if name == "isInfinite":
+            return a.bits & (M64 >> 1) == 0x7ff0000000000000
+        if name == "isFinite":
+            return a.bits & 0x7ff0000000000000 != 0x7ff0000000000000
+        if name == "abs":
+            return D(a.bits & (M64 >> 1))
+        if a.nan:
+            return OPAQUE
+        if name == "toInt":
+            # fcvtzs: towards zero, and the ends of the range where it does not fit.
+            x = a.f
+            if x in (float("inf"), float("-inf")) or abs(x) >= 2.0 ** 63:
+                return (1 << 63) - 1 if x > 0 else 1 << 63
+            return int(x) & M64
+        if name == "sqrt":
+            return OPAQUE if a.f < 0 else D.of(math.sqrt(a.f))
+        if name == "float32":
+            try:
+                return D.of(struct.unpack("<f", struct.pack("<f", a.f))[0])
+            except OverflowError:
+                return D.of(float("-inf") if a.f < 0 else float("inf"))
+        raise Undecided(f"`{name}` on doubles, which this tool does not model")
+
     def ident(self, name):
         if name in self.t:
             v = self.t[name]
@@ -1112,6 +1401,10 @@ class Text:
                 return self.load(PP + int(name[5:], 16), 8)
             except ValueError:
                 return OPAQUE
+        m = re.fullmatch(r"d(\d+)", name)
+        if m and int(m.group(1)) < 32:
+            bits = self.regs.get(name)
+            return OPAQUE if bits is None else D(bits)
         m = re.fullmatch(r"([xw])(\d+)", name)
         if m and int(m.group(2)) < 31:
             v = self.regs.get("x" + m.group(2))
@@ -1140,11 +1433,21 @@ class Text:
             if held is OPAQUE:
                 return OPAQUE
             addr, stated, rooted, off = self.place(e, held)
-            if not rooted and "fp" in self.widths.get(off - 1, ()):
+            ws = () if rooted else self.widths.get(off - 1, ())
+            if "fp" in ws:
                 return OPAQUE
+            if "d" in ws:
+                # Every row that loads this offset loads a double, or it is open.
+                v = self.load(addr, 8) if set(ws) == {"d"} else OPAQUE
+                return v if v is OPAQUE else D(v)
             size = self.width(addr, off, stated, rooted)
             if size > 8:
                 raise Undecided("a read of more than eight bytes")
+            if any(self.owner.get(addr + i, addr - off) != addr - off
+                   for i in range(size)):
+                # Bytes the text stored as a field of another object: the image put
+                # two objects on top of each other, which a heap does not.
+                raise Undecided("two objects of the image overlap")
             v = self.load(addr, size)
             if v is not OPAQUE and size == 4 and not stated:
                 return W(v)
@@ -1156,6 +1459,10 @@ class Text:
             v = self.word(v)
             if v is OPAQUE:
                 return OPAQUE
+            if isinstance(v, D) and e[1] == "-":
+                return D(v.bits ^ (1 << 63))        # fneg
+            if e[1] == "-" and v in self.maybe:
+                raise Undecided("the negative of a result that may be a double")
             if isinstance(v, W):
                 return W(-v.lo if e[1] == "-" else ~v.lo)
             v = self.full(v, "an operand")
@@ -1178,16 +1485,26 @@ class Text:
             return v & M64
         if k == "call":
             return self.call(e)
+        if k == "float":
+            return D.of(e[1])
         if k == "fp":
-            for x in e[1]:
-                self.ev(x)
-            return OPAQUE
+            return self.on_doubles(e[1], [self.word(self.ev(x)) for x in e[2]])
         if k == "idx":
-            # `a[i]` does not say where the elements start or how wide one is. Both
-            # sides are still evaluated, for the calls in them.
-            self.ev(e[1])
-            self.ev(e[2])
-            return OPAQUE
+            if self.elem_fp:
+                # An element that may be a double or a single. Both sides are still
+                # evaluated, for the calls in them.
+                self.ev(e[1])
+                self.ev(e[2])
+                return OPAQUE
+            got = self.element(e, self.facts["reads"])
+            if got is None:
+                return OPAQUE
+            addr, size = got
+            v = self.load(addr, size)
+            self.scored["element reads"] += 1
+            if v is not OPAQUE and size == 4:
+                return W(v)
+            return v
         if k == "rec":
             if len(e[1]) != 2:
                 raise Undecided("a record of more than two fields")
@@ -1208,6 +1525,21 @@ class Text:
             raise Undecided("arithmetic on a test")
         if (a is OPAQUE or b is OPAQUE) and _LEVEL[op] != 20:
             return OPAQUE
+        if isinstance(a, D) or isinstance(b, D):
+            if not (isinstance(a, D) and isinstance(b, D)):
+                if a is OPAQUE or b is OPAQUE:
+                    raise Undecided("a test of a value the text does not state")
+                raise Undecided("a double beside a word")
+            if op in ("+", "-", "*", "/"):
+                self.scored["operations on doubles"] += 1
+                return _fp(op, a, b)
+            x, y = a.f, b.f
+            rel = {"==": x == y, "!=": x != y, "<": x < y, "<=": x <= y,
+                   ">": x > y, ">=": x >= y}
+            if op not in rel:
+                raise Undecided(f"the operator {op} on doubles")
+            self.scored["tests of doubles"] += 1
+            return rel[op]
         half = isinstance(a, W) or isinstance(b, W)
         if op in ("==", "!="):
             if half:
@@ -1261,6 +1593,10 @@ class Text:
         if op in (">>", ">>>"):
             if not 0 <= b < 64:
                 raise Undecided("a shift by more than the width")
+            if self.in_index and b == 1 and a & 1:
+                # The index of an element untags a Smi, which the compiler proves of
+                # the value (expr._smi_index). This image put a pointer there.
+                raise Undecided("an index the image gave no Smi for")
             return ((_signed(a) if op == ">>" else a) >> b) & M64
         if op == "~/":
             a, b = _signed(a), _signed(b)
@@ -1314,7 +1650,25 @@ class Text:
                 self.scored["store bytes"] += 1
 
     def store(self, e, v):
-        addr, stated, rooted, off = self.place(e)
+        if e[0] == "idx":
+            if self.elem_fp:
+                raise Undecided("a store to an element that may be a double")
+            wrote = collections.defaultdict(set)
+            for i, (a, sz, _val, _known) in enumerate(self.segs[self.si][0]):
+                if i not in self.used:
+                    wrote[a].add(sz)
+            for a in self.facts["frame"]:
+                wrote[a & ~7].add(8)
+            got = self.element(e, wrote)
+            if got is None:
+                raise Undecided("a store to an element the text does not place")
+            (addr, stated), rooted = got, False
+            self.scored["element stores"] += 1
+        else:
+            addr, stated, rooted, off = self.place(e)
+            if not rooted:
+                for i in range(8):
+                    self.owner[addr + i] = addr - off
         size = int(stated) if stated else None
         theirs = None
         # The width is the machine's own at this address: `.field_0x8 = v` does not
@@ -1327,6 +1681,10 @@ class Text:
         if size is None:
             size = 8 if rooted else 4
         v = self.word(v)
+        if isinstance(v, D):
+            # Four bytes of a double are the single it rounds to (`str s0`).
+            v = (v.bits if size == 8 else OPAQUE if v.nan else struct.unpack(
+                "<I", struct.pack("<f", self.on_doubles("float32", [v]).f))[0])
         if v is OPAQUE or isinstance(v, bool):
             val, known = 0, 0
         elif isinstance(v, W):
@@ -1353,7 +1711,8 @@ class Text:
         where it was seen: the text does not say, so where it was not seen either
         reading agrees, and the tagged one is counted apart."""
         mine = self.word(mine)
-        if mine is OPAQUE:
+        if mine is OPAQUE or isinstance(mine, D):
+            # A double is handed on in a d register, which is not held here.
             self.scored[what + " not stated"] += 1
             return
         if isinstance(mine, W):
@@ -1417,7 +1776,13 @@ class Text:
         if dart:
             for a, v in self.img.clobber(k):
                 self.img.store(a, 4, v)
-        return Pair(*call_result(self.seed, k))
+        a, b = call_result(self.seed, k)
+        dbl = self.facts.get("dcalls", {}).get(at, False)
+        if dbl:
+            a = D(a)                # the rows read this result out of d0
+        elif dbl is None:
+            self.maybe.add(a)
+        return Pair(a, b)
 
     def assign(self, target, op, value):
         v = self.ev(value) if value is not None else None
@@ -1433,7 +1798,7 @@ class Text:
         elif target[0] == "attr":
             self.store(target, v)
         elif target[0] == "idx":
-            raise Undecided("a store to an element, whose address the text leaves open")
+            self.store(target, v)
         else:
             raise Undecided("a store this tool does not model")
 
@@ -1605,14 +1970,17 @@ def check(binary, cr, trials, seed, lifted=None):
         prog = Program(lines)
     except Undecided as e:
         return [("undecided", str(e), {})] * trials
-    widths = row_widths(ann)
-    mach = Machine(binary.image, cr, ann, sites, entry, binary.expr)
+    widths, elems, dcalls = row_widths(ann), row_elems(ann), row_doubles(ann)
+    mach = Machine(binary.image, cr, ann, sites, entry, binary.expr,
+                   getattr(binary.pool_map, "held", None))
     returns = binary.returns
     in_d0 = returns(cr.pc_offset) == "d0" or returns.code_d0(cr.pc_offset)
     for t in range(trials):
         s = seed * 1000003 + cr.pc_offset * 131 + t
         regs, img, segs, facts = mach.run(s)
         facts["returns_double"] = in_d0
+        facts["elems"] = elems
+        facts["dcalls"] = dcalls
         text = Text(prog, regs, img, segs, facts, sites, widths, s)
         try:
             scored = text.run()
@@ -1626,12 +1994,13 @@ def check(binary, cr, trials, seed, lifted=None):
     return out
 
 
-def sweep(path, step=1, trials=4, seed=1, only=(), verbose=False, out=sys.stdout):
+def sweep(path, step=1, trials=4, seed=1, only=(), verbose=False, out=sys.stdout,
+          start=0):
     binary = Binary(path)
     runs, fns, why = collections.Counter(), collections.Counter(), collections.Counter()
     scored, bad = collections.Counter(), []
     ranges = binary.ranges()
-    ranges = ([c for c in ranges if c.pc_offset in only] if only else ranges[::step])
+    ranges = ([c for c in ranges if c.pc_offset in only] if only else ranges[start::step])
     for cr in ranges:
         try:
             res = check(binary, cr, trials, seed)
@@ -1673,6 +2042,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("binary")
     ap.add_argument("--step", type=int, default=1, help="every Nth function")
+    ap.add_argument("--start", type=int, default=0, help="the first function taken")
     ap.add_argument("--trials", type=int, default=4, help="runs for each function")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--only", nargs="*", default=(), help="code offsets, 0x13d154")
@@ -1684,7 +2054,7 @@ def main() -> int:
         print("fncheck needs unicorn: pip install 'jadart[cpu]'", file=sys.stderr)
         return 2
     res = sweep(a.binary, a.step, a.trials, a.seed,
-                {int(x, 16) for x in a.only}, a.verbose)
+                {int(x, 16) for x in a.only}, a.verbose, start=a.start)
     return 1 if res["bad"] else 0
 
 

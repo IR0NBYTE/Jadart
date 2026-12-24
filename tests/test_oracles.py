@@ -1035,6 +1035,60 @@ def test_fncheck_runs_real_functions_and_reports_each_planted_defect():
             assert sum(r[0] == "disagreed" for r in got) >= 4, (hex(pc), old, got)
 
 
+#: Functions of the fixture whose elements and doubles tools/fncheck.py scores, with a
+#: defect put in a line: 0x23ca4 fills a list and copies it element by element, and
+#: 0xd9be0 compares the double fields of two points.
+_FNCHECK_ELEMENTS = {
+    0x23ca4: [("t1[t3] = t5;", "t1[t3 + 1] = t5;"),
+              ("t5 = t0[t4].toSigned(32) >> 1;", "t5 = t0[t4 << 1].toSigned(32) >> 1;"),
+              ("t5 = t0[t4].toSigned(32) >> 1;", "t5 = t0[t4 + 1].toSigned(32) >> 1;")],
+    0xd9be0: [("if (t11.field_0x10 > t5.field_0x10) {",
+               "if (t11.field_0x10 < t5.field_0x10) {"),
+              ("if (t5.field_0x10 > t11.field_0x10) {",
+               "if (t5.field_0x10 < t11.field_0x10) {")],
+}
+
+
+def test_fncheck_scores_an_element_by_its_index_and_a_test_of_doubles():
+    """`a[i]` was a value tools/fncheck.py did not read and a store it gave up at, and
+    a compare of doubles ended the run. An element is now the access of the machine's
+    that index i reaches, so an index one off or in the machine's unit is a
+    disagreement, and a test of two doubles is computed as the CPU computes it."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_fncheck_scores_an_element_by_its_index_and_a_test_of_doubles")
+    f = _fncheck()
+    binary = f.Binary(CLEAN)
+    by_pc = {cr.pc_offset: cr for cr in binary.ranges()}
+    for pc, planted in _FNCHECK_ELEMENTS.items():
+        cr = by_pc[pc]
+        ann, lines, sites, entry = binary.lift(cr)
+        got = f.check(binary, cr, 6, 1, (ann, lines, sites, entry))
+        assert "disagreed" not in [r[0] for r in got], (hex(pc), got)
+        agreed = [r for r in got if r[0] == "agreed"]
+        assert len(agreed) >= 3, (hex(pc), got)
+        kinds = {k for r in agreed for k in r[2]}
+        assert kinds & {"element reads", "element stores", "tests of doubles"}, kinds
+        for old, new in planted:
+            bad = [ln.replace(old, new) for ln in lines]
+            assert bad != lines, (hex(pc), old, lines)
+            got = f.check(binary, cr, 6, 1, (ann, bad, sites, entry))
+            assert sum(r[0] == "disagreed" for r in got) >= 1, (hex(pc), old, got)
+
+
+def test_a_sample_of_the_fixture_agrees_with_the_cpu():
+    """Every 40th function of the fixture, run on an emulated CPU from two starts, does
+    what its text says. The second number keeps the tool honest: a change that makes a
+    run undecided, and not wrong, is seen here too (284 to 335 of 410 agreed over six
+    seeds)."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_a_sample_of_the_fixture_agrees_with_the_cpu")
+    import io
+    out = io.StringIO()
+    res = _fncheck().sweep(CLEAN, step=40, trials=2, out=out)
+    assert not res["bad"], out.getvalue()
+    assert res["runs"]["agreed"] >= 250, out.getvalue()
+
+
 def test_fncheck_reports_a_field_read_moved_past_a_call():
     """A defect put back in the lifter, not in its text: with `_slot_crossings` empty a
     field read kept in a frame slot over a call is spelled as the field at the reload,
