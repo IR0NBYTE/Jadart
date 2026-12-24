@@ -38,11 +38,20 @@ the decrypted binary from a device the app is installed on, and give Jadart that
 
 ## Dart releases
 
-Dart 2.14.0 to 3.14.5 are read, which is every Dart a Flutter stable release from 2.5.0
-on has shipped: twenty-six format entries, each tested on a real binary.
+Dart 2.13.0 to 3.14.5 are read, which is every Dart a Flutter stable release from 2.2.0
+on has shipped: twenty-seven format entries, each tested on a real binary.
 `jadart --version` names the stable releases behind each entry. Two more entries read
 the Dart 3.15 betas that Flutter's beta channel pins.
 
+- Dart 2.13 (Flutter 2.2) has one entry, 2.13.0 to 2.13.4, read as far as 2.14:
+  tier 1, tier 2 and the snapshot commands, with tier 3 refused for the same reasons.
+  Its header states no count of Code to hold the read to, so `verify` skips that one
+  gate (G8) and says so. It is tested on three published Android arm64 apps and on
+  36 builds `tools/engine_corpus.py` makes with the `gen_snapshot` of Flutter 2.2.0
+  and 2.2.3 for Android arm, arm64 and x86_64, twelve with `--obfuscate` and six
+  with `--dwarf-stack-traces`. All pass every other Tier A gate, and the 18 plain
+  builds read as their source declares. A `LinkedHashMap` cluster, which no build
+  or app here has, is refused: its fill is not written.
 - Dart 2.14 (Flutter 2.5) has one entry, 2.14.0 to 2.14.4, read as far as 2.15:
   tier 1, tier 2 and the snapshot commands, with tier 3 refused for the same reasons.
   Its Android arm64 and x86_64 builds have full-width pointers. It is tested on four
@@ -146,12 +155,12 @@ false.
 
 - A version hash that is not registered: `unknown format epoch`. The message names the
   release where the hash is that of a released Dart tag, says when it is newer than
-  every release read or older than all of them (Dart 2.7 to 2.13, a Flutter from
-  before 2.5.0, which some published apps still are), and otherwise prints the
+  every release read or older than all of them (Dart 2.7 to 2.12, a Flutter from
+  before 2.2.0, which some published apps still are), and otherwise prints the
   `tools/sdk_source.py --identify` command that places it.
 - A registered release on a target with no grammar: `UnsupportedTarget`, naming the
   target.
-- Tier 3 on Dart 2.14 to 2.18: `UnsupportedArch`, with what is not proven for it.
+- Tier 3 on Dart 2.13 to 2.18: `UnsupportedArch`, with what is not proven for it.
   `disasm`, `decompile -t 2` and the snapshot commands read the file.
 - A registered release whose grammar is not tested yet: `identified but has no validated
   cluster grammar`.

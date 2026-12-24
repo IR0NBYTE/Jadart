@@ -100,6 +100,14 @@ number of header words of an instance, and the number of 32-bit reads per unboxe
 
 ## What changed between releases
 
+- **2.13 to 2.14**: the header stops counting the canonical clusters apart, and each
+  cluster says beside its class id whether it is canonical. Every canonical set says
+  how many objects it leaves out, where only `Type`'s did. A `Code`'s state bits
+  move from the fill to the alloc pass. `Class` loses `user_name`,
+  `allocation_stub` and its token positions from an AOT snapshot, `Function` loses
+  `parameter_names`, `FunctionType` splits its packed word in two, and the
+  `TypeParameters` class arrives. The cluster of `WeakSerializationReference`,
+  which was a class id and nothing more, goes.
 - **2.14 to 2.15**: a `Type` stops pointing at a Smi for its class id and writes the
   id as a number. The fourth kind of `ObjectPool` entry, a native function's wrapper,
   goes, and two call entry points take its place. The features string states the

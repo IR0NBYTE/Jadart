@@ -33,6 +33,10 @@ class TruncatedSnapshot(JadartError):
 
 
 class ReadStream:
+    #: The canonical clusters at the head of the list, where the header counts them
+    #: (Epoch.canonical_clusters_first).
+    canonical_clusters = 0
+
     def __init__(self, data: bytes, pos: int = 0):
         self.data = data
         self.pos = pos
@@ -165,8 +169,10 @@ class ReadStream:
         the features and the counts (Epoch.header_counts)."""
         st = cls.of(epoch, blob, 52)
         st.read_cstring()
-        for _ in range(epoch.header_counts):
-            st.read_unsigned()
+        counts = [st.read_unsigned() for _ in range(epoch.header_counts)]
+        if getattr(epoch, "canonical_clusters_first", False):
+            # How many of the clusters ahead are canonical: the third count.
+            st.canonical_clusters = counts[2]
         return st
 
     def read_cstring(self) -> str:

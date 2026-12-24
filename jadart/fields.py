@@ -63,8 +63,8 @@ _STATIC_BIT = 1
 #: from ConstBit at 0 in each release's object.h by tools/gen_field_bits.py. A release
 #: with no row names no static (`recover_statics`).
 SHARED_BIT: dict = {
-    '2.14.4': None, '2.15.1': None, '2.16.2': None, '2.17.6': None, '2.18.0': None,
-    '2.18.6': None,
+    '2.13.4': None, '2.14.4': None, '2.15.1': None, '2.16.2': None, '2.17.6': None,
+    '2.18.0': None, '2.18.6': None,
     '2.19.0-444.2.beta': None, '2.19.6': None, '3.0.1': None, '3.0.6': None,
     '3.1.5': None, '3.2.6': None, '3.3.0-174.2.beta': None, '3.3.4': None,
     '3.4.4': None, '3.5.4': 15, '3.6.2': 15, '3.7.2': 15, '3.8.1': 15, '3.9.2': 15,

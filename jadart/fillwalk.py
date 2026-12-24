@@ -334,7 +334,11 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     libraries: list = []
     meta = {"field": {}, "patch": {}, "fdata": {}, "fsig": {}, "ftparams": {},
             "fcount": {}, "pscript": {}, "script": {}, "cscript": {}, "cparent": {},
-            "ucall": {}, "epoch": epoch}
+            "ucall": {}, "epoch": epoch,
+            # ref -> length of each TypeArguments, which the alloc pass read
+            "talen": {c.start_ref + k: n for c in clusters
+                      if c.name == "TypeArgumentsCid" and c.lengths
+                      for k, n in enumerate(c.lengths)}}
     code_stub_refs: list = []
     sized_lengths: dict = {}
     instr_index = [0]      # running instructions-table index across Code clusters
@@ -372,7 +376,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                     raw.decode("utf-16-le", "surrogatepass") if two
                     else raw.decode("latin-1"))
             string_lengths[cl.index] = seen_lengths
-        elif name in _NONE:
+        elif name in _NONE or (name == "WeakSerializationReferenceCid"
+                               and getattr(epoch, "wsr_cluster_bare", False)):
             pass
         elif name == "DoubleCid":
             # Read<double> = Read64 varint, the double's bits as an int64
@@ -385,7 +390,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             pair = None
             if inline:
                 _fill_code_inline(st, cl, codes, instr_index, code_payload_info,
-                                  code_offsets, deferred_owners)
+                                  code_offsets,
+                                  getattr(epoch, "code_state_in_fill", False),
+                                  deferred_owners)
             else:
                 pair = _fill_code(st, cl, codes, instr_index, code_payload_info,
                                   epoch.code_stub_refs, deferred_owners)
@@ -483,7 +490,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
         elif cl.name == "ClassCid":
             _fill_class(st, cl, classes, class_sizes, class_library, class_unboxed,
                         class_state, class_interfaces, class_fields, meta["cscript"],
-                        1 << epoch.cid_tag_bits)
+                        1 << epoch.cid_tag_bits,
+                        getattr(epoch, "class_user_name", False))
         elif cl.name == "TypeCid":
             if getattr(epoch, "type_class_id_ref", False):
                 grammar = ("refs", 4, (B,))
@@ -660,11 +668,18 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
     # read.
     params_at = (meta["epoch"].ftype_params_index
                  if meta is not None and cl.name == "FunctionTypeCid" else -1)
+    # parameter_names, the third pointer of a Function through 2.13
+    # (Epoch.class_user_name), is read and not counted, so the others keep their places.
+    extra = 2 if is_func and num_refs == 5 else -1
     for i in range(cl.count):
         name_ref = owner_ref = first_ref = second_ref = data_ref = sig_ref = -1
         last_ref = -1
         for j in range(num_refs):
-            r = last_ref = st.read_ref_id()
+            r = st.read_ref_id()
+            if j == extra:
+                continue
+            last_ref = r
+            j -= extra >= 0 and j > extra
             if j == 0:
                 first_ref = r
             if j == 1:
@@ -720,6 +735,21 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
             # FunctionType's ReadFill reads them in, unchanged across the registered
             # releases (the spec above).
             meta["fcount"][cl.start_ref + i] = (got[1], got[2])
+        elif len(got) == 2:
+            # Through 2.13 one word: the parent's type arguments in 8 bits, the
+            # implicit parameter, the named bit, and the fixed and the optional counts
+            # in 10 bits each (UntaggedFunctionType, raw_object.h:2476-2510 at 2.13.4,
+            # the widths at :1229-1233). Its type parameters are the TypeArguments it
+            # points at second. Stored as the two words 2.14 writes.
+            word = got[1]
+            own = meta["talen"].get(second_ref)
+            if own is None and second_ref != 1:
+                raise FillError(
+                    f"FunctionType {cl.start_ref + i} has ref {second_ref} for its "
+                    f"type parameters, which is neither null nor a TypeArguments")
+            meta["fcount"][cl.start_ref + i] = (
+                word >> 8 & 3 | (word >> 10 & 0x3FF) << 2 | (word >> 20 & 0x3FF) << 16,
+                word & 0xFF | (own or 0) << 8)
         if libraries is not None and cl.name == "LibraryCid":
             # Both name and url: internal libraries (the patch libraries that hold private
             # VM classes like _RegExp) have a name but no url, and dropping them loses
@@ -756,9 +786,13 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
 
 def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unboxed=None,
                 class_state=None, class_interfaces=None, class_fields=None,
-                class_script=None, top_level: int = 1 << 20):
+                class_script=None, top_level: int = 1 << 20, user_name: bool = False):
     for i in range(cl.count):
-        refs = [st.read_ref_id() for _ in range(13)]
+        refs = [st.read_ref_id() for _ in range(15 if user_name else 13)]
+        if user_name:
+            # user_name is the second and allocation_stub the last
+            # (Epoch.class_user_name). Without them the order is the one below.
+            del refs[14], refs[1]
         # UntaggedClass ReadFromTo order (PRODUCT AOT): [0]name [1]functions
         # [2]functions_hash_table [3]fields [4]offset_in_words_to_field [5]interfaces
         # [6]script [7]library [8]type_parameters [9]super_type [10]constants
@@ -782,6 +816,10 @@ def _fill_class(st, cl, classes, class_sizes=None, class_library=None, class_unb
         st.read_int()   # type_args_offset
         st.read_int()   # num_type_arguments (int16)
         st.read_int()   # num_native_fields (uint16)
+        if user_name:
+            # And its two token positions are written in an AOT snapshot too
+            # (WriteClass, clustered_snapshot.cc:321-322 at 2.13.4).
+            st.read_int(); st.read_int()
         state_bits = st.read_int()   # uint32
         if class_state is not None:
             class_state[class_id & 0xFFFFFFFF] = state_bits
@@ -1051,7 +1089,7 @@ def _fill_sized(st, cl, spec):
 
 
 def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets,
-                      deferred=None):
+                      state_in_fill=False, deferred=None):
     """Read one Code cluster's fill as 2.15 writes it (Epoch.code_text_inline), and
     append to `offsets` where the instructions of each Code of the root unit start.
 
@@ -1060,7 +1098,12 @@ def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets,
     others, and every deferred one, have seven refs: owner, exception handlers, pc
     descriptors, catch entry, stack maps, inlined functions and code source map
     (CodeSerializationCluster::WriteFill, app_snapshot.cc:1974-2065 at 2.15.1, with
-    use_bare_instructions, which keeps the object pool out)."""
+    use_bare_instructions, which keeps the object pool out).
+
+    With `state_in_fill` (Epoch.code_state_in_fill) every Code has its stack maps and
+    its state bits next, and one whose DiscardedBit is set, bit 3 (object.h:6400-6403
+    at 2.13.4), ends there. The others go on with the six other refs
+    (CodeDeserializationCluster::ReadFill, clustered_snapshot.cc:2099-2134)."""
     for i in range(cl.stop_ref - cl.start_ref):
         index = -1
         if i < cl.main_count:
@@ -1069,11 +1112,15 @@ def _fill_code_inline(st, cl, codes, instr_index, payload_info, offsets,
             index = instr_index[0]
             instr_index[0] += 1
             payload_info[index] = st.read_unsigned()
-            if cl.lengths[i]:
+            if not state_in_fill and cl.lengths[i]:
                 st.read_ref_id()        # compressed_stackmaps
                 continue
+        if state_in_fill:
+            st.read_ref_id()            # compressed_stackmaps
+            if st.read_int() >> 3 & 1:
+                continue
         owner_ref = st.read_ref_id()
-        for _ in range(6):
+        for _ in range(5 if state_in_fill else 6):
             st.read_ref_id()
         if index >= 0:
             codes.append((cl.start_ref + i, owner_ref, index))

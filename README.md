@@ -118,9 +118,9 @@ each command.
 | Android arm32 | everything up to structured machine code; no pseudo-Dart |
 | Windows, riscv, ia32, arm64e | refused, with the reason |
 
-Dart 2.14.0 to 3.14.5 are read: every Dart release Flutter stable has shipped since
-Flutter 2.5.0 has an entry, and so have the Dart 3.15 betas of Flutter's beta channel.
-Dart 2.14 to 2.18 are read up to structured machine code, with no pseudo-Dart. A
+Dart 2.13.0 to 3.14.5 are read: every Dart release Flutter stable has shipped since
+Flutter 2.2.0 has an entry, and so have the Dart 3.15 betas of Flutter's beta channel.
+Dart 2.13 to 2.18 are read up to structured machine code, with no pseudo-Dart. A
 build from a Dart release that is not registered is refused with its version hash and
 the command that identifies it.
 [docs/support.md](docs/support.md) has the full table and what each entry was tested on.

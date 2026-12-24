@@ -1483,7 +1483,7 @@ def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path,
         assert cli.main(["info", str(path)]) == 2
         text = str(e.value)
         assert version_hash in text and "<" not in text, text
-        assert "jadart reads Dart 2.14.0 through 3.15." in text
+        assert "jadart reads Dart 2.13.0 through 3.15." in text
         return text
 
     # Every recorded hash newer than what is read is read today, so a made-up one
@@ -1500,19 +1500,19 @@ def test_an_unknown_version_says_which_release_it_is_and_what_to_do(tmp_path,
     assert "Dart 3.14.0-95.1.beta or 3.14.0-95.2.beta" in between
     assert "newer than" not in between and "between two releases" in between
 
-    # Dart 2.13.4, the Dart of Flutter 2.2.3: a stable release older than any read.
-    older = refusal("e4a09dbf2bb120fe4674e0576617a0dc")
-    assert "This build is Dart 2.13.0 to 2.13.4, older than every release" in older
-    assert "before 2.5.0" in older and "newer than" not in older
+    # Dart 2.12.4, the Dart of Flutter 2.0.6: a stable release older than any read.
+    older = refusal("5b97292b25f0a715613b7a28e0734f77")
+    assert "This build is Dart 2.12.0 to 2.12.4, older than every release" in older
+    assert "before 2.2.0" in older and "newer than" not in older
     assert "sdk_source" not in older and "Get the newest jadart" not in older
     assert not set(versions._OLDER) & (set(versions._NOT_READ)
                                        | set(versions.known_hashes()))
-    assert all(versions._release_order(t) < versions._release_order("2.14.0")
+    assert all(versions._release_order(t) < versions._release_order("2.13.0")
                for tags in versions._OLDER.values() for t in tags.split(" to "))
 
     nowhere = refusal("0123456789abcdef0123456789abcdef")
     assert "newer than" not in nowhere and "This build is Dart" not in nowhere
-    assert "No stable or beta Dart release from 2.14.0 to 3.15.0-235.2.beta" in nowhere
+    assert "No stable or beta Dart release from 2.13.0 to 3.15.0-235.2.beta" in nowhere
     assert ("python3 tools/sdk_source.py --identify 0123456789abcdef0123456789abcdef  "
             in nowhere)
     assert "Seen before" in refusal("853774151675607809640123f1ab2cab")
@@ -2013,3 +2013,146 @@ def test_a_dart_2_15_snapshot_gives_each_code_its_address():
     assert bytes(blob[at.pos:at.pos + len(alloc(3))]) == alloc(3)
     # Read as 2.16 the counts end one count late.
     assert ReadStream.at_clusters(e216, bytes(blob)).pos > at.pos
+
+
+DART_2_13 = "e4a09dbf2bb120fe4674e0576617a0dc"
+
+
+def test_dart_2_13_is_registered_with_its_own_tables():
+    """Dart 2.13.0 to 2.13.4 (Flutter 2.2) was refused as too old. It is read as 2.14
+    with the differences its Epoch names, and with its own class ids, roots, stubs and
+    fills, each read at tag 2.13.4."""
+    from jadart import objstore, vmstubs
+    e, e214 = versions._EPOCHS[DART_2_13], versions._EPOCHS[DART_2_14]
+    assert (e.name, e.dart, e.releases) == ("cidcanonical-2.13", "2.13.4",
+                                            "2.13.0 to 2.13.4")
+    own = ("canonical_clusters_first", "code_state_in_fill", "class_user_name",
+           "wsr_cluster_bare")
+    assert [getattr(e, f) for f in own] == [True] * 4
+    assert [getattr(e214, f) for f in own] == [False] * 4
+    for field in ("code_text_inline", "header_counts", "type_class_id_ref",
+                  "pointer_model_stated", "objpool_native_wrapper", "ref_ids",
+                  "statics_in_roots", "cid_tag_shift", "td_stride"):
+        assert getattr(e, field) == getattr(e214, field), field
+    t, t214 = e.cid_table, e214.cid_table
+    assert t.num_predefined == 148 and sorted(t.names) == list(range(148))
+    assert set(t214.by_name) - set(t.by_name) == {
+        "TypeParametersCid", "InstructionsTableCid", "SentinelCid", "SetCid"}
+    assert t.cid("MirrorReferenceCid") + 1 == t.cid("MapCid")
+    assert (e.td_int8_cid, e.td_byte_data_view_cid) == (100, 142)
+    assert t.cid("TypedDataInt8ArrayCid") == 100 and t.cid("ByteDataViewCid") == 142
+    assert e.roots is objstore.LAYOUTS["2.13.4"] and e.roots.count == 185
+    assert len(vmstubs.VM_STUBS["2.13.4"]) == 119
+    fills = e.fill_overrides
+    assert fills["FunctionCid"] == (5, ["U", "T", "T"], 0, 1)
+    assert fills["ClosureDataCid"] == (3, ["U"], -1, -1)
+    assert fills["TypeParameterCid"] == (5, ["T", "T", "T", "B"], -1, -1)
+    assert fills["FunctionTypeCid"] == (6, ["B", "T"], -1, -1)
+    assert fills["ScriptCid"] == (1, ["T", "T", "T"], 0, -1)
+    assert "FunctionTypeCid" not in e214.fill_overrides
+    plain = "product use_bare_instructions arm64-sysv null-safety"
+    arch = versions.resolve(DART_2_13, plain).arch
+    assert (arch.name, arch.compressed) == ("arm64", False)
+    assert arch.not_lifted.startswith("Dart 2.13 ")
+    with pytest.raises(versions.UnsupportedTarget, match="uncompressed pointers only"):
+        versions.resolve(DART_2_13, plain + " compressed")
+    assert DART_2_13 not in versions._OLDER
+
+
+def test_a_dart_2_13_snapshot_is_walked_as_2_13_wrote_it():
+    """What 2.14 changed in the layout of a snapshot, read at tag 2.13.4
+    (clustered_snapshot.cc). The header counts the canonical clusters apart and they
+    come first; a cluster opens with its class id alone (:7532-7591, :7094). Only
+    Type's canonical set says how many objects it leaves out (:565-579). The
+    WeakSerializationReference cluster is its id and nothing else (:2394-2396). A
+    Class has 15 pointers and its token positions (:321-322). A Function has five
+    pointers, a FunctionType one packed word. A Code has nothing in the alloc pass
+    and its state bits in the fill, where a discarded one stops (:2099-2134)."""
+    from jadart.clusters import walk_alloc
+    from jadart.fillwalk import FillError, walk_fill
+    from jadart.stream import ReadStream
+
+    epoch = versions._EPOCHS[DART_2_13]
+    arch = versions.Arch("arm64", 8, False)
+    cid = epoch.cid_table.cid
+
+    def snapshot(type_parameters=9):
+        alloc = (
+            # canonical: 8 is a TypeParameter, 9 a TypeArguments of two, 10 a Type
+            # that is not in the set, 11 a FunctionType
+            _ws(cid("TypeParameterCid")) + _wu(1) + _wu(8) + _wu(0)
+            + _ws(cid("TypeArgumentsCid")) + _wu(1) + _wu(2) + _wu(8) + _wu(0)
+            + _ws(cid("TypeCid")) + _wu(1) + _wu(8) + _wu(1)
+            + _ws(cid("FunctionTypeCid")) + _wu(1) + _wu(8) + _wu(0)
+            # the others: 12 a Class, 13 a Function, 14 to 16 Code, the last deferred,
+            # and 17 the Smi 300
+            + _ws(cid("ClassCid")) + _wu(0) + _wu(1)
+            + _ws(cid("FunctionCid")) + _wu(1)
+            + _ws(cid("WeakSerializationReferenceCid"))
+            + _ws(cid("CodeCid")) + _wu(2) + _wu(1)
+            + _ws(cid("MintCid")) + _wu(1) + _ws(300))
+        fill = (
+            _wu(1) * 5 + _ws(-1) + _ws(0) + _ws(0) + bytes([0])
+            + _wu(2) + _ws(0) + _wu(0) + _wu(1) + _wu(8) + _wu(8)
+            + _wu(1) + _wu(17) + _wu(1) + _wu(1) + bytes([0x4])
+            # FunctionType: one implicit and two more fixed, one optional, named
+            + _wu(1) + _wu(type_parameters) + _wu(1) * 4 + bytes([0x5])
+            + _ws(1 << 20 | 3 << 10 | 3 << 8 | 7)
+            # Class 5000: name is ref 300 and the superclass's type ref 10
+            + _wu(300) + _wu(301) + _wu(1) * 8 + _wu(10) + _wu(1) * 4
+            + _ws(5000) + _ws(3) + _ws(3) + _ws(-1) + _ws(0) + _ws(0)
+            + _ws(77) + _ws(78) + _ws(0) + _wu(0)
+            # Function: name, owner, parameter_names, signature, data, then its Code
+            + _wu(302) + _wu(12) + _wu(1) + _wu(11) + _wu(1) + _wu(15)
+            + _ws(0) + _ws(0x21)
+            # Code: text offset, payload_info, stack maps, state bits and six refs
+            + _wu(0x40) + _wu(9) + _wu(1) + _ws(1 << 3)                # discarded
+            + _wu(0x20) + _wu(0) + _wu(1) + _ws(0) + _wu(13) + _wu(1) * 5
+            + _wu(1) + _ws(0) + _wu(13) + _wu(1) * 5)                  # deferred
+        data = alloc + fill
+        st = ReadStream.of(epoch, data + b"\xff" * 8, 0)
+        st.canonical_clusters = 4
+        return data, st, walk_alloc(st, 7, 17, 9, epoch=epoch, arch=arch)
+
+    data, st, clusters = snapshot()
+    assert [(c.name, c.count, c.canonical) for c in clusters] == [
+        ("TypeParameterCid", 1, True), ("TypeArgumentsCid", 1, True),
+        ("TypeCid", 1, True), ("FunctionTypeCid", 1, True), ("ClassCid", 1, False),
+        ("FunctionCid", 1, False), ("WeakSerializationReferenceCid", 0, False),
+        ("CodeCid", 2, False), ("MintCid", 1, False)]
+    # The table's length, the objects left out where that is written, and the gaps.
+    assert [c.csl for c in clusters[:4]] == [
+        (8, 0, [0]), (8, 0, [0]), (8, 1, []), (8, 0, [0])]
+    assert (clusters[7].start_ref, clusters[7].stop_ref) == (14, 17)
+    fr = walk_fill(st, clusters, epoch, arch=arch)
+    assert fr.end_pos == len(data), "the fill did not end where it was written"
+    assert fr.types == {10: 300}
+    assert [(c[0], c[1], c[2]) for c in fr.classes] == [(12, 300, 5000)]
+    assert fr.functions == [(13, 302, 12, 0x21)]
+    assert fr.func_signature == {13: 11}
+    # The counts as 2.14 writes them: implicit, named, three fixed and one
+    # optional; seven type arguments of the parent and two type parameters.
+    assert fr.ftype_counts == {11: (1 << 16 | 3 << 2 | 3, 2 << 8 | 7)}
+    assert fr.code_offsets == [0x40, 0x60]
+    assert fr.codes == [(15, 13, 1)]
+    assert fr.func_code_index == {13: 2}
+
+    # Type parameters that are no TypeArguments are refused.
+    _, st, clusters = snapshot(type_parameters=12)
+    with pytest.raises(FillError, match="neither null nor a TypeArguments"):
+        walk_fill(st, clusters, epoch, arch=arch)
+
+    # The header: base objects, objects, canonical clusters, the other clusters and
+    # the static fields. Then the first cluster's class id.
+    counts = _wu(7) + _wu(17) + _wu(4) + _wu(5) + _wu(40)
+    blob = bytearray(struct.pack("<Iqq", 0xDCDCF5F5, 0, 3) + DART_2_13.encode()
+                     + b"product use_bare_instructions arm64-sysv null-safety\x00"
+                     + counts + data + b"\xff" * 8)
+    struct.pack_into("<q", blob, 4, len(blob) - 4)
+    hdr = parse_blob(bytes(blob), "isolate", strict=True)
+    assert (hdr.num_base_objects, hdr.num_objects, hdr.num_clusters) == (7, 17, 9)
+    assert (hdr.instr_table_len, hdr.instr_table_rodata_offset) == (0, 0)
+    assert hdr.first_cluster_cid == cid("TypeParameterCid")
+    st = ReadStream.at_clusters(epoch, bytes(blob))
+    assert st.canonical_clusters == 4
+    assert st.data[st.pos:st.pos + len(data)] == data

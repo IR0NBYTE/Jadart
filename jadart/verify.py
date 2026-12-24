@@ -381,6 +381,10 @@ def run_gates(clusters, fr, hdr, image=None, dispatch=None, vm=None, refused="")
     if image is None:
         gates.append(_g("G8 instr_table_len vs rodata", "A", False, 0,
                         skipped="needs the instructions image"))
+    elif hdr.epoch.canonical_clusters_first:
+        # Nothing to hold the Code read to (Epoch.canonical_clusters_first).
+        gates.append(_g("G8 instr_table_len vs rodata", "A", False, 0,
+                        skipped=f"a Dart {hdr.epoch.dart} header states no length"))
     else:
         implied = len(image.pcs) - image.first_code
         ok = (hdr.instr_table_len == implied)

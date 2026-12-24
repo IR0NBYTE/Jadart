@@ -25,9 +25,9 @@ from .errors import JadartError
 
 from dataclasses import dataclass, field
 
-from .cidtables import (ERA_2_14, ERA_2_15, ERA_2_16, ERA_2_17, ERA_2_18, ERA_2_19,
-                        ERA_3_0, ERA_3_1, ERA_3_4, ERA_3_6, ERA_3_9, ERA_3_13, ERA_3_14,
-                        CidTable)
+from .cidtables import (ERA_2_13, ERA_2_14, ERA_2_15, ERA_2_16, ERA_2_17, ERA_2_18,
+                        ERA_2_19, ERA_3_0, ERA_3_1, ERA_3_4, ERA_3_6, ERA_3_9, ERA_3_13,
+                        ERA_3_14, CidTable)
 from .objstore import LAYOUTS, RootLayout
 
 
@@ -225,6 +225,23 @@ class Epoch:
     # clustered_snapshot.cc ObjectPoolSerializationCluster::WriteFill at 2.14.4).
     # 2.15 put the two call entry points there.
     objpool_native_wrapper: bool = False
+    # Through 2.13 the header counts the canonical clusters apart from the others, they
+    # come first in both passes, and a cluster opens with its class id alone
+    # (Deserializer::Deserialize and ReadCluster, clustered_snapshot.cc:7532-7591 and
+    # :7093-7094 at 2.13.4). 2.14 writes one list and a canonical bit beside each id.
+    canonical_clusters_first: bool = False
+    # Through 2.13 a Code's state bits are in its fill, after its stack maps, and the
+    # alloc pass has nothing per Code (clustered_snapshot.cc:2073-2134 at 2.13.4).
+    code_state_in_fill: bool = False
+    # Through 2.13 a Class has user_name after its name and allocation_stub at the end
+    # of what an AOT snapshot holds (raw_object.h UntaggedClass at 2.13.4), and writes
+    # its two token positions there too. A Function has parameter_names ahead of its
+    # signature (UntaggedFunction).
+    class_user_name: bool = False
+    # Through 2.13 the WeakSerializationReference cluster is its class id and no more:
+    # no count, no object and no fill (clustered_snapshot.cc:2394-2396, :2428-2429 at
+    # 2.13.4). 2.14 writes no such cluster.
+    wsr_cluster_bare: bool = False
     # Where the class id sits in the 32 low bits of an object header, and the first id
     # of a top-level class. Through 2.18 the id is 16 bits from bit 16 under an 8 bit
     # size tag (raw_object.h:159-175 at 2.18.6) and top-level classes start at 1 << 16
@@ -432,6 +449,11 @@ _IDENTIFIED = {
     # 2.19, the oldest supported. Records still store a field_names array instead of a
     # packed shape, which changes how the Record cluster is read.
     "adb4292f3ec25074ca70abcd2d5c7251": ("cidcanonical-2.19", "2.19.6", ERA_2_19, 113, 169, 0),
+    # 2.13, Flutter 2.2. Against 2.14: Epoch.canonical_clusters_first,
+    # code_state_in_fill and class_user_name, five fills (_FILL_OVERRIDES), and the
+    # class ids.
+    "e4a09dbf2bb120fe4674e0576617a0dc":
+        ("cidcanonical-2.13", "2.13.4", ERA_2_13, 100, 142, 0),
     # 2.14, Flutter 2.5. Against 2.15: Epoch.type_class_id_ref, pointer_model_stated
     # and objpool_native_wrapper, and the class ids.
     "9cf77f4405212c45daf608e1cd646852":
@@ -506,6 +528,7 @@ _IDENTIFIED = {
 #: compiler/runtime_offsets_extracted.h. All four are byte for byte the same at every
 #: tag of a row, checked for each tag listed in tools/tagwatch_hashes.json.
 _RELEASES = {
+    "e4a09dbf2bb120fe4674e0576617a0dc": "2.13.0 to 2.13.4",
     "9cf77f4405212c45daf608e1cd646852": "2.14.0 to 2.14.4",
     "adf563436d12ba0d50ea5beb7f3be1bb": "2.15.0 to 2.15.1",
     "d56742caf7b3b3f4bd2df93a9bbb5503": "2.16.0 to 2.16.2",
@@ -541,9 +564,9 @@ _UNIDENTIFIED = {
     "853774151675607809640123f1ab2cab": "Dart 3.5.x-3.8.x dev, arm64 android (com.open_usos)",
 }
 
-#: Stable Dart releases from before 2.14.0, the oldest jadart reads, by the hash they
-#: write: Flutter 1.12 (Dart 2.7) to Flutter 2.2 (Dart 2.13). Apps of that age are still
-#: published: 7 of 215 counted on F-Droid in December 2026 carry one of these hashes.
+#: Stable Dart releases from before 2.13.0, the oldest jadart reads, by the hash they
+#: write: Flutter 1.12 (Dart 2.7) to Flutter 2.0 (Dart 2.12). Apps of that age are still
+#: published: 4 of 215 counted on F-Droid in December 2026 carry one of these hashes.
 #: Each hash was computed from the first and the last tag named, and from every tag
 #: between that exists, with tools/sdk_source.py --tag TAG --hash.
 _OLDER = {
@@ -552,14 +575,17 @@ _OLDER = {
     "04645b6182fad3d68350d84669869ce5": "2.9.3",
     "8ee4ef7a67df9845fba331734198a953": "2.10.0 to 2.10.5",
     "5b97292b25f0a715613b7a28e0734f77": "2.12.0 to 2.12.4",
-    "e4a09dbf2bb120fe4674e0576617a0dc": "2.13.0 to 2.13.4",
 }
 
 #: Released Dart tags jadart does not read, by the hash they write: every stable and
-#: beta tag from 2.14.0 on that is recorded in tools/tagwatch_hashes.json and has no
+#: beta tag from 2.13.0 on that is recorded in tools/tagwatch_hashes.json and has no
 #: entry above. They are here so that a refusal can name the release. A test holds this
 #: table to that file.
 _NOT_READ = {
+    "7a5b240780941844bae88eca5dbaa7b8":
+        "2.14.0-188.1.beta 2.14.0-188.3.beta 2.14.0-188.5.beta",
+    "659a72e41e3276e882709901c27de33d": "2.14.0-301.2.beta",
+    "b555f636e5ed67c4cd65ec7250ff2930": "2.14.0-377.1.beta",
     "f10776149bf76be288def3c2ca73bdc1": "2.15.0-82.1.beta 2.15.0-82.2.beta",
     "24d9d411c2f90c8fbe8907f99e89d4b0": "2.15.0-178.1.beta",
     "3318fe66091c0ffbb64faec39976cb7d": "2.16.0-80.1.beta",
@@ -678,6 +704,20 @@ _FILL_OVERRIDES = {
 _FILL_OVERRIDES["cidcanonical-2.16"] = _FILL_OVERRIDES["cidcanonical-2.17"]
 _FILL_OVERRIDES["cidcanonical-2.15"] = _FILL_OVERRIDES["cidcanonical-2.17"]
 _FILL_OVERRIDES["cidcanonical-2.14"] = _FILL_OVERRIDES["cidcanonical-2.17"]
+#: 2.13 against 2.14, from raw_object.h and the ReadFill of each cluster in
+#: clustered_snapshot.cc at 2.13.4. A Function has parameter_names as a fifth pointer.
+#: ClosureData has default_type_arguments as a third. A TypeParameter has name and
+#: default_argument, five in all, and writes base and index as 16 bits each. A
+#: FunctionType has one packed word after its byte. A Script writes line_offset and
+#: col_offset ahead of its index.
+_FILL_OVERRIDES["cidcanonical-2.13"] = dict(
+    _FILL_OVERRIDES["cidcanonical-2.17"],
+    FunctionCid=(5, ["U", _T, _T], 0, 1),
+    ClosureDataCid=(3, ["U"], -1, -1),
+    TypeParameterCid=(5, [_T, _T, _T, _B], -1, -1),
+    FunctionTypeCid=(6, [_B, _T], -1, -1),
+    ScriptCid=(1, [_T, _T, _T], 0, -1),
+)
 #: The shapes of four error clusters that 3.13 writes and no earlier epoch has a row for.
 #: 3.13 writes these objects into its one snapshot as the targets of its Roots handles
 #: (roots.h, HANDLE_ROOTS_LIST), so a real app carries a cluster of each. Read from
@@ -747,7 +787,8 @@ _GRAMMARS: dict = {"cidcanonical-2.18": frozenset({(8, True), (4, False)}),
                    "cidcanonical-2.16": frozenset({(8, True), (4, False)}),
                    "cidcanonical-2.15": frozenset({(8, True), (4, False)}),
                    # No Flutter release built 2.14 with compressed pointers.
-                   "cidcanonical-2.14": frozenset({(8, False), (4, False)})}
+                   "cidcanonical-2.14": frozenset({(8, False), (4, False)}),
+                   "cidcanonical-2.13": frozenset({(8, False), (4, False)})}
 #: Every target any epoch's grammar covers.
 _ALL_GRAMMARS = frozenset({(8, True), (8, False), (4, False)})
 #: The families tier 3 is refused on, each with what is not proven for it. The lifter
@@ -767,13 +808,14 @@ _NOT_LIFTED = {
         "compiles an async function into a closure and a state machine, and the lifter "
         "reads neither",
 }
-for _minor in ("2.16", "2.15", "2.14"):
+for _minor in ("2.16", "2.15", "2.14", "2.13"):
     _NOT_LIFTED[f"cidcanonical-{_minor}"] = _NOT_LIFTED["cidcanonical-2.17"].replace(
         "Dart 2.17", f"Dart {_minor}")
 
 #: The families that write what the Epoch fields from header_counts to
 #: handlers_packed say of 2.17: the lines cited there are the same text at 2.16.2.
-_PRE_2_16 = frozenset({"cidcanonical-2.14", "cidcanonical-2.15"})
+_PRE_2_15 = frozenset({"cidcanonical-2.13", "cidcanonical-2.14"})
+_PRE_2_16 = _PRE_2_15 | {"cidcanonical-2.15"}
 _PRE_2_18 = _PRE_2_16 | {"cidcanonical-2.16", "cidcanonical-2.17"}
 #: The families from before 2.19, which share what the Epoch fields from
 #: type_class_id_own to data_image_align say of 2.18: the lines cited there are the
@@ -830,9 +872,13 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
         header_counts=(6 if _name in ("cidcanonical-2.16", "cidcanonical-2.17")
                        else 5),
         code_text_inline=(_name in _PRE_2_16),
-        type_class_id_ref=(_name == "cidcanonical-2.14"),
-        pointer_model_stated=(_name != "cidcanonical-2.14"),
-        objpool_native_wrapper=(_name == "cidcanonical-2.14"),
+        type_class_id_ref=(_name in _PRE_2_15),
+        pointer_model_stated=(_name not in _PRE_2_15),
+        objpool_native_wrapper=(_name in _PRE_2_15),
+        canonical_clusters_first=(_name == "cidcanonical-2.13"),
+        code_state_in_fill=(_name == "cidcanonical-2.13"),
+        class_user_name=(_name == "cidcanonical-2.13"),
+        wsr_cluster_bare=(_name == "cidcanonical-2.13"),
         statics_in_roots=(_name not in _PRE_2_18),
         ref_ids=(_name not in _PRE_2_18),
         handlers_packed=(_name not in _PRE_2_18),
@@ -941,7 +987,7 @@ def place_unknown(version_hash: str) -> list:
     named; where every such tag is later than the newest release read, the build is
     newer than this jadart, and otherwise it is a beta from between releases that are
     read. A stable release from before the oldest one read is named too (_OLDER).
-    Any other hash is no stable or beta release from 2.14.0 to NEWEST_TAG_KNOWN, which
+    Any other hash is no stable or beta release from 2.13.0 to NEWEST_TAG_KNOWN, which
     leaves an older or a later release, or a build that is not a release. Nothing here
     says which, so the text does not either."""
     known = known_epochs()
@@ -967,9 +1013,9 @@ def place_unknown(version_hash: str) -> list:
     if version_hash in _OLDER:
         return lines + [
             f"This build is Dart {_OLDER[version_hash]}, older than every release "
-            f"jadart reads: its app was built with a Flutter from before 2.5.0. No "
+            f"jadart reads: its app was built with a Flutter from before 2.2.0. No "
             f"version of jadart has read a release that old. A build of the app made "
-            f"with Flutter 2.5.0 or later is read."]
+            f"with Flutter 2.2.0 or later is read."]
     if len(version_hash) != 32 or set(version_hash) - set("0123456789abcdef"):
         return lines + ["The hash is not 32 hex digits, so this header was not written "
                         "by a Dart release build, or the file is damaged."]

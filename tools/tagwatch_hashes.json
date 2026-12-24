@@ -1,5 +1,10 @@
 {
  "acknowledged": {
+  "2.14.0-188.1.beta": "beta superseded by registered 2.14.0; no Flutter release pinned it",
+  "2.14.0-188.3.beta": "beta superseded by registered 2.14.0; no Flutter release pinned it",
+  "2.14.0-188.5.beta": "beta superseded by registered 2.14.0; no Flutter release pinned it",
+  "2.14.0-301.2.beta": "beta superseded by registered 2.14.0; no Flutter release pinned it",
+  "2.14.0-377.1.beta": "beta superseded by registered 2.14.0; no Flutter release pinned it",
   "2.15.0-82.1.beta": "beta superseded by registered 2.15.0; no Flutter release pinned it",
   "2.15.0-82.2.beta": "beta superseded by registered 2.15.0; no Flutter release pinned it",
   "2.15.0-178.1.beta": "beta superseded by registered 2.15.0; no Flutter release pinned it",
@@ -61,6 +66,18 @@
   "3.14.0-211.1.beta": "beta superseded by registered 3.14.0; pinned by Flutter beta 3.49.0-0.1.pre to 3.49.0-0.2.pre only"
  },
  "hashes": {
+  "2.13.0": "e4a09dbf2bb120fe4674e0576617a0dc",
+  "2.13.1": "e4a09dbf2bb120fe4674e0576617a0dc",
+  "2.13.3": "e4a09dbf2bb120fe4674e0576617a0dc",
+  "2.13.4": "e4a09dbf2bb120fe4674e0576617a0dc",
+  "2.14.0-188.1.beta": "7a5b240780941844bae88eca5dbaa7b8",
+  "2.14.0-188.3.beta": "7a5b240780941844bae88eca5dbaa7b8",
+  "2.14.0-188.5.beta": "7a5b240780941844bae88eca5dbaa7b8",
+  "2.14.0-301.2.beta": "659a72e41e3276e882709901c27de33d",
+  "2.14.0-377.1.beta": "b555f636e5ed67c4cd65ec7250ff2930",
+  "2.14.0-377.4.beta": "9cf77f4405212c45daf608e1cd646852",
+  "2.14.0-377.7.beta": "9cf77f4405212c45daf608e1cd646852",
+  "2.14.0-377.8.beta": "9cf77f4405212c45daf608e1cd646852",
   "2.14.0": "9cf77f4405212c45daf608e1cd646852",
   "2.14.1": "9cf77f4405212c45daf608e1cd646852",
   "2.14.2": "9cf77f4405212c45daf608e1cd646852",
