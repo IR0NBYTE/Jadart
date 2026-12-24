@@ -36,7 +36,7 @@ import os
 import re
 import stat
 
-from .fill import NAME_CUT, visible
+from .fill import NAME_CUT, shown_path, visible
 from .disasm import (MAX_INSNS, MissingDisassembler, UnsupportedArch, build_pool_map,
                      disassemble_range, function_name_by_pc, pool_byte_offset,
                      _add_imm_from_pp, pool_load_offset)
@@ -431,20 +431,21 @@ def check_out(path: str, refs=()) -> None:
     anything is built, since building reads every reference first (#97). `refs` are the
     references, which the library must not overwrite. What cannot be seen here, such as
     a missing write permission, is the same InputError from save()."""
+    said = shown_path(path)
     from .errors import InputError
     if not path:
         raise InputError("-o is empty: it names the file to write the library to")
     if os.path.isdir(path):
-        raise InputError(f"{path}: is a directory, not a file to write the library to")
+        raise InputError(f"{said}: is a directory, not a file to write the library to")
     parent = os.path.dirname(path) or "."
     try:
         st = os.stat(parent)
     except OSError as exc:
-        raise InputError(f"{path}: cannot write the library there: {parent}: "
-                         f"{exc.strerror or exc}") from None
+        raise InputError(f"{said}: cannot write the library there: "
+                         f"{shown_path(parent)}: {exc.strerror or exc}") from None
     if not stat.S_ISDIR(st.st_mode):
-        raise InputError(f"{path}: cannot write the library there: {parent} is not a "
-                         f"directory")
+        raise InputError(f"{said}: cannot write the library there: "
+                         f"{shown_path(parent)} is not a directory")
     # A reference can be given as a directory, so `-o` is also compared with the binary
     # inside it.
     from .source import binary_path
@@ -455,18 +456,19 @@ def check_out(path: str, refs=()) -> None:
             except OSError:
                 continue
             if same:
-                raise InputError(f"{path}: is one of the references, and writing the "
+                raise InputError(f"{said}: is one of the references, and writing the "
                                  f"library there would overwrite it")
 
 
 def save(lib: Library, path: str) -> None:
     """Write `lib` to `path`. A failure to write is an InputError naming the path
     (#97)."""
+    said = shown_path(path)
     from .errors import InputError
     try:
         f = open(path, "w", encoding="utf-8")
     except OSError as exc:
-        raise InputError(f"{path}: cannot write the library there: "
+        raise InputError(f"{said}: cannot write the library there: "
                          f"{exc.strerror or exc}") from exc
     # A descriptor of its own, so that the file written can still be reached once `f` is
     # closed, whatever the path names by then.
@@ -492,7 +494,7 @@ def save(lib: Library, path: str) -> None:
     except BaseException as exc:
         _discard(fd, path)
         if isinstance(exc, OSError):
-            raise InputError(f"{path}: writing the library failed: "
+            raise InputError(f"{said}: writing the library failed: "
                              f"{exc.strerror or exc}") from exc
         raise
     finally:
@@ -535,15 +537,16 @@ MAX_LINE = 1 << 20
 def load(path: str) -> Library:
     """Read a library save() wrote. Anything wrong with the file is an InputError
     naming the path and, for a bad line, its number."""
+    said = shown_path(path)
     from .errors import InputError
     try:
         st = os.stat(path)
     except FileNotFoundError:
-        raise InputError(f"{path}: no such file or directory") from None
+        raise InputError(f"{said}: no such file or directory") from None
     except OSError as exc:
-        raise InputError(f"{path}: cannot read this file: {exc.strerror}") from exc
+        raise InputError(f"{said}: cannot read this file: {exc.strerror}") from exc
     if stat.S_ISDIR(st.st_mode):
-        raise InputError(f"{path}: is a directory, not a signature file")
+        raise InputError(f"{said}: is a directory, not a signature file")
     from . import identifiers
     _WITNESS_LINES = tuple(tag + "\t" for tag in (
         identifiers.BUILD, identifiers.RECORD, identifiers.SUPERCLASS))
@@ -559,7 +562,7 @@ def load(path: str) -> Library:
             # its end.
             head = f.readline(len(header) + 2)
             if head.rstrip(b"\r\n") != header:
-                raise InputError(f"{path}: not a jadart signature file (it starts "
+                raise InputError(f"{said}: not a jadart signature file (it starts "
                                  f"{head!r}, not '# {FORMAT}')")
             n = 1
             while True:
@@ -568,16 +571,16 @@ def load(path: str) -> Library:
                     break
                 n += 1
                 if len(raw) > MAX_LINE and not raw.endswith(b"\n"):
-                    raise InputError(f"{path}:{n}: a line longer than {MAX_LINE} bytes, "
+                    raise InputError(f"{said}:{n}: a line longer than {MAX_LINE} bytes, "
                                      f"which no signature library holds")
                 try:
                     line = raw.rstrip(b"\r\n").decode("utf-8")
                 except UnicodeDecodeError:
-                    raise InputError(f"{path}:{n}: not UTF-8 text") from None
+                    raise InputError(f"{said}:{n}: not UTF-8 text") from None
                 if line.startswith("# from\t"):
                     m = _SOURCE.fullmatch(line)
                     if m is None:
-                        raise InputError(f"{path}:{n}: a '# from' line needs a Dart "
+                        raise InputError(f"{said}:{n}: a '# from' line needs a Dart "
                                          f"version, a count and a source, tab separated")
                     lib.sources.append((m.group(3), m.group(1), int(m.group(2))))
                     continue
@@ -590,7 +593,7 @@ def load(path: str) -> Library:
                     continue
                 m = _ENTRY.fullmatch(line)
                 if m is None:
-                    raise InputError(f"{path}:{n}: not a signature line: it needs a tag "
+                    raise InputError(f"{said}:{n}: not a signature line: it needs a tag "
                                      f"(c, p or b), 16 hex digits and a name, tab "
                                      f"separated (got {line[:40]!r})")
                 # As written. A name is escaped where it is printed (merge, the call
@@ -598,5 +601,5 @@ def load(path: str) -> Library:
                 # only escapes (#74).
                 tables[m.group(1)][int(m.group(2), 16)] = m.group(3)
     except OSError as exc:
-        raise InputError(f"{path}: cannot read this file: {exc.strerror}") from exc
+        raise InputError(f"{said}: cannot read this file: {exc.strerror}") from exc
     return lib

@@ -249,6 +249,24 @@ def test_strings_grep_prints_its_hits_and_not_the_overview():
     assert len(out.splitlines()) > 50 and "grep '" not in out
 
 
+def test_strings_grep_with_no_hit_is_a_miss():
+    """`strings -g zzz` printed "0 hits" and exited 0, so a script could not tell a
+    string that is there from one that is not. Every other search that finds nothing
+    exits 1, and so does grep. The text is as it was, and `-j` is still `ok`: the
+    command ran, as `libraries -g` with no match says too."""
+    from helpers import _fresh
+    rc, out, err = _fresh(["strings", CLEAN, "-g", "no such string qq"])
+    assert rc == 1 and "grep 'no such string qq': 0 hits" in out and err == "", (out, err)
+    rc, out, err = _fresh(["strings", CLEAN, "-g", "no such string qq", "-p"])
+    assert (rc, out, err) == (1, "", "")
+    rc, out, _err = _fresh(["strings", CLEAN, "-g", "no such string qq", "-j"])
+    doc = json.loads(out)
+    assert rc == 1 and (doc["ok"], doc["count"], doc["strings"]) == (True, 0, []), doc
+    for argv in (["-g", "FLUBENCH"], ["-g", "FLUBENCH", "-p"], ["-g", "FLUBENCH", "-j"],
+                 []):
+        assert _fresh(["strings", CLEAN, *argv])[0] == 0, argv
+
+
 def test_chain_future_names_the_answer_of_its_subtype_test():
     """_chainFuture in the clean build calls a subtype test cache stub and tests its
     answer in x7; the name it tests is the call's (#490)."""
@@ -647,6 +665,66 @@ def _refusals_on_every_command_463(tmp_path, capsys, as_json):
         assert len(said) == 1, (name, said)
         msg = said.pop()
         assert msg.startswith("this is " + words) and "docs/whats-coming.md" in msg, msg
+
+
+def test_a_refusal_prints_the_users_path_escaped(tmp_path):
+    """A file name can hold a newline or an escape code. `jadart info` on such a name
+    printed it raw in "no such file or directory": the refusal became two lines, and
+    the escape code reached the terminal. A path is shown as every name is, with
+    `\\uXXXX` for what would not show, and a backslash stays one. With `-j` the
+    document carries the same text."""
+    import shutil
+    from helpers import _fresh
+    bad = "ev\x1b[2Jil\nna\\me"
+    shown = "ev\\u001b[2Jil\\u000ana\\me"
+    missing = str(tmp_path / (bad + ".so"))
+    cases = [(["info", missing], "no such file or directory"),
+             (["strings", missing], "no such file or directory"),
+             (["lift", missing, "f"], "no such file or directory"),
+             (["hook", missing, "f"], "no such file or directory"),
+             (["verify", missing], "no such file or directory"),
+             (["diff", CLEAN, missing], "no such file or directory"),
+             (["diff", missing, CLEAN], "no such file or directory"),
+             (["lift", CLEAN, "benchRunAll", "--sigs", missing],
+              "no such file or directory"),
+             (["signatures", CLEAN, "-o", str(tmp_path / bad / "x.sig")],
+              "cannot write the library there")]
+    try:
+        junk = tmp_path / (bad + ".bin")
+        junk.write_bytes(b"not a snapshot " * 64)
+        folder = tmp_path / (bad + ".dir")
+        folder.mkdir()
+        copy = str(tmp_path / (bad + ".copy.so"))
+        shutil.copy(CLEAN, copy)
+    except OSError:
+        copy = None             # a file system that takes no such name: Windows
+    else:
+        # A file that is no snapshot is refused by what it holds, without its name.
+        cases += [(["info", str(junk)], None), (["strings", str(junk)], None),
+                  (["info", str(folder)], "no libapp.so or App binary"),
+                  (["signatures", str(junk), "-o", str(tmp_path / "o.sig")], None)]
+    for argv, words in cases:
+        for as_json in (False, True):
+            rc, out, err = _fresh(argv + (["-j"] if as_json else []))
+            assert rc == 2, (argv, rc, out, err)
+            if as_json:
+                said = json.loads(out)["error"]
+            else:
+                assert out == "", (argv, out)
+                said = err
+                assert err.count("\n") == 1 or argv[0] == "signatures", (argv, err)
+            assert "\x1b" not in said and "il\nna" not in said, (argv, said)
+            assert words is None or shown in said and words in said, (argv, said)
+    if copy is not None:
+        # The lines that name the file a command did read.
+        for argv in (["diff", copy, copy], ["verify", copy],
+                     ["signatures", copy, "-o", str(tmp_path / "o.sig")]):
+            rc, out, err = _fresh(argv)
+            # `signatures` reads code. Without the disassembler it names the file it
+            # was reading and stops.
+            assert rc == 0 or argv[0] == "signatures" and "capstone" in err, (argv, err)
+            assert "\x1b" not in out + err and "il\nna" not in out + err, (argv, out)
+            assert shown in out + err, (argv, out, err)
 
 
 def test_remove_view_insets_boxes_its_double_as_new_double_on_both_paths():

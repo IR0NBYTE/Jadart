@@ -255,7 +255,7 @@ def test_a_quote_in_a_literal_does_not_end_it():
         rc, out = run("strings", CLEAN, "-g", pattern)
         assert rc == 0 and '" is not supported by the platform' in out, (pattern, out)
     rc, out = run("strings", CLEAN, "-g", 'android."')     # a quote that is not in it
-    assert rc == 0 and "0 hits" in out, out[-200:]
+    assert rc == 1 and "0 hits" in out, out[-200:]
 
 
 def test_an_access_narrower_than_a_word_says_how_many_bytes_it_moved():

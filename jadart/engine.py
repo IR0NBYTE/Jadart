@@ -28,6 +28,7 @@ import zlib
 
 from .enginetable import RELEASES
 from .errors import InputError
+from .fill import shown_path
 from .source import Room, Source, open_inner, shown
 
 _COMMIT = re.compile(rb"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
@@ -139,7 +140,7 @@ def _engine_commits(src: Source):
         with open(path, "rb") as fh:
             got = commits_in(_file_chunks(fh, MAX_ENGINE_BYTES))
     except OSError as exc:
-        return None, f"cannot read {path}: {exc.strerror}"
+        return None, f"cannot read {shown_path(path)}: {exc.strerror}"
     return path, got
 
 

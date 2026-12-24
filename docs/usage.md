@@ -138,7 +138,7 @@ class BenchAccount {
   out, which is the quickest way to see what the app itself contains.
 - `strings -g PATTERN` lists the identifiers and literals that contain PATTERN, as
   typed and not as a regular expression. `-p` prints them bare. Without `-g` it
-  prints an overview of the pool.
+  prints an overview of the pool. A pattern no string contains is exit code 1.
 - `constants` prints the constant lists in the object pool with their elements, and
   `constants @0xOFF` one of them.
 - `selectors` prints the virtual call offsets that have a name.
@@ -174,7 +174,9 @@ A function is given by name, by `Class.method`, or by an address Jadart printed.
 private name may leave out the key after its `@`: `_HomeState.build` finds
 `_HomeState@1234.build`. A name that more than 8 functions carry, `build` for one, is
 answered with the list of them and their addresses, and exit code 1; `--all` prints every
-one. `xrefs`, `hook` and `decompile` take the same spellings. A body that several
+one. `xrefs`, `hook` and `decompile` take the same spellings. An address pasted without
+its `0x` (`1eebac`) is a name first; where no function has that name, `lift`, `disasm`
+and `hook` read it as the address and say so on stderr. A body that several
 functions share ([output.md](output.md#names)) is found by the name of any of them.
 `disasm --graph` prints the blocks of one function and the edges between them, and
 `--dot` the same as Graphviz.
@@ -513,6 +515,10 @@ Exit code is `0` on success, `1` when nothing in the binary matched what you ask
 an acceptance gate failed, `2` when the input will not parse or the command line is wrong,
 `3` when jadart itself has a bug, which is never your file's fault, and `130` when
 interrupted.
+
+A path you gave is printed as a name from the binary is: a newline, an escape code or
+another character that would not show is written as `\u000a`, `\u001b` and so on, in
+refusals and in the lines that name the file read. A backslash stays as typed.
 
 Output that cannot be written, to a full disk say, is one line on stderr and exit code
 `2`, with `-j` too: stdout is what failed.

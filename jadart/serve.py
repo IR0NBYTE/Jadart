@@ -50,6 +50,7 @@ import time
 
 from . import __version__
 from .errors import InputError
+from .fill import shown_path
 from .source import Source
 
 #: The longest request the server reads: a command line and a few short fields.
@@ -320,22 +321,23 @@ def _bind(path: str):
     socket already there is replaced only when nothing answers on it, which is what a
     killed server leaves behind. Anything else is left alone."""
     family = _unix()
+    said = shown_path(path)
     hint = ("--socket names a path for jadart to create, in a directory only you can "
             "write (mkdir -m 700)")
     why = _shared(path)
     if why:
-        raise InputError(f"{path}: {why}; {hint}")
+        raise InputError(f"{said}: {why}; {hint}")
     try:
         there = os.lstat(path)
     except FileNotFoundError:
         there = None
     except OSError as e:
-        raise InputError(f"{path}: cannot listen there: {e.strerror or e}") from e
+        raise InputError(f"{said}: cannot listen there: {e.strerror or e}") from e
     if there is not None:
         if stat.S_ISLNK(there.st_mode):
-            raise InputError(f"{path}: is a symbolic link; {hint}")
+            raise InputError(f"{said}: is a symbolic link; {hint}")
         if not stat.S_ISSOCK(there.st_mode):
-            raise InputError(f"{path}: exists and is not a socket; {hint}")
+            raise InputError(f"{said}: exists and is not a socket; {hint}")
         with socket.socket(family, socket.SOCK_STREAM) as probe:
             probe.settimeout(REQUEST_SECONDS)
             try:
@@ -343,7 +345,7 @@ def _bind(path: str):
             except OSError:
                 pass
             else:
-                raise InputError(f"{path}: a server is already listening there")
+                raise InputError(f"{said}: a server is already listening there")
     sock = socket.socket(family, socket.SOCK_STREAM)
     old = os.umask(0o177)
     try:
@@ -357,8 +359,8 @@ def _bind(path: str):
     except OSError as e:
         sock.close()
         if e.errno == errno.EADDRINUSE:
-            raise InputError(f"{path}: a server is already listening there") from None
-        raise InputError(f"{path}: cannot listen there: {e.strerror or e}") from e
+            raise InputError(f"{said}: a server is already listening there") from None
+        raise InputError(f"{said}: cannot listen there: {e.strerror or e}") from e
     finally:
         os.umask(old)
     return sock, mine
@@ -475,7 +477,8 @@ def serve(src: Source, path: str, idle_minutes: float, answer) -> int:
                 signal.signal(getattr(signal, name), stop)
         wait = f"it stops after {idle_minutes:g} idle minutes" if idle_minutes > 0 \
             else "it runs until stopped"
-        error(f"serving {src.label} at {path} (pid {os.getpid()}); {wait}")
+        error(f"serving {shown_path(src.label)} at {shown_path(path)} "
+              f"(pid {os.getpid()}); {wait}")
         idle = idle_minutes * 60 if idle_minutes > 0 else None
         since = time.monotonic()      # the end of the last request, or the start
         while True:
