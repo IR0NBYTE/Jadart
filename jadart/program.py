@@ -646,7 +646,7 @@ def classes_named(prog, class_name: str) -> list:
             or [k for k in user if same_name(class_name, k.name)])
 
 
-def decompile_class(path, class_name: str, max_methods: int = 40,
+def decompile_class(path, class_name: str, max_methods: int = None,
                     structured: bool = True, tier: int = 3,
                     sigs: str | None = None) -> str | None:
     """The class named `class_name` as text, its header and each method's body, or None
@@ -656,7 +656,9 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
       tier 2:           control-flow skeleton with annotated machine code
       tier 1:           block-labelled annotated machine code
 
-    `structured=False` forces tier 1."""
+    `structured=False` forces tier 1. Every method is printed, as `export` prints the
+    class. `max_methods` cuts the class there, and its last line then says how many
+    methods were left out."""
     from .branches import exits, row_kinds
     from .disasm import shared_bodies
     from .disasm import (load_instructions, disassemble_function, build_pool_map,
@@ -747,6 +749,9 @@ def decompile_class(path, class_name: str, max_methods: int = 40,
                      f"{cr.size} bytes{note}")
         lines.extend(body)
         lines.append("  }")
+    left = len(method_refs) - len(method_refs[:max_methods])
+    if left:
+        lines.append(f"  // {left} more methods left out: max_methods is {max_methods}")
     lines.append("}")
     return "\n".join(lines)
 
