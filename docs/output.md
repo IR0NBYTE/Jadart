@@ -173,6 +173,12 @@ with a constant prints the Dart integer, `x0.field_0xc == 200`. The machine comp
 the tagged word, `cmp w1, #0x190`. An ordering, an odd constant, and a build without
 compressed pointers print the word as it is.
 
+`isNaN(d)`, `isInfinite(d)` and `isFinite(d)` are the tests of a double that Dart
+names. The last two are compiled as a mask and a compare of the double's 64 bits, and
+print as the test on arm64. Any other move of those bits into an integer register
+prints the raw row, `mov x0, v0.d[0]`, because the register then holds bits and not
+the number.
+
 ## x86_64
 
 The same tiers print the same way with that machine's names: a bare register is `rax` or

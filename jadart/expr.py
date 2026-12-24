@@ -161,6 +161,13 @@ def _zeroes(op: str) -> bool:
 
 #: A lane insert's destination lane: `v0.d[1]`, `v0.s[2]`, `v0.b[9]`.
 _LANE_RE = re.compile(r"\.([dshb])\[(\d+)\]\s*$")
+#: The source of a move of a double's 64 bits into an integer register.
+_DOUBLE_BITS = re.compile(r"(?:v\d+\.d\[0\]|d\d+)\Z")
+#: The masks of a test of those bits, and the bits of infinity they are compared with.
+_DOUBLE_MASKS = {"#0x7fffffffffffffff": "isInfinite", "#0x7ff0000000000000": "isFinite"}
+_DOUBLE_INF = "0x7ff0000000000000"
+#: cfg's text of an equality test of two registers.
+_PLAIN_EQ = re.compile(r"\w+ (==|!=) \w+")
 
 
 def _upper_lane(opspec: str) -> bool:
@@ -7144,6 +7151,9 @@ class Lifter:
         self._vo = None
         #: The block being lifted and the index of the instruction in it; see _reads_next.
         self._insns, self._at = (), 0
+        #: {id(V): (V, None, test)} for the bits of a double a mask is about to read, and
+        #: {id(V): (V, test, the double)} for the masked bits, see _double_test.
+        self._dbits: dict = {}
         #: {address of a pop: what x0 held at the push} for the pops that give back what
         #: is saved round the last allocation stub walked; see _keep_saved.
         self._given_back: dict = {}
@@ -9985,6 +9995,47 @@ class Lifter:
             self._flags = (fl[0], fl[1], vals, fl[3])
         return out
 
+    def _double_test(self, reg: str):
+        """Which test of a double's bits the rows after this one make of `reg`, which
+        holds them: "isInfinite", "isFinite" or None.
+
+        DoubleTestOp emits `vmovrd temp, value; and temp, temp, #0x7fffffffffffffff;
+        cmp temp, 0x7ff0000000000000` for isInfinite (il_arm64.cc:3952-3959 in 3.12.2):
+        the bits without the sign are those of infinity. With the mask
+        0x7ff0000000000000 the same compare reads the exponent alone, all ones for an
+        infinity or a NaN and for nothing else, so it is isFinite negated. The three
+        rows must follow at once and an `eq` or `ne` must read them, so the bits reach
+        nothing that would print them as a number."""
+        rows = self._insns[self._at + 1:self._at + 5]
+        if len(rows) < 4 or [r[1] for r in rows[:3]] != ["and", "mov", "cmp"]:
+            return None
+        mask, const, cmp = ([o.strip() for o in _split_ops(r[2])] for r in rows[:3])
+        if (len(mask) != 3 or canon(mask[0]) != reg or canon(mask[1]) != reg
+                or len(const) != 2 or const[1] != "#" + _DOUBLE_INF
+                or canon(const[0]) == reg or len(cmp) != 2
+                or [canon(o) for o in cmp] != [reg, canon(const[0])]):
+            return None
+        cc = cond_of(rows[3][1]) or _split_ops(rows[3][2])[-1].strip().lower()
+        return _DOUBLE_MASKS.get(mask[2]) if cc in ("eq", "ne") else None
+
+    def _double_cond(self, rel: str):
+        """The live compare under `rel`, `==` or `!=`, where it ends a test of a
+        double's bits (`_double_test`), or None where the flags are no such compare's."""
+        if self._flags is None:
+            return None
+        mn, op, vals, _regs_used = self._flags
+        ops = [canon(o) for o in _split_ops(op)]
+        if mn != "cmp" or len(ops) != 2 or rel not in ("==", "!="):
+            return None
+        a, b = vals.get(ops[0]), vals.get(ops[1])
+        got = self._dbits.get(id(a)) if a is not None else None
+        if (got is None or got[0] is not a or got[1] is None or b is None
+                or b.text != _DOUBLE_INF):
+            return None
+        _masked, test, value = got
+        text = f"{test}({value.text})"
+        return text if (rel == "==") == (test == "isInfinite") else f"!({text})"
+
     def _flag_cond(self, cc: str):
         """The live comparison spelled for condition code `cc`, or None where the
         predicate is not known exactly. That is so for flags set in another block, by
@@ -9993,6 +10044,9 @@ class Lifter:
         if self._flags is None or cc not in _REL:
             return None
         mn, op, vals, _regs_used = self._flags
+        double = self._double_cond(_REL.get(cc, "")) if self._dbits else None
+        if double is not None:
+            return double
         text = _cond_text((0, mn, op, ""), "b." + cc, "")
         if "?" in text:
             return None
@@ -13618,6 +13672,18 @@ class Lifter:
             st.zero_fp(_fp_n(zero))
             st.result = result
             return []
+        if (mn in ("mov", "umov", "fmov") and len(ops) == 2
+                and ops[0].strip()[:1] == "x" and _DOUBLE_BITS.match(ops[1].strip())):
+            # The bits of a double in an integer register. Read as a move it would
+            # claim a number, `d0 + 1` for bits plus one, so the row stays raw as
+            # `fmov x0, d0` does, but for the tests of the bits that Dart names.
+            test = self._double_test(canon(ops[0]))
+            if test is None:
+                return self._verbatim(st, mn, op, op, canon(ops[0]))
+            bits = replace(g(canon(ops[1])))
+            self._dbits[id(bits)] = (bits, None, test)
+            st.set(canon(ops[0]), bits)
+            return []
         if mn == "mov" and len(ops) == 2 and ops[0].strip().endswith(".16b"):
             d, sv = ops[0].strip(), ops[1].strip()
             if sv.endswith(".16b") and d[:1] == "v" and sv[:1] == "v":
@@ -14099,7 +14165,12 @@ class Lifter:
                 st.set(dst, other)
             else:
                 a = g(ops[1])
-                st.set(dst, _bin(_word(a) if a.smi else a, sym, other, prec))
+                made = _bin(_word(a) if a.smi else a, sym, other, prec)
+                got = self._dbits.get(id(a))
+                if got is not None and got[0] is a and got[1] is None:
+                    # The mask of a test of a double's bits, see _double_test.
+                    self._dbits[id(made)] = (made, got[2], a)
+                st.set(dst, made)
             return []
         if mn in ("neg", "mvn") and len(ops) >= 2:
             src = self._src(ops, 1, st)
@@ -16060,6 +16131,10 @@ class Lifter:
         `cc` is the condition code of the branch, which says how a 32-bit comparison
         reads its operands (`_cond32`, #370)."""
         vals = self._flags[2] if self._flags is not None else {}
+        plain = _PLAIN_EQ.fullmatch(cond) if self._dbits else None
+        double = self._double_cond(plain.group(1)) if plain is not None else None
+        if double is not None:
+            return double
 
         def read(r):
             r = canon(r)
