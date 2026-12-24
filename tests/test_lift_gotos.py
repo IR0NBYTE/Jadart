@@ -159,6 +159,21 @@ def test_a_goto_join_in_a_monomorphic_body_keeps_its_phi_name():
     assert sum(1 for ln in body if ln.startswith(f"{name} = ")) >= 2, body
 
 
+def test_a_section_that_starts_with_a_loop_reads_what_its_own_ways_in_left():
+    """The section past the body starts with a loop. It was walked from the state of the
+    code printed above it, where `eor x0, x0, x5` had run on the way to the other
+    `ret`, and printed `return x0 ^ x5;` for the x0 no way to it writes. A value that
+    the block before the ways part did set still reads as set there."""
+    tail = [("cbnz", "x4, #0x1014"), ("cbnz", "x10, #0x1004"), ("eor", "x0, x0, x5"),
+            ("b", "#0x101c"), ("sub", "x10, x10, #1"), ("cbnz", "x10, #0x1014"),
+            ("ret", "")]
+    for first, said in ((("nop", ""), "x0"), (("mov", "x0, x3"), "x3")):
+        got = _lift_rows([first] + tail, 0x1000)
+        cut = got.index("L_0x1014:")
+        assert got[cut - 1] == f"return {said} ^ x5;", got
+        assert got[-1] == f"return {said};" and "^" not in "".join(got[cut:]), got
+
+
 def test_the_body_above_prints_the_same_with_a_monomorphic_body_jumping_into_it():
     """A goto from the monomorphic body into a loop of the code above it is a way into
     that loop the code above was not worked out for, and it prints as it did with the

@@ -565,15 +565,15 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     assert "var t5 = x6_unknown + 1;" in body and body.count("t5 = x6 + 1;") == 1, body
     assert body[-3:] == ["L_0x30:", "x2.field_0x60 = t5;", "return t3;"], body
     assert "var t3 = t2;" in body and body.count("t3 = t7;") == 2, body
-    # Not where the slot holds a read of memory and a trip stores to memory. A store
-    # to the field read names the read where it is saved, before the loop (#481), so
-    # the trip here stores to another field of the object, which the exit counts all
-    # the same.
+    # The slot may hold a read of memory where a trip stores to memory. A store to the
+    # field read names the read where it is saved, before the loop (#481), and one to
+    # another field, as here, leaves it as it was. The store after the loop printed
+    # `x7`, the value the function came in with, where the trip had loaded the field.
     body = lift([("ldur", "x7, [x1, #7]"), ("stur", "x7, [x29, #-8]"), ("mov", "x19, #2"),
                  ("cmp", "x19, #1"), ("b.eq", "#0x28"), ("ldur", "x7, [x29, #-8]"),
                  ("stur", "x0, [x1, #15]"), ("sub", "x19, x19, #1"),
                  ("tbz", "x19, #63, #0xc"), ("ret", "")] + out, receiver={"x1": "this"})
-    assert "x2.field_0x60 = x7;" in body, body
+    assert "var t1 = this.field_0x8;" in body and "x2.field_0x60 = t1;" in body, body
 
 
 @_gotos_kept
@@ -1887,19 +1887,30 @@ def test_loops_by_a_loop_whose_first_row_a_goto_targets_read_their_names():
 def test_a_branch_on_a_register_a_loop_lost_says_so_where_no_name_is_set():
     """Where the loop sets no name, the branch after it still prints, on `?`: what it
     tests has no name there, and neither `if (x2 == 0)` nor `return x4;` on every path
-    is true (#468). No name is set where a slot comes into the loop holding a read of
-    memory and a trip stores to memory, here another field of the object: one to the
-    field read names the read where it is saved, before the loop (#481). Nor for a
+    is true (#468). A loop that a slot enters holding a read of memory, and that stores
+    to another field of the object, sets one as any loop does. No name is set for a
     register the loop does not write itself: x7 here is the callee's to change, #216's
     class, and reads as it did."""
-    got = _lift_rows([("ldur", "x7, [x1, #7]"), ("stur", "x7, [x29, #-8]"),
-                      ("add", "x2, x4, #8"), ("ldur", "x7, [x29, #-8]"),
-                      ("stur", "x7, [x1, #15]"), ("sub", "x9, x9, #1"),
-                      ("cbnz", "x9, #0x8"), ("cbnz", "x2, #0x24"), ("mov", "x4, #5"),
-                      ("mov", "x0, x4"), ("ret", "")])
-    assert got[-5:] == ["var t1 = x4;", "if (? == 0) {", "t1 = 5;", "}",
-                        "return t1;"], got
-    assert not [ln for ln in got if "x2" in ln], got
+    from unittest import mock
+    from jadart.expr import Lifter
+    rows = [("ldur", "x7, [x1, #7]"), ("stur", "x7, [x29, #-8]"),
+            ("add", "x2, x4, #8"), ("ldur", "x7, [x29, #-8]"),
+            ("stur", "x7, [x1, #15]"), ("sub", "x9, x9, #1"),
+            ("cbnz", "x9, #0x8"), ("cbnz", "x2, #0x24"), ("mov", "x4, #5"),
+            ("mov", "x0, x4"), ("ret", "")]
+    got = _lift_rows(rows)
+    assert got[-5:] == ["var t2 = x4;", "if (t0 == 0) {", "t2 = 5;", "}",
+                        "return t2;"], got
+    assert "t0 = x4 + 8;" in got and not [ln for ln in got if "x2" in ln], got
+    # The first walk, which asks for the name, tests a `?`.
+    said, lost_in = [], Lifter._lost_in
+
+    def spy(self, text, st):
+        said.append(lost_in(self, text, st))
+        return said[-1]
+    with mock.patch.object(Lifter, "_lost_in", spy):
+        _lift_rows(rows)
+    assert "? == 0" in said and "t0 == 0" in said, said
     got = _lift_rows([("mov", "x9, #3"), ("bl", "#0x100"), ("sub", "x9, x9, #1"),
                       ("cbnz", "x9, #0x4"), ("stur", "x5, [x7, #0xb]"), ("ret", "")])
     assert "x7.field_0xc = x5;" in got, got
