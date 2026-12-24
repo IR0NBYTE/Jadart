@@ -585,6 +585,8 @@ def _returns_x0(base: str) -> bool:
 
 
 @functools.lru_cache(1024)
+
+
 def _classify_stub(name: str):
     """(kind, label) for a runtime-stub call target. kind in
     throw|rethrow|throw_err|alloc|suppress|await|keep."""
@@ -619,6 +621,8 @@ _RUNS_NO_DART = re.compile(
 
 
 @functools.lru_cache(1024)
+
+
 def _runs_dart(name: str) -> bool:
     """Whether a call to the stub `name` may run code of the program, and so write any
     field, as a call to a function may. `InitLate*` runs a field's initializer, and
@@ -1786,6 +1790,58 @@ def _smi_note(lhs: V, rhs: V) -> str:
 # a chain of pure combines (SystemHash.hash20, Matrix4.determinant) grows as 2^n. Naming
 # the value bounds it at the cost of one extra statement.
 MAX_INLINE_CHARS = 200
+
+#: The longest constant that is not a String which a call's note names (`_held_note`).
+#: A const object prints every field, and a note of that length hides the call.
+HELD_NOTE_CHARS = 60
+#: Around the number of a note in a line, until `_noted` writes the note out.
+_NOTE_OPEN, _NOTE_CLOSE = "\x05", "\x06"
+_NOTE_RE = re.compile("\x05(\\d+)\x06")
+
+
+def _noted(lines: list, notes: dict, read_strs, indent: str, depth: int) -> list:
+    """`lines` with each mark of `Lifter._held_note` written out as the comment of its
+    line, and one more line for the Strings the body loads and no line shows. `indent`
+    is one level, and the body is `depth` of them in.
+
+    The second is the fallback of the first: a String handed on in a way the walk does
+    not follow, to a call whose list is not read or through a slot, is still a String
+    the function's code loads, and that much is said."""
+    if notes:
+        by_n = {n: text for text, n in notes.items()}
+        out = []
+        for ln in lines:
+            if _NOTE_OPEN in ln:
+                said = [by_n[n] for n in dict.fromkeys(
+                    int(m) for m in _NOTE_RE.findall(ln))]
+                ln = _NOTE_RE.sub("", ln)
+                text = "; ".join(said)
+                if ln.endswith("{"):
+                    # A line that opens a block ends in its brace, which is how every
+                    # reader of this text finds one. The note is a line of its own:
+                    # above an `if`, and in the block where the line closes another.
+                    own = ln[:len(ln) - len(ln.lstrip())]
+                    if ln.lstrip().startswith("}"):
+                        out += [ln, f"{own}{indent}// {text}"]
+                    else:
+                        out += [f"{own}// {text}", ln]
+                    continue
+                ln += ("; " if "   // " in ln else "   // ") + text
+            out.append(ln)
+        lines = out
+    if read_strs:
+        text, seen, lost = "\n".join(lines), set(), []
+        for off, lbl in read_strs:
+            if off not in seen and lbl and lbl not in text and lbl not in lost:
+                lost.append(lbl)
+            seen.add(off)
+        if lost:
+            lines = list(lines) + [f"{indent * depth}// {UNSHOWN}: {', '.join(lost)}"]
+    return lines
+
+
+#: Before the Strings a body loads off the pool and shows on no line (`_noted`).
+UNSHOWN = "also loads, shown on no line"
 
 
 #: Text -> the canonical registers it names, memoised. A slot's text is asked for its
@@ -3009,12 +3065,16 @@ def _call_forgets(mn: str, note: str) -> frozenset:
 
 
 @functools.lru_cache(64)
+
+
 def _with(regs: frozenset, reg: str) -> frozenset:
     """`regs` with `reg` added, one set object for each pair asked about."""
     return regs | {reg}
 
 
 @functools.lru_cache(64)
+
+
 def _stub_forgets(kind: str, clobbers: frozenset, ret: str, lr: str,
                   tts_keeps: frozenset) -> frozenset:
     """`_call_forgets` for a stub that gives the register file back. `kind` is the part
@@ -5126,6 +5186,8 @@ def _rv_def_use(mn: str, op: str) -> tuple:
 
 
 @functools.lru_cache(_SPLIT_CACHE_MAX)
+
+
 def _rv_def_use_row(mn: str, op: str) -> tuple:
     if mn in _X64_RAW:
         defs, uses = _x64_raw_regs(op)
@@ -5830,6 +5892,8 @@ def _return_facts(blocks, entry):
 
 
 @functools.cache                    # mnemonics are few
+
+
 def _raw_store(mn: str) -> bool:
     """Whether `mn` writes memory and is not one of `_STORES`, which `_step` models: a
     non-temporal pair, a store-release, an exclusive store, `st1` to `st4`, an atomic.
@@ -6963,6 +7027,9 @@ class Lifter:
         #: (pool offset, label). `pool_at` is `annotate`'s, row -> the String's slot.
         self.called, self.read_strs = [], []
         self.pool_at = {}
+        #: The text of each pool constant a row loaded, and the notes on what argument
+        #: registers hold at a call whose list is not read (`_held_note`).
+        self.pool_vals, self.held_notes = set(), {}
         self.pool_strs = getattr(pool_map, "strs", None) or ()
         #: What each pool slot holds (held.Holdings, disasm.PoolMap.held), asked only
         #: of a slot the pool map gives no name.
@@ -10086,6 +10153,7 @@ class Lifter:
             text = held.lift_object(off)
             if text is not None and not _spells_own(text):
                 self._held_refs.add(text)
+                self.pool_vals.add(text)
                 return V(text, P_ATOM)
         return V(f"pool_0x{off:x}", P_ATOM)
 
@@ -12520,6 +12588,44 @@ class Lifter:
             return f"..., {name}"
         return f"{obj.text}, {name}"
 
+    def _held_note(self, st: State, shown: str, call: str = "") -> str:
+        """`shown`, a call's argument list, with a mark after it where the list is not
+        read and an argument register holds a pool constant at the call.
+
+        `lift_function` turns the mark into the line's comment, `// x2 holds "id"`.
+        That the register holds the constant at the call is what the walk knows, as it
+        knows each value it prints. That the callee takes it as an argument is not
+        known, since its list was refused, so it is not written as one. A constant in
+        `call`, the text before the list, is on the line already.
+
+        The register is one the rows of the call's own block wrote after the call
+        before, with nothing reading it since: a call destroys every register, so a
+        value written and left unread up to one is written for it (`_call_sites`).
+
+        A mark and not the words, so that no pass reads the register in the note as a
+        read of it. Equal notes get one mark: two arms that print the same call still
+        print the same."""
+        if shown != "..." or not self.pool_vals:
+            return shown
+        said, written = [], None
+        for r in _T.arg_regs:
+            v = st.reg.get(r)
+            if v is None or v.text not in self.pool_vals or v.text in call:
+                continue
+            # Only one written for this call: a constant loaded for a store, and left
+            # in a register some rows back, says nothing about the call.
+            if written is None:
+                written = _cpu_written(self._insns, self._at)
+            if not written & _reg_mask((r,)):
+                continue
+            if v.text[:1] != '"' and len(v.text) > HELD_NOTE_CHARS:
+                continue
+            said.append(f"{r} holds {v.text}")
+        if not said:
+            return shown
+        n = self.held_notes.setdefault(", ".join(said), len(self.held_notes))
+        return f"{shown}{_NOTE_OPEN}{n}{_NOTE_CLOSE}"
+
     def _call_args(self, target, st: State, pushed, plan) -> str:
         """Reconstruct a direct call's argument list, or `...` when it cannot be done
         safely. `plan` is `_call_plan`'s answer for the call. Register-convention calls
@@ -13244,8 +13350,8 @@ class Lifter:
             # is how the object-store allocation stubs are printed too.
             site = self.allocs.get(target) if target is not None else None
             call = name or self._sub(target or 0)
-            args = "" if site is not None else self._call_args(
-                target, st, pushed, self._plans.get(addr))
+            args = "" if site is not None else self._held_note(st, self._call_args(
+                target, st, pushed, self._plans.get(addr)))
             # After the arguments are read, since they are in the registers the call
             # destroys. `_pin_call` comes after them too: it renames what survives the
             # call, and earlier it would rename the arguments.
@@ -13287,6 +13393,8 @@ class Lifter:
             dyn = (self._dynamic_call(st, pushed, self._plans.get(addr), tgt_val)
                    if disp is None else None)
             _drop_outgoing(st)          # consumed by this call; must not reach the next
+            # Read here, before the call destroys the registers.
+            unread = self._held_note(st, "...", held.text if held is not None else "")
             if disp is not None:                         # X21 dispatch-table (virtual) call
                 named = self.selectors.get(off) if off is not None else None
                 if named and off in getattr(self.selectors, "doubles", ()) and (
@@ -13312,7 +13420,7 @@ class Lifter:
                 sel = (named if named
                        else "dispatch" if off is None
                        else f"sel_0x{off:x}" if off >= 0 else f"sel_m0x{-off:x}")
-                shown = stack_args if stack_args is not None else "..."
+                shown = stack_args if stack_args is not None else unread
                 self.called.append((sel, "virtual", None))
                 eq = sel if sel == "==" else None
                 if base:
@@ -13322,7 +13430,7 @@ class Lifter:
                                for ln in self._result(st, f"{sel}({shown})", two=two,
                                                       callee=eq)]
             # indirect call through an object field / closure: show what we call through
-            shown = stack_args if stack_args is not None else "..."
+            shown = stack_args if stack_args is not None else unread
             runtime = self._runtime_call(st, tgt_val)
             if runtime is not None:
                 # Named by the entry x5 was read from; `(...)` where x4 counts arguments,
@@ -13760,6 +13868,7 @@ class Lifter:
                 lbl = note.split("= ", 1)[1].strip()
                 if here in self.pool_at:
                     self.read_strs.append((self.pool_at[here], lbl))
+                self.pool_vals.add(lbl)
                 st.set(dst, V(lbl, P_ATOM))   # resolved pool const
                 return []
             # A canonical object read straight out of the base register. arm64 reaches
@@ -13798,6 +13907,8 @@ class Lifter:
                     lbl = self.pool_map.get(off)
                     if off in self.pool_strs:
                         self.read_strs.append((off, lbl))
+                    if lbl:
+                        self.pool_vals.add(lbl)
                     st.set(r, V(lbl, P_ATOM) if lbl else self._pool_slot(r, off, ops))
                 return []
             frame = self._frame_base(base)
@@ -18965,8 +19076,6 @@ def _call_sites(insns, places=None) -> dict:
     return out
 
 
-
-
 def _switch_run(insns, i, sp_reg, pp_reg):
     """(row after the first of the run, k) of `_switch_site`'s run on arm64, or None."""
     parts = [p.strip() for p in _split_ops(insns[i - 1][2])]
@@ -19189,8 +19298,25 @@ def _fpu_written(insns, i) -> int:
     return n
 
 
+def _cpu_written(insns, i) -> int:
+    """The registers, as a mask, that the rows between the previous call and the call
+    at `i` wrote and nothing read since, as `_call_sites` counts them for `cpu`."""
+    j = i
+    while j > 0 and insns[j - 1][1] not in _CALLS:
+        j -= 1
+    unread = 0
+    for (_a, mn, op, _n) in insns[j:i]:
+        hit = _DEFUSE_CACHE.get(mn)
+        hit = hit.get(op) if hit is not None else None
+        de, us = hit.masks if hit is not None else _def_use_masks(mn, op)
+        unread = (unread & ~us) | de
+    return unread
+
+
 #: `_call_sites`'s masks: x4, each of ARG_REGS, the V argument registers, and all of
 #: the argument registers together.
+
+
 def _site_masks() -> tuple:
     return (_reg_mask(("x4",)), [_reg_mask((r,)) for r in ARG_REGS],
             _reg_mask(FPU_ARG_REGS), _reg_mask(ARG_REGS + FPU_ARG_REGS))
@@ -19739,6 +19865,8 @@ def _entry_read(ann: list, cut: bool, wide: bool = False) -> tuple:
 
 
 @kept
+
+
 def make_arity_resolver(image):
     """Build a cached `pc -> arity` resolver over a whole instruction image, mapping a
     call target to the covering function's register-argument count. A call site uses it to
@@ -19968,6 +20096,8 @@ def _is_x64(image) -> bool:
 
 
 @kept
+
+
 def make_return_resolver(image, fr=None):
     """Build a cached `pc -> "x0" | "d0" | None` resolver over a whole instruction image:
     which register the code after a direct `bl` to the function covering `pc` reads the
@@ -21637,6 +21767,7 @@ def lift_function(ann: list, pool_map=None, receiver=None, arity=None,
             lf = rec.get("lifter")
             if lf is None:
                 return Body(out)
+            out = _noted(out, lf.held_notes, lf.read_strs, indent, depth)
             body = Body(out, lf.called, lf.read_strs)
             body.stack_params = tuple(n for _o, n in sorted(lf.stack_names.items(),
                                                             reverse=True))
@@ -21716,6 +21847,8 @@ def _raw_reads(rows, called, read_strs, pool_at, show):
 
 
 @contextlib.contextmanager
+
+
 def use_target(tgt: Target):
     """Bind the per-architecture tables for the duration of one lift.
 

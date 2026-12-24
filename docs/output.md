@@ -26,6 +26,8 @@ can be searched for and counted.
 |---|---|
 | `this.field_0x8` | a field at byte offset 8 whose name is not in the binary |
 | `f(...)` | a call whose argument list was not recovered |
+| `f(...);   // x2 holds "id"` | the same, and a constant an argument register holds |
+| `// also loads, shown on no line: "id"` | Strings the code loads, on no line |
 | `?` | a value that was not recovered |
 | `x1.sel_0xb34(...)` | a virtual call whose selector has no name in the binary |
 | `sub_0x1eebac` | a function with no name, called by its address |
@@ -105,6 +107,21 @@ under a new name.
     `Image`. No other class gets one.
   A closure, a body shared by functions that do not agree, and any callee of a build
   where the static bit cannot be read keep the bare name.
+- A call whose list was not read still says which pool constants the argument
+  registers hold when it is made: `a1.sel_m0x1000(...);   // x2 holds "title"` is a map
+  read with the key `"title"` in most code, and `t7.sel_m0x1000(...)` with `x2 holds
+  WidgetState.hovered` is a `contains`. The line says only what is known. The register
+  holds the constant at the call, and the code wrote it there since the call before
+  with nothing reading it between. That the callee takes it as an argument is not
+  known, which is why the list stays `(...)`. The constants are Strings, enum values
+  and const objects; one of the last longer than 60 characters is left out. A line that
+  opens a block always ends in its `{`, so the note of a call in an `if` is on the line
+  above it, and that of an `else if` on the first line inside. On arm32, which passes
+  every argument on the stack, there is no such note.
+- `// also loads, shown on no line: "a", "b"` ends a body whose code loads Strings off
+  the pool that no line above shows: handed to a call through the stack, or kept in a
+  value the text does not print. Each is a String the function uses, so `grep` over an
+  export finds every function that loads one.
 - A virtual call prints `receiver.name(...)` when the dispatch table gives the selector a
   name, and `receiver.sel_0x<offset>(...)` when it does not. A name needs two classes that
   agree on it; an offset two different names claim gets none.

@@ -1578,6 +1578,145 @@ def test_a_dispatch_call_drops_only_a_first_word_that_is_its_receiver():
                        ("mov", "x1, x2"), *call]) == listed
 
 
+def _key(reg="x2", text='"id"', off=0x29f0):
+    """The row that loads a String off the pool into `reg`, with `annotate`'s note."""
+    return ("ldr", f"{reg}, [x27, #{off:#x}]", f"  ; = {text}")
+
+
+def test_a_call_with_no_list_says_which_constants_its_argument_registers_hold():
+    """`map['id']` compiles to the class id read, `mov x1, x3`, the key loaded into x2
+    and the call through the table. The list is not read, so the body printed
+    `x3.sel_m0x1000(...)` and the key nowhere, on each of the 14 reads of a `fromMap`.
+    The rows say x2 holds the String at the call, and the line now says that much. It
+    does not say the callee takes it: the list stays `(...)`."""
+    read = [("ldur", "x0, [x3, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14")]
+    call = [("sub", "x30, x0, #1, lsl #12"), *_TABLE_CALL]
+    rows = [*read, ("mov", "x1, x3"), _key(), *call]
+    assert _lift_rows(rows) == ['return x3.sel_m0x1000(...);   // x2 holds "id"']
+    # two registers, in the order of the registers, and a direct call says it too
+    assert _lift_rows([*read, ("mov", "x1, x3"), _key("x5", '"b"', 0x30),
+                       _key("x2", '"a"', 0x28), *call]) == [
+        'return x3.sel_m0x1000(...);   // x2 holds "a", x5 holds "b"']
+    assert _lift_rows([_key(), ("bl", "#0x100"), ("ret", "")]) == [
+        'return sub_0x100(...);   // x2 holds "id"']
+    # a call folded into the line that reads it keeps its note, and two calls on a
+    # line keep one each
+    got = _lift_rows([_key(), ("bl", "#0x100"), ("mov", "x1, x0"),
+                      _key("x2", '"b"', 0x30), ("bl", "#0x200"), ("ret", "")])
+    assert [ln.split("   // ")[1] for ln in got if "holds" in ln] == [
+        'x2 holds "id"', 'x2 holds "b"'], got
+    assert not any("\x05" in ln or "\x06" in ln for ln in got), got
+    # `lift -j` lists the String, since a line shows it
+    from jadart.expr import lift_function
+    body = lift_function(_pooled(rows))
+    assert [s for _off, s in body.strings] == ['"id"'], body.strings
+
+
+def test_the_keys_a_fixture_function_reads_from_a_map_are_on_its_lines():
+    """`RawKeyEvent.fromMessage` (flutter, services/raw_keyboard.dart) reads
+    `message['keymap']` and, for `'android'`, builds `RawKeyEventDataAndroid(flags:
+    message['flags'], codePoint: message['codePoint'], keyCode: ..., plainCodePoint:
+    ..., scanCode: ..., metaState: ..., eventSource: message['source'], vendorId: ...,
+    productId: ..., deviceId: ..., repeatCount: message['repeatCount'])`. Each read is
+    a call through the table with the key in x2, and the body named none of the keys.
+    They are on the lines now, in the order of the source."""
+    _needs_capstone()
+    (fn,) = jadart.decompile(CLEAN, "RawKeyEvent.fromMessage")
+    keys = [m.group(1) for ln in fn["body"] for m in [re.search(
+        r'\.sel_m0x1000\(\.\.\.\);   // x2 holds "(\w+)"$', ln)] if m]
+    assert keys[:12] == [
+        "keymap", "flags", "codePoint", "keyCode", "plainCodePoint", "scanCode",
+        "metaState", "source", "vendorId", "productId", "deviceId", "repeatCount"], keys
+    # The keymap is switched on, and the names the switch compares that no line shows
+    # are after the body. `"android"` is on a line, so it is not among them.
+    from jadart.expr import UNSHOWN
+    last = fn["body"][-1].strip()
+    assert last.startswith(f"// {UNSHOWN}: "), last
+    assert '"macos"' in last and '"android"' not in last, last
+
+
+def _pooled(rows):
+    """`rows` as `annotate` hands them to the lifter: beside them, which row loads the
+    String of which pool slot (disasm.Annotated.pool_at)."""
+    from jadart.disasm import Annotated
+    ann = Annotated(_noted_509(rows))
+    for a, _mn, op, note in ann:
+        if note.startswith("  ; = \""):
+            ann.pool_at[a] = int(op.split("#")[1].rstrip("]"), 16)
+    return ann
+
+
+def test_guard_a_call_note_names_only_what_the_register_holds_at_the_call():
+    """The note is a fact about the registers at the call and nothing wider."""
+    read = [("ldur", "x0, [x3, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14")]
+    call = [("sub", "x30, x0, #1, lsl #12"), *_TABLE_CALL]
+    plain = ["return x3.sel_m0x1000(...);"]
+    # written again before the call, or held in a register that passes no argument
+    assert _lift_rows([*read, ("mov", "x1, x3"), _key(), ("mov", "x2, x9"),
+                       *call]) == plain
+    assert _lift_rows([*read, ("mov", "x1, x3"), _key("x9"), *call]) == plain
+    # loaded for a store and left in the register: it was not written for the call
+    # (ThemeData's `materialTapTargetSize` sat in x6 at `Typography.material2014(...)`)
+    assert _lift_rows([_key(), ("stur", "w2, [x3, #0x43]"), ("bl", "#0x100"),
+                       ("ret", "")]) == ['x3.field_0x44 = "id";',
+                                         "return sub_0x100(...);"]
+    # a call between destroys the register: the second call has no note
+    got = _lift_rows([_key(), ("bl", "#0x100"), ("bl", "#0x200"), ("ret", "")])
+    assert got == ['sub_0x100(...);   // x2 holds "id"', "return sub_0x200(...);"], got
+    # one arm loads it and the other does not: the join does not hold it
+    got = _lift_rows([("cbz", "x9, #0x8"), _key(), ("bl", "#0x100"), ("ret", "")])
+    assert got == ["return sub_0x100(...);"], got
+    # a list that is read prints the constant as the argument it is, with no note,
+    # though an argument register holds it as well
+    assert _lift_rows([*read, _key("x2"), ("stp", "x2, x3, [x15]"),
+                       ("mov", "x1, x3"), *call]) == [
+        'return x3.sel_m0x1000("id");']
+    # a const object too long to read beside a call is left out; a String never is
+    long = "const Foo{" + ", ".join(f"field_{i:#x}: {i}" for i in range(8, 60, 4)) + "}"
+    assert _lift_rows([_key("x2", long), ("bl", "#0x100"), ("ret", "")]) == [
+        "return sub_0x100(...);"]
+    text = '"' + "k" * 150 + '"'
+    assert _lift_rows([_key("x2", text), ("bl", "#0x100"), ("ret", "")]) == [
+        f"return sub_0x100(...);   // x2 holds {text}"]
+
+
+def test_a_note_on_a_call_never_follows_a_brace():
+    """`if (f(...)) {   // x2 holds "id"` hid the brace from every reader that finds a
+    block by the end of a line, `--dart` and the oracles among them: 49 functions of
+    the fixture no longer balanced. The note is above the `if`, and in the block where
+    the line closes another one first."""
+    got = _lift_rows([_key(), ("bl", "#0x100"), ("cbz", "x0, #0x18"),
+                      ("bl", "#0x200"), ("mov", "x0, #2"), ("ret", ""),
+                      ("mov", "x0, #4"), ("ret", "")])
+    at = got.index('// x2 holds "id"')
+    assert got[at + 1].startswith("if (sub_0x100(...)"), got
+    assert got[at + 1].endswith("{"), got
+    from jadart.expr import _NOTE_CLOSE, _NOTE_OPEN, _noted
+    mark = f"{_NOTE_OPEN}0{_NOTE_CLOSE}"
+    lines = ["  if (a) {", "    g();", f"  }} else if (f(...{mark})) {{", "    h();", "  }"]
+    assert _noted(lines, {'x2 holds "id"': 0}, (), "  ", 1) == [
+        "  if (a) {", "    g();", "  } else if (f(...)) {", '    // x2 holds "id"',
+        "    h();", "  }"]
+
+
+def test_a_string_the_code_loads_and_no_line_shows_is_listed_after_the_body():
+    """A String pushed for a call whose list is not read is on no line, and `grep` over
+    an export missed the function. The body ends with the Strings its code loads and
+    none of its lines shows. One a line shows is not repeated."""
+    from jadart.expr import UNSHOWN, lift_function
+    rows = [("ldur", "x0, [x3, #-1]"), ("ubfx", "x0, x0, #0xc, #0x14"),
+            _key("x9", '"hidden"', 0x30), ("str", "x9, [x15]"), ("mov", "x1, x3"),
+            _key(), ("sub", "x30, x0, #1, lsl #12"), *_TABLE_CALL]
+    body = lift_function(_pooled(rows))
+    got = [ln.strip() for ln in body]
+    assert got == ['return x3.sel_m0x1000(...);   // x2 holds "id"',
+                   f'// {UNSHOWN}: "hidden"'], got
+    assert sorted(s for _off, s in body.strings) == ['"hidden"', '"id"'], body.strings
+    # nothing to say: no line is added
+    body = lift_function(_pooled([_key(), ("mov", "x0, x2"), ("ret", "")]))
+    assert [ln.strip() for ln in body] == ['return "id";'], list(body)
+
+
 def test_a_class_id_moved_before_the_add_still_names_the_call():
     """`get:locale` reads the class id into x1, swaps it with the object through x16
     and adds the selector offset to the copy in x0, and the call printed
