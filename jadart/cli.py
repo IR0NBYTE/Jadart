@@ -1822,7 +1822,8 @@ def _xrefs_usage(args, message):
     return EXIT_USAGE
 
 
-def _xrefs_miss(args, needle, kind, message, exact=None, unattributed=0):
+def _xrefs_miss(args, needle, kind, message, exact=None, unattributed=0,
+                in_snapshot=0):
     if getattr(args, "json", False):
         result = {
             "ok": False,
@@ -1835,6 +1836,9 @@ def _xrefs_miss(args, needle, kind, message, exact=None, unattributed=0):
             result["exact"] = exact
         if unattributed:
             result["unattributed"] = unattributed
+        if in_snapshot:
+            # Strings of the snapshot that match and no pool entry holds.
+            result["in_snapshot"] = in_snapshot
         return emit(result, EXIT_MISS)
     error(message)
     return EXIT_MISS
@@ -2033,12 +2037,30 @@ def cmd_xrefs(args) -> int:
     if not matches:
         # Only the form with no KIND goes on to look for a function.
         tail = ", and no function goes by that name or address" if legacy else ""
+        held = 0
+        if resolved_kind == "string":
+            # `strings` lists every string of the snapshot, the pool holds only the
+            # ones code loads by itself. Say which of the two the miss is.
+            is_hit = ((lambda v: v == needle) if exact
+                      else (lambda v: needle in v))
+            try:
+                # The list `strings` prints, read the way it reads it.
+                listed = walk_isolate(args.libapp, full=True)["strings"]
+            except JadartError:
+                listed = ()
+            held = len({v for v in listed if is_hit(v)})
+        if held:
+            tail += (f". `strings -g` lists {held} string{'' if held == 1 else 's'} of "
+                     f"the snapshot that match{'es' if held == 1 else ''}, but none "
+                     f"is a pool entry, so no code loads one by itself: such a string "
+                     f"is a name, or part of another object such as a constant")
         return _xrefs_miss(
             args,
             needle,
             resolved_kind,
             f"nothing matching {needle!r}: no ObjectPool entry holds it{tail}",
             exact=_xrefs_exact(args, resolved_kind, legacy),
+            in_snapshot=held,
         )
 
     refs = pool_xrefs(image, matches)
