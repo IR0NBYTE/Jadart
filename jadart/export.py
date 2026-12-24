@@ -225,6 +225,11 @@ EXPORT_NAMES = ("sources", "assets", "assets.txt", "container.txt", "strings.txt
                 "pool.txt", "constants.txt", "selectors.txt", "summary.txt")
 
 
+#: The third line of the summary.txt of an export that has not finished, or never did.
+UNFINISHED = ("unfinished  this export was stopped before it was whole; run it again "
+              "with --replace")
+
+
 def _previous_export(outdir: str) -> list:
     """The names of EXPORT_NAMES that `outdir` already holds, in that order."""
     if not os.path.isdir(outdir):
@@ -244,6 +249,16 @@ def _wrote_summary(outdir: str) -> bool:
     except OSError:
         return False
     return head[0].startswith("source ") and head[1].startswith("epoch ")
+
+
+def _unfinished(outdir: str) -> bool:
+    """Whether the summary.txt in `outdir` is the one an export starts with."""
+    try:
+        with open(os.path.join(outdir, "summary.txt"), encoding="utf-8",
+                  errors="replace") as fh:
+            return [fh.readline() for _ in range(3)][2].rstrip("\n") == UNFINISHED
+    except OSError:
+        return False
 
 
 def _remove_previous(outdir: str, names: list) -> None:
@@ -280,7 +295,8 @@ def _check_outdir(outdir: str, replace: bool = False) -> list:
                          "export, so jadart cannot tell they are its own; give another "
                          "directory with -o")
     if old and not replace:
-        raise InputError(f"{outdir}: already holds an export ({', '.join(old)}); give "
+        what = "an unfinished export" if _unfinished(outdir) else "an export"
+        raise InputError(f"{outdir}: already holds {what} ({', '.join(old)}); give "
                          "--replace to write over it, or another directory with -o")
     up = os.path.dirname(os.path.abspath(outdir))
     while not os.path.lexists(up):
@@ -671,6 +687,14 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     _remove_previous(outdir, old)
     src = os.path.join(outdir, "sources")
     _makedirs(outdir, src)
+    # The summary is the last file written and the one that says the tree is an
+    # export's (`_wrote_summary`). An export that is stopped half way would leave a
+    # tree no later run may replace, so its first two lines are written now, with a
+    # third that says what the tree is until the real summary takes its place.
+    with _writing(outdir, os.path.join(outdir, "summary.txt")) as fh:
+        fh.write(f"source      {label or path}\n")
+        fh.write(f"epoch       {prog.epoch_name} (dart {prog.dart})\n")
+        fh.write(f"{UNFINISHED}\n")
 
     # Group by output path before writing. An internal patch library (name "dart.core")
     # and its public side (url "dart:core") are one logical library and map to one path,
