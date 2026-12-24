@@ -14,10 +14,12 @@ python3 tools/gen_epoch.py --tag 3.11.5           # an Epoch entry, grammars emp
 ```
 
 `sdk_source.py` fetches the few source files it needs for a tag, about 2.5 MB, with no
-clone and no VM build. `gen_epoch.py` reads the class id table and the header layout
-from that source. The entry it prints has `grammars=frozenset()`, so the release is
-identified and still refused. One hash often covers a whole minor line, but not always:
-3.12.0 and 3.12.2 differ.
+clone and no VM build. `gen_epoch.py` reads the class id table from that source, and the
+tag layout: which header fields `Deserializer::ReadCluster` decodes for the class id, the
+canonical flag and the immutable flag, and where `raw_object.h` puts them. Where it cannot
+read one it prints no layout and says so. The entry it prints has `grammars=frozenset()`,
+so the release is identified and still refused. One hash often covers a whole minor line,
+but not always: 3.12.0 and 3.12.2 differ.
 
 **2. Compare the format sources with the previous release.** Three rules, each learned
 from a release that was read wrong at first:
