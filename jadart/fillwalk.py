@@ -89,6 +89,9 @@ _REFS = {
 _INLINE_BYTES = frozenset({"PcDescriptorsCid", "CodeSourceMapCid",
                            "LocalVarDescriptorsCid"})
 _NONE = frozenset({"MintCid", "SentinelCid", "InstructionsTableCid"})
+#: The three classes of the Simd128 cluster, whose fill is the 16 bytes of each value
+#: (Simd128DeserializationCluster::ReadFill, app_snapshot.cc:5823-5835 at 3.13.0).
+_SIMD128 = frozenset({"Float32x4Cid", "Int32x4Cid", "Float64x2Cid"})
 
 _TD_ELEMENT_SIZES = [1, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 16, 16, 16]  # by typed-data type index
 
@@ -178,6 +181,8 @@ class FillResult:
     #: a pool slot naming a Double (#443). Kept as one array of words per cluster, eight
     #: bytes a Double.
     doubles: Mapping = field(default_factory=dict)
+    #: ref -> the 16 bytes of a Float32x4, Int32x4 or Float64x2 constant.
+    simd128: dict = field(default_factory=dict)
     #: For each Instance ref, (class id, unboxed-fields bitmap as written, fields).
     #: `fields` holds one entry per slot from the header to next_field_offset: a ref, or
     #: for a slot the bitmap marks unboxed, the word the stream wrote for it (#363).
@@ -300,6 +305,7 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     doubles = Doubles()
     instances = Instances(st.data, epoch)
     objects = Objects(st.data, epoch)
+    simd128: dict = {}
     class_fields: dict = {}
     pool_behavior: dict = {}
     functions: list = []
@@ -363,6 +369,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
             # Read<double> = Read64 varint, the double's bits as an int64
             doubles.add(cl.start_ref, array("Q", [st.read_int() & 0xFFFFFFFFFFFFFFFF
                                                   for _ in range(n)]))
+        elif name in _SIMD128 and getattr(epoch, "simd128_cluster", False):
+            for i in range(n):
+                simd128[cl.start_ref + i] = bytes(st.read_bytes(16))
         elif name == "CodeCid":
             pair = None
             if inline:
@@ -529,8 +538,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       func_data=meta["fdata"], closure_parent=meta["cparent"],
                       func_signature=meta["fsig"], ftype_params=meta["ftparams"],
                       ftype_counts=meta["fcount"],
-                      arrays=arrays, doubles=doubles, instances=instances,
-                      objects=objects, class_fields=class_fields,
+                      arrays=arrays, doubles=doubles, simd128=simd128,
+                      instances=instances, objects=objects, class_fields=class_fields,
                       pool_behavior=pool_behavior,
                       spans=[(cl.start_ref, cl.start_ref + cl.count, cl.cid, cl.name)
                              for cl in clusters],

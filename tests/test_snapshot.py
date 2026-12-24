@@ -393,6 +393,37 @@ def test_library_prefix_has_a_fill_grammar():
     assert owner_idx == -1, "the importing library is not in the AOT stream to point at"
 
 
+def test_a_simd_constant_is_read_as_its_sixteen_bytes():
+    """A const Float64x2, Float32x4 or Int32x4 has a cluster from Dart 3.4 on, and its
+    fill is the 16 bytes of each value (Simd128DeserializationCluster::ReadFill,
+    app_snapshot.cc:5823-5835 at 3.13.0). jadart had no grammar for it, so the one app
+    in 215 that holds such a constant was refused whole. Before 3.4 no release can
+    write the cluster, and a snapshot that claims one is still refused."""
+    from jadart import versions
+    from jadart.clusters import FIXED, Cluster
+    from jadart.fillwalk import FillError, walk_fill
+    from jadart.stream import ReadStream
+
+    values = struct.pack("<2d", 0.0, 1.0) + struct.pack("<4f", 1, 2, 3, 4)
+    blob = values + b"\x80"
+
+    def fill(dart, name="Float64x2Cid"):
+        epoch = next(e for e in versions.known_epochs() if e.dart == dart)
+        cl = Cluster(index=0, cid=epoch.cid_table.cid(name), canonical=True,
+                     immutable=True, pattern=FIXED, count=2, start_ref=7, stop_ref=9,
+                     alloc_start=0, alloc_end=0, name=name)
+        return walk_fill(ReadStream(blob, 0), [cl], epoch)
+
+    for dart in ("3.4.4", "3.13.0"):
+        for name in ("Float64x2Cid", "Float32x4Cid", "Int32x4Cid"):
+            fr = fill(dart, name)
+            assert fr.end_pos == 32, (dart, name)
+            assert fr.simd128 == {7: values[:16], 8: values[16:]}
+    for dart in ("3.3.4", "2.19.6"):
+        with pytest.raises(FillError, match="no fill grammar .*Float64x2Cid"):
+            fill(dart)
+
+
 def test_recovered_strings_are_line_safe():
     # Dart literals are arbitrary text. Written raw, one string holding a newline becomes
     # two lines, `file` calls the whole dump binary, and grep then skips it SILENTLY, so a
@@ -964,9 +995,13 @@ def test_a_dart_3_13_library_reads_end_to_end(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("word", (8, 4))
+
+
 @pytest.mark.parametrize("release", (DART_3_13, DART_3_14_BETA,
                                      "3d20a5ddcccc3190bf086bc37d678162",
                                      "413824795eb22e1d23e2f5b9bec5c0f8"))
+
+
 def test_an_uncompressed_dart_3_13_or_3_14_library_reads_end_to_end(tmp_path, word,
                                                                     release):
     """Dart 3.13, 3.14 and the 3.15 betas as an iOS or an arm32 build writes them

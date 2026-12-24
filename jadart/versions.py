@@ -333,6 +333,10 @@ class Epoch:
     base_objects: int | None = None
     class_alloc_predefined: bool = True
     closure_sized: bool = False
+    # simd128_cluster a Float32x4, Int32x4 or Float64x2 constant has a cluster. 3.3.4
+    #                 has none (no such case in Deserializer::ReadCluster) and cannot
+    #                 write one. 3.4.4 has it (app_snapshot.cc:7901-7903).
+    simd128_cluster: bool = True
     code_stub_refs: bool = False
     # (word_size, compressed) combinations this epoch's cluster grammar covers.
     # Declaring it lets an unsupported target be rejected instead of mis-parsed.
@@ -810,6 +814,7 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
         base_objects=(_MERGED_BASE_OBJECTS if _name in _MERGED else None),
         class_alloc_predefined=(_name not in _MERGED),
         closure_sized=(_name in _MERGED),
+        simd128_cluster=(not _name.startswith("cidcanonical-")),
         code_stub_refs=(_name in _MERGED),
         objpool_tagged_first=(_name in _TAGGED_FIRST),
         record_has_field_names=(_name == "cidcanonical-2.19"),
