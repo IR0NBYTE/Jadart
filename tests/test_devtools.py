@@ -1759,3 +1759,95 @@ def test_gen_epoch_prints_the_layout_it_read_and_says_when_it_read_none(
     assert gen.main(["--tag", "3.99.0"]) == 0
     out = capsys.readouterr().out
     assert "TagLayout(" not in out and "the tag layout did not parse" in out
+
+
+def test_the_app_sweep_takes_the_abi_and_sweeps_arm64_as_it_did(tmp_path, monkeypatch,
+                                                                capsys):
+    """The sweep asked for lib/arm64-v8a/libapp.so alone. F-Droid builds one APK per
+    ABI for many apps and lists the x86_64 one as the newest version, so half of the
+    apps came back as "member outside the tail". No network: the APKs are made here
+    and served by range."""
+    import io
+    import json
+    import zipfile
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import appsweep
+
+    def apk(*abis, deflate=False):
+        buf = io.BytesIO()
+        how = zipfile.ZIP_DEFLATED if deflate else zipfile.ZIP_STORED
+        with zipfile.ZipFile(buf, "w", how) as z:
+            z.writestr("assets/flutter_assets/x.bin", os.urandom(300))
+            for abi in abis:
+                z.writestr(f"lib/{abi}/libflutter.so", b"engine " + abi.encode())
+                z.writestr(f"lib/{abi}/libapp.so", (b"snapshot " + abi.encode()) * 40)
+        return buf.getvalue()
+    files = {"fat_3.apk": apk("arm64-v8a", "armeabi-v7a", "x86_64", deflate=True),
+             "split_13.apk": apk("x86_64"), "split_12.apk": apk("arm64-v8a"),
+             "split_11.apk": apk("armeabi-v7a"), "plain_1.apk": apk()}
+    asked = []
+
+    def get(url, start=None, length=None, suffix=None, timeout=120):
+        data = files[url[len(appsweep.REPO):]]
+        asked.append((url, start, length, suffix))
+        if suffix is not None:
+            return data[-suffix:]
+        return data if start is None else data[start:start + length]
+    monkeypatch.setattr(appsweep, "_get", get)
+    monkeypatch.setattr(appsweep, "CACHE", str(tmp_path))
+    monkeypatch.setattr(appsweep, "MIN_APK", 0)
+
+    def version(name, *abis):
+        return {"apkName": name, "size": len(files[name]), "nativecode": list(abis)}
+    (tmp_path / "index-v1.json").write_text(json.dumps({"packages": {
+        "org.fat": [version("fat_3.apk", "arm64-v8a", "armeabi-v7a", "x86_64")],
+        "org.split": [version("split_13.apk", "x86_64"),
+                      version("split_12.apk", "arm64-v8a"),
+                      version("split_11.apk", "armeabi-v7a")],
+        "org.plain": [version("plain_1.apk")]}}))
+
+    def names(rows):
+        return sorted((pn, name) for pn, name, _size in rows)
+    # arm64 is the default and takes the newest version, as it always did
+    assert names(appsweep.index()) == names(appsweep.index(abi="arm64-v8a")) == [
+        ("org.fat", "fat_3.apk"), ("org.plain", "plain_1.apk"),
+        ("org.split", "split_13.apk")]
+    assert names(appsweep.index(abi="x86_64")) == [
+        ("org.fat", "fat_3.apk"), ("org.split", "split_13.apk")]
+    assert names(appsweep.index(abi="armeabi-v7a")) == [
+        ("org.fat", "fat_3.apk"), ("org.split", "split_11.apk")]
+
+    assert appsweep.main(["--probe", "9", "--fetch", "9"]) == 0
+    out = capsys.readouterr().out
+    assert "probed 3, flutter 2" in out
+    assert json.loads((tmp_path / "flutter.json").read_text())
+    assert (tmp_path / "libapps" / "org.fat.so").read_bytes() == (
+        b"snapshot arm64-v8a" * 40)
+    assert "member outside the tail" in out            # org.split, as before
+    assert not (tmp_path / "libapps" / "org.split.so").exists()
+    assert sorted(os.listdir(tmp_path)) == ["flutter.json", "index-v1.json", "libapps"]
+
+    for abi in ("x86_64", "armeabi-v7a"):
+        assert appsweep.main(["--probe", "9", "--fetch", "9", "--abi", abi]) == 0
+        out = capsys.readouterr().out
+        assert "probed 2, flutter 2" in out and "outside the tail" not in out
+        for pn in ("org.fat", "org.split"):
+            got = tmp_path / f"libapps-{abi}" / (pn + ".so")
+            assert got.read_bytes() == (b"snapshot " + abi.encode()) * 40, (abi, pn)
+        assert len(json.loads((tmp_path / f"flutter-{abi}.json").read_text())) == 2
+    # the arm64 sweep is where it was
+    assert sorted(os.listdir(tmp_path / "libapps")) == ["org.fat.so"]
+    # only ranges were asked for: no APK was fetched whole
+    assert all(suffix is not None or start is not None
+               for _url, start, _length, suffix in asked)
+    # verify reads the directory of the ABI it is given
+    seen = []
+    monkeypatch.setattr(appsweep, "place",
+                        lambda path, ask=None: (seen.append(path), ("pass", "3.9.2"))[1])
+    assert appsweep.verify("x86_64") == 0
+    assert "2 real apps: 2 pass" in capsys.readouterr().out
+    assert all(os.sep + "libapps-x86_64" + os.sep in p for p in seen) and len(seen) == 2
+    assert appsweep.verify() == 0
+    assert "1 real apps: 1 pass" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        appsweep.main(["--abi", "mips"])
