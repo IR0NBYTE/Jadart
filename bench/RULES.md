@@ -1,6 +1,6 @@
 # Track A scoring rules
 
-Drafted on 2026-12-15 before any score was computed. Not every rule was fixed then: six
+Drafted on 2026-12-15 before any score was computed. Not every rule was fixed then: seven
 changes were made after the first numbers existed. They are listed under "Changes after
 the first number", and a later change must be listed the same way.
 
@@ -110,7 +110,8 @@ printed as it was measured.
 
 ## Changes after the first number
 
-The first five were made on 2026-12-15, the sixth on 2026-12-22.
+The first five were made on 2026-12-15, the sixth on 2026-12-22, the seventh on
+2026-12-25.
 
 1. Phantoms are counted per static statement, as sites are. Counted per dynamic event,
    one runaway loop in a text outweighed every site.
@@ -126,6 +127,13 @@ The first five were made on 2026-12-15, the sixth on 2026-12-22.
    (`--all-sites`), without change 3.
 6. `adapters/extract.py`, which both tracks use, took `"://"` in a string for a comment
    and cut the body short. It reads on past it. No body of either seed changes by it.
+7. The adapter reads what Jadart prints since 1.5.0 (#741): a label on a loop, an `if` or
+   a block, which `break L;` leaves and `continue L;` starts again; `return (a, b);`, a
+   record in two registers, of which `a` is x0 and the only one scored; and
+   `Matrix4#clone(...)`, the callee with its class. `clone` of another class is another
+   function, and wrong. A `break` or `continue` of a label that is not around it makes
+   the text unreadable. Before this, 90 of the 880 sites of seed 20261215 were unknown
+   only because the text was not read (RESULTS.md, "Track A").
 
 ## Call arguments
 
@@ -287,14 +295,41 @@ every score stayed within 0.07 of the first sample's.
   Else it is whichever field of that name the CPU touched on `x`. More than one
   candidate: unknown. In a body with calls through the dispatch table `x.name` is a
   getter's call when the CPU touched no such field of `x`, for Dart spells the two alike.
-- **`x[i]`** starts, and scales `i`, as the CPU did on that object in that run. The texts
-  do not say.
+- **`x[i]`** is `i` elements past element 0, and an element is as wide as the access. The
+  text prints neither that width nor where element 0 is. They are what the CPU used on
+  that object in that run, else what the element accesses of the body have in common, else
+  unknown. Elements of four bytes from 0x17 on are typed data's, or a list's from its
+  third on: the length the code reads says which, and where it reads neither the address
+  is unknown. The index is taken as printed: `x[i / 8]` is not rounded, and an address
+  between two bytes is unknown. No other index is tried where it does not fit.
+- **A static field**, `Class.field` or a library's `field`, is the word that the number in
+  its Field object gives in the thread's table of them. Where two fields read alike, or
+  the table is not known, it is unknown.
+- **A constant** is the object of the snapshot that the text spells, looked for among
+  those the body loads and then in the whole pool: a string or a number by its value, an
+  instance by its class and the fields printed, an enum value by its class and name, a
+  type or a list of types by classes, arguments and `?`, a closure by its function. Two
+  different objects that fit are unknown. One that does not exist is wrong where it is
+  stored, passed or returned, and a comparison with it is unknown.
+- **An integer** that a text says a compressed slot is equal to, or is not, is the Dart
+  integer, as Jadart prints it, so the slot has to hold its Smi. It may be written as a
+  sum. An ordering of the slot and arithmetic on it have the tagged word, as
+  `x.f.toSigned(32) >> 1` does. Where the CPU did not make that load, the slot may also
+  hold a plain word, and the comparison is unknown when the two readings differ.
+- **A catch entry** is not run: nothing in a drawn run throws into one. A body ends where
+  its catch entries begin, as it does at its last line.
 - **A branch on an unknown value** whose two ways meet again with nothing between them but
   a write barrier is no stop: either way leads to the same.
 - **A callee** is known by its address where the text gives it, else by its name among the
   functions the body calls. If two share the name, it is the next of them that the CPU
   calls. A name the body does not call directly is a call with no callee told: right for a
   dispatch call, unknown for a direct one. A named callee for a dispatch call is wrong.
+  With a class before it, `Class#name(` or `Class.name(`, and a library before that,
+  only a function of that class and name will do. If the body calls none, the call and
+  what it returns are unknown, whatever the CPU called.
+- **`x.dyn:name(...)`** is a call with no callee told, as a dispatch call is. The name has
+  to be one that a lookup record in a pool slot of the body holds, else the call is
+  unknown. If the body looks up several names, which of them this call has is not checked.
 - **A result** is a double when the code reads d0 first.
 - **M and S** as in track A. In both, a text that runs off its end makes no return.
 - **A register that carries no argument** (x0, x8 and up, d8 and up) is unknown until the
@@ -346,6 +381,42 @@ The last one came after a first full table:
 
 5. A number box that a text makes itself agrees with the number in it, as above. The code
    makes one only for a number that is no Smi.
+
+Made on 2026-12-25, when the tables were scored again with a later Jadart, whose text has
+forms the readers did not know (#741). What was drawn and what the CPU did are the same:
+the recorded events of the eight sample functions are equal to the byte.
+
+6. The forms above are read: a class before a callee, static fields by name, types,
+   closures and lists of types by value, `x.dyn:name(...)`, labels as in track A,
+   `return (a, b);`, `float32`, `isInfinite` and `isFinite`, and where catch entries
+   begin.
+7. `x[i]` counts elements, as Jadart's text has done since #697. The reader took `i` for
+   the machine's index before, and tried twice and half of it too, taking the one that
+   reached the CPU's element. That is gone.
+8. A name with a class before it no longer falls back to any function of that name.
+9. A number box whose number is known to be another one than the CPU's is wrong. It was
+   right when the box itself was the same object.
+10. Which pool slots a body loads: an address made by two additions is followed, and a
+    register that was written over no longer counts as one.
+11. A 32 bit load that the code untags (`sbfx x1, x0, #1, #0x1f`) left a Smi, as one it
+    unpacks to a pointer left a reference. It was read as a plain word, so a text that
+    says 1 for the Smi 1 was wrong and one that says its tagged word 2 was right.
+    The rule for an integer above came with it: only an equality reads the slot so.
+12. `true` and `false` in a constant are the two objects of that name. Either stood for
+    both before, so a constant that differs from another in that alone was not found.
+
+A review of changes 6 to 12 found texts that were wrong and scored right. No label of the
+575 functions differs with these:
+
+13. The second half of `return (a, b);` is compared with x1, and a record that is not of
+    two values is not read. The trace keeps x1 at the return for it, so the recorded
+    returns have one value more than before.
+14. Where element 0 of a list of 32 bit words lies follows from the length the code reads.
+    It followed from the constant in the text's index, so `x[i + 2]` was right for `x[i]`.
+15. `== 1 + 1` is the integer 2, as `== 2` is. It was the word.
+16. Through Dart 3.0 a type's arguments are the last of its vector, as many as the class
+    takes. Any run of them fitted before, so `Map<String>` was `Map<String, String>`.
+17. The field a text names in `InitLateStaticField(X)` has to be one the body loads.
 
 ## Audit of the readers
 

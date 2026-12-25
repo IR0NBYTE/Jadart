@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import sys
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -31,9 +32,11 @@ TOK = re.compile(r"""\s*(?:
   | (?P<num>0x[0-9a-fA-F]+|\d+)
   | (?P<anon><anonymous\ closure>)
   | (?P<cmp>(?<=\s)u[<>]=?(?=\s))
-  | (?P<name>unary-(?=\()|(?<=\.)[-+*/%~<>=&|^\[\]]{1,3}_[0-9a-f]+(?=\()
+  | (?P<name>[A-Za-z_$][\w$@&]*\#(?:unary-|\[\]=?|==|~/|<<|>>>?|[<>]=?|[-+*/%&|^~])(?=\()
+        |unary-(?=\()|(?<=\.)[-+*/%~<>=&|^\[\]]{1,3}_[0-9a-f]+(?=\()
         |(?:(?:dyn|get|set|init|ext|static):)*[A-Za-z_$][\w$]*(?:@\d+)?
-        (?:(?:[&|][A-Za-z_$]|\#(?=[\w@])|\|[-+*/%<>=\[\]]+(?=@))[\w$]*(?:@\d+)?)*)
+        (?:(?:[&|][A-Za-z_$]|\#(?:(?:dyn|get|set|init):)*(?=[\w@$])
+             |\|[-+*/%<>=\[\]]+(?=@))[\w$]*(?:@\d+)?)*)
   | (?P<op>\[\]=(?=\()|\[\](?=\()|\.\.\.|\.\.|>>>=|<<=|>>=(?=\s)|~/=|[-+*/%&|^]=(?=\s)
         |>>>|>>|<<|~/|==|!=|<=|>=|&&|\|\||[-+*/%&|^~!<>?:()\[\]{}.,=@;])
     )""", re.X)
@@ -213,6 +216,11 @@ class P:
         """After `const`: a constant object by its class and fields, as printed."""
         if self.kind() == "name":
             name = self.eat()
+            if self.peek() == "{" and self.kind(1) == "str" and self.peek(2) == "}":
+                self.eat()                  # `const Type{"int?"}`
+                text = unquote(self.eat())
+                self.eat()
+                return ("spelled", name, text)
             if self.peek() == "{":
                 self.eat()
                 fields, whole = [], True
@@ -261,6 +269,9 @@ class P:
         if self.peek() == "const":
             self.eat()
             return self.const()
+        if self.peek() == "&" and self.kind(1) in ("name", "anon"):
+            self.eat()                      # `const Closure{function: &f}`
+            return ("func", self.eat())
         if self.kind() == "name" and self.peek(1) == "{" or self.peek() in ("[", "{"):
             return self.const()
         return self.tern()
@@ -388,6 +399,12 @@ class Thing:
         self.name = name
 
 
+class Slot(int):
+    """What a load of a compressed pointer slot left: a reference or a tagged Smi. `sure`
+    where the CPU itself made that load, so that no other kind of word is possible."""
+    sure = False
+
+
 class Got(int):
     """What a call left in x0, with the World's key of the call for its other parts."""
 
@@ -430,6 +447,10 @@ def content(world, v):
     return o[:2] if o[0] in ("string", "int", "double") else None
 
 
+class Pair(tuple):
+    """The two values of `return (a, b);`."""
+
+
 class Box(int):
     """A number box of the text's own, as a value it hands out: `held` is the number."""
 
@@ -437,8 +458,11 @@ class Box(int):
 def same(world, t, v):
     """Whether the value `v` of a text is the CPU's `t` (machine.Trace.value)."""
     held = getattr(v, "held", None)
-    if held is not None and same(world, t, held):
-        return True
+    if held is not None:
+        if same(world, t, held):
+            return True
+        if t["box"]:                         # one box, and another number in it
+            return False
     raw, size = t["raw"], t["size"]
     mask = (1 << 8 * size) - 1
     if isinstance(v, float):
@@ -475,11 +499,58 @@ class Ended(Exception):
     """The text reached the end of the function: a throw, or a call that never returns."""
 
 
-def added(ix):
-    """The constant an index adds, `i + 2`, or is."""
-    if ix[0] == "bin" and ix[1] == "+":
-        ix = ix[3] if ix[3][0] == "num" else ix[2]
-    return ix[1] if ix[0] == "num" else 0
+def types_in(text):
+    """The types a text spells, `int, List<String?>`, as snap.App states them: (class,
+    whether nullable, the types it is applied to or None)."""
+    toks = re.findall(r"[^<>,?\s]+|[<>,?]", text) + [""]
+
+    def some():
+        out = []
+        while True:
+            name, args = toks.pop(0), None
+            if toks[0] == "<":
+                toks.pop(0)
+                args = some()
+                if toks.pop(0) != ">":
+                    raise Undecidable("a type")
+            null = toks[0] == "?"
+            if null:
+                toks.pop(0)
+            out.append((name, null, args))
+            if toks[0] != ",":
+                return tuple(out)
+            toks.pop(0)
+    try:
+        got = some()
+    except IndexError:
+        raise Undecidable("a type")
+    if toks != [""]:
+        raise Undecidable("a type")
+    return got
+
+
+def same_type(have, said):
+    """Whether the Type the snapshot states is the one a text spells. dynamic, void and
+    Null take no `?`."""
+    if have is None or have[0] != said[0] \
+            or have[1] != said[1] and have[0] not in ("dynamic", "void", "Null"):
+        return False
+    a, b = have[2] or (), said[2] or ()
+    return len(a) == len(b) and all(same_type(x, y) for x, y in zip(a, b))
+
+
+def prefixes(url):
+    """What may stand before a class to tell its library: `ui`, or the path with dots."""
+    parts = url.split(":", 1)[-1].removesuffix(".dart").split("/")
+    return parts[0], ".".join(parts)
+
+
+def owned(name):
+    """`Class#name` as (class, name), else None: `_extension#0` is one name, and so is
+    `Extension|get#name`, for no class has a bar in its name."""
+    cls, sharp, rest = name.partition("#")
+    return (cls, rest) if sharp and "|" not in cls and not re.match(r"\d", rest) \
+        else None
 
 
 def plain(name):
@@ -546,6 +617,22 @@ class Run:
     def known(self, n):
         return n in self.tmp or self.lookup(n) is not None or self.d.reg_of(n)
 
+    def static(self, node):
+        """The address of the word of the static field that a text names, `Class.field`
+        or a library's bare `field`: the word of its number in the table the thread
+        points at, as the code finds it. False where it names none, None where two
+        fields read alike or the table is not known."""
+        path = node
+        while path[0] == "attr":
+            path = path[1]
+        name = self.dotted(node) if path[0] == "name" else None
+        if self.d.asm or name not in self.app.statics or self.known(name.split(".")[0]):
+            return False
+        word, table = self.app.statics[name], self.app.field_table
+        if word is None or table is None:
+            return None
+        return raw_of(self.load(THREAD, table, 8)) + 8 * word
+
     # --- memory
     def kind(self, at, off):
         """How the word at `at` is read: as the CPU read it in this run, or as the body
@@ -582,7 +669,9 @@ class Run:
         if k == "s":
             return unbits(raw, 4)
         if k == "c":
-            return H | raw if raw & 1 else raw
+            got = Slot(H | raw if raw & 1 else raw)
+            got.sure = self.t.kinds.get(at) == "c"
+            return got
         if k in ("sb", "sh", "sw"):
             top = 1 << 8 * size - 1
             return (raw ^ top) - top & M64
@@ -592,6 +681,8 @@ class Run:
         """A value as an event shows it: a number box with what is in it by now. The code
         makes one only where the number is no Smi; a text that lost that test makes it
         every time, and the number is the same."""
+        if isinstance(v, Pair):
+            return Pair(self.out(x) for x in v)
         if isinstance(v, int) and not isinstance(v, bool):
             at = H | v & 0xFFFFFFFF
             if at in self.w.box and v >> 32 in (0, HEAP):
@@ -648,38 +739,56 @@ class Run:
                 return self.app.of_class.get(key[1])
         return None
 
-    def element(self, base, ix, plus=0):
-        """The address `base[ix]` is. Neither the stride nor where the elements begin is
-        in such a text: they are what the CPU used on that base in this run, else what
-        the body's element accesses have in common. `plus`: the constant in the index."""
-        b, i = raw_of(base), raw_of(ix)
+    def element(self, base, ix):
+        """The address `base[ix]` is: `ix` elements of the size of the access past where
+        element 0 is. The text prints neither that size nor where element 0 is. They are
+        what the CPU used on that base in this run, else what the body's element accesses
+        have in common. `ix` may be a Fraction (`x[i / 8]`): the address is exact, and
+        one between two bytes is none."""
+        b = raw_of(base)
+        i = ix if isinstance(ix, Fraction) else raw_of(ix)
         if b is None or i is None:
             return None
         frame = STACK[0] <= b < STACK[1]
         forms = self.t.elems.get(b) \
-            or {(s, d) for fr, s, d in self.b.forms if fr == frame}
-        got = {(s, self.start_of(b, s, [d for z, d in forms if z == s], plus))
-               for s, _d in forms}
+            or {(d, n) for fr, d, n in self.b.forms if fr == frame}
+        got = {(n, self.start_of(b, n, [d for d, z in forms if z == n]))
+               for _d, n in forms}
         if len(got) != 1:
             return None
-        (s, start), = got
-        # The code may scale a Smi, twice the number the text has as its index, or the
-        # number where the text has the Smi: the element the CPU itself went to says.
-        for at in (b + (i << s), b + (i << s + 1), b + (i << s >> 1)):
-            if at + start & M64 in self.t.spots:
-                return at + start & M64
-        return b + (i << s) + start & M64
+        (size, start), = got
+        if start is None:
+            return None
+        far = i * size
+        return b + int(far) + start & M64 if far == int(far) else None
 
-    @staticmethod
-    def start_of(b, s, ds, plus):
+    def index(self, ix):
+        """The value of an index. A quotient in one is exact: it is not rounded."""
+        if ix[0] == "bin" and ix[1] == "/" and ix[3][0] == "num" and ix[3][1]:
+            v = raw_of(self.ev_(ix[2]))
+            return None if v is None else Fraction(s64(v), ix[3][1])
+        if ix[0] == "bin" and ix[1] in ("+", "-") and \
+                any(n[0] == "bin" and n[1] == "/" for n in ix[2:]):
+            a, b = self.index(ix[2]), self.index(ix[3])
+            if a is None or b is None:
+                return None
+            a, b = (x if isinstance(x, Fraction) else s64(raw_of(x)) for x in (a, b))
+            return Fraction(a + b if ix[1] == "+" else a - b)
+        return self.ev_(ix)
+
+    def start_of(self, b, size, ds):
         """Where the elements begin off the base: 0 for a raw address, 0xf for a list of
         references or a string, 0x17 for typed data. A constant part of an index is
-        folded into the displacement, so of words it is a list's where the text adds
-        that constant, else what the code has."""
+        folded into the displacement, so words from 0x17 on are those of typed data or
+        of a list two elements in. The length the code reads tells them apart, 0x13 or
+        0xb, and never the text. None where it reads neither or both."""
         if STACK[0] <= b < STACK[1] or not any(d & 1 for d in ds):
             return 0
         low = min(d for d in ds if d & 1)
-        return 0x17 if low >= 0x17 and (s != 2 or 0xF + (plus << 2) not in ds) else 0xF
+        if low < 0x17 or size != 4:
+            return 0x17 if low >= 0x17 else 0xF
+        data, words = (b + at in self.t.kinds for at in (0x13, 0xB))
+        return None if data == words else 0x17 if data else 0xF
 
     # --- constants
     def constant(self, want):
@@ -688,7 +797,9 @@ class Run:
         for refs in (self.b.refs(), list(self.app.objects)):
             hit = [r for r in refs if want(r)]
             if hit:
-                if len({repr(self.app.objects[r]) for r in hit}) > 1:
+                kinds = {repr(self.app.objects[r]) for r in hit}
+                if len(kinds) > 1 or len(set(hit)) > 1 \
+                        and self.app.objects[hit[0]][0] in ("type", "types", "closure"):
                     return None
                 return self.w.constant(hit[0])
         return False
@@ -708,6 +819,18 @@ class Run:
         k, o = node[0], self.app.objects.get(ref, ("other", 0))
         if k == "unk":
             return True
+        if k == "spelled":
+            kind = {"Type": "type", "TypeArguments": "types"}.get(node[1])
+            if kind is None or o[0] != kind:
+                return False
+            have, said = o[1] if kind == "types" else (o[1],), types_in(node[2])
+            return len(have) == len(said) and \
+                all(same_type(a, b) for a, b in zip(have, said))
+        if k == "func":
+            return False                     # only a Closure holds one
+        if k == "const" and node[1] == "Closure":
+            return o[0] == "closure" and o[1] is not None \
+                and node[2] == (("function", ("func", o[1])),)
         if k == "const":
             if o[0] != "instance" or plain(self.app.cids.get(o[1], "")) != plain(node[1]):
                 return False
@@ -733,7 +856,7 @@ class Run:
             if node[1] in ("null", "NULL"):
                 return o[0] == "null"
             if node[1] in ("true", "false"):
-                return True                  # one of the vm's own objects
+                return o == ("bool", node[1]) or not self.app.bools and o[0] == "base"
             return True
         if k == "attr" and node[1][0] == "name":
             return self.enum(o, node[1][1], node[2])
@@ -760,25 +883,43 @@ class Run:
     # --- calls
     def by_name(self, name, owner=""):
         """What a printed callee is: (kind, detail), as machine.called says of the CPU's.
-        A name is looked for among what this body calls."""
-        nm, ow = plain(name), plain(owner)
-        full = plain(f"{owner}.{name}") if owner else nm
-        hit = []
+        A name is looked for among what this body calls. With the name of a class before
+        it only a function of that class will do: else the text's callee is not known."""
+        if owner:
+            return self.of_class(name, owner)
+        if name.startswith("dyn:"):
+            return self.looked_up(name)
+        nm, hit = plain(name), []
         for t, (k, what) in self.b.callees.items():
             if k == "call":
                 have = self.app.names.get(what, "")
                 short = plain(have.rsplit(".", 1)[-1]) if have[-1:] != "." else ""
-                if nm and nm in (plain(have), short) or full == plain(have):
+                if nm and nm in (plain(have), short):
                     hit.append(what)
-        if len(hit) > 1 and ow:
-            hit = [t for t in hit if plain(self.app.owner.get(t, "")) == ow] or hit
         if len(hit) > 1:                     # `unary-` is not `-`, nor `get:x` a method x
             bare = [re.sub(r"@\d+", "", self.app.names.get(t, "")).rsplit(".", 1)[-1]
                     for t in hit]
             hit = [t for t, n in zip(hit, bare) if n == name.rsplit(".", 1)[-1]] or hit
         if hit:
             return "call", tuple(hit)
-        return self.made(name) or self.stub(name, owner)
+        return self.made(name) or self.stub(name)
+
+    def of_class(self, name, owner):
+        """The function `name` of the class `owner`, `ui.Image` where a library tells two
+        classes of one name apart. A constructor's own name begins with its class."""
+        lib, _, cls = owner.rpartition(".")
+        names = {name, f"{cls}.{name}"} | ({cls} if not name else set())
+        hit = {what for k, what in self.b.callees.values() if k == "call"
+               and any(c == cls and n in names and (not lib or lib in prefixes(url))
+                       for c, url, n in self.app.owners.get(what, ()))}
+        return ("call", tuple(sorted(hit))) if hit else ("unnamed", f"{owner}.{name}")
+
+    def looked_up(self, name):
+        """A call by name, `x.dyn:m(a)`: the name is one the code hands to the lookup."""
+        have = {self.app.dynamic.get(v).removeprefix("dyn:")
+                for k, v in map(self.app.pool.get, self.b.slots & set(self.app.pool))
+                if k == "ref" and v in self.app.dynamic}
+        return "dynamic" if name.removeprefix("dyn:") in have else "unnamed", name
 
     def made(self, name):
         """An allocation by the name of its class: as printed, else without the privacy
@@ -790,13 +931,10 @@ class Run:
                     return "allocate", what
         return None
 
-    def stub(self, name, owner=""):
+    def stub(self, name):
         """A stub of the runtime by name, else a call the text gives no address for."""
-        if not owner:
-            k, _r = stub_kind(name)
-            if k != "unmodelled":
-                return k, name
-        return "dynamic", name
+        k, _r = stub_kind(name)
+        return "dynamic" if k == "unmodelled" else k, name
 
     def pointed(self, v):
         """What a call through the address `v` reaches."""
@@ -843,6 +981,9 @@ class Run:
         elif kind == "throw":
             self.ev.append(("throw", self.at))
             end = True
+        elif kind == "unnamed":              # a name that no callee of the body has
+            self.ev.append(("call", "?", vals, self.at))
+            return None
         elif kind == "nothing":
             return None
         elif kind == "allocate":
@@ -926,7 +1067,9 @@ class Run:
         return self.text(s)
 
     def e_name(self, n):
-        return self.lookup(n)
+        at = self.static(("name", n))
+        return self.lookup(n) if at is False else None if at is None else \
+            self.load(at, 0, 8)
 
     def e_list(self, parts):
         for p in parts:
@@ -934,13 +1077,20 @@ class Run:
         return None
 
     def e_tuple(self, parts):
-        return [self.ev_(p) for p in parts][0]
+        """A record of two, handed back in x0 and x1. No other has a register each."""
+        if len(parts) != 2 or any(p[0] == "tuple" for p in parts):
+            raise Undecidable("a record")
+        return Pair(self.ev_(p) for p in parts)
 
     def e_named(self, _n, v):
         return self.ev_(v)
 
     def e_const(self, name, fields, whole):
         got = self.constant(lambda r: self.fits(r, ("const", name, fields, whole)))
+        return Thing(name) if got is False else got
+
+    def e_spelled(self, name, text):
+        got = self.constant(lambda r: self.fits(r, ("spelled", name, text)))
         return Thing(name) if got is False else got
 
     def e_list_of(self, size, at, items, whole):
@@ -966,7 +1116,7 @@ class Run:
             val = self.ev_(val)
             if ix is not None:
                 base_ = self.member(base, f)
-                at = self.element(base_, self.ev_(ix), added(ix))
+                at = self.element(base_, self.index(ix))
                 self.store(at, 0, val)
                 continue
             self.assign_field(base, f, val)
@@ -1006,6 +1156,11 @@ class Run:
         return self.load(base, o, w)
 
     def e_attr(self, base, f):
+        at = self.static(("attr", base, f))
+        if at is not False:
+            red = base[0] == "name" and any(
+                self.enum(self.app.objects[r], base[1], f) for r in self.b.refs())
+            return None if at is None or red else self.load(at, 0, 8)
         if base[0] == "name" and not self.known(base[1]):
             if base[1] == "double" and f in ("nan", "infinity"):
                 return float(f[:3])
@@ -1017,7 +1172,7 @@ class Run:
         return self.member(self.ev_(base), f)
 
     def e_idx(self, base, ix):
-        return self.load(self.element(self.ev_(base), self.ev_(ix), added(ix)), 0)
+        return self.load(self.element(self.ev_(base), self.index(ix)), 0)
 
     def e_tern(self, c, a, b):
         c = self.truth(self.ev_(c))
@@ -1041,7 +1196,28 @@ class Run:
             y = self.truth(self.ev_(b))
             return None if x is None or y is None else y
         x, y = self.ev_(a), self.ev_(b)
+        if op in ("==", "!="):
+            for v, n, k in ((x, b, y), (y, a, x)):
+                if isinstance(v, Slot) and self.whole(n) and k is not None:
+                    return self.smi(op, v, s64(k))
         return self.op(op, x, y)
+
+    @staticmethod
+    def whole(n):
+        """Whether a node is an integer the text prints as such, or a sum of them."""
+        return n[0] == "num" or n[0] == "un" and Run.whole(n[2]) \
+            or n[0] == "bin" and Run.whole(n[2]) and Run.whole(n[3])
+
+    @staticmethod
+    def smi(op, slot, n):
+        """A pointer slot's value equal to a constant: the Dart integer, so the word is
+        the Smi of it. An ordering and arithmetic have the word. Where the CPU did not
+        make the load the slot may hold a plain word, and the two readings have to
+        agree."""
+        low = int(slot) & 0xFFFFFFFF
+        got = {low == 2 * n & 0xFFFFFFFF} | (set() if slot.sure else
+                                             {low == n & 0xFFFFFFFF})
+        return got.pop() == (op == "==") if len(got) == 1 else None
 
     def op(self, op, a, b):
         if op in ("==", "!="):
@@ -1122,16 +1298,32 @@ class Run:
             return got
         if name in self.tmp:
             return self.invoke(*self.pointed(self.tmp[name]), args)
-        kind, what = self.by_name(name)
+        kind, what = self.by_name(*reversed(owned(name) or ("", name)))
         if kind == "allocate":
             for a in args:
                 self.ev_(a)
             args = []
-        return self.invoke(kind, what, args)
+        got = self.invoke(kind, what, args)
+        if name.startswith("InitLate") and args and not self.loads_field(args[-1]):
+            return Thing("the value of another field")
+        return got
+
+    def loads_field(self, node):
+        """Whether the body loads the Field a text names, for a stub that is given one.
+        True where the text names none: a bare name may be a value of its own."""
+        names = self.app.field_names
+        if node[0] != "attr" and (node[0] != "name" or node[1] not in names.values()):
+            return True
+        slots = [self.app.pool.get(o, ("", 0)) for o in self.b.slots]
+        held = {names[v] for k, v in slots if k == "ref" and v in names}
+        return not held or node[-1] in held
 
     def e_meth(self, base, name, args):
         if base[0] in ("name", "attr") and not self.valued(base):
             owner = self.dotted(base)
+            if owned(name):                  # `ui.Image#dispose(x)`
+                cls, name = owned(name)
+                owner += "." + cls
             kind, what = self.by_name(name or owner + ".", owner if name else "")
             return self.invoke(kind, what, args)
         v = self.ev_(base)
@@ -1149,7 +1341,9 @@ class Run:
             return num
         if self.d.attr(name) or self.d.offsets(self, name):
             return self.invoke(*self.pointed(self.member(v, name)), args)
-        return self.invoke("dynamic", name, args)
+        kind, what = self.looked_up(name) if name.startswith("dyn:") else \
+            ("dynamic", name)
+        return self.invoke(kind, what, args)
 
     def number(self, v, name):
         """`x.toDouble()` and the like on a number: an instruction, not a call."""
@@ -1170,7 +1364,13 @@ class Run:
     def valued(self, base):
         """Whether a dotted name is a value here and not the name of a class."""
         while base[0] == "attr":
+            if self.static(base) is not False or base[1][0] == "name" and any(
+                    self.enum(self.app.objects[r], base[1][1], base[2])
+                    for r in self.b.refs()):
+                return True
             base = base[1]
+        if self.static(base) is not False:
+            return True
         return base[0] != "name" or bool(self.known(base[1]))
 
     def dotted(self, base):
@@ -1182,7 +1382,10 @@ class Run:
         if op:
             old = self.ev_(lhs)
             val = self.op(op, old, val)
-        if k == "name":
+        at = self.static(lhs) if k in ("name", "attr") else False
+        if at is not False:
+            self.store(at, 0, val, 8)
+        elif k == "name":
             if self.d.set(self, lhs[1], val):
                 return
             if self.d.reg_of(lhs[1]) != "xzr":
@@ -1190,7 +1393,7 @@ class Run:
         elif k == "attr":
             self.assign_field(self.ev_(lhs[1]), lhs[2], val)
         elif k == "idx":
-            base = self.element(self.ev_(lhs[1]), self.ev_(lhs[2]), added(lhs[2]))
+            base = self.element(self.ev_(lhs[1]), self.index(lhs[2]))
             self.store(base, 0, val)
         elif k == "deref":
             self.store(self.ev_(lhs[1]), 0, val)

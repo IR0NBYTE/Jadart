@@ -35,13 +35,16 @@ def judge(world, c, t):
             return "unknown"
         return "correct" if text.same(world, c[4], t[3]) else "wrong"
     if c[0] == "call":
+        if t[1] == "?":                  # a name that no callee of the body has
+            return "unknown"
         if c[2] == t[1]:
             return "correct"
         return "unknown" if t[1] is None else "wrong"
     if c[0] == "ret":
-        if t[1] is None:
-            return "unknown"
-        return "correct" if any(text.same(world, a, t[1]) for a in c[2]) else "wrong"
+        said = t[1] if isinstance(t[1], text.Pair) else (t[1],)
+        got = [None if v is None else any(text.same(world, a, v) for a in alts)
+               for v, alts in zip(said, (c[2], [c[3]]))]
+        return "wrong" if False in got else "unknown" if None in got else "correct"
     return "correct"
 
 

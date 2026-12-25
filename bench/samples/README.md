@@ -38,5 +38,28 @@ tests score that text without unicorn. It is written by
         bench/samples/track_b/cpu.json.gz
 
 where `APPS/fixture/libapp.so` is that fixture. A change of `machine.py` or `world.py`
-that alters what is drawn needs it written anew, and
-`test_track_b_steps_real_functions_on_the_cpu` says so where unicorn is installed.
+that alters what is drawn, or what a run keeps for the readers, needs it written anew,
+and `test_track_b_steps_real_functions_on_the_cpu` says so where unicorn is installed.
+
+`names/` is a second set, laid out in the same way: thirteen functions of that fixture as
+Jadart prints them at commit 5034d2d. Each is there for a spelling the first set does not
+have, and the tests change that spelling to a wrong one and see that it is not scored
+right:
+
+| id | function | what its text shows |
+|---|---|---|
+| 1217924 | `inflateWidget` | `Class#name(...)`, a callee with its class |
+| 212292 | `_createParagraphStyle` | the same with its library, `flutter.TextStyle#...` |
+| 185140 | `group` | the same for an operator, `#[](` |
+| 545268 | a closure | the same for a getter, `#get:mounted(` |
+| 643648 | `focusedChild` | a getter of an extension, and a list of types by value |
+| 848620 | `_defaultToEncodable` | a call by name, `a0.dyn:toJson()` |
+| 441828 | `_now` | a static field read, set late and written |
+| 1823672 | `_storeInt64` | an index that counts elements, `[t1 / 8]` |
+| 1444340 | `_isHttps` | an unboxed integer, `== 5` |
+| 1656056 | `[]` | an element of 32 bits past a length of typed data, `t0[t2]` |
+| 205044 | `onError` | a closure by its function, `const Closure{function: &f}` |
+| 1087368 | `build` | types and an enum value by value |
+| 1580416 | `[]=` | `break L;` out of a labelled `if` |
+
+`names/cpu.json.gz` is written by the same command with `names/rows.json`.

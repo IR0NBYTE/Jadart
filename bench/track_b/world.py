@@ -202,6 +202,8 @@ class World:
         kind = self.app.objects.get(ref, ("other", 0))
         if kind[0] == "null":
             return NULL
+        if kind[0] == "bool":
+            return TRUE if kind[1] == "true" else FALSE
         if kind[0] == "int" and -(1 << 30) <= kind[1] < 1 << 30:
             return 2 * kind[1] & 0xFFFFFFFF
         at = self.where.get(ref)

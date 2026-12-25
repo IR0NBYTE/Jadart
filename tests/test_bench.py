@@ -1,9 +1,12 @@
 """The benchmark harness in bench/."""
 import contextlib
 import functools
+import itertools
 import json
 import os
+import shutil
 import sys
+import types
 
 import pytest
 
@@ -309,15 +312,15 @@ def _track_b(unicorn=False):
         sys.path[:] = path
 
 
-def _track_b_samples(real, tmp_path, recorded=True):
+def _track_b_samples(real, tmp_path, recorded=True, samples=_TRACK_B_SAMPLES):
     """(rows, the folder the app is in, the recorded runs by id). With `recorded` the
     scorer is given those runs in place of the CPU's."""
     import gzip
     import shutil
     import record
-    with open(os.path.join(_TRACK_B_SAMPLES, "rows.json")) as f:
+    with open(os.path.join(samples, "rows.json")) as f:
         rows = json.load(f)
-    with gzip.open(os.path.join(_TRACK_B_SAMPLES, "cpu.json.gz"), "rt") as f:
+    with gzip.open(os.path.join(samples, "cpu.json.gz"), "rt") as f:
         kept = json.load(f)
     os.makedirs(tmp_path / "fixture")
     shutil.copy(CLEAN, tmp_path / "fixture" / "libapp.so")
@@ -486,6 +489,311 @@ def test_track_b_reads_on_past_two_slashes_in_a_string():
         assert _block(text, 0) == "\n".join(text[:6])
 
 
+# Twelve functions of the fixture as Jadart prints them since it names classes, static
+# fields and stubs, counts an index in elements and writes a type or a closure by value.
+_TRACK_B_NAMES = os.path.join(_TRACK_B_SAMPLES, "names")
+
+
+@contextlib.contextmanager
+def _names_reader(tmp_path):
+    """read(id, old, new): the labels of one of those functions with `old` changed to
+    `new` in its text, and its phantoms. read(id) is the text as it was printed."""
+    with _track_b() as real:
+        rows, apps, _kept = _track_b_samples(real, tmp_path, samples=_TRACK_B_NAMES)
+        [(app, rows)] = real.load(rows, apps)
+        texts = real.spell.BODIES["jadart"](
+            os.path.join(_TRACK_B_NAMES, "jadart", "fixture"), rows, app.va)
+
+        def read(i, old="", new=""):
+            text = texts[i]
+            assert not old or text.count(old) == 1, (i, old)
+            body = real.machine.Body(app, i)
+            runs = real.machine.runs(app, body, "fixture")[0]
+            got = real.run_tool("jadart", body, runs, text.replace(old, new), "M")
+            labels, phantom, _args, _d = real.label(app, runs, got)
+            return _short(dict(labels={f"{a}/{b}": v for (a, b), v in labels.items()})), \
+                len(phantom)
+        yield read
+
+
+def test_track_b_takes_a_callee_only_with_its_own_class(tmp_path):
+    """`Class#name(`, with the library before it where two classes share a name, an
+    operator, a getter and an extension's getter. With another class or name it is not
+    a function the body calls, and the call is unknown and not right."""
+    with _names_reader(tmp_path) as read:
+        fine, lost = ("call correct, ret correct", 0), ("call unknown, ret unknown", 0)
+        for i, old, new in ((1217924, "Element#", "Widget#"),
+                            (212292, "flutter.TextStyle#", "ui.TextStyle#"),
+                            (185140, "#[](", "#[]=("),
+                            (545268, "#get:mounted", "#set:mounted")):
+            assert read(i) == fine, i
+            assert read(i, old, new) == lost, i
+        assert read(643648) == fine
+        assert read(643648, "|get#last", "|get#first")[0].startswith("call unknown")
+
+
+def test_track_b_takes_a_call_by_name_only_with_the_name_it_looks_up(tmp_path):
+    """`x.dyn:m()` is right where the code hands `m` to the lookup, which this body does
+    from a pool slot it reaches with two additions."""
+    with _names_reader(tmp_path) as read:
+        assert read(848620) == ("call correct, ret correct", 0)
+        assert read(848620, "dyn:toJson", "dyn:toString") \
+            == ("call unknown, ret unknown", 0)
+
+
+def test_track_b_takes_a_register_for_a_place_in_the_pool_only_until_it_is_written(
+        tmp_path):
+    """`add x16, x27, #0xb, lsl #12` makes x16 one, `add x16, x4, w7, sxtw #1` ends it. A
+    slot the body does not load would lend its constants and names to the text."""
+    with _track_b() as real:
+        _rows, apps, _kept = _track_b_samples(real, tmp_path)
+        app = real.snap.load(os.path.join(apps, "fixture", "libapp.so"))
+        body = real.machine.Body(app, 163588)
+        assert {0xb0f8, 0xb100, 0xb108, 0xb110} <= body.slots <= set(app.pool)
+
+
+def test_track_b_ends_a_body_where_its_catch_entries_begin(tmp_path):
+    """Nothing runs into a handler. A body that lost its `return` returns nothing, though
+    the handler printed after it has the right one."""
+    entry = "    // catch entry of try 0; catches every exception; covers nothing\n"
+    with _names_reader(tmp_path) as read:
+        fine = "store correct, ret correct", 0
+        old, new = "    return NULL;\n  }", "    return NULL;\n" + entry + \
+            "    L_0x1:\n    this.field_0x8 = e0;\n    return NULL;\n  }"
+        assert read(1823672, old, new) == fine
+        assert read(1823672, old, entry + "    return NULL;\n  }") \
+            == ("store correct, ret missing", 0)
+
+
+def test_track_b_reads_a_static_field_off_the_word_the_code_reads(tmp_path):
+    """`Class.field@key` is the word of that field's number in the thread's table. Another
+    field is another word, and a name that is no field has no value."""
+    with _names_reader(tmp_path) as read:
+        name = "OverlayPortalController._wallTime@153319124"
+        assert read(441828) == ("store correct, ret correct", 0)
+        assert read(441828, f"t1 = {name}", "t1 = FlutterError.presentError") \
+            == ("store wrong, ret wrong", 0)
+        assert read(441828, f"t1 = {name}", "t1 = OverlayPortalController.nothing") \
+            == ("store unknown, ret unknown", 0)
+        assert read(441828, f"    {name} = ", "    FlutterError.presentError = ") \
+            == ("store missing, ret correct", 1)
+
+
+def test_track_b_reads_an_index_as_a_number_of_elements(tmp_path):
+    """`x[t1 / 8]` is where t1 / 8 elements of 8 bytes end, with nothing rounded. Another
+    index is another address, and is not moved to the one the CPU used."""
+    with _names_reader(tmp_path) as read:
+        assert read(1823672) == ("store correct, ret correct", 0)
+        for other in ("t1 / 8 + 1", "t1 / 4", "t1"):
+            assert read(1823672, "[t1 / 8]", f"[{other}]") \
+                == ("store missing, ret correct", 1), other
+        # Where element 0 of a list of 32 bit words is follows from the length the code
+        # reads. An index that is off by the two elements between a List and typed data
+        # was right, for the reader took the start from the constant in it.
+        assert read(1656056)[0].split(", ")[0] == "ret correct"
+        for other in ("t2 + 2", "2 + t2", "t2 + 1", "t2 - 2"):
+            assert read(1656056, "[t2]", f"[{other}]")[0].split(", ")[0] \
+                != "ret correct", other
+
+
+def test_track_b_reads_a_slot_as_an_integer_only_where_it_is_equal_to_one():
+    """`x.field == 5` is Dart's five, whatever way five is written: `1 + 4` was the word.
+    Arithmetic on the field and an ordering have the word, which is ten."""
+    with _track_b():
+        import text
+        run, slot = text.Run.__new__(text.Run), text.Slot(10)
+        slot.sure = True
+        run.w = types.SimpleNamespace(objs={}, app=types.SimpleNamespace(objects={}))
+        run.ev_ = lambda n: slot if n == ("name", "x") else n[1] if n[0] == "num" \
+            else run.e_un(*n[1:]) if n[0] == "un" else run.e_bin(*n[1:])
+        for said, right in (("x == 5", True), ("x == 10", False), ("x == 1 + 4", True),
+                            ("x == 5 + 5", False), ("5 + 5 != x", True),
+                            ("x == -(-5)", True), ("x - 10 == 0", True),
+                            ("x - 5 == 0", False), ("x < 11", True), ("x < 6", False)):
+            assert run.ev_(text.parse(said)) is right, said
+
+
+def test_track_b_reads_a_late_field_only_by_its_own_name(tmp_path):
+    """The stub is handed a Field, which the text names: another name is another value."""
+    with _track_b() as real:
+        import text
+        _rows, apps, _kept = _track_b_samples(real, tmp_path)
+        app = real.snap.load(os.path.join(apps, "fixture", "libapp.so"))
+        run = text.Run.__new__(text.Run)
+        run.app, run.b = app, real.machine.Body(app, 441828)
+        name = "OverlayPortalController._wallTime@153319124"
+        assert run.loads_field(text.parse(name))
+        assert run.loads_field(text.parse("t1"))           # not said, so not wrong
+        assert not run.loads_field(text.parse("FlutterError.presentError"))
+        run.b = real.machine.Body(app, 1444340)            # loads no Field
+        assert run.loads_field(text.parse(name))
+
+
+def test_track_b_reads_both_halves_of_a_record(tmp_path):
+    """`return (a, b);` is x0 and x1. A second half that is not what x1 holds is wrong,
+    and a record of three is none that two registers hold."""
+    with _names_reader(tmp_path) as read:
+        for said, how in (("(t1, 5)", "wrong"), ("(5, t1)", "wrong"),
+                          ("(t1, t1.nothing.at)", "unknown"), ("(t1, 5, 6)", "unknown"),
+                          ("((t1, 5), 6)", "unknown")):
+            assert read(1444340, "return t1;", f"return {said};")[0] == f"ret {how}", said
+    with _track_b() as real:
+        import text
+        word = lambda n: dict(raw=n, size=8, fp=False, smi=False, box=None)
+        cpu = ("ret", -1, [word(7)], word(9))
+        world = types.SimpleNamespace(objs={}, app=types.SimpleNamespace(objects={}))
+        for said, how in (((7, 9), "correct"), ((7, 8), "wrong"), ((8, 9), "wrong"),
+                          ((7, None), "unknown"), ((8, None), "wrong")):
+            assert real.judge(world, cpu, ("ret", text.Pair(said), 0)) == how, said
+        assert real.judge(world, cpu, ("ret", 7, 0)) == "correct"
+
+
+def test_track_b_reads_constants_by_what_they_say(tmp_path):
+    """An integer, a closure by its function, a type by its class."""
+    with _names_reader(tmp_path) as read:
+        assert read(1444340) == ("ret correct", 0)
+        assert read(1444340, "== 5", "== 10")[0] == "ret wrong"
+        assert read(205044) == ("ret correct", 0)
+        assert read(205044, "&dumpErrorToConsole", "&presentError") == ("ret wrong", 0)
+        labels, phantom = read(1087368)
+        assert set(labels.replace(",", "").split()[1::2]) == {"correct"} and not phantom
+        labels, _ = read(1087368, "_AnyTapGestureRecognizer@191005443", "Object")
+        assert labels.startswith("store wrong, store correct")
+
+
+def test_track_b_tells_a_constant_that_holds_true_from_one_that_holds_false(tmp_path):
+    """`const Endian{field_0x8: true}` names one of two constants that differ in nothing
+    but that field. With either taken for both, neither was found."""
+    with _track_b() as real:
+        import text
+        _rows, apps, _kept = _track_b_samples(real, tmp_path)
+        app = real.snap.load(os.path.join(apps, "fixture", "libapp.so"))
+        [ref] = [r for r, o in app.objects.items()
+                 if o[0] == "instance" and app.cids.get(o[1]) == "TickerModeData"]
+        read = text.Run.__new__(text.Run)
+        read.app = app
+        read.d = types.SimpleNamespace(attr=lambda f: (int(f[6:], 16) - 1,))
+        for a, b in itertools.product(("true", "false"), repeat=2):
+            said = ("const", "TickerModeData",
+                    (("field_0x8", ("name", a)), ("field_0xc", ("name", b))))
+            assert read.fits(ref, said) is ((a, b) == ("true", "false")), (a, b)
+        for dart, true, false in (("2.13.4", 9, 10), ("3.1.5", 10, 11), ("3.4.4", 11, 12),
+                                  ("3.12.2", 10, 11), ("3.13.0", 3, 2)):
+            assert real.snap.bool_refs(dart) == {true: "true", false: "false"}, dart
+        assert real.snap.bool_refs("4.0.0") == {}      # its list was not read
+
+
+def test_track_b_takes_a_slot_the_code_untags_for_a_smi(tmp_path):
+    """`String.get:first` loads the length as 32 bits and untags it: `sbfx x1, x0, #1,
+    #0x1f`. That word is a Smi and no raw one, so a text that says `== 1` for the word 2
+    is right."""
+    if not _unicorn_available():
+        _skip("track B runs the functions on the CPU, which needs unicorn")
+    with _track_b(unicorn=True) as real:
+        os.makedirs(tmp_path / "fixture")
+        shutil.copy(CLEAN, tmp_path / "fixture" / "libapp.so")
+        app = real.snap.load(str(tmp_path / "fixture" / "libapp.so"))
+        body = real.machine.Body(app, 0x7852c)
+        assert body.ins[0x78548].op == "w0, [x2, #7]"
+        runs, _stops = real.machine.runs(app, body, "fixture")
+        read = [t.kinds[at] for _w, t in runs for at in t.kinds
+                if at >> 32 == 5 and at & 0xF == 8]
+        assert len(read) == len(runs) and set(read) == {"c"}
+
+
+def test_track_b_tells_types_apart():
+    """What `const Type{"..."}` spells, against what the snapshot states."""
+    with _track_b():
+        import text
+        [said] = text.types_in("Map<String, List<int?>>")
+        assert said == ("Map", False, (("String", False, None),
+                                       ("List", False, (("int", True, None),))))
+        assert text.same_type(said, said)
+        for other in ("Map<String, List<int>>", "Map<String, List<int?>>?",
+                      "Map<int, List<int?>>", "Map<String>", "Set<String, List<int?>>"):
+            assert not text.same_type(said, text.types_in(other)[0]), other
+        # Through Dart 3.0 the vector of a type begins with its superclasses' own, which
+        # a text leaves out: a class takes the last ones, as many as it has names for.
+        import snap
+        held = types.SimpleNamespace(
+            type_args_flat=True, class_type_args={7: (90, 3), 8: (1, 1), 9: (None, 3)},
+            objects={50: ("TypeArgumentsCid", (3,), (0, 21, 22, 23)),
+                     90: ("TypeParametersCid", (), (91, 1, 1, 1))}, arrays={91: (31, 32)})
+        assert [snap.App._own(held, of, 50) for of in (7, 8, 9)] == [2, 0, 3]
+        held.type_args_flat = False
+        assert [snap.App._own(held, of, 50) for of in (7, 8, 9)] == [3, 3, 3]
+
+
+def test_track_b_leaves_a_statement_by_its_label(tmp_path):
+    """`L: if (..) {` with `break L;` in it. A label that is not there ends the run."""
+    with _names_reader(tmp_path) as read:
+        fine = ("throw correct, store correct, ret correct", 0)
+        got = read(1580416)
+        assert sorted(got[0].split(", ")) == sorted(fine[0].split(", ")) and got[1] == 0
+        assert "unknown" in read(1580416, "break L_0x181dc8;", "break L_0x1;")[0]
+
+
+def test_track_b_reads_the_float_helpers_and_the_number_in_a_box(tmp_path):
+    with _track_b() as real:
+        import text
+        rows, apps, _kept = _track_b_samples(real, tmp_path)
+        [(app, rows)] = real.load(rows, apps)
+        whole = real.spell.BODIES["jadart"](
+            os.path.join(_TRACK_B_SAMPLES, "jadart", "fixture"), rows, app.va)[162]
+        body = real.machine.Body(app, 364744)
+        runs = real.machine.runs(app, body, "fixture")[0]
+        at = "    var t2 = new Offset();\n"
+        for line, want in (("if (isInfinite(1.5)) {", "correct"),
+                           ("if (isFinite(1.5)) {", "missing"),
+                           ("if (float32(0.5) != 0.5) {", "correct"),
+                           ("if (float32(0.1) != 0.1) {", "missing")):
+            more = f"    {line}\n      return this;\n    }}\n"
+            assert whole.count(at) == 1
+            got = real.run_tool("jadart", body, runs, whole.replace(at, more + at), "M")
+            labels = real.label(app, runs, got)[0]
+            stores = [v for (k, _pc), v in labels.items() if k == "store"]
+            assert stores == [want] * 2, line
+        # One box, and the number in it is what the text must have right.
+        cpu = dict(raw=0x501, size=8, fp=False, smi=False,
+                   box=("double", text.bits(2.0)))
+        for held, right in ((2.0, True), (3.0, False)):
+            box = text.Box(0x501)
+            box.held = held
+            assert text.same(None, cpu, box) is right
+
+
+def test_the_benchmark_reads_labels_records_and_the_class_of_a_callee(tmp_path):
+    """Track A: `L: while (true) {` left by `break L;`, a record of two registers, of
+    which the first is x0, and `Matrix4#clone(`. Another class is another function."""
+    part = os.path.join("sources", "flutter", "src", "widgets", "framework.dart")
+    with open(os.path.join(_SAMPLES, "jadart", part)) as f:
+        text = f.read()
+    out = tmp_path / part
+    out.parent.mkdir(parents=True)
+
+    with _bench_without_a_cpu() as score:
+        def read(*changes):
+            new = text
+            for old, to in changes:
+                assert new.count(old) == 1, old
+                new = new.replace(old, to)
+            out.write_text(new)
+            return _read_a_sample(score, "jadart", root=str(tmp_path))[1][361]
+
+        fine = "call/36 correct, call/76 correct, ret correct"
+        loop = ("    while (true) {\n", "    L_0x9: while (true) {\n")
+        assert read() == fine
+        assert read(loop, ("== 0) break;", "== 0) break L_0x9;")) == fine
+        last = "      t9 -= 1;\n"
+        assert read(loop, (last, last + "      continue L_0x9;\n")) == fine
+        assert read(("return clone(x0).$1;", "return (clone(x0).$1, 7);")) == fine
+        assert read(("return clone(x0).$1;", "return (7, clone(x0).$1);")) \
+            == fine.replace("ret correct", "ret wrong")
+        call = "clone(t5)"
+        assert read((call, "Matrix4#clone(t5)")) == fine
+        assert "wrong" in read((call, "Vector3#clone(t5)"))
+
+
 def test_track_b_steps_real_functions_on_the_cpu(tmp_path):
     """The truth of track B, run and not recorded: the CPU does today what the samples
     say it did, the disassembly read as a text gives every event, and one event in ten
@@ -493,8 +801,11 @@ def test_track_b_steps_real_functions_on_the_cpu(tmp_path):
     if not _unicorn_available():
         _skip("track B runs the functions on the CPU, which needs unicorn")
     with _track_b(unicorn=True) as real:
+        import gzip
         import record
         import sheet
+        with gzip.open(os.path.join(_TRACK_B_NAMES, "cpu.json.gz"), "rt") as f:
+            names = json.load(f)
         rows, apps, kept = _track_b_samples(real, tmp_path, recorded=False)
         [(app, _rows)] = real.load(rows, apps)
         for r in rows:
@@ -511,6 +822,11 @@ def test_track_b_steps_real_functions_on_the_cpu(tmp_path):
         made = sum(p["nmut"] for p in cut.values())
         assert made and made == sum(v == "wrong" for p in cut.values()
                                     for v in p["labels"].values())
+        for r in json.load(open(os.path.join(_TRACK_B_NAMES, "rows.json"))):
+            body = real.machine.Body(app, r["pc"])
+            now = real.machine.runs(app, body, "fixture")[0]
+            then = record.load(app, body, names[str(r["id"])])
+            assert [t.events for _w, t in now] == [t.events for _w, t in then], r["name"]
         # The hand check draws the same events for whoever repeats it.
         drawn = [x[:4] for x in sheet.draw(per, all_, 6, 3)[0]]
         assert drawn == [x[:4] for x in sheet.draw(per, all_, 6, 3)[0]]
