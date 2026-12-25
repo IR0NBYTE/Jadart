@@ -37,6 +37,13 @@ recovered, so compare two exports only when the same version made both.
   `Zone._current@5048458` for `THR.field_0x78.field_0x6a1` (#699).
 - `xrefs FILE field Class.field` lists the functions that read a static field and the
   ones that write it (#699).
+- `selectors FILE sel_0x4def` lists the functions a virtual call with no name can land
+  on, and counts the cells of the dispatch table it cannot explain. It takes the call as
+  a line prints it, or a recovered name, and `--class NAME` says what one receiver runs.
+  `xrefs FILE function sel_0x4def` lists the calls. It ended with an error (#745).
+- `functions --uses TEXT` finds a function by what it does: the ones that load a string
+  or a constant with TEXT in it, or call a function so named. `--uses` twice asks for
+  both, and `--depth N` counts what the functions it calls use (#745).
 - The handler of a `try` prints as a catch entry, with the calls it covers and the
   exception and stack trace by name (#720).
 - A call whose arguments are not read says which constants its argument registers hold:
@@ -138,6 +145,12 @@ recovered, so compare two exports only when the same version made both.
 - `jadart serve` always stops when asked.
 - An address pasted without its `0x` is read as one where no function has that name, and
   a line says so (#713). `hook` does the same (#732).
+- On apps of Dart 2.13 to 2.15, `selectors` and the virtual callers of `functions` and
+  `xrefs` are read from the right cell. The table counts from zero there, so each cell
+  gave the function before its own (#745).
+- A virtual call whose selector offset takes more than 16 bits, as in an arm64 app of
+  18 MB, prints with its selector: `t14.sel_0x17d82(...)` or a name for `dispatch(t14,
+  ...)`. The virtual callers of `functions` and `xrefs` count it (#745).
 - `hook` and the exported symbols have the right entry of a function in an app of Dart
   2.13 to 2.18 on arm64 and arm. It was one instruction late (#712).
 - The script of `symbols --format r2` works in radare2 5.5.0. It refused every binary

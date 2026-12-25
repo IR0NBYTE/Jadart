@@ -1460,8 +1460,7 @@ def test_a_selector_offset_the_pass_cannot_add_up_names_no_selector():
 def test_a_selector_offset_in_one_step_or_two_guard():
     """A guard: these already printed the offset the machine uses, or none. An immediate
     as written, a constant moved into a register and added, a copy of the class id,
-    which is offset zero; and an offset made by two subtractions, or by a constant
-    built with `movk`, has no selector."""
+    which is offset zero; and an offset made by two subtractions has no selector."""
     def call(*mid):
         return _lift_rows(_dispatch_rows(*mid))
     declined = ["var t0 = dispatch(...);   // virtual dispatch", "return t0;"]
@@ -1474,8 +1473,35 @@ def test_a_selector_offset_in_one_step_or_two_guard():
         "return x2.sel_m0x1234(...);"]
     assert call(("mov", "x30, x0")) == ["return x2.sel_0x0(...);"]
     assert call(("sub", "x30, x0, #1, lsl #12"), ("sub", "x30, x30, #0x234")) == declined
-    assert call(("mov", "x17, #0x48e9"), ("movk", "x17, #1, lsl #16"),
-                ("add", "x30, x0, x17")) == declined
+
+
+def test_a_selector_offset_past_sixteen_bits_is_read_from_its_two_halves():
+    """The table of a large app has more than 65,536 cells, and an offset past that is a
+    `mov` and a `movk`. Such a call printed as `dispatch(...)`, thousands of them in an
+    app of 18 MB, and no command counted them as calls of their selector (#745). A `movk`
+    on its own, or of another shape, still names nothing."""
+    from jadart.callgraph import _dispatch_values
+    from jadart.disasm import A64Words
+
+    def call(*mid):
+        return _lift_rows(_dispatch_rows(*mid))
+    declined = ["var t0 = dispatch(...);   // virtual dispatch", "return t0;"]
+    lo, hi, add = ("mov", "x17, #0x7d82"), ("movk", "x17, #1, lsl #16"), (
+        "add", "x30, x0, x17")
+    assert call(lo, hi, add) == ["return x2.sel_0x17d82(...);"]
+    assert call(lo, hi, ("sub", "x30, x0, x17")) == ["return x2.sel_m0x17d82(...);"]
+    assert call(("mov", "x17, #-0x235"), ("movk", "x17, #0xfffe, lsl #16"), add) == [
+        "return x2.sel_m0x10235(...);"]
+    for mid in ((hi, add), (lo, ("mov", "x17, x3"), hi, add),
+                (lo, ("movk", "x17, #1, lsl #8"), add),
+                (lo, ("movk", "x17, x1, lsl #16"), add),
+                (lo, ("movk", "w17, #1, lsl #32"), add)):
+        assert call(*mid)[-2:] == declined, mid
+    # movz x17, #0x7d82; movk x17, #1, lsl #16, and the first with a movk of x16
+    words = lambda *ws: A64Words(b"".join(w.to_bytes(4, "little") for w in ws))
+    got = _dispatch_values(words(0xd28fb051, 0xf2a00031), 0, 2)
+    assert {0x7d82, 0x17d82, -0x17d82} <= got
+    assert 0x17d82 not in _dispatch_values(words(0xd28fb051, 0xf2a00030), 0, 2)
 
 
 #: The rows that end a dispatch call once the row is in x30.

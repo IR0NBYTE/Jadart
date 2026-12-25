@@ -141,7 +141,8 @@ class BenchAccount {
   prints an overview of the pool. A pattern no string contains is exit code 1.
 - `constants` prints the constant lists in the object pool with their elements, and
   `constants @0xOFF` one of them.
-- `selectors` prints the virtual call offsets that have a name.
+- `selectors` prints the virtual call offsets that have a name, and `selectors FILE
+  SELECTOR` what a call through one can land on ([below](#what-a-virtual-call-can-reach)).
 
 ## Functions
 
@@ -161,6 +162,34 @@ and `vin` the number of virtual call sites that could reach the function. `-s` s
 `-l` groups by library, `-v` adds the library, `--named` and `--anonymous` filter. After
 a `--sigs` pass, `--anonymous` is what no reference could name: the code written for
 this app.
+
+### Finding a function by what it does
+
+An obfuscated build drops the names of functions and keeps the strings: the app's own,
+and the error messages and channel names of Dart and Flutter, which say what the library
+code around them is. `--uses TEXT` keeps the functions that load a string or a constant
+with TEXT in it, or call a function so named. `--uses` given twice asks for both, and
+`--depth N` counts what the functions it calls use, up to N direct calls away. Which
+function decodes base64 into text?
+
+```
+$ jadart functions obfuscated.so --uses "multiple of four" --uses utf-8 --depth 3
+// 8188 code ranges  snapshot 236  shared 2  roots 85  anonymous 7865
+// address = 0xb6a80 (_kDartIsolateSnapshotInstructions) + pc_offset
+// 1 match the filter
+// what a call through the dispatch table or a register may reach is not followed, so others may use it
+address           size  calls    in   vin  name
+0x158cec           272      5     1     -  sub_0x158cec
+    through sub_0x158dfc, sub_0x1cbebc, sub_0x1cbf9c: loads "Invalid length, must be multiple of four"  pool_0x6b10
+    through sub_0xbd734, sub_0x1cd248, sub_0x1cd2d4: loads "Invalid UTF-8 byte"  pool_0x700  and 1 more
+```
+
+The nearest use comes first, and the line under a function is the way to it. TEXT is
+found in any case, and as `strings -g` prints it. With `--sigs` the names of a signature
+file count too. What a virtual call may reach is not followed: it would give a function
+the uses of every override. So a function that is listed has the instructions, and one
+that is not may still do it. No match is exit code 1, with how many functions use each
+TEXT. With `-j` each function has `uses`, one list per TEXT.
 
 ## One function
 
@@ -219,6 +248,8 @@ For a function, virtual call sites are listed apart from direct ones, with the n
 of implementations of that selector. One implementation means the site can only land
 there; eighteen means the receiver's class decides at run time.
 
+`xrefs FILE function sel_0x4def` lists the calls through a selector that has no name.
+
 A string can match and have no load the scan sees, when a closure or a value built at
 run time reaches it. The output ends with how many there are and `-j` lists them under
 `unloaded`.
@@ -253,6 +284,56 @@ binary.
 ```
 jadart xrefs libapp.so function benchRunAll --graph --dot | dot -Tsvg > calls.svg
 ```
+
+## What a virtual call can reach
+
+A body prints a virtual call whose selector has no name as `t1.sel_0x4def(a1)`.
+`selectors` takes that spelling, the whole call, or a recovered name, and lists the
+functions the call can land on, on arm64 and x86_64:
+
+```
+$ jadart selectors libapp.so sel_m0xe6c
+// sel_m0xe6c: selector_offset=404, call-site imm=-3692, no name recovered
+// functions of 2 names may be here: selectors whose classes never meet can share an offset,
+//   and the call does not say which it is
+  get:length  (19 functions)
+    0x2959e0       80 bytes  ListQueue.get:length  dart:collection  for 1 class
+    0x295a30       216 bytes  SubListIterable.get:length  dart:_internal  for 1 class
+    ...
+  perform  (3 functions)
+    0x296acc       116 bytes  _DelayedData@5048458.perform  dart:async  for 1 class
+    ...
+// 840 classes have a function at this offset; 94 of them run one listed here
+// 488 run one that fits another offset, so it is most likely not this call's
+// 258 run one nothing explains: another selector's, or this one's under a name that was dropped
+//   (of functions with the same code the snapshot may keep one). `-j` lists their code, and
+//   `--class NAME` says what an object of one class runs
+// 141 calls in 107 functions go through it; `jadart xrefs FILE function sel_m0xe6c` lists them
+```
+
+The call jumps to the cell of the dispatch table at the receiver's class id plus the
+offset, so the filled cells of the classes that can have an instance are everything it
+can reach. Each is in one of the three counts:
+
+- **Listed**: a function that fits this offset, in the row of its own class or of one
+  under it. This is more than one call can reach. Two selectors can share an offset, and
+  the receiver's type rules out most classes, but the binary states neither.
+- **Fits another offset**: the table is packed, and most cells at an offset belong to
+  other selectors. The function in the cell fits one other offset and no more. That is
+  strong and not proof: two functions with the same code are one body, and the snapshot
+  may hold only one of the two. A cell under a class that defines a listed function is
+  this selector's own, and counts as unexplained.
+- **Unexplained**: no function the snapshot holds explains the cell. An obfuscated build
+  has many, since most of its Function objects are gone.
+
+`--class NAME` reads the cells of one class and of the classes that extend, mix in or
+implement it, which answers a call whose receiver you know:
+`selectors libapp.so sel_m0xe6c --class List`. A name that
+no call goes through is said to be a possible chance fit. `--sigs FILE` names the code of
+the cells. With `-j` each match has `functions`, `cells` with the counts, `call_sites`,
+and under `other_code` the code of every cell that is not listed, with its classes. Exit
+code 1 means that no call goes through the selector or that no selector has the name, and
+2 that the spelling is not one.
 
 ## Native code: `ffi`
 

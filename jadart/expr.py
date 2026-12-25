@@ -20944,6 +20944,22 @@ def header_parts(word: int):
             (word >> 8) & ((1 << _T.size_bits) - 1))
 
 
+def _movk(old: int, ops):
+    """What `movk ops[0], #imm, lsl #n` leaves in a register that holds `old`, signed as
+    a 64-bit value, or None where the row has another form."""
+    imm, at = _imm(ops[1]) if len(ops) > 1 else None, 0
+    if len(ops) == 3 and ops[2][:5] == "lsl #":
+        at = _imm(ops[2][4:])
+    elif len(ops) != 2:
+        return None
+    wide = ops[0][:1] == "x"
+    if imm is None or at not in ((0, 16, 32, 48) if wide else (0, 16)):
+        return None
+    v = (old & ~(0xffff << at) | (imm & 0xffff) << at) & (
+        0xffffffffffffffff if wide else 0xffffffff)
+    return v - (1 << 64) if v >> 63 else v
+
+
 def detect_dispatch(dis) -> dict:
     """Map each X21 dispatch-table `blr` address -> (receiver | None, offset | None).
 
@@ -21040,6 +21056,15 @@ def detect_dispatch(dis) -> dict:
                     fact[dst] = (_F_DISP, (f[1], 0))
                 elif f[0] == _F_DISP or f[0] == _F_DTARGET:
                     fact[dst] = f
+            continue
+        if mn == "movk":
+            # The second half of a constant past 16 bits: `mov x17, #0x7d82; movk x17,
+            # #1, lsl #16` is 0x17d82. A table of more than 65,536 cells has such
+            # selectors, and only the sixteen bits it names change.
+            f = fact.pop(dst, None)
+            got = _movk(f[1], ops) if f is not None and f[0] == _F_IMM else None
+            if got is not None:
+                fact[dst] = (_F_IMM, got)
             continue
         if (mn == "add" or mn == "sub") and len(ops) >= 3:
             fs = fact.get(canon(ops[1]))
