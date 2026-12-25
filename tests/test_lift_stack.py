@@ -1094,7 +1094,7 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
                  ("cmp", "x19, #1"), ("b.eq", "@out"), ("bl", "#0x100"),
                  ("ldur", "x6, [x29, #-8]"), ("sub", "x19, x19, #1"),
                  ("tbz", "x19, #63, @top"), ("ret", ""), "out",
-                 ("stur", "x6, [x2, #95]")])[-2] == "x2.field_0x60 = t2;"   # (#574)
+                 ("stur", "x6, [x2, #95]")])[-2] == "t2.field_0x60 = t3;"   # (#743)
     # q1 of a pair sits 16 bytes on, and 8 bytes into q0 is no slot, so the load names
     # the read rather than keeping d3 (#198).
     assert lift([("stp", "q0, q1, [x29, #-0x20]"), ("ldur", "d3, [x29, #-0x18]"),
@@ -1230,9 +1230,9 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
     got = lift(frame(0x10, ("str", "x5, [x15]"), "top", ("ldr", "x3, [x15]"), *keep,
                       ("stur", "x6, [x29, #-0x10]"), ("cbnz", "x4, @top")))
     assert lost(got), got
-    assert lift(loop(("bl", "#0x100")) + [("mov", "x6, x30"),
-                                          ("stur", "x6, [x2, #7]")])[-2] == (
-        "x2.field_0x8 = x30;")                          # LR after a loop that calls
+    # LR after a loop that calls is what the call left (#743).
+    got = lift(loop(("bl", "#0x100")) + [("mov", "x6, x30"), ("stur", "x6, [x2, #7]")])
+    assert got[-2] == "t1.field_0x8 = t2;" and "t2 = x30_unknown;" in got, got
     # The call's own number moves: it declares each clobbered register it left live
     # first (#176), so match the shape rather than the number.
     assert any(re.fullmatch(r"var t\d+ = sub_0x200\(\.\.\.\);", ln) for ln in lift(
@@ -1242,7 +1242,7 @@ def test_a_slot_or_lr_a_write_changed_out_of_sight_reads_as_changed():
                       "top", ("cbz", "x9, @out"), ("bl", "#0x200"),
                       ("str", "x7, [x15, #8]"), ("ldur", "x6, [x29, #-8]"),
                       ("cbnz", "x4, @top"), ("ret", ""), "out",
-                      ("stur", "x6, [x2, #7]")))[-2] == "x2.field_0x8 = t1;"   # (#574)
+                      ("stur", "x6, [x2, #7]")))[-2] == "t1.field_0x8 = t2;"   # (#743)
     # A slot that starts below a push and ends in it; and what a call takes off the stack
     # before a loop, which a call in the loop takes, as `_drop_outgoing` has it.
     got = lift(frame(0x10, ("stur", "x0, [x29, #-0x14]"), ("str", "x1, [x15]"),

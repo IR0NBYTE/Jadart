@@ -892,12 +892,10 @@ def test_dominance_costs_the_same_per_instruction_at_any_length():
     the lower: 42 million steps for 500 loops in a row and 13 s at 1,000 (#282). Counted,
     not timed: each lookup on a forest dominator_forest builds, per instruction, at 30
     loops and at 120. Walking, four times the loops cost about sixteen times as many
-    lookups per instruction; numbered, about as many. So too the blocks `_own_written`
-    is handed: gathered per loop, each loop's region held every block it dominates, and
-    folded up the tree each block is handed once."""
+    lookups per instruction; numbered, about as many."""
     from jadart import cfg, expr
     from jadart.expr import lift_function
-    looks, handed = [0], [0]
+    looks = [0]
 
     class Counted(dict):
         def get(self, k, d=None):
@@ -912,15 +910,11 @@ def test_dominance_costs_the_same_per_instruction_at_any_length():
             looks[0] += 1
             return dict.__contains__(self, k)
 
-    forest, own = cfg.dominator_forest, expr.Lifter._own_written
+    forest = cfg.dominator_forest
 
     def counted(*args, **kw):
         idom, order, trees = forest(*args, **kw)
         return Counted(idom), order, trees
-
-    def own_written(self, nodes):
-        handed[0] += len(nodes)
-        return own(self, nodes)
 
     def per_instruction(n, nested):
         if nested:
@@ -933,19 +927,16 @@ def test_dominance_costs_the_same_per_instruction_at_any_length():
                 rows += [("add", "x2, x2, #1"), ("cmp", "x2, x1"),
                          ("b.lt", f"#{len(rows) * 4:#x}")]
         rows.append(("ret", ""))
-        looks[0] = handed[0] = 0
+        looks[0] = 0
         lift_function([(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)])
-        return looks[0] / len(rows), handed[0] / len(rows)
+        return looks[0] / len(rows)
     expr.dominator_forest = cfg.dominator_forest = counted
-    expr.Lifter._own_written = own_written
     try:
         for nested in (False, True):
             small, large = per_instruction(30, nested), per_instruction(120, nested)
-            assert large[0] < 2 * small[0], ("lookups", nested, small, large)
-            assert large[1] < 2 * small[1], ("blocks written", nested, small, large)
+            assert large < 2 * small, ("lookups", nested, small, large)
     finally:
         expr.dominator_forest = cfg.dominator_forest = forest
-        expr.Lifter._own_written = own
 
 
 def test_dominators_cost_the_same_per_instruction_at_any_length():

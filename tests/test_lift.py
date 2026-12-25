@@ -803,7 +803,7 @@ def test_dominance_by_numbers_answers_what_the_walk_up_idom_did():
     numbers to the walk: on each graph of _graphs_282, `_dominates` agrees with
     `_dominators` on every ordered pair of blocks, a block in no tree and an address
     that is no block among them; and with the lifter's numbering turned off, which is
-    the walk as main had it, the loop bodies, trips, regions, join kills, structure and
+    the walk as main had it, the loop bodies, trips, join kills, structure and
     lifted lines are the same. A numbering that is no forest is refused. `structure`
     keeps no walk: the forest it numbers is always one, so its numbering stays on."""
     from jadart import cfg, expr
@@ -833,7 +833,7 @@ def test_dominance_by_numbers_answers_what_the_walk_up_idom_did():
             got = {"stmts": structure(blocks, entry, orphans=True, entries=roots),
                    "lines": lift_function(ann, mono=mono) if tier3 else None}
             for h in sorted(blocks):
-                got[h] = (lf._back_loop(h), lf._trip_nodes(h), lf._region_written(h),
+                got[h] = (lf._back_loop(h), lf._trip_nodes(h),
                           lf._join_kill(h), lf._join_kill(h, entry=True))
             asked = sorted(blocks) + [None, max(blocks) + 4096]
             got["pairs"] = {(a, b): lf._dominates(a, b) for a in asked for b in asked}

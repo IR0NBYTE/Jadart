@@ -103,6 +103,10 @@ recovered, so compare two exports only when the same version made both.
 
 ### Fixed
 
+- A register that a call in a loop spoils no longer prints after the loop as the value
+  the function was entered with: `return x3;` where the code returns what it had put in
+  x3 before the loop. It is a local now, `t1`, and `x3_unknown` once a call was made. The
+  benchmark's generated programs found it, and the code of the test app has none (#743).
 - The same binary prints the same text in every run (#596).
 - A code body that several functions share is no longer named after one of them. It is
   `shared_0x...` where they do not agree, and `lift`, `xrefs`, `functions` and the

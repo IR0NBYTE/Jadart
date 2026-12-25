@@ -399,11 +399,13 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     # out, and the store says it where main said a bare x7 that read as the entry value
     # (#176). The carry starts from nothing: the `umulh` writes x7 before any line at
     # the head reads it, and `var t2 = x7;` was a dead store of the bare register
-    # (#504). x8 the callee preserves, so the goto's target still reads it bare and
-    # carries nothing for x7.
-    m = re.search(r"x2\.field_0x60 = (t\d+);", "\n".join(body))
+    # (#504). x8 and the base x2 are what they were on entry until the first call, and
+    # what a call left from then on, so the loop carries them too (#743).
+    m = re.search(r"t2\.field_0x60 = (t\d+);", "\n".join(body))
     assert m and f"var {m.group(1)};" in body, body
-    assert "x2.field_0x68 = x8;" in body, body
+    m = re.search(r"t2\.field_0x68 = (t\d+);", "\n".join(body))
+    assert m and f"var {m.group(1)} = x8;" in body and "var t2 = x2;" in body, body
+    assert f"{m.group(1)} = x8_unknown;" in body and "t2 = x2_unknown;" in body, body
     # A join in the loop that names it starts from what the trip before left there, so
     # the loop carries it: `t1 = x7;` was the x7 the function came in with (#425). The
     # declaration is at the TOP here, not inside the loop: the goto target reads it after
@@ -482,10 +484,11 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
         """The store reads the register: bare, or under a name the loop sets on its way
         round where a trip writes it (#468), and not the value from before the loop."""
         body = reload(mid, *more, whole=True, **kw)
-        m = re.fullmatch(r"x2\.field_0x60 = ([xd]6|t\d+);", body[-2])
+        m = re.fullmatch(r"[xt]2\.field_0x60 = ([xd]6|t\d+);", body[-2])
         return m is not None and (m.group(1)[0] != "t" or any(
             ln.startswith(m.group(1) + " = ") for ln in body))
-    assert reload([("ldur", "x6, [x29, #-8]")]) == "x2.field_0x60 = 5;"
+    # t2 is the x2 of the entry until the call, and what that left from then on (#743).
+    assert reload([("ldur", "x6, [x29, #-8]")]) == "t2.field_0x60 = 5;"
     # The base is a name here: this trip's `ldur x2` is the loop's own write, so after
     # the loop the machine holds the slot's value and not the x2 the function came in
     # with (#208). The VALUE, the 5 the slot holds, is what this asserts.
@@ -496,10 +499,10 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
                    ("sturb", "w0, [x29, #-9]"), ("sturh", "w0, [x29, #-0xa]"),
                    ("stur", "w0, [x29, #-0xc]"), ("stur", "x0, [x29]")):
         assert reload([beside, ("ldur", "x6, [x29, #-8]")]) == (
-            "x2.field_0x60 = 5;"), beside
+            "t2.field_0x60 = 5;"), beside
     double = [("fmov", "d6, #1.0"), ("stur", "d6, [x29, #-8]")]
     assert reload([("ldur", "d6, [x29, #-8]")], pre=double, reg="d6") == (
-        "x2.field_0x60 = 1.0;")
+        "t2.field_0x60 = 1.0;")
     # Not where the trip stores to any byte of the slot, or through an index; reloads it
     # from another slot, whole or in a 128-bit load; writes it after the reload; reloads
     # only half of it; moves FP; or does not reload it at all.
@@ -548,7 +551,9 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
                  ("bl", "#0x100"), ("b", "#0x14"), ("ret", ""), ("sub", "x19, x19, #1"),
                  ("tbz", "x19, #63, #0xc"), ("ret", ""), ("stur", "x6, [x2, #95]"),
                  ("ret", "")])
-    assert "x2.field_0x60 = x6;" in body, body
+    # It holds the 5 until the call is made, and what the call left after that (#743).
+    assert "t2.field_0x60 = t3;" in body and "var t3 = 5;" in body, body
+    assert "t6 = x6_unknown;" in body and "t3 = t6;" in body, body
     # Nor where the value is spelled with a register or reads memory: the slot holds
     # `x6 + 1` from before a call took x6 and the register the same text from after,
     # or the field, which a store in the loop changes and the reload does not.
@@ -563,9 +568,9 @@ def test_a_goto_out_of_a_loop_hands_on_what_the_last_trip_left():
     # `ret`s read the last call's result, the loop's or the one before it, under the
     # name the loop carries it out as, where they read the x0 the function came in
     # with (#574).
-    assert "var t5 = x6_unknown + 1;" in body and body.count("t5 = x6 + 1;") == 1, body
-    assert body[-3:] == ["L_0x30:", "x2.field_0x60 = t5;", "return t3;"], body
-    assert "var t3 = t2;" in body and body.count("t3 = t7;") == 2, body
+    assert "var t6 = x6_unknown + 1;" in body and body.count("t6 = x6 + 1;") == 1, body
+    assert body[-3:] == ["L_0x30:", "t5.field_0x60 = t6;", "return t3;"], body
+    assert "var t3 = t2;" in body and body.count("t3 = t8;") == 2, body
     # The slot may hold a read of memory where a trip stores to memory. A store to the
     # field read names the read where it is saved, before the loop (#481), and one to
     # another field, as here, leaves it as it was. The store after the loop printed
@@ -1914,7 +1919,8 @@ def test_a_branch_on_a_register_a_loop_lost_says_so_where_no_name_is_set():
     assert "? == 0" in said and "t0 == 0" in said, said
     got = _lift_rows([("mov", "x9, #3"), ("bl", "#0x100"), ("sub", "x9, x9, #1"),
                       ("cbnz", "x9, #0x4"), ("stur", "x5, [x7, #0xb]"), ("ret", "")])
-    assert "x7.field_0xc = x5;" in got, got
+    # The call left x5 and x7, and neither is the entry's (#743).
+    assert "t2.field_0xc = t1;" in got and "t2 = x7_unknown;" in got, got
 
 
 def test_naming_what_a_row_of_loops_left_takes_two_walks_at_any_length():
@@ -3354,6 +3360,49 @@ def test_a_call_result_carried_out_of_a_loop_is_what_the_code_after_reads():
     assert got[-1] == "return foo(t0);" and "t0 = t2;" in got, got
 
 
+def test_a_register_a_call_in_a_loop_spoils():
+    """`mov x3, x19`, a loop that calls, and `mov x0, x3` after it printed `return x3;`:
+    the x3 the function came in with, dead since the first row. The CPU returns x19 where
+    the loop runs no trip, and what the call left where it runs one (#743). The loop
+    carries the register, as it does one its own rows write."""
+    loop = "O:\ncbz x23, E\nsub x23, x23, #1\nbl #0x900\nb O\nE:\n"
+    got = _lift_485("mov x3, x19\n" + loop + "mov x0, x3\nret\n")
+    assert "var t1 = x19;" in got and "t1 = x3_unknown;" in got, got
+    assert got[-1] == "return t1;", got
+    # The entry's own value has a name of its own as well: it does not outlive a call.
+    got = _lift_485(loop + "mov x0, x3\nret\n")
+    assert "var t1 = x3;" in got and got[-1] == "return t1;", got
+    # A double, a base, a branch.
+    got = _lift_485("fmov d1, d2\n" + loop + "fmov d0, d1\nret\n")
+    assert "var t0 = d2;" in got and "t0 = d1_unknown;" in got, got
+    assert got[-1] == "return t0;", got
+    got = _lift_485("mov x3, x19\n" + loop + "str x20, [x3, #7]\nret\n")
+    assert any(re.fullmatch(r"t\d+\.field_0x8 = x20;", ln) for ln in got), got
+    got = _lift_485("mov x3, x19\n" + loop + "cbz x3, G\nmov x0, #1\nret\nG:\n"
+                    "mov x0, #3\nret\n")
+    assert "if (t1 != 0) {" in got, got
+    # A register no call spoils and no row writes keeps its name.
+    got = _lift_485(loop + "mov x0, x20\nret\n")
+    assert got[-1] == "return x20;", got
+
+
+def test_a_register_an_inner_loop_spoils_goes_round_the_outer_one():
+    """The two programs of `bench/` that found it. In the first the text returned `x3`
+    where the CPU has x19; in the second the outer loop took `x6`, the entry's, into its
+    second trip where the CPU still has the x25 of before the loop (#743)."""
+    inner = ("I:\ncbz x25, D\nsub x25, x25, #1\ncbnz x1, I\nbl #0x900\nb I\nD:\nb O\n"
+             "E:\n")
+    got = _lift_485("mov x3, x19\nO:\ncbz x24, E\nsub x24, x24, #1\nand x25, x24, #3\n"
+                    + inner + "mov x0, x3\nret\n")
+    assert "return x3;" not in got and re.fullmatch(r"return t\d+;", got[-1]), got
+    name = got[-1][len("return "):]
+    assert f"var {name[:-1]} = x19;" in got, got
+    got = _lift_485("mov x6, x19\nO:\ncbz x24, E\nsub x24, x24, #1\nadd x20, x20, x6\n"
+                    "and x25, x24, #3\n" + inner + "mov x0, x20\nret\n")
+    assert not [ln for ln in got if re.search(r"\bx6\b", ln)], got
+    assert "t9 = x6;" not in got and any(ln.endswith("= x6_unknown;") for ln in got), got
+
+
 def test_a_call_result_made_in_an_inner_loop_is_carried_out_of_both():
     """A call in an inner loop, its result read after the outer one: the inner loop
     carried nothing out and the outer one nothing round, and the `return` read x0 as
@@ -3361,8 +3410,10 @@ def test_a_call_result_made_in_an_inner_loop_is_carried_out_of_both():
     got = _lift_485("mov x19, #2\nL1:\ncbz x19, L4\nsub x19, x19, #1\nmov x23, x2\n"
                     "L2:\ncbz x23, L3\nsub x23, x23, #1\nbl CALL\nb L2\nL3:\nb L1\n"
                     "L4:\nret\n")
-    assert "var t0 = x0;" in got and "t3 = t0;" in got and "t6 = foo(...);" in got, got
-    assert "t3 = t6;" in got and "t0 = t3;" in got and got[-1] == "return t0;", got
+    assert "var t0 = x0;" in got and "t3 = t0;" in got and "t7 = foo(...);" in got, got
+    # The x2 the outer loop reads on each trip is the entry's until a call is made (#743).
+    assert "t2 = t4;" in got and "t4 = x2_unknown;" in got and "var t5 = t2;" in got, got
+    assert "t3 = t7;" in got and "t0 = t3;" in got and got[-1] == "return t0;", got
 
 
 def test_a_double_a_call_in_a_loop_returns_is_carried_out_of_it():
