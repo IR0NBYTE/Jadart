@@ -1814,6 +1814,7 @@ def test_the_direct_calls_to_a_function_bound_what_it_is_handed(monkeypatch):
     """#571: make_return_resolver's `handed`. A call that leaves nothing in x3 says the
     function it calls takes no third argument, whatever its other calls leave there."""
     _needs_capstone()
+    import jadart.disasm
     from jadart.expr import make_return_resolver
     F, G, NOP, RET = 0x00, 0x40, 0xD503201F, 0xD65F03C0
     USE = 0xAA0003E9                               # mov x9, x0: G hands back no double
@@ -1873,6 +1874,63 @@ def test_the_clean_fixtures_functions_say_what_they_are_handed():
                 assert not whole or got[0] >= 1, kinds
             seen.add(got)
         assert (len(seen) > 5) == whole, seen
+
+
+def test_the_first_function_asked_about_is_the_one_answered_for():
+    """EntryNames._run_as works its table out when it is first asked, and the loop that
+    does so wrote over the address it was asked for: the first answer was the last
+    function's of the binary. So `jadart lift` of one function, or the first body a
+    process of an export lifts, could print an argument list nothing proves:
+    `a3.skip(a4)` for `a3.skip(...)`."""
+    _needs_capstone()
+    from jadart.disasm import load_instructions
+    from jadart.expr import make_arity_resolver
+    from jadart.program import EntryNames
+    image, fr, hdr = load_instructions(CLEAN)
+
+    def fresh():
+        arity = make_arity_resolver(image)
+        EntryNames(image, fr, hdr.epoch, arity)
+        return arity
+    warm = fresh()
+    warm.entered(image.pcs[-1])
+    pcs = image.pcs[::len(image.pcs) // 12]
+    want = [(warm.entered(pc), warm.alone(pc)) for pc in pcs]
+    assert len(set(want)) > 2
+    assert [fresh().entered(pc) for pc in pcs] == [w[0] for w in want]
+    assert [fresh().alone(pc) for pc in pcs] == [w[1] for w in want]
+
+
+def test_what_a_function_is_handed_hangs_on_no_question_before(monkeypatch):
+    """`handed` reads the first _MAX_SITES callers of a function. It counted a later one
+    as well where another question had read that caller, so a body printed one list or
+    another by what was lifted before it."""
+    _needs_capstone()
+    import jadart.disasm
+    from jadart import expr
+    F, G, H, NOP, RET = 0x00, 0x40, 0x60, 0xD503201F, 0xD65F03C0
+    USE, X1, X2, X3 = 0xAA0003E9, 0xD2800021, 0xD2800022, 0xD2800023
+    words, ranges = {}, []
+
+    def put(at, ws):
+        words.update({at + 4 * i: w for i, w in enumerate(ws)})
+        ranges.append((at, 4 * len(ws), 7))
+    bl = lambda at, to: 0x94000000 | ((to - at) // 4) & 0x3FFFFFF
+    for at in (F, G, H):
+        put(at, [NOP, RET])
+    put(0x80, [bl(0x80, G), USE, X1, X2, bl(0x90, F), RET])
+    put(0xc0, [bl(0xc0, G), USE, X2, X3, bl(0xd0, F), bl(0xd4, H), RET])
+    ar = _ar_571()
+    ar.receiver = lambda pc: True
+    monkeypatch.setattr(jadart.disasm, "function_name_by_pc", lambda image, fr: {})
+    fr = types.SimpleNamespace(functions=[(7, 0, 0, 0)])
+    ask = lambda: expr.make_return_resolver(_image_502(words, list(ranges)), fr).handed
+    assert ask()(F, ar, {}) == (0, 0)              # both callers, and the second says x1
+    monkeypatch.setattr(expr, "_MAX_SITES", 1)
+    assert ask()(F, ar, {}) == (2, 0)
+    later = ask()
+    later(H, ar, {})                               # reads the second caller of F
+    assert later(F, ar, {}) == (2, 0)
 
 
 def test_no_walk_changes_what_the_next_is_handed():
