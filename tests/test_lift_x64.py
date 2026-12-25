@@ -571,17 +571,20 @@ def test_x64_lea_of_a_number_into_a_32_bit_register_has_no_sign():
     number with `mov`, so this is a body somebody else made, and it reads as what the
     machine does. Each case is stepped on the CPU where there is one."""
     _needs_capstone()
-    cases = (("8d0425f8ffffffc3", "lea eax, [-8]; ret", 0xFFFFFFF8),
-             ("8d042500000080c3", "lea eax, [0x80000000]; ret", 0x80000000),
-             ("8d042578563412c3", "lea eax, [0x12345678]; ret", 0x12345678),
-             ("488d0425f8ffffffc3", "lea rax, [-8]; ret", 0xFFFFFFFFFFFFFFF8))
-    for code, asm, want in cases:
-        assert _x64_lift(code) == f"return {want:#x};", asm
+    cases = (("8d0425f8ffffffc3", "lea eax, [-8]; ret", 0xFFFFFFF8, -4),
+             ("8d042500000080c3", "lea eax, [0x80000000]; ret", 0x80000000, -0x40000000),
+             ("8d042578563412c3", "lea eax, [0x12345678]; ret", 0x12345678, 0x91A2B3C),
+             ("488d0425f8ffffffc3", "lea rax, [-8]; ret", 0xFFFFFFFFFFFFFFF8, None))
+    # The note is the Smi whose word the low half is, its sign with it (#742). A word of
+    # more than four bytes is none.
+    for code, asm, want, smi in cases:
+        note = "" if smi is None else f"   // {smi} if Smi"
+        assert _x64_lift(code) == f"return {want:#x};{note}", asm
     if not _unicorn_available():
         return
     import unicorn
     from unicorn import x86_const as x
-    for code, asm, want in cases:
+    for code, asm, want, _smi in cases:
         raw = bytes.fromhex(code)
         mu = unicorn.Uc(unicorn.UC_ARCH_X86, unicorn.UC_MODE_64)
         mu.mem_map(0x10000, 0x1000)
@@ -773,88 +776,109 @@ def test_x64_a_jump_reads_the_flags_the_row_before_it_left():
             ("4839f77506b801000000c3b802000000c3",
              "cmp rdi, rsi; jne 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi == rsi) { return 1; } else { return 2; }"),
+             "if (rdi == rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77c06b801000000c3b802000000c3",
              "cmp rdi, rsi; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi >= rsi) { return 1; } else { return 2; }"),
+             "if (rdi >= rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77e06b801000000c3b802000000c3",
              "cmp rdi, rsi; jle 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi > rsi) { return 1; } else { return 2; }"),
+             "if (rdi > rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77f06b801000000c3b802000000c3",
              "cmp rdi, rsi; jg 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi <= rsi) { return 1; } else { return 2; }"),
+             "if (rdi <= rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77d06b801000000c3b802000000c3",
              "cmp rdi, rsi; jge 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi < rsi) { return 1; } else { return 2; }"),
+             "if (rdi < rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77206b801000000c3b802000000c3",
              "cmp rdi, rsi; jb 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi u>= rsi) { return 1; } else { return 2; }"),
+             "if (rdi u>= rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77606b801000000c3b802000000c3",
              "cmp rdi, rsi; jbe 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi u> rsi) { return 1; } else { return 2; }"),
+             "if (rdi u> rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77706b801000000c3b802000000c3",
              "cmp rdi, rsi; ja 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi u<= rsi) { return 1; } else { return 2; }"),
+             "if (rdi u<= rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77306b801000000c3b802000000c3",
              "cmp rdi, rsi; jae 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi u< rsi) { return 1; } else { return 2; }"),
+             "if (rdi u< rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77806b801000000c3b802000000c3",
              "cmp rdi, rsi; js 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if ((rdi - rsi) >= 0) { return 1; } else { return 2; }"),
+             "if ((rdi - rsi) >= 0) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77006b801000000c3b802000000c3",
              "cmp rdi, rsi; jo 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (!(?)) { return 1; } else { return 2; }"),
+             "if (!(?)) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f77a06b801000000c3b802000000c3",
              "cmp rdi, rsi; jp 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (!(?)) { return 1; } else { return 2; }"),
+             "if (!(?)) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4885f77406b801000000c3b802000000c3",
              "test rdi, rsi; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if ((rdi & rsi) != 0) { return 1; } else { return 2; }"),
+             "if ((rdi & rsi) != 0) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("40f6c7017406b801000000c3b802000000c3",
              "test dil, 1; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi & 1 != 0) { return 1; } else { return 2; }"),
+             "if (rdi & 1 != 0) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4889f84883e8087406b801000000c3b802000000c3",
              "mov rax, rdi; sub rax, 8; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi != 8) { return 1; } else { return 2; }"),
+             "if (rdi != 8) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("483b7e077c06b801000000c3b802000000c3",
              "cmp rdi, [rsi+7]; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi >= rsi.field_0x8) { return 1; } else { return 2; }"),
+             "if (rdi >= rsi.field_0x8) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("837f07047506b801000000c3b802000000c3",
              "cmp dword ptr [rdi+7], 4; jne 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi.field_0x8 == 4) { return 1; } else { return 2; }"),
+             "// 2 if Smi if (rdi.field_0x8 == 4) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("48ffc77c06b801000000c3b802000000c3",
              "inc rdi; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "var t0 = rdi; if (t0 >= -1) { return 1; } else { return 2; }"),
+             "var t0 = rdi; if (t0 >= -1) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f74889d77c06b801000000c3b802000000c3",
              "cmp rdi, rsi; mov rdi, rdx; jl 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (rdi >= rsi) { return 1; } else { return 2; }"),
+             "if (rdi >= rsi) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4839f774034839d77c06b801000000c3b802000000c3",
              "cmp rdi, rsi; je 2f; cmp rdi, rdx; 2: jl 1f; mov eax, 1; ret; 1: mov eax, "
              "2; ret",
              (),
-             "if (? >= ?) { return 1; } else { return 2; }"),
+             "if (? >= ?) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("480fbae7037306b801000000c3b802000000c3",
              "bt rdi, 3; jae 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "bt rdi, 3 if (? u< ?) { return 1; } else { return 2; }"),
+             "bt rdi, 3 if (? u< ?) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ):
         assert _x64_lift(code, names) == want, asm
 
@@ -868,21 +892,23 @@ def test_x64_comisd_setcc_and_cmovcc_say_what_nan_does():
             ("660f2fca7a087406b801000000c3b802000000c3",
              "comisd xmm1, xmm2; jp 1f; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (!(isNaN(xmm1) || isNaN(xmm2)) && xmm1 != xmm2) { return 1; } else { re"
-             "turn 2; }"),
+             "if (!(isNaN(xmm1) || isNaN(xmm2)) && xmm1 != xmm2) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("660f2fca7706b801000000c3b802000000c3",
              "comisd xmm1, xmm2; ja 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (!(xmm1 > xmm2)) { return 1; } else { return 2; }"),
+             "if (!(xmm1 > xmm2)) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("660f2fca7206b801000000c3b802000000c3",
              "comisd xmm1, xmm2; jb 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (xmm1 >= xmm2) { return 1; } else { return 2; }"),
+             "if (xmm1 >= xmm2) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("660f2fca7406b801000000c3b802000000c3",
              "comisd xmm1, xmm2; je 1f; mov eax, 1; ret; 1: mov eax, 2; ret",
              (),
-             "if (!(isNaN(xmm1) || isNaN(xmm2)) && xmm1 != xmm2) { return 1; } else { re"
-             "turn 2; }"),
+             "if (!(isNaN(xmm1) || isNaN(xmm2)) && xmm1 != xmm2) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("31c04839f70f9cc0c3",
              "xor eax, eax; cmp rdi, rsi; setl al; ret",
              (),
@@ -939,7 +965,8 @@ def test_x64_null_true_and_false_come_from_the_thread():
              "mov eax, [rdi+7]; add rax, [r14+0x58]; test al, 0x10; je 1f; mov eax, 1; r"
              "et; 1: mov eax, 2; ret",
              (),
-             "if ((rdi.field_0x8 >> 4) & 1 != 0) { return 1; } else { return 2; }"),
+             "if ((rdi.field_0x8 >> 4) & 1 != 0) { return 1; } "
+             "else { return 2;   // 1 if Smi }"),
             ("4863c748d1f87304488b4707c3",
              "movsxd rax, edi; sar rax, 1; jae 1f; mov rax, [rdi+7]; 1: ret",
              (),

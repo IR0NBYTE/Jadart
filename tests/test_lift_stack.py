@@ -2071,11 +2071,37 @@ def test_a_const_instance_slot_prints_bounded_and_as_an_object():
                'field_0xc: null} ? 1 : 0;' for ln in body), body
 
 
+def test_an_unboxed_field_is_a_number_only_with_all_its_bits():
+    """A 32-bit target keeps a double in two fields, and each printed as the number: 1.0
+    was `v: 0.0`. There both are words. A NaN of any bits is `double.nan` (#742)."""
+    from jadart.held import Holdings
+    from jadart.versions import Arch
+
+    def said(arch, word, first, *fields):
+        fr = _held_fr([("ref", 100)], instances={100: (600, word, fields)},
+                      strings={12: "P", 13: "double", 15: "v"},
+                      classes=[(50, 12, 600, 0), (60, 13, 61, 0)])
+        fr.class_sizes, fr.class_unboxed = {600: (0, first + len(fields))}, {600: word}
+        fr.class_library, fr.library_urls = {60: 70}, {70: "dart:core"}
+        fr.fields, fr.field_meta = [(80, 15, 50)], {80: (0, 81)}
+        fr.smi_values = {81: first}
+        fr.field_type, fr.types = {80: 90}, {90: 61}
+        return Holdings(fr, arch).object(100)["value"]
+
+    arm = Arch(name="arm", word_size=4, compressed=False)
+    arm64 = Arch(name="arm64", word_size=8, compressed=True)
+    assert said(arm, 0b110, 1, 0, 0x3ff00000) \
+        == "const P{v: 0x0 /* raw */, field_0x8: 0x3ff00000 /* raw */}"
+    assert said(arm64, 0b1100, 2, 0, 0x3ff00000) == "const P{v: 1.0}"
+    assert said(arm64, 0b1100, 2, 0, 0xfff80000) == "const P{v: double.nan}"
+
+
 def test_two_const_instances_that_print_alike_stay_their_slots():
     """Two objects can spell the same text: a `Color` holds its value unboxed, and an
-    unboxed field prints `?`. `ColorScheme.fromSwatch` picks one of two such colours on
+    unboxed field printed `?`. `ColorScheme.fromSwatch` picks one of two such colours on
     a branch, and a lift that printed both would join the arms as one value and lose
-    the branch. A text that more than one object spells prints as the slot (#363)."""
+    the branch. A text that more than one object spells prints as the slot (#363). The
+    two colours print by value now, and differ in it (#742)."""
     from jadart.expr import lift_function
     fr = _held_fr([("ref", 100), ("ref", 101), ("ref", 102), ("ref", 100)],
                   instances={100: (600, 0, (11,)), 101: (600, 0, (11,)),
@@ -2100,7 +2126,9 @@ def test_two_const_instances_that_print_alike_stay_their_slots():
     with contextlib.redirect_stdout(buf):
         assert main(["lift", CLEAN, "0x17f0f0"]) == 0
     out = buf.getvalue()
-    assert "    t6 = pool_0x7520;" in out and "    t6 = pool_0x7518;" in out
+    picked = [ln for ln in out.splitlines() if ln.startswith("    t6 = const Color{")]
+    assert len(picked) == 2 and picked[0] != picked[1], out
+    assert "pool_0x7520" not in out and "pool_0x7518" not in out, out
     assert "  t8.field_0x30 = t6;" in out
 
 
@@ -2113,10 +2141,13 @@ def test_a_const_instance_named_like_the_lifters_own_words_stays_its_slot():
     from jadart.expr import _spells_own
     for text in ("x1.field_0x8", "t1.light", "Brightness.t1", "a0.b", "LR.x", "THR.c",
                  "PP.c", "this.c", "sub_0x10.c", "pool_0x8.c", "sel_x.c", "return.c",
-                 "Foo{field_0x8: x1}", "SP{field_0x8: ?}"):
+                 "Foo{field_0x8: x1}", "SP{field_0x8: ?}",
+                 "true.a", "const A{x1: true}"):
         assert _spells_own(text), text
     for text in ("Brightness.light", 'const Loop{field_0x8: "x1 t1"}',
                  "const Duration{field_0x8: ?}", "const A{field_0x10: null}",
+                 "const A{field_0x8: true, field_0xc: false}",
+                 "const A{field_0x8: 0x1 /* raw */, field_0x10: double.infinity}",
                  "Mode.ox1", "Color{value: 0x10}"):
         assert not _spells_own(text), text
     _needs_capstone()

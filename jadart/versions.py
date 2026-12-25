@@ -225,6 +225,9 @@ class Epoch:
     # Type::PrintName still cuts the own ones out of the vector (object.cc:22187-22225
     # at 3.0.0).
     type_args_flat: bool = False
+    #: The refs of `true` and `false` among the objects every snapshot starts from, or
+    #: None where this release's list was not read (_BOOL_REFS).
+    bool_refs: tuple | None = None
     # Through 2.14 a Type's class id is a Smi it points at, the second of four
     # pointers, and the byte of state follows them (UntaggedType, raw_object.h:2519-2530
     # at 2.14.4; TypeDeserializationCluster::ReadFill, clustered_snapshot.cc:3868-3877).
@@ -416,6 +419,7 @@ _EPOCHS: dict[str, Epoch] = {
         tag=TagLayout(cid_shift=12, cid_bits=20, canonical_bit=1, immutable_bit=7),
         num_predefined_cids=175,
         td_int8_cid=112, td_byte_data_view_cid=168, td_stride=4,
+        bool_refs=(10, 11),
         # All three targets. arm64/x64 android are compressed; iOS arm64 is uncompressed,
         # which routes String/PcDescriptors/CodeSourceMap/CompressedStackMaps through
         # RODataDeserializationCluster; android arm32 is uncompressed on a 32-bit word,
@@ -860,6 +864,20 @@ _WIDE_NULLABILITY = _PRE_2_19 | {"cidcanonical-2.19", "cidcanonical-3.0",
                                  "cidcanonical-3.1", "cidcanonical-3.2",
                                  "cidcanonical-3.3", "objectheader-3.4"}
 
+#: The refs of `true` and `false`, by their place in the list AddBaseObjects adds before
+#: it reads anything, the first of which is ref 1 (app_snapshot.cc, clustered_snapshot.cc
+#: through 2.14). The list was read at 2.13.4, 2.14.4, 2.15.1, 2.16.2, 2.17.7, 2.18.0,
+#: 2.18.7, 2.19.6, 3.0.7, 3.1.5, 3.2.6, 3.3.4, 3.4.4, 3.5.4 to 3.12.2, 3.13.0, 3.14.5 and
+#: 3.15.0-235.2.beta. The isolate snapshot takes the vm one's objects as its own base
+#: objects in order (baseobjects.py), so the refs are the same in both.
+_BOOL_REFS = {
+    **{n: (9, 10) for n in _PRE_2_19 | {"cidcanonical-2.19"}},
+    **{n: (11, 12) for n in ("cidcanonical-3.2", "cidcanonical-3.3", "objectheader-3.4")},
+    **{n: (3, 2) for n in _MERGED},
+}
+_BOOLS_AT_10 = frozenset({"cidcanonical-3.0", "cidcanonical-3.1"} | {
+    f"objectheader-3.{n}" for n in range(5, 13)})
+
 for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
     _EPOCHS[_h] = Epoch(
         name=_name, dart=_dart, cid_table=_table, releases=_RELEASES.get(_h, ""),
@@ -890,6 +908,7 @@ for _h, (_name, _dart, _table, _td0, _tdv, _imm) in _IDENTIFIED.items():
         td_stride=(3 if _name in _PRE_2_19 else 4),
         type_class_id_own=(_name in _PRE_2_19),
         type_args_flat=(_name in _FTYPE_HASH_LAST),
+        bool_refs=_BOOL_REFS.get(_name, (10, 11) if _name in _BOOLS_AT_10 else None),
         cid_tag_shift=(16 if _name in _PRE_2_19 else 12),
         cid_tag_bits=(16 if _name in _PRE_2_19 else 20),
         string_hash_first=(_name not in _PRE_2_19),

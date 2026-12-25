@@ -219,12 +219,31 @@ the integer it is if the slot holds a tagged Smi: `x1.field_0xc = 8;   // 4 if S
 Under compressed pointers a tagged slot of an object is four bytes, so an eight-byte
 store into one is an unboxed number and has no note: `x1.field_0x10 = 32;` is 32.
 
+The note is one rule for the whole body: a line with `// N if Smi` holds an even number
+that is N if it is a tagged Smi, and itself if it is not, and nothing read so far says
+which. It stands behind a store, a `return` and a call, and on the line above an `if`.
+A call with several gives them in order, `// 4, 10 if Smi`. A number without the note is
+the number the program has, where one of these proves it:
+
+- the code untags the same value, or compares it as a compressed pointer's slot: it is a
+  Smi, and prints as the integer;
+- the store is to an object the body made: every slot of a `new List()` is tagged;
+- the function called untags the argument, or compares or divides all 64 bits of it,
+  which is done to an unboxed int alone.
+
+A build without compressed pointers (iOS) keeps the note on stores only, since a tagged
+value and an unboxed int are the same eight bytes there. In that build a number in a
+comparison, a `return` or a call may be a tagged one and the line does not say so.
+
 ## Constants
 
 A value loaded from the object pool prints as what the snapshot says the slot holds:
 
-- a String quoted, a const instance as `const Duration{field_0x8: ?}` and an enum value
-  as `Brightness.light`;
+- a String quoted, a const instance as `const Offset{field_0x8: 0.25, field_0x10: 0.0}`
+  and an enum value as `Brightness.light`. A field the class keeps unboxed is a number
+  where its declared type or a method of the class proves an int or a double. Where
+  neither does, it is the word itself, `field_0x8: 0x1 /* raw */`: the bits of a double
+  read as an int too. Every NaN is `double.nan`. `?` is a value Jadart does not know;
 - a boxed double as the number, `20.0`. The register holds the box, and the line prints
   the Dart value, as it does for a Smi;
 - a const closure as `const Closure{function: &highestSurface}`, the tear-off of that

@@ -153,6 +153,9 @@ class FillResult:
     # Where each Field lives: for an instance field, the byte offset that a lifted
     # `field_0x8` is spelled with. See fields.py for the join.
     field_meta: dict = field(default_factory=dict)        # Field ref -> (kind_bits, value ref)
+    #: Field ref -> the ref of its declared type, the third pointer a Field writes in
+    #: every release read (raw_object.h UntaggedField: name, owner, type).
+    field_type: dict = field(default_factory=dict)
     patch_class: dict = field(default_factory=dict)       # PatchClass ref -> wrapped Class ref
     #: A PatchClass's Script ref, a class's (UntaggedClass [6]) and a Script's url. A
     #: function a mixin application owns sits in the synthetic dart:mixin_deduplication
@@ -250,6 +253,8 @@ class FillResult:
     class_type_args: dict = field(default_factory=dict)
     #: Whether a Type's `arguments` is the flattened vector (Epoch.type_args_flat).
     type_args_flat: bool = False
+    #: {ref: "true" or "false"} for the two bools, which no file writes (Epoch.bool_refs).
+    bools: dict = field(default_factory=dict)
     _names: object = field(default=None, repr=False, compare=False)
 
     @property
@@ -385,8 +390,9 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
     class_interfaces: dict = {}
     class_library: dict = {}
     libraries: list = []
-    meta = {"field": {}, "patch": {}, "fdata": {}, "fsig": {}, "ftparams": {},
-            "fcount": {}, "pscript": {}, "script": {}, "cscript": {}, "cparent": {},
+    meta = {"field": {}, "fieldtype": {}, "patch": {}, "fdata": {}, "fsig": {},
+            "ftparams": {}, "fcount": {}, "pscript": {}, "script": {},
+            "cscript": {}, "cparent": {},
             "ucall": {}, "handlers": {}, "pcdesc": {}, "ctables": {}, "epoch": epoch,
             # ref -> length of each TypeArguments, which the alloc pass read
             "talen": {c.start_ref + k: n for c in clusters
@@ -610,7 +616,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       class_library=class_library,
                       library_urls={r: (strings.get(u) or strings.get(n) or '')
                                    for r, n, u in libraries},
-                      field_meta=meta["field"], patch_class=meta["patch"],
+                      field_meta=meta["field"], field_type=meta["fieldtype"],
+                      patch_class=meta["patch"],
                       patch_script=meta["pscript"], class_script=meta["cscript"],
                       script_urls={r: strings.get(u, "")
                                    for r, u in meta["script"].items()},
@@ -625,6 +632,8 @@ def walk_fill(st: ReadStream, clusters: list[Cluster], epoch, *,
                       instances=instances, objects=objects, class_fields=class_fields,
                       pool_behavior=pool_behavior, class_type_args=class_type_args,
                       type_args_flat=getattr(epoch, "type_args_flat", False),
+                      bools=dict(zip(getattr(epoch, "bool_refs", None) or (),
+                                     ("true", "false"))),
                       spans=[(cl.start_ref, cl.start_ref + cl.count, cl.cid, cl.name)
                              for cl in clusters],
                       base_first_ref=base.first_ref if base is not None else 0,
@@ -858,6 +867,7 @@ def _fill_refs(st, cl, spec, functions, fields, func_code_index=None,
             fields.append((cl.start_ref + i, name_ref, owner_ref))
             if meta is not None:
                 meta["field"][cl.start_ref + i] = (kind_bits, value_ref)
+                meta["fieldtype"][cl.start_ref + i] = sig_ref
         elif cl.name == "ClosureDataCid" and meta is not None:
             meta["cparent"][cl.start_ref + i] = first_ref
         elif cl.name == "UnlinkedCallCid" and meta is not None:

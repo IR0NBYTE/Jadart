@@ -1149,7 +1149,8 @@ _MAY_REF = frozenset({"ref", "u32", "obj"})
 
 
 def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
-            tagged=lambda v: None, slot=lambda v: False) -> "str | None":
+            tagged=lambda v: None, slot=lambda v: False,
+            doubt=lambda v, word: "") -> "str | None":
     """A 32-bit condition skeleton spelled over the low halves it tests, or None where
     `text` compares no w register and reads as it is. Returns `?` where the condition code
     is not known or the skeleton is not one of the forms below.
@@ -1185,7 +1186,8 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
     proved it in the 31-bit range, or None. Such a word that would print a conversion
     compares as the value it tags (`_untagged`, #418). `slot(value)` says whether a
     register holds what a compressed pointer slot held, which is equal to an even
-    constant only as the Smi it tags (`_slot_smi`)."""
+    constant only as the Smi it tags (`_slot_smi`). `doubt(value, constant)` is the mark
+    of a note to put after a comparison that nothing proves is one of a Smi."""
     if not _W_REG.search(text):
         return None
     neg = text.startswith("!(") and text.endswith(")")
@@ -1202,6 +1204,7 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
         rel = rel[len(_UNSIGNED):]
     tags = {}                                   # id of a word: the value it tags
     slots = []                                  # the operands `slot` is true of
+    held_by = {}                                # id of an operand: the value read
 
     def operand(tok):
         m = _COND_OPND.fullmatch(tok)
@@ -1211,7 +1214,7 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
         if atom[0] == "w":
             v = read(atom)
             how = known(atom, v)
-            held = slot(v) and not m.group(3)
+            was, held = v, slot(v) and not m.group(3)
             v = v.wide if v.wide is not None else v
             if v.smi:
                 v, how = _word(v), ""     # the word: the value, tagged
@@ -1223,6 +1226,8 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
                 tags[id(v)] = tagged(v)
             if held:
                 slots.append(v)
+            if not m.group(3):
+                held_by[id(v)] = v, was
         else:
             v, how = replace(_num(int(atom, 0)), text=atom), ""
         if m.group(3):
@@ -1293,6 +1298,9 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
         if got is not None:
             return done(*got)
     out = _cond32_pair(a, a_how, b, b_how, cc, eq, done, low, zero)
+    for x, k in ((a, b), (b, a)):
+        if id(x) in held_by and _INT_LITERAL.match(k.text):
+            out += doubt(held_by[id(x)][1], int(k.text, 0) & 0xffffffff)
     if tags and _converts(out, a, b):
         # A Smi's word that the compare would convert is compared as the value it tags
         # (`_untagged`, #418). One that reads with no conversion stays tagged, as a class
@@ -1305,6 +1313,15 @@ def _cond32(text: str, cc: str, read, known=lambda tok, v: "",
 
 #: A base spelled off the frame, the thread or the pool; see Lifter._raw_word.
 _ROOTED = re.compile(r"\b(?:FP|SP|THR|PP|pool_\w+)\b")
+
+
+#: What the body prints a value it was handed by: a register, or a parameter's name.
+_ENTRY_REG = re.compile(r"[xa]\d{1,2}\Z")
+
+
+def _int_of(text: str) -> tuple:
+    """(the integer `text` spells,), or () where it is not one."""
+    return (int(text, 0),) if _INT_LITERAL.match(text) else ()
 
 
 def _slot_smi(a: V, b: V, slot):
@@ -1813,7 +1830,25 @@ def _in_cond(v: V) -> str:
     return v.text if v.prec >= P_UNARY else f"({v.text})"
 
 
-def _smi_note(lhs: V, rhs: V) -> str:
+def _smi_of(word: int, compressed: bool) -> "int | None":
+    """The integer the tagged word `word` is, or None where it is no Smi's.
+
+    Under compressed pointers a tagged value is the low four bytes of what holds it, and
+    its sign is bit 31: `mov eax, #0xfffffff8` hands over the Smi -4. A word of more than
+    32 bits is then no tagged value."""
+    bits = 32 if compressed else 64
+    if word % 2 or not -(1 << bits - 1) <= word < 1 << bits:
+        return None
+    return (word - (1 << bits) if word >> bits - 1 > 0 else word) >> 1
+
+
+def _open_word(v: V) -> tuple:
+    """(the literal `v` is,) where the word itself may be a Smi's, else (). A constant the
+    code tagged (`mov x1, #6; sbfiz x2, x1, #1, #0x1f`) prints as the integer already."""
+    return (int(v.text, 0),) if not v.smi and _INT_LITERAL.match(v.text) else ()
+
+
+def _smi_note(lhs: V, rhs: V, compressed: bool = False) -> str:
     """Trailing note giving a stored constant's untagged reading, or "" where there is
     none.
 
@@ -1822,14 +1857,22 @@ def _smi_note(lhs: V, rhs: V) -> str:
     unboxes int and double fields, and an unboxed slot holds the raw value. No note is
     given for zero, for an odd constant, which cannot be a Smi, or for a value that is
     not a plain literal."""
-    if not (_FIELD_LHS.search(lhs.text) and _INT_LITERAL.match(rhs.text)):
+    if not ((_FIELD_LHS.search(lhs.text) or lhs.text.endswith("]"))
+            and not rhs.smi and _INT_LITERAL.match(rhs.text)):
         return ""
     if _WIDE_FIELD.search(lhs.text):
         return ""            # a Smi is one word, and this write is wider than a field
-    n = int(rhs.text, 0)
-    if n == 0 or n % 2:
-        return ""
-    return f"   // {n >> 1} if Smi"
+    n = _smi_of(int(rhs.text, 0), compressed)
+    return f"   // {n} if Smi" if n else ""
+
+
+def _untagged_const(v: V, compressed: bool) -> V:
+    """The integer the tagged constant `v` is, for a slot proved to hold a tagged value
+    (`Lifter._smi_slot`). `v` itself where it is no Smi's word."""
+    for word in _open_word(v):
+        n = _smi_of(word, compressed)
+        return v if n is None else _num(n)
+    return v
 
 
 # -- per-function register state (forked at branches, threaded through the tree) --
@@ -7188,6 +7231,9 @@ class Lifter:
         #: dotted reads of a name dropped from the map above were already printed, and a
         #: value holding one still has to go stale with the memory it reads.
         self._alloc_bases: set = set()
+        #: The names minted for a `new List()`, the object of an Array's allocation stub
+        #: or of a GrowableArray's (`_smi_slot`).
+        self._new_lists: set = set()
         #: Every recovered name `_field` has printed at each byte offset in this walk,
         #: off any base. `_covers` asks it, because a store and a live read of one slot
         #: can be spelled one by name and one by offset, and the may-alias rule compares
@@ -7454,6 +7500,9 @@ class Lifter:
         #: {id: value} of what a four-byte load read and the next row added the heap's
         #: upper half to: the value of a compressed pointer slot; see _slot_smi.
         self._slot32: dict = {}
+        #: {id: value} of what a four-byte load read, elements too, and of the names given
+        #: to those values: a Smi's word or a raw 32-bit number; see _smi_doubt.
+        self._four: dict = {}
         #: Names `_phi` and `_render_loop` bind at a join or loop header (#169).
         self.phi_names: set = set()
         self.loop_names: set = set()     # the ones of those a loop carries
@@ -10051,6 +10100,8 @@ class Lifter:
             if alloc is not None:
                 self.alloc_of[name] = alloc
                 self._alloc_bases.add(name)
+            if expr.startswith("new List("):
+                self._new_lists.add(name)
             if callee is not None:
                 self.result_of[name] = callee
             st.set(reg, V(name, P_ATOM))
@@ -10251,7 +10302,8 @@ class Lifter:
             return None
         low = _cond32(text, cc,
                       lambda r: self._fitted(vals.get(canon(r), V(canon(r), P_ATOM))),
-                      self._known32, self._tag_value, self._is_slot32)
+                      self._known32, self._tag_value, self._is_slot32,
+                      self._smi_doubt)
         if low is not None:
             return None if low == "?" else low
 
@@ -10374,6 +10426,8 @@ class Lifter:
             self._low32[id(name)] = name
         if self._slot32.get(id(v)) is v:
             self._slot32[id(name)] = name
+        if self._four.get(id(v)) is v:
+            self._four[id(name)] = name
         got = self._bound32(v)
         if got is not None:
             self._fit[id(name)] = (name, *got)
@@ -10476,13 +10530,62 @@ class Lifter:
         thread, the pool, and the table of static fields the thread points at. None is
         reached through a tagged pointer at an offset that is a multiple of four, and
         a base spelled off one of them is refused as well. Without compressed
-        pointers every slot is eight bytes and nothing is proved."""
+        pointers every slot is eight bytes and nothing is proved.
+
+        The thread itself takes no Smi from code: the constants compiled code and the
+        stubs write there are its VM tag, exit marks and flags, and the only objects are
+        an exception and its stack trace, out of registers (every store to THR in
+        il_arm64.cc and stub_code_compiler_arm64.cc, and their x64 twins, at 3.12.2)."""
+        if w == 8 and bv.text == "THR":
+            return True
         return bool(self.compressed and w == 8 and hdr and off >= 8 and not off % 4
                     and not _ROOTED.search(bv.text))
+
+    def _smi_slot(self, bv: V, off: int, w: int) -> bool:
+        """Whether a store of `w` bytes to offset `off` of the object `bv` is proved to
+        write a tagged slot, so that a constant it stores is a Smi (`_untagged_const`).
+
+        `bv` is the name of an object this body made. Every word of an Array and of a
+        GrowableArray past the header is tagged: the type arguments, the length and what
+        follows (UntaggedArray and UntaggedGrowableObjectArray, raw_object.h). An
+        instance that a class's own stub makes has unboxed fields too, of eight bytes
+        each (`_raw_word`), so under compressed pointers its fields of four are tagged."""
+        if off < 8 or w != (4 if self.compressed else 8):
+            return False
+        if bv.text in self._new_lists:
+            return True
+        site = self.alloc_of.get(bv.text) if self.compressed else None
+        return site is not None and off < site.instance_size
 
     def _is_slot32(self, v: V) -> bool:
         """Whether `v` is the value of a compressed pointer slot (`_slot32`)."""
         return self._slot32.get(id(v)) is v
+
+    def _smi_doubt(self, v: V, word: int) -> str:
+        """The mark of the note `// 4 if Smi` for a 32-bit comparison of `v` with the
+        constant `word`, or "" where the reading cannot arise (`_note_mark`).
+
+        `v` is a value that may be a Smi's word: what a four-byte load read, or what a
+        register or a call handed over. An unboxed int is compared in all 64 bits, so
+        a comparison of 32 is of a tagged value or of a 32-bit number, which is not
+        proved here to be the first (`_slot_smi`)."""
+        if v.calc or v.smi or not self.compressed:
+            return ""
+        if self._four.get(id(v)) is not v and (
+                self._bound32(v) is not None or not _ENTRY_REG.match(v.text)):
+            return ""
+        return self._smi_mark((word,))
+
+    def _smi_mark(self, words) -> str:
+        """A mark for the integers the constants `words` are if they are Smis, in order:
+        `// 4 if Smi`, `// 4, 10 if Smi`. "" where none could be one but zero, which reads
+        the same either way."""
+        said = [str(n) for n in dict.fromkeys(
+            _smi_of(w, self.compressed) for w in words) if n]
+        if not said:
+            return ""
+        n = self.held_notes.setdefault(f"{', '.join(said)} if Smi", len(self.held_notes))
+        return f"{_NOTE_OPEN}{n}{_NOTE_CLOSE}"
 
     def _tag_value(self, v: V) -> "V | None":
         """The value `v` is the Smi word of (`_tagged`), or None (#418)."""
@@ -12626,7 +12729,7 @@ class Lifter:
         if got is None or got[2] or not got[0] or not self._exact(st, got[0]):
             return name, None, None
         vals = got[0]
-        return name, _wrap(vals[0], P_POST), self._list_text(vals[1:], None)
+        return name, _wrap(vals[0], P_POST), self._smi_list(None, vals[1:], None, ())
 
     def _pool_stub(self, tgt: str, tgt_val):
         """The name of the VM stub a `blr tgt` calls where the rows prove it is the
@@ -12798,7 +12901,37 @@ class Lifter:
         got = self._listed(plan, st, pushed, target)
         if got is None or not (plan[2] == "pushed" or self._exact(st, got[0])):
             return "..."
-        return self._list_text(got[0], got[1])
+        # Where the callee finds each: a register, or how many up from the last pushed.
+        vals, how = got[0], plan[2]
+        at = (plan[1] if how in ("sig", "sent") else ARG_REGS)
+        if how in ("stack", "pushed", "all"):
+            at = range(len(vals), 0, -1)
+        elif how in ("switch", "cached", "desc"):
+            at = ()
+        return self._smi_list(target, vals, got[1], at)
+
+    def _smi_list(self, target, vals, names, at) -> str:
+        """A call's list, with each even constant as the integer it is where the callee
+        proves it takes a Smi there, as itself where it takes an unboxed int, and else
+        with the note that says what it is if it is a Smi. `at` is where the callee finds
+        each argument, in order, as far as that is known (EntryNames._takes_int)."""
+        if not self.compressed or not any(_open_word(v) for v in vals):
+            return self._list_text(vals, names)
+        takes = getattr(self.arity, "takes_int", None)
+        vals, open_ = list(vals), []
+        for i, v in enumerate(vals):
+            for word in _open_word(v):
+                n = _smi_of(word, self.compressed)
+                if not n:
+                    continue
+                how = (takes(target, at[i])
+                       if takes is not None and target is not None and i < len(at)
+                       else None)
+                if how == "smi":
+                    vals[i] = _num(n)
+                elif how is None:
+                    open_.append(word)
+        return self._list_text(vals, names) + self._smi_mark(open_)
 
     @staticmethod
     def _list_text(vals, names) -> str:
@@ -13137,7 +13270,7 @@ class Lifter:
             names = names and names[:at] + names[at + 1:]
         if vals is None or (asked and not self._exact(st, vals)):
             return base, None
-        return base, self._list_text(vals, names)
+        return base, self._smi_list(None, vals, names, ())
 
     def _stack_args(self, st: State, drop_receiver: bool, whole: bool = False,
                     values: bool = False):
@@ -13416,10 +13549,13 @@ class Lifter:
                 # register is printed (#64).
                 return [f"return {_T.ret_fp};"]
             reg = reg or st.result
-            got = g(reg).text
+            back = g(reg)
+            got, mark = back.text, ""
             if self._pair is not False:
                 got = self._handed_back(got, reg, g)
-            return [f"return {got};"]
+            if self.compressed and got == back.text:
+                mark = self._smi_mark(_open_word(back))
+            return [f"return {got};{mark}"]
 
         # A jump through a Thread slot that holds a stub's entry point is a tail call to
         # that stub, and is printed as a direct jump to it is (#359, #365).
@@ -13770,7 +13906,7 @@ class Lifter:
                 ext) is not None)
             newobj = header = False
             for k, (d, reg, v) in enumerate(words):
-                raw = False
+                raw = smi = False
                 if k:
                     v = g(pair[0])
                 elem = (self._elem_access(base, index, scale, st, d,
@@ -13784,6 +13920,11 @@ class Lifter:
                     elems = not _FRAME_ROOT.match(elem.text.split("[", 1)[0])
                     edge = (self._elem_lo or None) if elems else None
                     tgt, also, anywhere = elem, (), elems and edge is None
+                    # A byte, a double or a word half as wide is no element of a List.
+                    w = _access_width(mn, reg)
+                    raw = w != (4 if self.compressed else 8)
+                    smi = bool(self._new_lists) and self._smi_slot(
+                        V(elem.text.split("[", 1)[0]), _T.word * 2, w)
                     since, only = None, ()
                 elif _T.roles.get(base) == "PP" or base in st.poolbase:
                     # A slot of the object pool, near or far. It is spelled as a load of
@@ -13831,6 +13972,9 @@ class Lifter:
                             also, only = also + only, ()
                     tgt = self._field(bv, off, w, cast, hdr)
                     raw = self._raw_word(bv, off, w, hdr)
+                    # No call where the body made no object: every store comes here.
+                    smi = (hdr and bool(self._new_lists or self.alloc_of)
+                           and self._smi_slot(bv, off, w))
                     fresh = _fresh_v(held)
                     anywhere = not fresh and self._at_computed(base, held, bv)
                     # The bytes end here: an element read that can be below it is named
@@ -13880,6 +14024,8 @@ class Lifter:
                 if (got is not None and got[0] is v
                         and _access_width(mn, reg) == 4):
                     v = got[1]               # the store rounds it, see `fcvt`
+                if smi:
+                    v, raw = _untagged_const(v, self.compressed), True
                 out.append(self._assign(tgt, v, not header and not raw))
             self._last_mem = ("store", base, disp, src0)
             return out + self._bump(st, base, delta)
@@ -14130,6 +14276,9 @@ class Lifter:
                         # 2**16, which a 32-bit comparison reads (`_fitted`, #417).
                         elem = replace(elem)
                         self._fit[id(elem)] = (elem, 8 if mn[-1] == "b" else 16, 64)
+                    elif mn in ("ldr", "ldur") and ops[0].strip()[:1] == "w":
+                        elem = replace(elem)
+                        self._four[id(elem)] = elem
                     st.set(dst, elem)
                     return self._bump(st, base, delta)
                 # Not one the lifter can show is an element: the load from the address
@@ -14210,6 +14359,8 @@ class Lifter:
                         # value of its own, so nothing else that prints alike is.
                         v = replace(v)
                         self._low32[id(v)] = v
+                        if wk == 4:
+                            self._four[id(v)] = v
                         if wk <= 2:
                             # A byte or a half word is under 2**8 or 2**16, which a name
                             # given to it keeps (`_name_of`, #417).
@@ -14304,7 +14455,7 @@ class Lifter:
                 got = g(b)
                 if (self.compressed and canon(b) == dst and len(ops) >= 4
                         and _shift_amount(ops[3]) == 32
-                        and self._low32.get(id(got)) is got and id(got) not in self._fit):
+                        and self._four.get(id(got)) is got):
                     # LoadCompressed: four bytes, then the heap's upper half.
                     self._slot32[id(got)] = got
                 st.set(dst, got)
@@ -14538,6 +14689,12 @@ class Lifter:
                 # heap base after LoadCompressed (#285). Only the low half is read, so a
                 # value a 32-bit write truncated is read whole, as `_leaf` reads a w
                 # operand.
+                #
+                # Nothing else the compiler emits takes those bits, so the value read is a
+                # tagged one, and a 32-bit equality test of it is one of the Smi
+                # (`_slot_smi`).
+                if self.compressed and not held.calc and not held.smi:
+                    self._slot32[id(held)] = held
                 st.set(dst, _smi_untag(held))
             elif lsb + width >= 64:
                 # The field runs to the top bit: a plain shift, arithmetic for sbfx.
@@ -14791,7 +14948,8 @@ class Lifter:
             # looser.
             if rhs.text.startswith(pre) and _folds_into(sym, rhs.text[len(pre):], rhs.fp):
                 return f"{lhs.text} {sym}= {rhs.text[len(pre):]};"
-        return f"{lhs.text} = {rhs.text};{_smi_note(lhs, rhs) if note else ''}"
+        said = _smi_note(lhs, rhs, self.compressed) if note else ""
+        return f"{lhs.text} = {rhs.text};{said}"
 
     # block + tree walk
     def _carry_out(self, st: State, pad: str, leaving: bool, target=None,
@@ -16445,7 +16603,7 @@ class Lifter:
             v = vals.get(r)
             return self._fitted(v if v is not None else self._leaf(r, st))
         low = _cond32(cond, cc, read, self._known32, self._tag_value,
-                      self._is_slot32)
+                      self._is_slot32, self._smi_doubt)
         if low is not None:
             return low
 
@@ -20086,10 +20244,11 @@ def make_arity_resolver(image):
     same function, from the same pass and cache: the registers a body reads its
     arguments from (program.EntryNames). `entry(pc)` is what a call site asks of its
     callee (`_entry_read`), None where no range covers `pc`. `convention` is where this
-    release passes arguments (`_args_convention`). `owner(pc)` is the owner ref of the
-    range that covers `pc`. `receiver(pc)` is whether the function there takes a
-    receiver, True or False, or None where that is not known: always None here, until
-    program.EntryNames puts the snapshot's answer in its place (#408)."""
+    release passes arguments (`_args_convention`). `covers(pc)` is the code range that
+    covers `pc`, or None, and `owner(pc)` its owner ref. `receiver(pc)` is whether the
+    function there takes a receiver, True or False, or None where that is not known:
+    always None here, until program.EntryNames puts the snapshot's answer in its place
+    (#408)."""
     from .disasm import disassemble_range, truncated_by
     import bisect
     ranges = sorted(image.all_ranges, key=lambda cr: cr.pc_offset)
@@ -20126,11 +20285,15 @@ def make_arity_resolver(image):
     def of(pc):
         return read(pc)[0]
 
-    def owner(pc):
+    def covers(pc):
         i = bisect.bisect_right(starts, pc) - 1
         if 0 <= i < len(ranges) and pc < ranges[i].pc_offset + ranges[i].size:
-            return ranges[i].owner_ref
+            return ranges[i]
         return None
+
+    def owner(pc):
+        cr = covers(pc)
+        return None if cr is None else cr.owner_ref
 
     handed: dict = {}
     #: What each stub reads, whoever calls it, so that a stub is read once and not at
@@ -20184,6 +20347,7 @@ def make_arity_resolver(image):
 
     of.args = lambda pc: read(pc)[1]
     of.entry = lambda pc: read(pc)[2]
+    of.covers = covers
     of.owner, of.receiver, of.forwards = owner, (lambda pc: None), forwards
     of.convention = conv
     return of
@@ -21181,10 +21345,12 @@ _WORD_RE = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*")
 #: What held.py writes itself before the name of a Closure's function.
 _STATED_LABEL = re.compile(r"^const Closure\{function: &")
 #: The label held.py gives a field the snapshot does not name, `{field_0x8: ?}`, and the
-#: null it prints for a field that holds the null object. They are its own spellings, not
-#: words from the binary. No rule here reads a field without the dot before it
-#: (`_FIELD_ANY`), and `null` is the null object wherever it prints.
-_HELD_LABEL = re.compile(r"(?<=[{ ])field_0x[0-9a-f]+(?=: )|(?<=: )null(?=[,}])")
+#: null, true or false it prints for a field that holds one. They are its own spellings,
+#: not words from the binary, whose enum values print after their class. No rule here
+#: reads a field without the dot before it (`_FIELD_ANY`), and each of the three is that
+#: object wherever it prints.
+_HELD_LABEL = re.compile(r"(?<=[{ ])field_0x[0-9a-f]+(?=: )|"
+                         r"(?<=: )(?:null|true|false)(?=[,}])")
 
 
 def _spells_own(text: str) -> bool:
@@ -21194,7 +21360,8 @@ def _spells_own(text: str) -> bool:
     value, `x1.field_0x8` would read as a field of x1 to the reader and to the rules
     here that read printed text back (`_names_role`, `_TMP_RE`), so such a slot stays
     `pool_0x...` (#363). String literals are left out, as they print quoted, and so is
-    what held.py spells itself, a field with no name and a null (`_HELD_LABEL`)."""
+    what held.py spells itself, a field with no name, a null and a bool
+    (`_HELD_LABEL`)."""
     if '"' in text:
         text = _QUOTED_RE.sub('""', text)
     text = _HELD_LABEL.sub("", text)

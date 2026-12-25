@@ -539,7 +539,7 @@ def cmd_lift(args) -> int:
         return _fail(e)
     if signote and not getattr(args, "json", False):
         print(comment(f"// {signote}"))
-    pool_map = build_pool_map(fr, getattr(image, "arch", None))
+    pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
     from .program import entry_names
     arity = make_arity_resolver(image)
     entry = entry_names(image, fr, hdr, arity)
@@ -644,7 +644,7 @@ def cmd_disasm(args) -> int:
         return _fail(e)
     if signote and not as_json and not getattr(args, "dot", False):
         print(comment(f"// {signote}"))
-    pool_map = build_pool_map(fr, getattr(image, "arch", None))
+    pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
     if graph:
         return _disasm_graph(args, image, ranges, pc_to_name, pool_map)
     printed, out = 0, []
@@ -1781,7 +1781,7 @@ def cmd_ffi(args) -> int:
         require_liftable(getattr(image, "arch", None))
     except JadartError as e:
         return _fail(e)
-    pool = build_pool_map(fr, getattr(image, "arch", None))
+    pool = build_pool_map(fr, getattr(image, "arch", None), image)
     rx = _soname_re()
     libs = {off: lab for off, lab in pool.items() if rx.search(lab)}
     refs = pool_xrefs(image, libs) if libs else {}
@@ -1891,7 +1891,7 @@ def cmd_behavior(args) -> int:
 
     # The shared objects `ffi` reports, with the functions that load their names.
     arch = getattr(image, "arch", None)
-    pool = build_pool_map(fr, arch)
+    pool = build_pool_map(fr, arch, image)
     sos = {off: lab for off, lab in pool.items() if _soname_re().search(lab)}
     refs = pool_xrefs(image, sos) if sos else {}
     sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
@@ -2346,7 +2346,7 @@ def cmd_xrefs(args) -> int:
             "no function goes by that name or address",
         )
 
-    pool = build_pool_map(fr, getattr(image, "arch", None))
+    pool = build_pool_map(fr, getattr(image, "arch", None), image)
 
     try:
         matches, addr = _xrefs_pool_matches(pool, kind, needle, exact)

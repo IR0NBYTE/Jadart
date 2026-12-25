@@ -2576,10 +2576,10 @@ class Bodies:
         image, fr, hdr = self.side.image, self.side.fr, self.side.hdr
         names, _note = names_with_signatures(image, fr, None)
         arity = make_arity_resolver(image)
-        self._ready = (names, build_pool_map(fr, getattr(image, "arch", None)), arity,
-                       entry_names(image, fr, hdr, arity), make_return_resolver(image),
-                       recover_selectors(image, fr, hdr), lift_tables(image, fr, True),
-                       rebaser(image))
+        self._ready = (names, build_pool_map(fr, getattr(image, "arch", None), image),
+                       arity, entry_names(image, fr, hdr, arity),
+                       make_return_resolver(image), recover_selectors(image, fr, hdr),
+                       lift_tables(image, fr, True), rebaser(image))
 
     def lines(self, i: int) -> list:
         from .branches import row_kinds

@@ -4,6 +4,7 @@ import re
 import unittest
 
 from helpers import (
+    CLEAN_X64,
     _A32_ANCHOR, CLEAN, CORPUS, FLUFFYCHAT, _LEAF_425, OBF, _capstone_available, _fresh,
     _graph_cli, _graph_json, _needs_capstone, _parse_dot, _rows_noted_425, _Served, _skip,
     _word_image, _x64_fixture,
@@ -1159,12 +1160,12 @@ def test_xrefs_pool_says_what_any_slot_holds():
     rc, out, _ = _xrefs_pool("0x96f0", False)
     # Duration keeps an int unboxed: on arm64 with compressed pointers that is two four
     # byte slots, each written as its own 32 bits, and it is one field, not two halves.
-    head = "// pool_0x96f0  const Duration{field_0x8: ?}"
+    head = "// pool_0x96f0  const Duration{field_0x8: 0x3e8}"
     assert rc == 0 and out.splitlines()[0] == head
     assert "benchFetchToken" in out.splitlines()[1]
     rc, out, _ = _xrefs_pool("0x96f0", True)
     got = json.loads(out)["entries"][0]["holds"]["fields"]
-    assert got == [{"offset": 8, "raw": "0x3e8"}]
+    assert got == [{"offset": 8, "raw": "0x3e8", "kind": "int", "value": "0x3e8"}]
     rc, out, _ = _xrefs_pool("0x2138", True)
     doc = json.loads(out)
     held = doc["entries"][0]["holds"]
@@ -1179,6 +1180,110 @@ def test_xrefs_pool_says_what_any_slot_holds():
     ent = json.loads(out)["entries"][0]
     assert ent["entry"] == '"FLUBENCH{async_marker}:"'
     assert ent["holds"] == {"kind": "string", "value": '"FLUBENCH{async_marker}:"'}
+
+
+def test_an_unboxed_field_of_a_const_prints_the_number_it_is_proved_to_be():
+    """Every unboxed field of a const instance printed `?`, though the file states its
+    word: 431 of them in the clean fixture, a Cubic's four numbers and a Duration's one
+    (#742). The code of the class says which kind each is, and a word nothing proves
+    prints as the word, marked."""
+    _needs_capstone()
+    from jadart.disasm import build_pool_map, load_instructions, pool_byte_offset
+    said = {}
+    for lib in (CLEAN, CLEAN_X64):
+        image, fr, _hdr = load_instructions(lib)
+        held = build_pool_map(fr, image.arch, image).held
+        said[lib] = {held.lift_object(pool_byte_offset(i, image.arch)) or ""
+                     for i in range(len(fr.pool))}
+    both = said[CLEAN] & said[CLEAN_X64]
+    assert "const Offset{field_0x8: 0.25, field_0x10: 0.0}" in both
+    assert ("const Cubic{field_0x8: <TypeArguments>, field_0xc: 0.208333, "
+            "field_0x14: 0.82, field_0x1c: 0.25, field_0x24: 1.0}") in both
+    assert "const FloatingLabelAlignment{field_0x8: 0xbff0000000000000 /* raw */}" in both
+    # A bool is one of the objects every snapshot starts from.
+    assert "const DeleteCharacterIntent{field_0x8: true}" in both
+
+
+def test_every_release_says_which_refs_the_two_bools_have():
+    """A bool of a const instance printed `?`: no file writes the two, they are among
+    the objects a snapshot starts from (versions._BOOL_REFS). A release added without
+    its refs would print `?` again (#742)."""
+    from jadart.versions import _EPOCHS
+    first = [((2, 13), (9, 10)), ((3, 0), (10, 11)), ((3, 2), (11, 12)),
+             ((3, 5), (10, 11)), ((3, 13), (3, 2))]            # 3.13 put false first
+    for e in _EPOCHS.values():
+        order = tuple(int(x) for x in e.dart.split("-")[0].split(".")[:2])
+        assert e.bool_refs == [r for at, r in first if at <= order][-1], e.name
+
+
+def test_a_call_prints_a_small_constant_as_the_callee_takes_it():
+    """`WriteBuffer#_alignTo(this, 8)` could be 8 or the Smi 4, and nothing on the line
+    said so. The callee compares and divides the argument in all 64 bits, which is done
+    to an unboxed int alone, so it is 8. What no callee settles has the note (#742)."""
+    _needs_capstone()
+    for lib in (CLEAN, CLEAN_X64):
+        text, _err = _graph_cli("lift", lib, "putFloat64")
+        line = next(ln for ln in text.splitlines() if "#_alignTo@" in ln)
+        assert line.endswith("(this, 8);"), line
+        text, _err = _graph_cli("lift", lib, "putInt64")
+        line = next(ln for ln in text.splitlines() if "#_addAll@" in ln)
+        assert line.endswith(", 16);   // 8 if Smi"), line
+
+
+def test_the_uses_that_settle_an_argument():
+    """The rule of the above: SmiUntag, a header read and a comparison with null take a
+    tagged value; SmiTag, a 64-bit comparison and a division take an unboxed int. An
+    `add` or a `mul` is done to both and says nothing (#742)."""
+    from jadart.fields import _receiver_accesses
+
+    def said(*rows, reg="x2"):
+        got = set()
+        _receiver_accesses([(i * 4, *r) for i, r in enumerate((*rows, ("ret", "")))],
+                           None, "arm64", got, reg=reg)
+        return got & {"smi", "int"}
+    for row in (("sbfx", "x3, x2, #1, #0x1f"), ("cmp", "w2, w22"),
+                ("ldur", "x3, [x2, #-1]")):
+        assert said(row) == {"smi"}, row
+    for row in (("sbfiz", "x3, x2, #1, #0x1f"), ("cmp", "x2, #8"), ("cbz", "x2, #0x8"),
+                ("sdiv", "x4, x3, x2"), ("stur", "x2, [x1, #0xf]")):
+        assert said(row) == {"int"}, row
+    for row in (("add", "x3, x2, #2"), ("mul", "x3, x2, x2"), ("cmp", "w2, #8"),
+                ("sbfx", "x3, x2, #1, #0x1e"), ("stur", "w2, [x1, #0xf]"),
+                ("str", "x2, [x15, #8]")):
+        assert said(row) == set(), row
+    # Through a copy, and not once the register is another value.
+    assert said(("mov", "x0, x2"), ("sdiv", "x4, x0, x3")) == {"int"}
+    assert said(("mov", "x2, x0"), ("sdiv", "x4, x2, x3")) == set()
+
+
+def test_a_slot_two_proofs_disagree_on_has_no_kind():
+    """The guard of the above: the word alone says nothing, a store of the constant 0.0
+    goes through the zero register and is no proof of an int, and a slot one method
+    moves through x and another through d is left as the raw word (#742)."""
+    from jadart.fields import _receiver_accesses
+    from jadart.rawslots import SlotKinds
+    from jadart.versions import Arch
+
+    def moved(*rows):
+        got = set()
+        _receiver_accesses([(i * 4, mn, op) for i, (mn, op) in enumerate(rows)], 1,
+                           "arm64", got)
+        return got
+    assert (True, 8, "x") in moved(("ldur", "x0, [x1, #7]"), ("ret", ""))
+    assert (True, 8, "d") in moved(("ldur", "d0, [x1, #7]"), ("ret", ""))
+    assert moved(("stur", "xzr, [x1, #7]"), ("ret", "")) == {(False, 8, "x")}
+    # Not through a register that no longer holds the receiver.
+    assert not moved(("mov", "x1, x2"), ("ldur", "x0, [x1, #7]"), ("ret", ""))
+
+    from helpers import _held_fr
+    fr = _held_fr([], classes=[(50, 1, 700, 0)])
+    fr.class_sizes = {700: (0, 6)}
+    fr.class_unboxed = {700: 0b111100}
+    kinds = SlotKinds(None, fr, Arch(name="arm64", word_size=8, compressed=True))
+    assert kinds.kind(50, 8) is None
+    kinds._seen = {(50, 8): {"int"}, (50, 16): {"int", "double"}}
+    assert kinds.kind(50, 8) == "int" and kinds.kind(50, 16) is None
+    assert kinds.kind(50, 4) is None             # a slot the bitmap does not name
 
 
 def test_xrefs_pool_keeps_the_miss_for_an_offset_that_is_no_slot():
@@ -1748,3 +1853,20 @@ def test_xrefs_and_functions_say_whose_a_shared_body_is():
     (row,) = json.loads(text)["functions"]
     assert (row["origin"], row["library"]) == ("shared", ""), row
     assert row["shared_by"] == _SHARED_BY, row
+
+
+def test_what_a_call_hands_over_reads_the_names_of_the_binary_once(monkeypatch):
+    """EntryNames._takes_int needs the names of every function, which take seconds to
+    work out on a large app, so it asks for them once and not for each callee."""
+    _needs_capstone()
+    import jadart.disasm
+    from jadart.expr import make_arity_resolver
+    from jadart.program import EntryNames
+    image, fr, hdr = jadart.disasm.load_instructions(CLEAN)
+    arity = make_arity_resolver(image)
+    EntryNames(image, fr, hdr.epoch, arity)
+    asked, real = [], jadart.disasm.function_name_by_pc
+    monkeypatch.setattr(jadart.disasm, "function_name_by_pc",
+                        lambda *a: asked.append(a) or real(*a))
+    assert len([arity.takes_int(pc, "x2") for pc in image.pcs[-40:]]) == 40
+    assert len(asked) == 1

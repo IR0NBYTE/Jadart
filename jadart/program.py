@@ -263,7 +263,25 @@ class EntryNames:
                 self._kind = {r: k & 0x1F for r, _n, _o, k in fr.functions}
                 self._on, self._starts = None, None
                 arity.takes, arity.entered = self._takes, self._entered
+                self._int_args, self._names = {}, None
+                arity.takes_int = self._takes_int
                 arity.alone = lambda pc: len(self._run_as(pc)) == 1 and self._whole
+
+    def _takes_int(self, pc, at):
+        """"smi" or "int" where the code a call to `pc` lands on proves that it takes a
+        tagged value at `at`, or an unboxed int, else None (rawslots.argument_kind).
+        Only a target with compressed pointers tells the two apart."""
+        key = pc, at
+        if key not in self._int_args:
+            from .disasm import function_name_by_pc
+            from .rawslots import argument_kind
+            cr, got = self._arity.covers(pc), None
+            if cr is not None and self._image.arch.compressed:
+                if self._names is None:         # of the whole binary, so worked out once
+                    self._names = function_name_by_pc(self._image, self._fr)
+                got = argument_kind(self._image, cr, pc, at, self._names)
+            self._int_args[key] = got
+        return self._int_args[key]
 
     def _takes_receiver(self, pc):
         """True where the code covering `pc` is an instance method's, False where it is
@@ -749,7 +767,7 @@ def decompile_class(path, class_name: str, max_methods: int = None,
                    if owner_class(fr, ow) == my_ref and S.get(nr)]
 
     pc_to_name, signote = names_with_signatures(image, fr, sigs)
-    pool_map = build_pool_map(fr, getattr(image, "arch", None))
+    pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
 
     tname = {1: "Tier 1 annotated " + (getattr(getattr(image, "arch", None), "name", None) or "arm64"),
              2: "Tier 2 control-flow", 3: "Tier 3 expressions"}
