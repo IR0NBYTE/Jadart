@@ -125,9 +125,11 @@ results ([bench/README.md](../bench/README.md)).
   as a read after it.
 - **A field store against an element read of another object.** The two are treated as
   disjoint.
-- **Stack slots across loops.** A loop that stores anywhere in the frame makes the
-  lifter forget every slot, and a later reload prints a register in place of a name.
-  The output is less readable there, not wrong.
+- **Frame slots with no one value.** A reload prints the value stored to the slot where
+  every way to it leaves the same one. Where they do not, as after a loop that stores a
+  new value on each trip, it prints the read of the frame, `(FP - 8).field_0x0`, and the
+  line that filled the slot may not be printed. The output is less readable there, not
+  wrong.
 - **arm32 at tier 3**, which is refused.
 - **Dart 2.13 to 2.17 at tier 3**, which is refused: their object header and the way
   a class id is loaded are not the ones the lifter reads, and they compile an async

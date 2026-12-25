@@ -5982,6 +5982,9 @@ _KILL_STACK, _KILL_HEAP = 1, 2
 #: the fold is built only once the walks have cost this many passes, which also keeps the
 #: walks linear.
 _KILL_WALK = 8
+#: How many times over a function's blocks `Lifter._meet_slots` may walk. Past it a label
+#: holds no slot, which is a read of the frame and no wrong value.
+_MEET_WALK = 8
 _KILL_BIT: dict = {}
 _KILL_REG: list = []
 
@@ -7507,6 +7510,8 @@ class Lifter:
         #: (join, whether as a loop's entry) -> the frame roles moved on a way into it
         #: (_join_kill).
         self._killroles: dict = {}
+        self._met_walked = 0            # blocks `_meet_slots` has read
+        self._met_stores: dict = {}     # block -> the slots it drops (`_slot_store`)
         #: The rows that write a frame register or are one of `frame_moves`, each with
         #: (whether it writes FP, how far it moves SP, None for not known): a value
         #: naming the register is seen to before each (`_frame_shift`).
@@ -15286,6 +15291,57 @@ class Lifter:
             got = self._cyclic[addr] = regs, mem, heap
         return got
 
+    def _meet_slots(self, addr, kill, heap) -> "_Slots":
+        """The frame slots the label at `addr` still holds where a block between it and
+        its immediate dominator stores to the frame: each that none of those blocks
+        writes. On every way in it holds what it held on leaving the dominator.
+
+        Its text has to be right on every way in too. So it names no register written in
+        between, no name a line there may set again, as a loop's or a join's is, and none
+        declared on one way only, and it reads no memory a store or a call in between may
+        change, the frame's least of all.
+
+        A store whose place in the frame is not known leaves none, as does one off SP that
+        may land in a slot off FP (`_slot_store`, `_frame_meets`)."""
+        out, d, fp = _Slots(), self._idom.get(addr), self._fp_reg
+        left, roles = self._exit.get(d), self._killroles[(addr, False)]
+        if (d is None or d == addr or left is None or not left.slot or fp is None
+                or addr in self._root_of or self._frame_escaped() or "FP" in roles
+                or self._met_walked > _MEET_WALK * len(self.blocks)
+                or self._round_bits(addr) & _KILL_STACK):
+            return out
+        moving = _mentions({*self.loop_names, *self.phi_names, *self._join_name.values(),
+                            *(n for _h, ns, _c in self._carrying for n in ns.values())})
+        for k, v in left.slot.items():
+            if v is _UPPER or not v.text or not k.startswith(fp):
+                continue
+            if self._gone:
+                v = self._untaken(v)
+                if v is None:
+                    continue
+            if not (moving(v.text) or "SP" in v.text or "FP" in v.text
+                    or any(canon(m) in kill for m in _REG_RE.findall(v.text))
+                    or any(self._unset_at(int(n), addr)
+                           for n in _TMP_NUM_RE.findall(v.text))):
+                out[k] = v
+        if not out:
+            return out
+        between = self._between(d, addr, self._preds.get(addr, ()))
+        self._met_walked += len(between) + 1
+        for b in between:
+            got = self._met_stores.get(b, False)
+            if got is False:
+                got = self._met_stores[b] = self._slot_store(b, fp)
+            if got is None:
+                return _Slots()
+            for k in got & out.keys():
+                del out[k]
+            heap = heap or self._bl_in(b)
+        if heap:
+            for k in [k for k, v in out.items() if self._reads_mem(v.text)]:
+                del out[k]
+        return out
+
     def _round_bits(self, addr) -> int:
         """The mask (`_kill_bits`) of what the blocks on a cycle through `addr` that does
         not pass its immediate dominator write, or 0 where it is on none."""
@@ -17272,7 +17328,7 @@ class Lifter:
                     # path into it.
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
                     if mem:
-                        st.slot = _Slots()
+                        st.slot = self._meet_slots(s[1], kill, heap)
                         st.dropped.clear()
                         self._met.append(s[1])
                     else:

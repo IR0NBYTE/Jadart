@@ -152,6 +152,8 @@ recovered, so compare two exports only when the same version made both.
   an integer and a double of another width (#667), a double rounded to single precision
   (#724), the bits of a double used as a number (#710), and a value one path does not
   justify (#572, #574, #575, #582, #584, #590, #593).
+- A value kept in the frame is still known at a label where no way in stores to its slot.
+  It read as the frame, `(FP - 8).field_0x0`, after a store to any other slot (#751).
 - `statusCode == 200` prints as that, where it printed the tagged word `0x190` (#687).
 - More calls list their arguments: calls through the dispatch table, calls that pass the
   caller's own arguments on, and calls through a register (#571, #573, #583).
