@@ -3,8 +3,8 @@
 # seeds.txt. For each seed: plant the recorded programs over a copy of the fixture,
 # export the planted library with this checkout's Jadart, and score at levels M and S.
 # Needs python3 with capstone and unicorn (PYTHON overrides it); no clang, no network.
-# RESULTS.md was made with Jadart 1.5.0, and the commit that added bench/ gives the same
-# rows; a later Jadart may move them.
+# RESULTS.md has the rows of Jadart 1.5.0 and of commit 5034d2d; a later Jadart may move
+# them.
 set -e
 B=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}

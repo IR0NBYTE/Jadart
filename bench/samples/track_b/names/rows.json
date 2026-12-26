@@ -1,0 +1,106 @@
+[
+ {
+  "id": 185140,
+  "app": "fixture",
+  "pc": 185140,
+  "va": 1457588,
+  "size": 44,
+  "name": "group"
+ },
+ {
+  "id": 205044,
+  "app": "fixture",
+  "pc": 205044,
+  "va": 1477492,
+  "size": 72,
+  "name": "init:onError"
+ },
+ {
+  "id": 212292,
+  "app": "fixture",
+  "pc": 212292,
+  "va": 1484740,
+  "size": 132,
+  "name": "_createParagraphStyle@44105366"
+ },
+ {
+  "id": 441828,
+  "app": "fixture",
+  "pc": 441828,
+  "va": 1714276,
+  "size": 124,
+  "name": "_now@153319124"
+ },
+ {
+  "id": 545268,
+  "app": "fixture",
+  "pc": 545268,
+  "va": 1817716,
+  "size": 48,
+  "name": "<anonymous closure>"
+ },
+ {
+  "id": 643648,
+  "app": "fixture",
+  "pc": 643648,
+  "va": 1916096,
+  "size": 68,
+  "name": "get:focusedChild"
+ },
+ {
+  "id": 848620,
+  "app": "fixture",
+  "pc": 848620,
+  "va": 2121068,
+  "size": 72,
+  "name": "_defaultToEncodable@12003594"
+ },
+ {
+  "id": 1087368,
+  "app": "fixture",
+  "pc": 1087368,
+  "va": 2359816,
+  "size": 208,
+  "name": "build"
+ },
+ {
+  "id": 1217924,
+  "app": "fixture",
+  "pc": 1217924,
+  "va": 2490372,
+  "size": 44,
+  "name": "inflateWidget"
+ },
+ {
+  "id": 1444340,
+  "app": "fixture",
+  "pc": 1444340,
+  "va": 2716788,
+  "size": 84,
+  "name": "get:_isHttps@0150898"
+ },
+ {
+  "id": 1580416,
+  "app": "fixture",
+  "pc": 1580416,
+  "va": 2852864,
+  "size": 216,
+  "name": "[]="
+ },
+ {
+  "id": 1656056,
+  "app": "fixture",
+  "pc": 1656056,
+  "va": 2928504,
+  "size": 148,
+  "name": "[]"
+ },
+ {
+  "id": 1823672,
+  "app": "fixture",
+  "pc": 1823672,
+  "va": 3096120,
+  "size": 52,
+  "name": "shared_0x2f3e38"
+ }
+]

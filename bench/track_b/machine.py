@@ -97,13 +97,16 @@ class Body:
         self.mns = {i.mn for i in self.ins.values()}
         self.virtual = any(i.mem and i.mem[0] == "x21" for i in self.ins.values())
         self.hints, self.slots, self.offs = set(), set(), {}
-        far = {}
+        far = {}                             # register -> its place in the pool
         for i in self.ins.values():
+            on = None
             if i.mn in ("cmp", "sub", "add") and isinstance(i.ops[-1], int):
                 m = re.search(r"lsl #(\d+)$", i.op)
                 v = i.ops[-1] << (int(m.group(1)) if m else 0)
-                if "x27" in i.op:
-                    far[i.ops[0]] = v
+                if i.mn == "add" and i.ops[1] in far:   # `add x16, x27, #5, lsl #12` and
+                    on = far[i.ops[1]] + v              # `add x16, x16, #0x300`
+                elif "x27" in i.op:
+                    on = v
                 elif i.mn != "add" and v > 40:
                     self.hints.add(v)
             if i.mem and i.mn.startswith("ld"):
@@ -113,28 +116,36 @@ class Body:
                     self.slots.add(at)
                     if i.mn == "ldp":
                         self.slots.add(at + 8)
+            for d in i.defs:                 # what is written over is no such place
+                far.pop(d, None)
+            if on is not None:
+                far[i.ops[0]] = on
             if i.mem and i.mem[0] not in ("x15", "x29", "x26", "x27"):
                 self.offs.setdefault(i.mem[2], set()).add(access(i)[1])
 
     @functools.cached_property
     def forms(self):
-        """{(off the frame?, stride's shift, displacement)} of its element accesses."""
+        """{(off the frame?, displacement, bytes)} of its element accesses."""
         got, held = set(), {}
         for k in sorted(self.ins):
             i = self.ins[k]
             if i.mem and i.mem[1]:
-                m = re.search(r"\[(\w+), \w+(?:, \w+(?: #(\d+))?)?\]", i.op)
-                if m:
-                    got.add((m.group(1) == "x29", int(m.group(2) or 0), 0))
+                got.add((i.mem[0] == "x29", 0, access(i)[0]))
             elif i.mem and i.mem[0] in held:
-                got.add(held[i.mem[0]] + (i.mem[2],))
+                frame, more = held[i.mem[0]]
+                got.add((frame, more + i.mem[2], access(i)[0]))
+            on = None
+            if i.mn == "add" and i.ops[1] in held and isinstance(i.ops[2], int):
+                on = held[i.ops[1]][0], held[i.ops[1]][1] + i.ops[2]
             for d in i.defs:
                 held.pop(d, None)
+            if on:                          # `add x25, x25, #0xf` before the store
+                held[i.ops[0]] = on
             m = re.match(r"(x\d+), (x\d+), [xw]\d+"
-                         r"(?:, (?:lsl|sxtw|uxtw|sxtx)(?: #(\d+))?)?$",
+                         r"(?:, (?:lsl|sxtw|uxtw|sxtx)(?: #\d+)?)?$",
                          i.op) if i.mn == "add" and "x28" not in i.op else None
             if m:
-                held[m.group(1)] = m.group(2) == "x29", int(m.group(3) or 0)
+                held[m.group(1)] = m.group(2) == "x29", 0
         return got
 
     def refs(self):
@@ -425,8 +436,7 @@ class Trace:
         self.events, self.count = [], Counter()
         self.via = {}                      # register -> the address it was loaded from
         self.kinds = {}                    # address read -> kind of the access
-        self.elems, self.held = {}, {}     # base -> {(shift, displacement)} of elements
-        self.spots = set()                 # the addresses of those elements
+        self.elems, self.held = {}, {}     # base -> {(displacement, bytes)} of elements
         self.path = []
         # where a register's (or a memory word's) value was drawn, and whether it is a
         # small integer the code has just tagged
@@ -531,6 +541,10 @@ class Trace:
                     self.kinds[a] = "c"
             org[d], smi[d], src[d] = org.get(s), smi.get(s, False), src.get(s)
             return
+        if mn == "sbfx" and i.ops[2:] == [1, 0x1F]:      # a Smi out of its slot, untagged
+            for a in (src.get(i.ops[1]), self.via.get(i.ops[1])):
+                if self.kinds.get(a) == "w":
+                    self.kinds[a] = "c"
         for d in i.defs:
             org[d] = src[d] = self.via[d] = None
             smi[d] = (mn in ("sbfiz", "ubfiz") and i.ops[2] == 1) \
@@ -542,23 +556,20 @@ class Trace:
     def elements(self, i):
         """Note an access through a base and a scaled index: `add x, base, i, lsl #s`
         with a displacement off x, or the index in the access itself."""
-        m = None
         if i.mem and i.mem[1]:
-            m = re.search(r"\[\w+, \w+(?:, \w+(?: #(\d+))?)?\]", i.op)
-            if m and i.mem[0] in self.was:
-                self.elems.setdefault(self.was[i.mem[0]], set()).add((int(m[1] or 0), 0))
+            if i.mem[0] in self.was:
+                self.elems.setdefault(self.was[i.mem[0]], set()).add((0, access(i)[0]))
         elif i.mem and i.mem[0] in self.held:
-            base, s, _o = self.held[i.mem[0]]
-            self.elems.setdefault(base, set()).add((s, i.mem[2]))
-        if i.mem and (m or i.mem[0] in self.held):
-            self.spots.update(a[0] for a in self.cpu.reads + self.cpu.writes)
+            base, more, _o = self.held[i.mem[0]]
+            self.elems.setdefault(base, set()).add((more + i.mem[2], access(i)[0]))
         got = None
         m = re.match(r"(x\d+), (x\d+), [xw]\d+(?:, (?:lsl|sxtw|uxtw|sxtx)(?: #(\d+))?)?$",
                      i.op) if i.mn == "add" else None
         if m and m[2] in self.was and "x28" not in i.op:
-            got = self.was[m[2]], int(m[3] or 0), self.org.get(m[2])
+            got = self.was[m[2]], 0, self.org.get(m[2])
         elif i.mn == "add" and i.ops[1] in self.held and isinstance(i.ops[2], int):
-            got = self.held[i.ops[1]]          # `add x25, x25, #0xf` before the store
+            base, more, o = self.held[i.ops[1]]     # `add x25, x25, #0xf`, then a store
+            got = base, more + i.ops[2], o
         for d in i.defs:
             self.held.pop(d, None)
         if got:
@@ -658,7 +669,8 @@ class Trace:
         if self.dfresh or self.recent in self.isfp and self.isfp[self.recent] \
                 and not self.xset:           # a call's double, handed on after a look
             alts.append(self.value(self.cpu.uc.reg_read(DREG[0]), fp=True))
-        self.events.append(("ret", -1, alts))
+        second = self.value(self.cpu.x(1), smi=self.smi.get("x1", False))
+        self.events.append(("ret", -1, alts, second))      # x1: of a record in two
 
     def put(self, r, v, org=None):
         self.cpu.uc.reg_write((XREG if r[0] == "x" else DREG)[int(r[1:])], v & M64)

@@ -1,12 +1,11 @@
-"""Jadart v1.5.0 `export -t 3` spelling, as the calibration plants
-showed it (plant.py calib, calibrate.py)."""
+"""The spelling of Jadart's `export -t 3`: as the calibration plants showed it for v1.5.0
+(plant.py calib, calibrate.py), and what it has gained since (RULES.md, change 7)."""
 import re
 from ir import Dialect, strip_comments
 
 
-#: The class before the `#` of a callee, with a library prefix where it has one.
-_OWNER = re.compile(r"(?<![\w$@#.])(?:[^\W\d][\w$@&]*\.)*[^\W\d][\w$@&]*#"
-                    r"(?=[^\s()]+\()")
+#: The class before the `#` of a callee. Every planted call goes to `clone` of `Matrix4`.
+_OWNER = re.compile(r"(?<![\w$@#.])([^\W\d][\w$@&.]*)#(?=[^\W\d][\w$@]*\()")
 
 
 class Jadart(Dialect):
@@ -24,8 +23,10 @@ class Jadart(Dialect):
             s = strip_comments(ln)
             s = re.sub(r"\.\$(\d+)", r".__r\1", s)
             # `Matrix4#clone(x)` is the direct call of an instance function with its
-            # class in front (Jadart after 1.5.0). The scorer goes by the name.
-            s = _OWNER.sub("", s)
+            # class in front (Jadart after 1.5.0). Of another class it is another
+            # function, and keeps a name that is not the callee's.
+            s = _OWNER.sub(lambda m: "" if m[1] == "Matrix4"
+                           else re.sub(r"\W", "_", m[1]) + "__", s)
             out.append(s)
         return out
 

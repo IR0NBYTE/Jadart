@@ -97,8 +97,14 @@ def _split_single_if(s):
     return None
 
 
+#: A statement with a label of its own: `L_0x1466c: while (true) {`.
+LABELLED = re.compile(r"^(\w+): ((?:while|if|for) \(.*\) \{|do \{|try \{|\{)$")
+
+
 def compile_lines(lines):
-    ops, stack, n = [], [], [0]
+    """(ops, labels) of a text's lines. `break L;` leaves the statement labelled L and
+    `continue L;` starts the next round of the loop labelled L, from any depth in it."""
+    ops, stack, n, named = [], [], [0], []
 
     def gen():
         n[0] += 1
@@ -119,6 +125,14 @@ def compile_lines(lines):
             ops.append(("jump", fr[3] if fr[0] == "do" else fr[1]) if fr else ("abort", "continue outside a loop"))
         elif re.match(r"^goto (\w+);$", s):
             ops.append(("jump", s[5:-1].strip()))
+        elif re.match(r"^(?:break|continue) \w+;$", s):
+            word, name = s[:-1].split()
+            fr = next((f for l, f in reversed(named) if l == name
+                       and any(f is x for x in stack)), None)
+            if fr is None or word == "continue" and fr[0] not in ("loop", "do"):
+                raise Undecidable(f"{word} of no statement {name}")
+            ops.append(("jump", fr[3] if word == "continue" and fr[0] == "do" else
+                        fr[1] if word == "continue" else fr[2]))
         else:
             ops.append(("stmt", s))
 
@@ -131,7 +145,11 @@ def compile_lines(lines):
             continue
         joined.append(s)
     for s in joined:
-        m = re.match(r"^(?:\} )?else if \((.+)\) \{$", s) if s.startswith("} else if") else None
+        label = LABELLED.match(s)
+        depth = len(stack)
+        if label:                             # a goto may name the label as well
+            ops.append(("label", label.group(1)))
+            s = label.group(2)
         if s.startswith("if (") and s.endswith(") {"):
             els, end = gen(), gen()
             ops.append(("jz", s[4:-3], els))
@@ -184,7 +202,7 @@ def compile_lines(lines):
             ops.append(("label", fr[1]))
             fr[3] = True
         elif s == "{":
-            stack.append(["blk"])
+            stack.append(["blk", None, gen()])
         elif s == "}":
             if not stack:
                 raise Undecidable("unbalanced }")
@@ -198,6 +216,8 @@ def compile_lines(lines):
                 ops.append(("label", fr[2]))
             elif fr[0] == "do":
                 raise Undecidable("do closed without while")
+            else:
+                ops.append(("label", fr[2]))
         elif re.match(r"^\w+:;?$", s):
             ops.append(("label", s.rstrip(";").rstrip(":")))
         else:
@@ -211,6 +231,10 @@ def compile_lines(lines):
                 raise Undecidable(f"structure {s[:40]!r}")
             else:
                 emit_simple(s)
+        if label:
+            if len(stack) != depth + 1:
+                raise Undecidable(f"label of no statement {s[:40]!r}")
+            named.append((label.group(1), stack[-1]))
     if stack:
         raise Undecidable("block never closed")
     labels = {}
@@ -423,7 +447,8 @@ class Run:
         if s.startswith("return ") or s.startswith("return("):
             e = s[6:].strip().rstrip(";").strip()
             try:
-                return ("ret", self.ev_(parse(e)))
+                # `return (a, b);` is a record in two registers: a is x0, the one scored.
+                return ("ret", [self.ev_(parse(x)) for x in pair(e) or (e,)][0])
             except Undecidable:
                 raise Abort("unreadable return")
         if not s.endswith(";"):
@@ -490,6 +515,20 @@ class Run:
         for (at, size, val) in HOOKS.get("w", []):
             self.store(at, size, None if unk else val)
         return None
+
+
+def pair(e):
+    """The two halves of `(a, b)`, else None."""
+    if not (e.startswith("(") and e.endswith(")")):
+        return None
+    depth, cuts = 0, []
+    for i, c in enumerate(e[1:-1], 1):
+        depth += (c in "([") - (c in ")]")
+        if depth < 0:
+            return None
+        if c == "," and not depth:
+            cuts.append(i)
+    return (e[1:cuts[0]], e[cuts[0] + 1:-1]) if len(cuts) == 1 else None
 
 
 def binop(op, a, b):

@@ -3,6 +3,7 @@ adds to them. A dialect here is made for one body and one text of it.
 
 What is read off a text was settled on the fixture's own functions, none of them in the
 draw, before Jadart was run on an app; later changes are listed in RULES.md."""
+import math
 import os
 import re
 import sys
@@ -13,7 +14,7 @@ sys.path.insert(0, HERE)
 from adapters import extract  # noqa: E402
 from adapters.jadart import Jadart  # noqa: E402
 from machine import called  # noqa: E402
-from text import plain, raw_of, unbits  # noqa: E402
+from text import f32, plain, raw_of, unbits  # noqa: E402
 from world import POOL  # noqa: E402
 
 STR = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
@@ -87,11 +88,13 @@ class JadartB(Real, Jadart):
         out = []
         for ln in text.rstrip().split("\n")[1:-1]:
             s, note = uncomment(ln)
+            if not s and note.startswith("catch entry of try "):
+                s = "goto end_of_body;"      # only a throw enters a handler
             s = re.sub(r"\.\$(\d+)", r".__r\1", s)
             if s and not s.endswith((";", "{", "}", ":")):
                 s += "\0" + note             # a machine line: the note says what it reads
             out.append(s)
-        return out
+        return out + ["end_of_body:"]
 
     def attr(self, f):
         return (-1, 8) if f == "tags" else super().attr(f)
@@ -109,10 +112,15 @@ class JadartB(Real, Jadart):
         return bool(m)
 
     def helper(self, run, name, args):
-        if name == "isNaN" and len(args) == 1:
+        if name in ("isNaN", "isInfinite", "isFinite", "float32") and len(args) == 1:
             v = run.ev_(args[0])
             v = unbits(raw_of(v)) if isinstance(v, int) else v
-            return v != v if isinstance(v, float) else None
+            if not isinstance(v, float):
+                return None
+            if name == "float32":            # to single precision and back
+                return unbits(f32(v), 4)
+            return {"isNaN": math.isnan, "isInfinite": math.isinf,
+                    "isFinite": math.isfinite}[name](v)
         m = re.fullmatch(r"(sub|runtime)_0x([0-9a-f]+)", name)
         if m and m.group(1) == "runtime":    # an entry of the thread that throws
             return run.invoke("throw", name, args)

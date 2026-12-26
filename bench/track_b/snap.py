@@ -16,11 +16,24 @@ from jadart.callgraph import (MIXIN_DEDUP, function_script, owner_class,  # noqa
 from jadart.disasm import (build_pool_map, load_instructions,  # noqa: E402
                            pool_byte_offset)
 from jadart.expr import make_arity_resolver  # noqa: E402
-from jadart.fields import recover_accessors, recover_fields  # noqa: E402
+from jadart.fields import SHARED_BIT, recover_accessors, recover_fields  # noqa: E402
 from jadart.program import EntryNames  # noqa: E402
-from jadart.vmstubs import VM_STUBS  # noqa: E402
+from jadart.vmstubs import VM_STUBS, thread_slots  # noqa: E402
 
-VERSION = 10                 # of the pickled form
+VERSION = 14                 # of the pickled form
+
+
+def bool_refs(dart):
+    """{ref: `true` or `false`} among the objects a snapshot of release `dart` starts
+    from, by their place in the list AddBaseObjects adds before it reads anything, the
+    first of which is ref 1 (the SDK's app_snapshot.cc). {} past what was read."""
+    v = tuple(int(x) for x in dart.split(".")[:2]) if dart else (99,)
+    if v > (3, 15):
+        return {}
+    if v >= (3, 13):
+        return {3: "true", 2: "false"}
+    true = 9 if v < (3, 0) else 11 if (3, 2) <= v < (3, 5) else 10
+    return {true: "true", true + 1: "false"}
 
 
 def table_starts(data):
@@ -54,7 +67,12 @@ class App:
     a row of `objects`: {ref: (kind, content)}, what the snapshot states of the constants
     the pool reaches, and code_refs {ref: stub name} what a Code among them is. fields
     {name: {the displacements a field of that name has}}, off a tagged pointer. stacked
-    {pc: {FP offset: name}}: the parameters passed on the stack, first one highest."""
+    {pc: {FP offset: name}}: the parameters passed on the stack, first one highest.
+    owners {pc: {(class, library url, function)}}: every function the body at pc is of.
+    statics {`Class.field`, or the bare name of a library's: its word's number in the
+    table of static fields, None where two fields read alike}, field_table: where the
+    thread keeps that table's address. dynamic {ref: the name an UnlinkedCall looks
+    up}. field_names {ref: name} of the Field objects."""
 
     def __init__(self, path):
         im, fr, hdr = load_instructions(path)
@@ -66,6 +84,7 @@ class App:
         self.entry = {pc: pc + (off or 0) for pc, off in (im.entry_offsets or {}).items()}
         cls = {ref: fr.names.get(nr, "") for ref, nr, _cid, _s in fr.classes}
         cid = {ref: c for ref, _nr, c, _s in fr.classes}
+        by_cid = {c: ref for ref, c in cid.items()}
         fn = {ref: (fr.names.get(nr, ""), ow) for ref, nr, ow, _kt in fr.functions}
         scripts = script_libraries(fr)
         names = range_names(im, fr)
@@ -94,6 +113,18 @@ class App:
                 self.of_class[pc] = ref
                 self.alloc_cid[pc] = cid[ref]
         self.functions -= set(self.stubs)
+        self.owners = {}
+        for ref, cr in im.code_ranges.items():
+            if ref in fn:
+                ow = owner_class(fr, fn[ref][1])
+                self.owners.setdefault(cr.pc_offset, set()).add(
+                    (cls.get(ow, ""), fr.library_urls.get(fr.class_library.get(ow), ""),
+                     fn[ref][0]))
+        self.statics = self._statics(fr, cls, self.dart)
+        self.field_names = {ref: fr.names.get(nr, "") for ref, nr, _ow in fr.fields}
+        self.field_table = getattr(thread_slots(im), "field_table", None)
+        self.dynamic = {ref: fr.names.get(got[0], fr.strings.get(got[0], ""))
+                        for ref, got in (fr.unlinked_calls or {}).items()}
         types = set(fr.types)
         self.type_tests = {im.pcs[im.first_code + ci] for _r, ow, ci in fr.codes
                            if ow in types and 0 <= im.first_code + ci < len(im.pcs)}
@@ -107,7 +138,7 @@ class App:
         labels = build_pool_map(fr, im.arch)
         self.pool, self.objects, self.labels = {}, {}, {}
         kinds = [(lo, hi, c) for lo, hi, c, _n in fr.spans]
-        todo = []
+        todo, self.bools = [], bool_refs(self.dart)
         for i, (kind, val) in enumerate(fr.pool):
             off = pool_byte_offset(i, im.arch)
             self.pool[off] = (kind, val)
@@ -119,7 +150,8 @@ class App:
             ref, depth = todo.pop()
             if ref in self.objects:
                 continue
-            got = self.objects[ref] = self._object(fr, ref, cls, fn, kinds)
+            got = self.objects[ref] = ("bool", self.bools[ref]) if ref in self.bools \
+                else self._object(fr, ref, cls, fn, kinds, by_cid)
             if depth < 4 and got[0] in ("array", "instance"):
                 todo += [(r, depth + 1) for r in got[-1]
                          if isinstance(r, int) and r < fr.code_first_ref * 4]
@@ -140,12 +172,73 @@ class App:
                         if ref in fn and (got := entry.stack(cr))}
 
     @staticmethod
-    def _object(fr, ref, cls, fn, spans):
+    def _statics(fr, cls, dart):
+        """{how a static field is spelled: the number of its word}, from the Field
+        objects themselves. Bit 1 of a Field's kind says static, and its value is then
+        the number. A shared field's word is in another table, so it has none here."""
+        out, shared = {}, SHARED_BIT.get(dart)
+        named = {ref: (fr.names.get(nr, ""), ow) for ref, nr, ow in fr.fields}
+        for ref, (kind, value) in (fr.field_meta or {}).items():
+            name, ow = named.get(ref, ("", None))
+            word = fr.smi_values.get(value)
+            if not kind >> 1 & 1 or not name or word is None or word < 0:
+                continue
+            c = cls.get(ow if ow in cls else fr.patch_class.get(ow), "")
+            text = name if c in ("", "::") else f"{c}.{name}"
+            if shared is not None and kind >> shared & 1:
+                word = None
+            out[text] = word if text not in out else None
+        return out
+
+    @staticmethod
+    def _type(fr, ref, cls, cid, depth=0):
+        """(class, whether nullable, the types it is applied to or None) of a Type, read
+        off its fill: the flags hold the class id and, in bit 0, 0 for nullable."""
+        kind, nums, refs = (fr.objects or {}).get(ref, ("", (), ()))
+        if kind != "TypeCid" or depth > 6:
+            return None
+        name = cls.get(cid.get(fr.types.get(ref)))
+        args = None
+        for r in refs:
+            if (fr.objects or {}).get(r, ("",))[0] == "TypeArgumentsCid":
+                own = App._own(fr, cid.get(fr.types.get(ref)), r)
+                args = App._types(fr, r, cls, cid, depth + 1)
+                args = args[len(args) - own:]
+        return name, not nums[0] & 1, args
+
+    @staticmethod
+    def _own(fr, of, ref):
+        """How many of a Type's arguments its class `of` takes. They are the last: through
+        Dart 3.0 the vector begins with what the superclasses are applied to, which no
+        text writes. All of them where the snapshot does not say."""
+        n = len(fr.objects[ref][2]) - 1
+        params = (getattr(fr, "class_type_args", None) or {}).get(of, (None,))[0]
+        if not getattr(fr, "type_args_flat", False) or params is None:
+            return n
+        made = (fr.objects or {}).get(params)
+        if made is None:                          # null: the class takes none
+            return 0 if params == 1 else n
+        names = (fr.arrays or {}).get(made[2][0]) if made[2] else None
+        return n if names is None else min(n, len(names))
+
+    @staticmethod
+    def _types(fr, ref, cls, cid, depth=0):
+        """The elements of a TypeArguments, each as `_type` gives it."""
+        return tuple(App._type(fr, r, cls, cid, depth) for r in fr.objects[ref][2][1:])
+
+    @staticmethod
+    def _object(fr, ref, cls, fn, spans, cid):
         """(kind, content) of one object of the snapshot."""
         if ref == 1:
             return ("null", None)
         if ref in fr.types:
-            return ("type", None)
+            return ("type", App._type(fr, ref, cls, cid))
+        made = (fr.objects or {}).get(ref, ("",))
+        if made[0] == "TypeArgumentsCid":
+            return ("types", App._types(fr, ref, cls, cid))
+        if made[0] == "ClosureCid":
+            of = [fn[r][0] for r in made[2] if r in fn]
+            return ("closure", of[0] if len(of) == 1 else None)
         if ref in fr.strings:
             return ("string", fr.strings[ref])
         if ref in fn:

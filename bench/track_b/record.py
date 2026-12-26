@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 WORLD = ("patch", "given", "regs", "fregs", "fresh", "box", "where", "objs", "_top")
-TRACE = ("events", "elems", "isfp", "kinds", "spots", "typed")
+TRACE = ("events", "elems", "isfp", "kinds", "typed")
 
 
 def dump(runs):

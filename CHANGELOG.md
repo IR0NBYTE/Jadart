@@ -59,7 +59,7 @@ recovered, so compare two exports only when the same version made both.
   names stay undeclared and every unknown is still marked.
 - `bench/`, an open benchmark that scores a decompiler by running what it prints against
   a CPU. Track A uses generated programs, track B 600 functions of 12 published apps
-  (#600).
+  (#600). It reads the text of this version (#741).
 - For work on Jadart: `tools/fncheck.py` runs whole functions of a real binary against
   their text on an emulated CPU, and a sample of the test app runs in CI (#735, #737).
   `tools/parsefuzz.py` damages a file and runs commands on it, `tools/engine_corpus.py`
