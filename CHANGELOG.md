@@ -104,6 +104,8 @@ recovered, so compare two exports only when the same version made both.
 ### Fixed
 
 - The same binary prints the same text in every run (#596).
+- A function lifted alone prints as it does in an export. The first one a process
+  lifted could show an argument list of a virtual call that nothing proved (#748).
 - A code body that several functions share is no longer named after one of them. It is
   `shared_0x...` where they do not agree, and `lift`, `xrefs`, `functions` and the
   others list the functions. Any of their names finds it (#698).

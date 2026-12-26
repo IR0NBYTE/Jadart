@@ -20496,8 +20496,8 @@ def make_return_resolver(image, fr=None):
 
     #: Selector offset -> what `Lifter._shapes` found its functions are handed.
     of.sizes = {}
-    least: dict = {}            # range -> [x, V], the least a call to it hands over
-    looked: set = set()         # ranges whose calls `handed` has counted
+    least: dict = {}            # range -> (x, V), the least a call to it hands over
+    gives: dict = {}            # range -> {range it calls: [x, V]}, from `hands_over`
 
     def handed(pc, arity, allocs):
         """The least of ARG_REGS and of FPU_ARG_REGS that any direct call to the function
@@ -20505,23 +20505,33 @@ def make_return_resolver(image, fr=None):
         function takes, so it takes no more. The caller must know that no other function
         shares the same code (Selectors.reach).
 
-        At most _MAX_SITES of the calls are read. With no call at all there is no
-        bound, nor is there one without `fr`: a call to a stub that throws ends its
-        path, and only the name says it is one."""
+        The first _MAX_SITES of the calls are read, and no other is counted: a caller
+        past them may have been read for another function it calls, and the answer would
+        then hang on what was asked before (#748). With no call at all there is no bound,
+        nor is there one without `fr`: a call to a stub that throws ends its path, and
+        only the name says it is one."""
         k = covering(pc)
-        most = [len(ARG_REGS), len(FPU_ARG_REGS)]
         if k is None or fr is None:
-            return tuple(most)
-        if not sites:
-            sites.append(callers.index() if x64 else _bl_sites(image))
-        for w_at in sites[0].get(k, ())[:_MAX_SITES]:
-            i = covering(w_at if x64 else w_at * 4)
-            if i is None or i in looked:
-                continue
-            looked.add(i)                  # every call it makes, so it is read once
-            dis = disassemble_range(image, ranges[i])
-            if not dis:
-                continue
+            return len(ARG_REGS), len(FPU_ARG_REGS)
+        if k not in least:
+            if not sites:
+                sites.append(callers.index() if x64 else _bl_sites(image))
+            got = [len(ARG_REGS), len(FPU_ARG_REGS)]
+            for i in {covering(w_at if x64 else w_at * 4)
+                      for w_at in sites[0].get(k, ())[:_MAX_SITES]}:
+                if i is not None:
+                    got[:] = map(min, got, hands_over(i, arity, allocs).get(k, got))
+            least[k] = tuple(got)
+        return least[k]
+
+    def hands_over(i, arity, allocs) -> dict:
+        """{range: [x, V]}: the least of each that a direct `bl` of range `i` leaves a
+        value in, for every range it calls. Read once, whoever asks."""
+        if i in gives:
+            return gives[i]
+        out = gives[i] = {}
+        dis = disassemble_range(image, ranges[i])
+        if dis:
             rows = _callee_rows(image, dis, named())
             blocks, entry = build_cfg(rows, traps=TRAPS, ends=_path_ends(rows),
                                       conds=False)
@@ -20537,9 +20547,9 @@ def make_return_resolver(image, fr=None):
                     continue
                 to = covering(_imm(_split_ops(op)[0]))
                 if to is not None:
-                    got = least.setdefault(to, list(most))
-                    got[:] = map(min, got, _leading(flow.at(a)))
-        return tuple(least.get(k, most))
+                    here = _leading(flow.at(a))
+                    out[to] = list(map(min, out.get(to, here), here))
+        return out
 
     fns: list = []              # the refs of fr.functions, once `may_pair` asks
     can: dict = {}              # range -> may_pair's answer
