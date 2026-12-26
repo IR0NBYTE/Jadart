@@ -168,12 +168,14 @@ will bury the answer along with your context budget.
 | Who touches this string or function? | `jadart xrefs <path> <kind> <what>` |
 | What did the update change? | `jadart diff <old> <new>` |
 | What are the virtual calls really calling? | `jadart selectors <path>` |
+| What can `t1.sel_0x4def(...)` land on? | `jadart selectors <path> sel_0x4def` |
 | What native code does it reach into? | `jadart ffi <path>` |
 | Did the parse actually work? | `jadart verify <path>` |
 | I want the whole tree on disk | `jadart export <path> -o <outdir>` |
 | What does this app do: network, crypto, files? | `jadart behavior <path>` |
 | Which servers does it name, and where in the code? | `jadart behavior <path>`, `hosts` under network |
 | What functions are there, and which are called most? | `jadart functions <path> -s callers -n 40` |
+| Which function does X, in an obfuscated build? | `jadart functions <path> --uses "<text of X>" --depth 3` |
 | Which packages is it built from? | `jadart libraries <path>` |
 | Show me the branches with the machine code in them | `jadart decompile <path> <Class> -t 2` |
 | Name library code in an obfuscated build | `jadart signatures <ref> -o ref.sig`, then `--sigs ref.sig` |

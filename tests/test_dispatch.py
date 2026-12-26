@@ -1,8 +1,8 @@
 """The dispatch table and selector names."""
 from helpers import (
-    CLEAN, _DISPATCH_358, OBF, _POOL_358, _ann, _ar_571, _capstone_available, _lift_361,
-    _lift_502, _lift_noted, _needs_capstone, _pair_502, _pool_358, _rows_485, _rows_at,
-    _skip,
+    CLEAN, _DISPATCH_358, OBF, _POOL_358, _ann, _ar_571, _capstone_available, _fresh,
+    _lift_361, _lift_502, _lift_noted, _needs_capstone, _pair_502, _pool_358, _rows_485,
+    _rows_at, _skip,
 )
 
 
@@ -1117,3 +1117,168 @@ def test_a_function_that_catches_has_blocks_no_label_starts():
             (made, _VIA_571, "t0.field_0x8", "t0.field_0x8")):
         assert _sent_571(late + rows, via=via) == plain
         assert _sent_571(late + rows, via=via, tail=catch) == caught
+
+
+# ---------------------------------------------------------------------------
+# What a call through one offset can land on (`selectors FILE SELECTOR`)
+# ---------------------------------------------------------------------------
+
+_FIXTURES = {"arm64": CLEAN, "obf": OBF,
+             "x64": CLEAN.replace("clean/", "clean-x64/").replace("arm64-v8a", "x86_64")}
+
+
+def test_a_selector_is_read_back_from_how_a_call_prints_it():
+    from jadart.dispatch import named_in, spelled, spelled_in
+    for imm in (0, 1, 0x4def, -0xe6c, -0x1000, 0x12345):
+        assert spelled_in(spelled(imm)) == [imm]
+    assert (spelled(-0xe6c), spelled(0x4def)) == ("sel_m0xe6c", "sel_0x4def")
+    assert spelled_in("var t1 = this.sel_m0xe6c(a1.sel_0x4def(), t2);") == [
+        -0xe6c, 0x4def]
+    for bad in ("sel_zz", "sel_0x", "sel_m0xe6cq", "xsel_0x10", "build", ""):
+        assert spelled_in(bad) == [], bad
+    names = {1: "get:value", 2: "set:value", 3: "build", 4: "_go@123", 5: "==", 6: "[]"}
+    for text, want in (("get:value", [1]), ("x.value", [1, 2]), ("value", [1, 2]),
+                       ("t1.value = ...;", [2]), ("a1.build(t0)", [3]), ("build", [3]),
+                       ("x._go(...)", [4]), ("_go@123", [4]), ("_go$123(a1)", [4]),
+                       ("_go@999", []), ("==", [5]), ("[]", [6]), ("value(t1)", []),
+                       ("uild", []), ("", []), ("(", [])):
+        assert named_in(names, text) == want, text
+
+
+def test_every_cell_a_call_can_jump_to_is_listed_or_counted():
+    """The answer of `selectors FILE SELECTOR` against the dispatch table itself: at an
+    offset, each concrete class whose cell is filled is under one function that is the
+    cell's code and that the class has, or in the rest under that code, and in one of
+    the two only. No cell is left out of both."""
+    from jadart import dispatch as D
+    from jadart.disasm import load_instructions
+    for what, lib in _FIXTURES.items():
+        image, fr, hdr = load_instructions(lib)
+        entries, origin = D.table_entries(image, fr), D.origin_element(image)
+        assert origin == (16 if what == "x64" else 4096)
+        top = 1 << image.arch.cid_tag_bits
+        concrete = {c & 0xFFFFFFFF for _r, _n, c, _s in fr.classes
+                    if (c & 0xFFFFFFFF) < top
+                    and not fr.class_state.get(c & 0xFFFFFFFF, 0) & D._ABSTRACT}
+        up = {c & 0xFFFFFFFF: (fr.types.get(s) or 0) & 0xFFFFFFFF
+              for _r, _n, c, s in fr.classes}
+        cid = {r: c & 0xFFFFFFFF for r, _n, c, _s in fr.classes}
+        home = {r: cid.get(o, cid.get(fr.patch_class.get(o)))
+                for r, _n, o, _k in fr.functions}
+        listed = left = 0
+        imms = [*range(-origin, len(entries) - origin, 97), 0, -0xe6c, 0x4def]
+        for got in D.landings(image, fr, hdr, imms):
+            want = {c: image.pcs[entries[c + got.offset] - 1] for c in concrete
+                    if 0 <= c + got.offset < len(entries)
+                    and entries[c + got.offset] is not None}
+            seen = {}
+            for one in got.selectors:
+                for ref, pc, cids in one:
+                    assert image.pcs[fr.func_code_index[ref] - 1] == pc
+                    for c in cids:
+                        seen[c] = pc
+                        if c not in up:             # Null's, right under Object
+                            assert up[home[ref]] == 0
+                            continue
+                        while up[c] and c != home[ref]:
+                            c = up[c]
+                        assert c == home[ref]
+            listed += len(seen)
+            for pc, (elsewhere, loose) in got.rest.items():
+                for c in elsewhere + loose:
+                    assert c not in seen
+                    seen[c] = pc
+                    left += 1
+            assert seen == got.cells
+            # What is over is a class the vm snapshot holds.
+            assert {c: pc for c, pc in seen.items() if c in cid.values()} == want
+            assert all(c < hdr.epoch.cid_table.num_predefined
+                       for c in seen.keys() - want.keys())
+        assert listed > 500 and left > 10000, (what, listed, left)
+
+
+def test_guard_the_cell_of_a_dropped_twin_is_counted_and_not_explained():
+    """`remove` and `removeLast` of one class have the same code, and the snapshot keeps
+    `removeLast` alone, which fits offset 20 and no other. The cell at offset 10 is
+    `remove`'s: it is no function the list can name, so it has to be counted. The next
+    cell is the one `add` of class 6 fills at offset 11, so it is not offset 10's."""
+    from types import SimpleNamespace as NS
+    from unittest import mock
+    from jadart import dispatch as D
+    from jadart.program import _KIND_INDEX as K
+    kind = K["RegularFunction"]
+    # Object (1) has List (5), which Fixed (6) and Growable (7) are under
+    classes = [(1, 81, 1, 0), (2, 82, 5, 101), (3, 83, 6, 102), (4, 84, 7, 102)]
+    fr = NS(classes=classes, types={101: 1, 102: 5}, class_state={}, patch_class={},
+            names={60: "removeLast", 61: "add"},
+            functions=[(50, 60, 2, kind), (51, 61, 3, kind)],
+            codes=[(0, 50, 0), (0, 51, 1)], func_code_index={50: 1, 51: 2},
+            class_interfaces={}, arrays={})
+    table = [None] * 60
+    for cid in (5, 6, 7):
+        table[cid + 20] = 1                         # removeLast, inherited by both
+    table[6 + 10] = 1                               # `remove`, which Fixed alone has
+    table[7 + 10] = 2                               # Fixed's `add`, at offset 11
+    image = NS(pcs=[0x100, 0x200], symbol_names={}, first_code=0, arch=None)
+    with mock.patch.object(D, "table_entries", return_value=table), \
+            mock.patch.object(D, "recover_selectors",
+                              lambda i, f, h: _at_origin(D, table, f, i)):
+        at20, at10 = D.landings(image, fr, NS(epoch=None), [20 - 4096, 10 - 4096])
+    assert at20.selectors == [[(50, 0x100, [5, 6, 7])]] and not at20.rest
+    assert at10.selectors == []
+    assert at10.rest == {0x100: ([], [6]), 0x200: ([7], [])}
+    assert at10.cells == {6: 0x100, 7: 0x200} and at10.empty == 2
+
+
+def _at_origin(D, table, fr, image):
+    out = D.build_selector_map(table, fr, image)
+    out.reach = {off - 4096: tuple(tuple((r, image.pcs[k]) for r, k in one)
+                                   for one in fns) for off, fns in out.reach.items()}
+    return out
+
+
+def test_the_calls_through_an_offset_are_the_ones_the_graph_has():
+    _needs_capstone()
+    from jadart.callgraph import build_index, selector_sites
+    from jadart.disasm import load_instructions
+    image, fr, _hdr = load_instructions(CLEAN)
+    sites = {}
+    for caller, found in build_index(image, fr).sites.items():
+        for at, off in found:
+            sites.setdefault(off, {}).setdefault(caller, []).append(at)
+    for off in (*sorted(sites)[::40], 0, -0x1000, -0xe6c, 0x4def):
+        assert selector_sites(image, off) == (
+            {pc: sorted(at) for pc, at in sites[off].items()}, []), off
+    assert selector_sites(image, 0x123456) == ({}, [])
+
+
+def test_the_calls_through_an_offset_of_x86_64_are_the_ones_tier_3_prints():
+    """x86_64 calls `[table + cid * 8 + disp]` in one instruction, and its table starts
+    16 cells in."""
+    _needs_capstone()
+    from jadart.callgraph import selector_sites
+    from jadart.disasm import load_instructions, va_of
+    from jadart.dispatch import spelled
+    lib = _FIXTURES["x64"]
+    image, _fr, _hdr = load_instructions(lib)
+    for imm in (0x276e, 0x2e84, 0xd, -0xc):
+        found, bad = selector_sites(image, imm)
+        assert found and not bad
+        pc = min(found)
+        _rc, text, _err = _fresh(["lift", lib, hex(va_of(image, pc))])
+        assert text.count(spelled(imm) + "(") >= len(found[pc]), (hex(imm), text)
+
+
+def test_the_table_of_an_old_release_counts_its_code_from_zero():
+    """Through 2.15 a cell holds the index of a Code in its cluster, and from 2.16 on the
+    code_index, one more (ReadDispatchTable at 2.15.1 and 2.16.0). Read alike, every
+    cell of an old build named the function before its own."""
+    from types import SimpleNamespace as NS
+    from unittest import mock
+    from jadart import dispatch as D
+    fr = NS(end_pos=0, code_first_ref=1)
+    for old, want in ((True, [1, None, 4]), (False, [0, None, 3])):
+        image = NS(data=b"x", data_length=1, pcs=[], epoch=NS(code_text_inline=old))
+        with mock.patch.object(D, "find_dispatch_table",
+                               return_value=(0, [0, None, 3], 1)):
+            assert D.table_entries(image, fr) == want

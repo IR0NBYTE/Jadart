@@ -160,7 +160,8 @@ and the write barrier.
 name. The table is in the snapshot. A method defined in class C sits in C's own row, so
 every class that defines a selector gives the same offset for it. Jadart names an offset
 when at least two classes agree on the name and no other name claims it. On the test app
-that names 136 selectors.
+that names 136 selectors. For the others `selectors FILE sel_0x...` lists every function
+the offset can reach.
 
 **Name fields where the binary says which class.** A `Field` object that survived
 records its offset. Jadart prints the name where the class of the object being read is

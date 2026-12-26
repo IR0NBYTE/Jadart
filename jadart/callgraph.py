@@ -25,6 +25,7 @@ captured context stays unresolved.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
@@ -206,14 +207,10 @@ def _selector_ctx(image, fr, reach: set = None):
     the same as a set, and the rows holding a pc of `reach` or None), or None when the
     snapshot has no dispatch table. Separate so that a query naming one function reads
     the table once for both the questions it asks of it (_settle_dispatch)."""
-    from .dispatch import find_dispatch_table, _slot_names
-    if not image.data or not image.data_length:
+    from .dispatch import _slot_names, table_entries
+    entries = table_entries(image, fr)
+    if not entries:
         return None
-    found = find_dispatch_table(image.data, fr.end_pos, image.data_length,
-                                fr.code_first_ref, len(image.pcs) + 1)
-    if not found:
-        return None
-    _pos, entries, _end = found
     cids = sorted({cid & 0xFFFFFFFF for _r, _n, cid, _s in fr.classes})
     cidset = set(cids)
     npc = len(image.pcs)
@@ -507,6 +504,75 @@ def _decode_sites(idx: CallIndex, image, cr, limit: int, detect_dispatch) -> Non
     _add_sites(idx, cr.pc_offset, detect_dispatch(dis))
 
 
+def selector_sites(image, imm: int) -> tuple:
+    """({pc of a function: [the call sites in it through the dispatch table at the
+    immediate `imm`]}, [pcs of the ranges that would not decode]).
+
+    Not read off the graph: that decodes most of the image, and does not read a dispatch
+    call of x86_64. The words of a range say whether `imm` can be in it at all, and only
+    the ranges that pass are decoded and asked (expr.detect_dispatch). They are few, so
+    each is read to its end, past MAX_INSNS."""
+    from .dispatch import ORIGIN_ELEMENT
+    from .expr import _callee_rows, detect_dispatch, image_target
+    arch_name = require_decoder(image)
+    if arch_name not in ORIGIN_ELEMENT:
+        raise UnsupportedArch(f"the virtual calls of {arch_name} are not read, so no "
+                              "line prints a selector of this binary")
+    ranges = image.all_ranges
+    if arch_name == "arm64":
+        words, near = A64Words(image.text), []
+        for cr in ranges:
+            if cr.pc_offset % 4:
+                near.append(cr)
+                continue
+            rw = _read_words(words, image, cr, frozenset(), True, cr.size or 512)
+            if rw.need_virtual and imm in _dispatch_values(words, cr.pc_offset,
+                                                           rw.last_blr):
+                near.append(cr)
+    else:
+        near = _x64_table_calls(image, ranges, imm)
+    out, bad = {}, []
+    with image_target(image):
+        for cr in near:
+            try:
+                dis = disassemble_range(image, cr, cr.size or 512)
+            except (MissingDisassembler, UnsupportedArch):
+                raise
+            except Exception:
+                bad.append(cr.pc_offset)    # one range must not hide the others' calls
+                continue
+            got = [at for at, (_recv, off) in
+                   detect_dispatch(_callee_rows(image, dis, None)).items() if off == imm]
+            if got:
+                out[cr.pc_offset] = sorted(got)
+    return out, bad
+
+
+def _x64_table_calls(image, ranges, imm: int) -> list:
+    """The ranges of an x86_64 image with the bytes of `call [table + class id * 8 +
+    imm * 8]` in them: FF /2 with a SIB byte of scale 8 and the displacement, which is
+    8, 32 or no bits wide."""
+    disp = imm * 8
+    forms = []
+    if -(1 << 31) <= disp < 1 << 31:
+        forms.append(b"\xff\x94[\xc0-\xff]" + re.escape(disp.to_bytes(4, "little",
+                                                                     signed=True)))
+    if -128 <= disp < 128:
+        forms.append(b"\xff\x54[\xc0-\xff]" + re.escape(disp.to_bytes(1, "little",
+                                                                     signed=True)))
+    if not disp:
+        forms.append(b"\xff\x14[\xc0-\xff]")
+    if not forms:
+        return []
+    hits = [m.start() for m in re.finditer(b"|".join(forms), image.text, re.S)]
+    out = []
+    for cr in ranges:
+        i = bisect_left(hits, cr.pc_offset)
+        if i < len(hits) and hits[i] < cr.pc_offset + (cr.size or 512):
+            out.append(cr)
+    return out
+
+
 def _bitmask_imm(w: int):
     """The value of an arm64 logical immediate (DecodeBitMasks), or None."""
     sf, n, immr, imms = w >> 31, (w >> 22) & 1, (w >> 16) & 63, (w >> 10) & 63
@@ -539,11 +605,12 @@ def _dispatch_values(words, pc_offset: int, nwords: int) -> frozenset:
     the class id, twelve bits, shifted left by twelve or not. A register added to it
     whose value was set by a `mov` with an immediate, which is what capstone prints for
     movz, movn and an orr of a logical immediate with the zero register; a 32-bit one
-    is read masked to 32 bits. And a copy of the class id, offset 0, which no word
-    spells."""
+    is read masked to 32 bits; a `movk` behind it sets sixteen bits of it. And a copy of
+    the class id, offset 0, which no word spells."""
     data = words.words
     first = pc_offset // 4
     out = {0}
+    held = {}                   # register -> what the last move of an immediate left
     for i in range(first, min(first + nwords, len(data))):
         w = data[i]
         top = (w >> 23) & 0x3F
@@ -554,10 +621,13 @@ def _dispatch_values(words, pc_offset: int, nwords: int) -> frozenset:
             continue
         if top == 0x25:                                # move wide
             opc = (w >> 29) & 3
-            if opc == 1 or opc == 3:                   # unallocated, movk
-                continue
-            v = ((w >> 5) & 0xFFFF) << (16 * ((w >> 21) & 3))
-            if opc == 0:
+            at = 16 * ((w >> 21) & 3)
+            v = ((w >> 5) & 0xFFFF) << at
+            if opc == 1 or opc == 3 and w & 31 not in held:
+                continue                               # unallocated, or half a constant
+            if opc == 3:
+                v |= held[w & 31] & ~(0xFFFF << at)
+            elif opc == 0:
                 v = ~v
         elif top == 0x24 and (w >> 29) & 3 == 1 and (w >> 5) & 31 == 31:
             v = _bitmask_imm(w)                        # orr rd, zr, #imm
@@ -565,6 +635,7 @@ def _dispatch_values(words, pc_offset: int, nwords: int) -> frozenset:
                 continue
         else:
             continue
+        held[w & 31] = v
         v32 = v & 0xFFFFFFFF
         v64 = v & 0xFFFFFFFFFFFFFFFF
         for x in (v32, v64, v64 - (1 << 64) if v64 >> 63 else v64,
@@ -647,11 +718,12 @@ class _RangeWords(NamedTuple):
     last_blr: int          # instructions up to and including the last blr
 
 
-def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool):
+def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool,
+                limit: int = MAX_INSNS):
     """Read one range off its raw words into a _RangeWords. The two flags say what, if
     anything, still needs the range decoded.
 
-    The window is the one disassemble_range reads, `size or 512` bytes capped at MAX_INSNS
+    The window is the one disassemble_range reads, `size or 512` bytes capped at `limit`
     instructions.
 
     need_virtual is set for a `blr` in a range that also loads from the dispatch table,
@@ -671,7 +743,7 @@ def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool)
     would not be a function reference.
     """
     end = min(len(image.text), cr.pc_offset + (cr.size or 512))
-    nwords = min(max(0, end - cr.pc_offset) // 4, MAX_INSNS)
+    nwords = min(max(0, end - cr.pc_offset) // 4, limit)
     targets, nblr, far, dispatch, need_pool, last_blr = [], 0, False, False, False, 0
     first = cr.pc_offset // 4
     for i, w in words.window(cr.pc_offset, nwords):
@@ -1058,6 +1130,77 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
         f.overloads = share.get(pc, 0)
     out.sort(key=lambda f: f.pc_offset)
     return out, graph_error, notes, not idx.undecodable
+
+
+class Use(NamedTuple):
+    """How a function comes to use what a pattern names (`users`)."""
+    kind: str       # "loads" a string or constant, "refers to" or "calls" a function
+    what: str       # the label of the pool entry, or the name of the function
+    at: int         # the pool offset, or the pc of the function
+    #: The pcs of the functions between, nearest first. () where its own body has the
+    #: instruction.
+    through: tuple = ()
+
+
+def users(image, fr, patterns, depth: int = 0, matched: dict = None) -> tuple:
+    """({pc: [[Use, ...] for each pattern]} of the functions that use every one of
+    `patterns`, [how many use each]), for `functions --uses`.
+
+    A body uses a pattern when it loads a pool entry whose label has the text in it,
+    calls a function whose name has it, or loads a reference to such a function (a
+    closure it hands on). Case is not told apart, as with `functions -f`. With `depth`,
+    a function uses what the functions it calls or refers to use, up to that many steps
+    away, and its uses are the nearest ones.
+
+    What a call through the dispatch table or a register may reach is not followed: that
+    would give a function the uses of every override of a selector it calls. So a function
+    can use a thing and be missing here, and one that is here holds the instruction."""
+    from .disasm import build_pool_map, pool_xrefs
+    from .fill import printable, quoted
+    idx = _graph(image, fr, None, None)
+    pool = build_pool_map(fr, getattr(image, "arch", None))
+    labels = {off: pool.held.text(off, pool.get(off)) or ""
+              for off in (pool_byte_offset(i, getattr(image, "arch", None))
+                          for i, (kind, _v) in enumerate(fr.pool) if kind == "ref")}
+    names = {pc: nm for pc, (nm, _origin) in range_names(image, fr, matched).items()}
+    # target -> the functions that call it, and those that load a reference to it. The
+    # graph's own pool pairs are matched by name, so they are left out (CallIndex).
+    calls = {t: [c for c in cs if (c, t) not in idx.pool]
+             for t, cs in idx.callers.items()}
+    refers = {t: sorted({c for c, _at in at}) for t, at in idx.pool_refs.items()}
+    out, count = None, []
+    for pattern in patterns:
+        want = {p.lower() for p in (pattern, printable(pattern), quoted(pattern)[1:-1])}
+
+        def has(text):
+            return any(w in text.lower() for w in want)
+        found: dict = {}
+        # A slot that holds a Function is read below, by the function's own name.
+        hits = {off: lab for off, lab in labels.items()
+                if has(lab) and not lab.startswith("&")}
+        for off, ranges in sorted(pool_xrefs(image, hits).items()):
+            for cr in ranges:
+                found.setdefault(cr.pc_offset, []).append(
+                    Use("loads", hits[off], off))
+        for t, nm in sorted(names.items()):
+            if nm and has(nm):
+                for kind, by in (("calls", calls), ("refers to", refers)):
+                    for c in by.get(t, ()):
+                        found.setdefault(c, []).append(Use(kind, nm, t))
+        near = sorted(found)
+        for _ in range(depth):
+            reached: dict = {}
+            for t in near:
+                for c in (*calls.get(t, ()), *refers.get(t, ())):
+                    if c not in found:
+                        reached.setdefault(c, t)
+            for c, t in reached.items():
+                found[c] = [u._replace(through=(t, *u.through)) for u in found[t]]
+            near = sorted(reached)
+        count.append(len(found))
+        out = ({pc: [us] for pc, us in found.items()} if out is None else
+               {pc: [*out[pc], found[pc]] for pc in out if pc in found})
+    return out or {}, count
 
 
 def callers_of(image, fr, targets, extra_names: dict = None) -> dict:

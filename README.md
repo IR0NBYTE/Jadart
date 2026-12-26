@@ -87,11 +87,11 @@ recovered.
 | `info` | the Dart and Flutter release, the target and the object counts |
 | `export` | the whole app as a folder: sources, assets, strings, constants |
 | `classes`, `libraries` | the class tree, and the libraries the app was built from |
-| `functions` | every function, with its address, size and callers |
+| `functions` | every function, with its address, size and callers, or those that use a text |
 | `lift`, `decompile` | one function, or one class, as pseudo-Dart |
 | `disasm` | one function as annotated machine code |
 | `strings`, `constants` | the string pool and the constant lists |
-| `selectors` | the names recovered for virtual calls |
+| `selectors` | the names recovered for virtual calls, and what one can land on |
 | `xrefs` | what uses a string, a pool entry, a function or a static; the call graph |
 | `ffi` | where the app calls into native libraries |
 | `behavior` | network, crypto and file use, by caller |

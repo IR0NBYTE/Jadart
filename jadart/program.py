@@ -99,6 +99,13 @@ _KIND_INDEX = {name: i for i, name in enumerate(_FUNCTION_KINDS)}
 #: The kinds whose implicit parameter is the closure they were called through.
 _CLOSURE_KINDS = frozenset({_KIND_INDEX["ClosureFunction"],
                             _KIND_INDEX["ImplicitClosureFunction"]})
+#: The kinds a selector can name (Function::IsDynamicFunction, object.cc). A constructor
+#: or the initializer of a field is no cell of the dispatch table, though its code can be
+#: one a cell holds.
+_SELECTOR_KINDS = frozenset(_KIND_INDEX[n] for n in (
+    "RegularFunction", "GetterFunction", "SetterFunction", "ImplicitGetter",
+    "ImplicitSetter", "MethodExtractor", "NoSuchMethodDispatcher",
+    "InvokeFieldDispatcher", "DynamicInvocationForwarder", "RecordFieldGetter"))
 #: The kinds that are handed their receiver and nothing else: a written getter, the
 #: implicit getter of an instance field, the `get:foo` that tears `foo` off, and a record
 #: field's getter (#571).

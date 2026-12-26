@@ -130,6 +130,8 @@ under a new name.
 - A virtual call prints `receiver.name(...)` when the dispatch table gives the selector a
   name, and `receiver.sel_0x<offset>(...)` when it does not. A name needs two classes that
   agree on it; an offset two different names claim gets none.
+  `jadart selectors FILE sel_0xb34` lists the functions such a call can land on, and says
+  how much of the dispatch table that list leaves out.
 - A dynamic call prints the name it looks up, as the snapshot holds it beside the call:
   `this.end.dyn:-(t0)`, `a0.dyn:toJson()`. The receiver is the first word the call
   pushes. Where the list is not known, or begins with a type-argument vector, the name

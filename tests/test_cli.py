@@ -3,6 +3,7 @@ import json
 import os
 import re
 import struct
+import types
 
 import pytest
 
@@ -10,7 +11,8 @@ import jadart
 from jadart.snapshot import parse_blob
 
 from helpers import (
-    CLEAN, _ahead_486, _lift_json, _merged_elf, _merged_macho, _needs_capstone, _skip,
+    CLEAN, OBF, _ahead_486, _capstone_available, _lift_json, _merged_elf, _merged_macho,
+    _needs_capstone, _skip,
 )
 
 
@@ -1122,3 +1124,350 @@ def test_decompile_keeps_a_shared_body_under_each_of_its_classes():
     assert rc == 0, text
     assert ("  useSnapshot();  // no code (of its own: the body at 0x1cecb4, with "
             "other functions)\n" in text), text
+
+
+# --- `selectors FILE SELECTOR` -------------------------------------------------------
+
+
+def _ask(*argv):
+    import contextlib
+    import io
+    from jadart import cli
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main([str(a) for a in argv])
+    return rc, out.getvalue(), err.getvalue()
+
+
+def test_a_call_with_no_name_is_answered_with_what_it_can_reach():
+    """`sel_m0xe6c` was printed by 136 calls of the test app, and no command took it."""
+    from jadart.dispatch import spelled
+    rc, text, err = _ask("selectors", CLEAN, "sel_m0xe6c")
+    assert (rc, err) == (0, "")
+    lines = text.splitlines()
+    assert lines[0] == ("// sel_m0xe6c: selector_offset=404, call-site imm=-3692, "
+                        "no name recovered")
+    # The names that share the offset, and a function under each with its class,
+    # library and address.
+    assert any(ln.startswith("  get:length  (") for ln in lines)
+    assert any(ln.startswith("  perform  (") for ln in lines)
+    assert re.search(r"^    0x[0-9a-f]+ +\d+ bytes  ListQueue\.get:length  "
+                     r"dart:collection  for 1 class$", text, re.M), text
+    # It says that the list is more than one call can reach, and what it leaves out.
+    assert "functions of 2 names may be here" in text
+    assert re.search(r"[\d,]+ run one nothing explains", text)
+    # The whole call as a line prints it, and the document.
+    assert _ask("selectors", CLEAN, "t1.sel_m0xe6c(a1)")[1] == text
+    rc, out, err = _ask("-j", "selectors", CLEAN, "sel_m0xe6c")
+    doc = json.loads(out)
+    assert (rc, doc["ok"], doc["count"], doc["selector"]) == (0, True, 1, "sel_m0xe6c")
+    (one,) = doc["matches"]
+    assert one["selector"] == spelled(one["call_site_imm"]) and one["name"] is None
+    assert {"get:length", "perform"} == {f["name"] for f in one["functions"]}
+    cells = one["cells"]
+    assert cells["filled"] == (cells["listed"] + cells["fit_another_offset"]
+                               + cells["unexplained"])
+    assert sum(len(f["fit_another_offset"]) for f in one["other_code"]) == cells[
+        "fit_another_offset"]
+    assert sum(len(f["unexplained"]) for f in one["other_code"]) == cells["unexplained"]
+
+
+def test_a_selector_with_a_name_is_found_by_it():
+    rc, text, _err = _ask("selectors", CLEAN, "toString")
+    assert rc == 0 and "no name recovered" not in text
+    assert "BenchAccount" not in text and ".toString  dart:core  for " in text
+    # A name with no call through it says that it may be a chance fit.
+    if _capstone_available():
+        rc, text, _err = _ask("selectors", CLEAN, "createElement")
+        assert rc == 0 and "no call goes through it" in text
+        assert "may be reached through sel_0x1103" in " ".join(text.split())
+
+
+def test_a_selector_query_says_what_one_class_runs():
+    rc, text, _err = _ask("selectors", CLEAN, "sel_m0xe6c", "--class", "_HashMap")
+    assert rc == 0
+    rows = [ln for ln in text.splitlines() if not ln.startswith("//")]
+    assert len(rows) == 1 and "  _HashMap@4220832.get:length  for " in rows[0], text
+    rc, out, _err = _ask("-j", "selectors", CLEAN, "sel_m0xe6c", "--class",
+                         "_HashMap")
+    (one,) = json.loads(out)["matches"]
+    assert (one["receiver"], [r["explained"] for r in one["runs"]]) == (
+        "_HashMap", [True])
+    assert "other_code" not in one
+
+
+def test_guard_a_cell_that_fits_another_offset_is_not_said_to_be_run():
+    """The cell a class has at an offset can belong to another selector, whose name the
+    snapshot does say. An object of that class is most likely never called through this
+    one, so what is in the cell is not printed as what it runs."""
+    rc, out, _err = _ask("-j", "selectors", CLEAN, "sel_m0xe6c", "--class", "RenderBox")
+    runs = json.loads(out)["matches"][0]["runs"]
+    away = [r for r in runs if r["fit_another_offset"]]
+    assert rc == 0 and away and not any(r["explained"] for r in away)
+    text = _ask("selectors", CLEAN, "sel_m0xe6c", "--class", "RenderBox")[1]
+    assert "the cell fits another offset" in " ".join(text.split())
+    shown = {ln.split()[0] for ln in text.splitlines() if ln.startswith("    0x")}
+    assert shown == {hex(r["va"]) for r in runs if not r["fit_another_offset"]}
+
+
+def test_a_selector_query_follows_an_interface_and_a_mixin():
+    """The class a receiver is known by is often an interface. No class extends `List`,
+    and `--class List` said that no object has a function there."""
+    rc, out, _err = _ask("-j", "selectors", CLEAN, "sel_m0xe6c", "--class", "List")
+    runs = json.loads(out)["matches"][0]["runs"]
+    under = {c for r in runs for c in r["classes"]}
+    assert rc == 0 and {"_GrowableList@0150898", "_List@0150898"} <= under
+    assert "_HashMap@4220832" not in under
+
+
+def test_guard_a_selector_lists_no_function_that_has_none():
+    """A constructor can have the code of a function in the table, and was listed as one
+    a call lands on: 1,518 of the 3,367 offsets of the test app had one."""
+    from jadart.disasm import load_instructions
+    from jadart.dispatch import landings, recover_selectors
+    from jadart.program import _FUNCTION_KINDS
+    image, fr, hdr = load_instructions(CLEAN)
+    kind = {r: _FUNCTION_KINDS[k & 0x1F] for r, _n, _o, k in fr.functions}
+    reach = recover_selectors(image, fr, hdr).reach
+    got = {kind[r] for one in landings(image, fr, hdr, sorted(reach)[::25] + [-0xdfb])
+           for sel in one.selectors for r, _pc, _cs in sel}
+    assert "RegularFunction" in got and "GetterFunction" in got
+    assert not got & {"Constructor", "FieldInitializer", "ImplicitStaticGetter",
+                      "FfiTrampoline", "ClosureFunction", "ImplicitClosureFunction"}
+    assert not any(kind[r] == "Constructor" for sels in reach.values()
+                   for one in sels for r, _pc in one)
+
+
+def test_a_cell_below_a_function_of_the_selector_is_the_selectors():
+    """Every object answers toString. The cell of _TypeError holds code that also fits
+    another offset, and was said to be most likely never called through this one."""
+    rc, text, _err = _ask("selectors", CLEAN, "toString", "--class", "_TypeError")
+    rows = [ln for ln in text.splitlines() if ln.startswith("    0x")]
+    assert rc == 0 and "fits another offset" not in " ".join(text.split())
+    assert len(rows) == 1 and "(or one with the same code)" in rows[0]
+
+
+def test_the_calls_of_a_selector_are_read_to_the_end_of_a_long_function():
+    """They stopped at instruction 4,000 with no word of it: 170 of the 209 calls a
+    function of 19,160 bytes makes were counted."""
+    _needs_capstone()
+    from jadart.callgraph import selector_sites
+    from jadart.disasm import MAX_INSNS, load_instructions
+    image, _fr, _hdr = load_instructions(OBF)
+    found, bad = selector_sites(image, 0x18a2)
+    [(pc, at)] = [f for f in found.items() if len(f[1]) > 100]
+    assert len(at) == 209 and not bad and at[-1] > pc + 4 * MAX_INSNS
+
+
+def test_a_target_whose_virtual_calls_are_not_read_is_refused_and_not_empty():
+    from unittest import mock
+    from jadart.callgraph import selector_sites
+    from jadart.disasm import UnsupportedArch
+    image = types.SimpleNamespace(arch=types.SimpleNamespace(name="arm"))
+    with mock.patch("jadart.callgraph.require_decoder", return_value="arm"):
+        with pytest.raises(UnsupportedArch, match="virtual calls of arm are not read"):
+            selector_sites(image, 5)
+
+
+def test_a_selector_query_ends_with_the_exit_code_of_any_other():
+    for argv, want, says in (
+            (["sel_zz"], 2, "spells no selector"), ([""], 2, "spells no selector"),
+            (["--class", "Uri"], 2, "--class needs the SELECTOR"),
+            (["no_such_name"], 1, "no selector named 'no_such_name'"),
+            (["sel_m0xe6c", "--class", "Nope"], 1, "class 'Nope' was not found")):
+        rc, out, err = _ask("selectors", CLEAN, *argv)
+        assert (rc, out) == (want, "") and says in err, (argv, rc, out, err)
+        rc, out, err = _ask("-j", "selectors", CLEAN, *argv)
+        doc = json.loads(out)
+        assert (rc, doc["ok"], err) == (want, False, "") and says in doc["error"], argv
+    if _capstone_available():
+        rc, _out, err = _ask("selectors", CLEAN, "sel_0x99999")
+        assert rc == 1 and "no call of this binary goes through" in err
+
+
+def test_without_a_disassembler_a_selector_query_says_its_calls_are_not_read():
+    from unittest import mock
+    from jadart import callgraph
+    from jadart.disasm import MissingDisassembler
+    with mock.patch.object(callgraph, "selector_sites",
+                           side_effect=MissingDisassembler("no capstone")):
+        rc, text, _err = _ask("selectors", CLEAN, "sel_m0xe6c")
+        doc = json.loads(_ask("-j", "selectors", CLEAN, "sel_m0xe6c")[1])
+    assert rc == 0 and "ListQueue.get:length" in text
+    assert "its calls are not read: no capstone" in text
+    assert doc["matches"][0]["call_sites"] is None
+
+
+def test_xrefs_of_a_selector_with_no_name_lists_its_calls():
+    """It ended with `no function goes by that name or address`."""
+    _needs_capstone()
+    from jadart.callgraph import selector_sites
+    from jadart.disasm import load_instructions, va_of
+    image, _fr, _hdr = load_instructions(CLEAN)
+    want = {va_of(image, a) for at in selector_sites(image, 0x4def)[0].values()
+            for a in at}
+    for argv in (["function", "sel_0x4def"], ["sel_0x4def"]):
+        rc, text, _err = _ask("xrefs", CLEAN, *argv)
+        assert rc == 0 and "`jadart selectors FILE sel_0x4def` lists what" in text
+        doc = json.loads(_ask("-j", "xrefs", CLEAN, *argv)[1])
+        assert (doc["ok"], doc["kind"], doc["call_sites"]) == (
+            True, "selector", len(want))
+        assert {va for r in doc["called_by"] for va in r["sites"]} == want
+        assert text.count("\n    0x") == doc["count"]
+    assert _ask("xrefs", CLEAN, "function", "sel_0x99999")[0] == 1
+
+
+def test_the_selector_query_reads_every_fixture_kind():
+    """x86_64 has its table start 16 cells in, not 4,096, and an obfuscated build has few
+    names and takes a signature file."""
+    _needs_capstone()
+    x64 = CLEAN.replace("clean/", "clean-x64/").replace("arm64-v8a", "x86_64")
+    doc = json.loads(_ask("-j", "selectors", x64, "sel_0x276e")[1])
+    (one,) = doc["matches"]
+    assert one["selector_offset"] == 0x276e + 16 and one["call_sites"] == 247
+    rc, text, _err = _ask("selectors", OBF, "sel_m0xe6c")
+    assert rc == 0 and "136 calls in 103 functions go through it" in text
+
+
+def test_a_selector_query_takes_names_from_a_signature_file(tmp_path):
+    """The code a cell holds has no name in an obfuscated build, and a reference may."""
+    _needs_capstone()
+    from helpers import OBF
+    sig = tmp_path / "ref.sig"
+    assert _ask("signatures", CLEAN, "-o", sig, "-q")[0] == 0
+    asked = ["-j", "selectors", OBF, "sel_m0xe6c"]
+    plain, named = ({f["pc_offset"]: f["name"] for f in json.loads(
+        _ask(*asked, *more)[1])["matches"][0]["other_code"]}
+        for more in ([], ["--sigs", sig]))
+    assert plain.keys() == named.keys() and "close~" not in plain.values()
+    assert "close~" in named.values()
+
+
+def test_the_listing_of_selectors_is_as_it_was():
+    rc, text, _err = _ask("selectors", CLEAN)
+    assert rc == 0 and re.search(r"^  toString +selector_offset=\d+", text, re.M)
+    doc = json.loads(_ask("-j", "selectors", CLEAN)[1])
+    assert doc["ok"] and "toString" in {m["name"] for m in doc["selectors"]}
+
+
+# --- `functions --uses TEXT` ---------------------------------------------------------
+
+
+def _using(lib, *texts, depth=0, more=()):
+    argv = [a for t in texts for a in ("--uses", t)]
+    rc, out, err = _ask("-j", "functions", lib, *argv, "--depth", depth, *more)
+    assert err == ""
+    return rc, json.loads(out)
+
+
+#: What a reader of an obfuscated build would ask, the texts that ask it, and the
+#: functions of tests/fixtures/app that are the answer, the nearest first.
+_QUESTIONS = [
+    ("which function decodes base64 into text?",
+     ("multiple of four", "utf-8"), 3, ["benchDecodeFlag"]),
+    ("which one checks the secret and decodes the flag?",
+     ("FLUBENCH{str", "multiple of four"), 4, ["benchRunAll"]),
+    ("which code makes the token, and which asks for it?",
+     ("async_marker",), 1, ["benchFetchToken", "_run@310063981"]),
+]
+
+
+@pytest.mark.parametrize("texts, depth, names", [q[1:] for q in _QUESTIONS],
+                         ids=[q[0] for q in _QUESTIONS])
+def test_a_function_of_an_obfuscated_build_is_found_by_what_it_uses(texts, depth, names):
+    """The clean build names the answer. The obfuscated one is the same program, so its
+    answers are as many, and have the same size and calls and none of the names."""
+    _needs_capstone()
+    from helpers import OBF
+    seen = []
+    for lib in (CLEAN, OBF, CLEAN.replace("clean/", "clean-x64/").replace(
+            "arm64-v8a", "x86_64")):
+        rc, doc = _using(lib, *texts, depth=depth)
+        assert rc == 0
+        seen.append(doc["functions"])
+    clean, obf, x64 = seen
+    assert [f["name"] for f in clean] == names
+    assert {f["name"] for f in x64} >= {names[0]}
+    assert [(f["size"], f["callees"]) for f in obf] == [
+        (f["size"], f["callees"]) for f in clean]
+    assert not any(f["name"] for f in obf)
+
+
+def test_the_uses_of_a_function_are_instructions_it_has():
+    """At depth 0, against `xrefs`: the functions that load a matching string, and the
+    direct callers of a function so named. Further away, each step is one of the
+    callees of the function before it."""
+    _needs_capstone()
+    from jadart.callgraph import build_index
+    from jadart.disasm import load_instructions, va_of
+    doc = json.loads(_ask("-j", "xrefs", CLEAN, "string", "FLUBENCH{", "--exact")[1])
+    assert not doc["ok"]                        # it is part of a string and never whole
+    doc = json.loads(_ask("-j", "xrefs", CLEAN, "string", "FLUBENCH{")[1])
+    want = {r["va"] for e in doc["entries"] for r in e["referenced_by"]}
+    got = {f["va"] for f in _using(CLEAN, "flubench{")[1]["functions"]}
+    assert got == want and len(want) == 2
+    (one,) = _using(CLEAN, "benchWithdraw")[1]["functions"]
+    assert (one["name"], one["uses"][0][0]["kind"]) == ("benchRunAll", "calls")
+    image, fr, _hdr = load_instructions(CLEAN)
+    idx = build_index(image, fr)
+    below = {va_of(image, a): {va_of(image, b) for b in bs}
+             for a, bs in idx.callees.items()}
+    texts = {va_of(image, r) for r in idx.pool_refs}
+    for f in _using(CLEAN, "multiple of four", depth=3)[1]["functions"]:
+        at = f["va"]
+        for step in f["uses"][0][0]["through"]:
+            assert step in below[at] or step in texts
+            at = step
+
+
+def test_guard_a_virtual_call_gives_a_function_no_use():
+    """benchRunAll writes through `StringBuffer`, and what it calls through the table is
+    not known to be one function. The line above the list says so."""
+    _needs_capstone()
+    from types import SimpleNamespace as NS
+    from unittest import mock
+    from jadart import callgraph as C
+    from jadart import disasm
+    idx = C.CallIndex(callers={20: [10, 30]}, callees={10: [20], 30: [20]},
+                      pool={(30, 20)}, pool_refs={20: [(40, 44)]},
+                      may_be_called_by={20: {50}}, may_call={50: {20}})
+    with mock.patch.object(C, "_graph", return_value=idx), \
+            mock.patch.object(disasm, "build_pool_map",
+                              return_value=NS(held=None, get=lambda off: None)), \
+            mock.patch.object(disasm, "pool_xrefs", return_value={}), \
+            mock.patch.object(C, "range_names",
+                              return_value={20: ("decode", "snapshot")}):
+        got, count = C.users(NS(arch=None), NS(pool=[]), ["DECODE"])
+    # 30 is in the graph by the name of a slot, 50 by its selector.
+    assert {pc: us[0][0].kind for pc, us in got.items()} == {
+        10: "calls", 40: "refers to"}
+    assert count == [2]
+    assert "is not followed" in _ask("functions", CLEAN, "--uses", "FLUBENCH{")[1]
+
+
+def test_functions_by_use_ends_with_the_exit_code_of_any_other():
+    for argv, says in ((["--depth", "2"], "needs --uses"), (["--uses", ""], "a text"),
+                       (["--uses", "a", "--depth", "-1"], "0 or more")):
+        rc, out, err = _ask("functions", CLEAN, *argv)
+        assert (rc, out) == (2, "") and says in err, argv
+        assert json.loads(_ask("-j", "functions", CLEAN, *argv)[1])["ok"] is False
+    _needs_capstone()
+    rc, out, err = _ask("functions", CLEAN, "--uses", "no such text")
+    assert (rc, out) == (1, "") and "no function loads a string" in err
+    rc, doc = _using(CLEAN, "FLUBENCH{str", "async_marker")
+    assert rc == 1 and doc["functions"] == [] and not doc["ok"]
+    assert "'FLUBENCH{str' 1, 'async_marker' 1" in doc["error"]
+    rc, doc = _using(CLEAN, "async_marker", more=["-f", "zzz"])
+    assert rc == 1 and "none of them passes" in doc["error"]
+
+
+def test_the_uses_print_under_each_function_the_nearest_first():
+    _needs_capstone()
+    rc, text, _err = _ask("functions", CLEAN, "--uses", "async_marker", "--depth", "1")
+    rows = text.splitlines()[-4:]
+    assert rc == 0 and rows[0].endswith("  benchFetchToken")
+    assert rows[1].startswith('    loads "FLUBENCH{async_marker}:"  pool_0x')
+    assert rows[2].endswith("  _run@310063981")
+    assert rows[3].startswith("    through benchFetchToken: loads ")
+    # A label is spelled as it can be printed, once.
+    assert '    loads "\\n"  pool_0x' in _ask("functions", CLEAN, "--uses", "\\n")[1]

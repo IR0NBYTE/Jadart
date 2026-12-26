@@ -47,6 +47,8 @@ examples:
   jadart decompile libapp.so BenchAccount  class header plus reconstructed bodies
   jadart decompile libapp.so Foo -t 2      same class, control-flow view
   jadart selectors libapp.so               virtual-dispatch selector names
+  jadart selectors libapp.so sel_m0xe6c    the functions that call can land on
+  jadart functions libapp.so --uses utf-8  the functions that load that text
   jadart ffi libapp.so                     native libraries and the symbols read out
   jadart behavior libapp.so                network, crypto, files... and who calls them
   jadart strings libapp.so -g flutter      the identifier and string pool
@@ -914,6 +916,49 @@ def _cut_bodies(text: str) -> list:
                       r"\d+ of \d+ instructions(?:, the code of \d+ functions)?$", text, re.M)
 
 
+def _functions_using(args, image, fr) -> tuple:
+    """({pc: its uses} of `functions --uses` (callgraph.users), "") or (None, what to say
+    when no function uses all of it)."""
+    from .callgraph import users
+    matched = None
+    if getattr(args, "sigs", None):
+        from .signatures import library_for, match
+        matched = match(image, fr, library_for(fr, args.sigs))
+    used, count = users(image, fr, args.uses, args.depth or 0, matched)
+    if used:
+        return used, ""
+    if len(args.uses) == 1:
+        return None, (f"no function loads a string or a constant with {args.uses[0]!r} "
+                      "in it, or calls a function so named")
+    each = ", ".join(f"{p!r} {n}" for p, n in zip(args.uses, count))
+    return None, (f"no function uses all of them. Functions that use each: {each}. "
+                  "`--depth` counts what the functions it calls use")
+
+
+def _no_use(args, why) -> int:
+    if getattr(args, "json", False):
+        return emit({"ok": False, "uses": args.uses, "matched": 0, "functions": [],
+                     "error": why}, EXIT_MISS)
+    error(why)
+    return EXIT_MISS
+
+
+def _use_lines(uses, label) -> list:
+    """What a row of `functions --uses` prints under itself: for each pattern, the way to
+    the nearest thing that has it in it."""
+    from .fill import visible
+    out = []
+    for found in uses:
+        u = found[0]
+        what = u.what if u.kind == "loads" else visible(u.what)     # a label is visible
+        what = what if len(what) <= 80 else what[:77] + "..."
+        way = f"through {', '.join(map(label, u.through))}: " if u.through else ""
+        where = f"  pool_0x{u.at:x}" if u.kind == "loads" else ""
+        more = f"  and {len(found) - 1} more" if len(found) > 1 else ""
+        out.append(f"    {way}{u.kind} {what}{where}{more}")
+    return out
+
+
 def cmd_functions(args) -> int:
     """List every code range in the image, with its size, its name and its call counts."""
     from .disasm import load_instructions, addr_label, va_of, shared_names
@@ -926,10 +971,22 @@ def cmd_functions(args) -> int:
                 and (not args.library
                      or args.library.lower() in (f.library or "").lower())
                 and (not args.named or f.origin != "anonymous")
-                and (not args.anonymous or f.origin == "anonymous"))
-    narrowed = args.filter or args.library or args.named or args.anonymous
+                and (not args.anonymous or f.origin == "anonymous")
+                and (used is None or f.pc_offset in used))
+    used = None
+    if args.depth is not None and (args.depth < 0 or not args.uses):
+        return _xrefs_usage(args, "--depth is a number of calls, 0 or more, and needs "
+                            "--uses TEXT")
+    if args.uses and not all(args.uses):
+        return _xrefs_usage(args, "--uses needs a text to look for")
+    narrowed = (args.filter or args.library or args.named or args.anonymous
+                or args.uses)
     try:
         image, fr, hdr = _load(args)
+        if args.uses:
+            used, why = _functions_using(args, image, fr)
+            if used is None:
+                return _no_use(args, why)
         table, graph_error, notes = function_table(image, fr, hdr,
                                             sigs=getattr(args, "sigs", None),
                                             only=wanted if narrowed else None)
@@ -944,7 +1001,13 @@ def cmd_functions(args) -> int:
     keys = {"addr": lambda f: f.pc_offset, "size": lambda f: -f.size,
             "callers": lambda f: -(f.callers + f.virtual_callers),
             "name": lambda f: f.label.lower()}
-    rows = sorted(rows, key=keys[args.sort])
+    if used is not None and not rows:
+        return _no_use(args, f"{len(used)} functions use it, and none of them passes "
+                       "the other filters")
+    if used is not None:                        # the nearest to what was asked for first
+        keys[None] = lambda f: (sum(len(u[0].through) for u in used[f.pc_offset]),
+                                f.pc_offset)
+    rows = sorted(rows, key=keys[args.sort or (None if used is not None else "addr")])
     shown = rows if args.limit <= 0 else rows[:args.limit]
 
     if getattr(args, "json", False):
@@ -960,7 +1023,16 @@ def cmd_functions(args) -> int:
                                     "virtual_callers": f.virtual_callers,
                                     "overloads": f.overloads,
                                     **({"shared_by": shared_names(image, fr, f.pc_offset)}
-                                       if f.origin == "shared" else {})}
+                                       if f.origin == "shared" else {}),
+                                    **({"uses": [
+                                        [{"kind": u.kind, "what": u.what,
+                                          "pool_offset" if u.kind == "loads" else "va":
+                                              u.at if u.kind == "loads"
+                                              else va_of(image, u.at),
+                                          "through": [va_of(image, pc)
+                                                      for pc in u.through]}
+                                         for u in one] for one in used[f.pc_offset]]}
+                                       if used is not None else {})}
                                    for f in shown]})
 
     from collections import Counter
@@ -974,6 +1046,10 @@ def cmd_functions(args) -> int:
                       f"({image.anchor_symbol}) + pc_offset"))
     if len(rows) != len(table):
         print(comment(f"// {len(rows)} match the filter"))
+    if used is not None:
+        print(comment("// what a call through the dispatch table or a register may reach "
+                      "is not followed, so others may use it"))
+        label = {f.pc_offset: f.label for f in table}.get
     if graph_error:
         # The list is real and the edge columns are not. A 0 for every function would read
         # as "nothing calls this" when no call graph could be built.
@@ -995,6 +1071,8 @@ def cmd_functions(args) -> int:
         vin = str(f.virtual_callers) if f.virtual_callers else dim("-")
         print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7} {f.callees:>6} "
               f"{f.callers:>5} {vin:>5}  {f.label}{lib}")
+        if used is not None:
+            print("\n".join(map(dim, _use_lines(used[f.pc_offset], label))))
     if args.limit > 0 and len(rows) > args.limit:
         print(dim(f"... {len(rows) - args.limit} more (raise with -n, or -n 0 for all)"))
     return EXIT_OK
@@ -1500,8 +1578,294 @@ def cmd_signatures(args) -> int:
     return EXIT_OK
 
 
+def _selector_sites(image, imm) -> tuple:
+    """(callgraph.selector_sites of `imm`, "") or (None, why they are not read)."""
+    from .callgraph import selector_sites
+    from .disasm import MissingDisassembler, UnsupportedArch
+    try:
+        return selector_sites(image, imm), ""
+    except (MissingDisassembler, UnsupportedArch) as e:
+        return None, str(e)
+
+
+def _named_elsewhere(image, fr, names, asked) -> str:
+    """Which selectors with no name may reach a function called `asked`, of those a call
+    goes through, as the end of a message."""
+    from .dispatch import named_in, spelled
+    fns = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
+    near = named_in({(imm, n): fns.get(one[0][0], "")
+                     for imm, sels in getattr(names, "reach", {}).items()
+                     for n, one in enumerate(sels) if imm not in names}, asked)
+    near = list(dict.fromkeys(imm for imm, _n in near))
+    if len(near) <= 16:                         # each is one read of the calls
+        near = [imm for imm in near if (_selector_sites(image, imm)[0] or ({},))[0]]
+    if not near:
+        return ""
+    return (". Functions called so may be reached through "
+            + ", ".join(map(spelled, near[:8]))
+            + (f" and {len(near) - 8} more" if len(near) > 8 else ""))
+
+
+def _count(n, one, many=None) -> str:
+    return f"{n:,} {one if n == 1 else many or one + 's'}"
+
+
+def _selector_query(args) -> int:
+    """`selectors FILE SELECTOR`: what a call printed as SELECTOR can land on."""
+    from .callgraph import owner_class
+    from .disasm import addr_label, va_of
+    from .dispatch import (ORIGIN_ELEMENT, landings, named_in, recover_selectors,
+                           spelled, spelled_in)
+    from .fill import visible
+    from .identifiers import spellings
+    as_json = getattr(args, "json", False)
+    asked = args.selector
+
+    def miss(message):
+        if as_json:
+            return emit({"ok": False, "selector": asked, "count": 0, "matches": [],
+                         "error": message}, EXIT_MISS)
+        error(message)
+        return EXIT_MISS
+    imms = spelled_in(asked)
+    if not imms and re.search(r"(?<!\w)sel_", asked) or not asked.strip():
+        return _xrefs_usage(args, f"{asked!r} spells no selector; one with no name is "
+                            "printed as sel_0x4def or sel_m0xe6c")
+    try:
+        image, fr, hdr = _load(args)
+        arch = getattr(getattr(image, "arch", None), "name", None)
+        if arch not in ORIGIN_ELEMENT:
+            return _xrefs_usage(args, f"the virtual calls of {arch} are not read, so no "
+                                "line prints a selector of this binary")
+        names = recover_selectors(image, fr, hdr)
+        if not imms:
+            imms = sorted({i for s in spellings(fr, asked) for i in named_in(names, s)})
+        sites = {imm: _selector_sites(image, imm) for imm in imms}
+        also = ""
+        if not spelled_in(asked) and not any(h and h[0] for h, _why in sites.values()):
+            also = _named_elsewhere(image, fr, names, asked)
+        if not imms:
+            return miss(f"no selector named {asked!r} was recovered{also}")
+        found = landings(image, fr, hdr, imms)
+        if found is None:
+            return miss("this snapshot has no dispatch table")
+        matched = None
+        if getattr(args, "sigs", None):
+            from .signatures import library_for, match
+            matched = match(image, fr, library_for(fr, args.sigs))
+    except JadartError as e:
+        return _fail(e)
+
+    who = _ref_namer(image, fr, matched)
+    size = {cr.pc_offset: cr.size for cr in image.all_ranges}
+    klass, lib = {}, {}
+    for ref, nr, cid, _s in fr.classes:
+        klass[cid & 0xFFFFFFFF] = (fr.names.get(nr, ""),
+                                   fr.library_urls.get(fr.class_library.get(ref), ""))
+        lib[ref] = klass[cid & 0xFFFFFFFF]
+    predefined = getattr(getattr(hdr.epoch, "cid_table", None), "names", None) or {}
+    fns = {ref: (fr.names.get(nr, ""), *lib.get(owner_class(fr, ow), ("", "")))
+           for ref, nr, ow, _kt in fr.functions}
+
+    def class_name(cid):
+        return klass[cid][0] if cid in klass else predefined.get(cid) or f"class {cid}"
+
+    def place(pc):
+        return {"pc_offset": pc, "va": va_of(image, pc), "size": size.get(pc, 0)}
+
+    under = None
+    if getattr(args, "class_name", None):
+        from .dispatch import below_classes
+        under = below_classes(fr, image, spellings(fr, args.class_name))
+        if under is None:
+            return miss(f"class {args.class_name!r} was not found")
+    out = []
+    for one in found:
+        hits, why = sites[one.imm]
+        name = names.get(one.imm)
+        listed = {c for sel in one.selectors for _r, _pc, cs in sel for c in cs}
+        elsewhere = sum(len(a) for a, _b in one.rest.values())
+        entry = {
+            "selector": name or spelled(one.imm), "name": name,
+            "selector_offset": one.offset, "call_site_imm": one.imm,
+            "functions": [
+                {"selector": n, "name": fns[r][0], "class": fns[r][1],
+                 "library": fns[r][2], **place(pc), "classes": len(cs)}
+                for n, sel in enumerate(one.selectors) for r, pc, cs in sel],
+            "selectors_in_reach": len(one.selectors),
+            "cells": {"filled": len(one.cells), "listed": len(listed),
+                      "fit_another_offset": elsewhere,
+                      "unexplained": len(one.cells) - len(listed) - elsewhere},
+            "call_sites": None if hits is None else sum(map(len, hits[0].values())),
+            "called_from": None if hits is None else len(hits[0])}
+        if hits is not None and not hits[0] and not hits[1] and name is None:
+            continue                            # no line of this binary prints it
+        if under is None:
+            entry["other_code"] = [
+                {**place(pc), **who(pc), "fit_another_offset": list(map(class_name, a)),
+                 "unexplained": list(map(class_name, b))}
+                for pc, (a, b) in sorted(one.rest.items())]
+        else:
+            exact = {c: r for sel in one.selectors for r, _pc, cs in sel for c in cs}
+            runs = {}
+            for c in under:
+                if c in one.cells:
+                    pc = one.cells[c]
+                    away = c not in exact and c in one.rest[pc][0]
+                    runs.setdefault((pc, exact.get(c), away), []).append(c)
+            if not runs:
+                continue
+            entry["receiver"] = args.class_name
+            entry["runs"] = [
+                {**place(pc), **({"name": fns[r][0], "class": fns[r][1]}
+                                 if r is not None else who(pc)),
+                 "explained": r is not None,
+                 "fit_another_offset": r is None and cs[0] in one.rest[pc][0],
+                 "classes": list(map(class_name, cs))}
+                for (pc, r, _away), cs in sorted(
+                    runs.items(), key=lambda kv: (kv[1][0], kv[0][0]))]
+        if why:
+            entry["calls_not_read"] = why
+        out.append(entry)
+    if not out and under is not None:
+        return miss(f"no object of class {args.class_name!r} has a function at "
+                    f"{', '.join(map(spelled, imms))}")
+    if not out:
+        return miss(f"no call of this binary goes through "
+                    f"{', '.join(map(spelled, imms))}")
+    if as_json:
+        return emit({"ok": True, "selector": asked, "count": len(out), "matches": out,
+                     **({"notes": [also.lstrip(". ")]} if also else {})})
+    for n, e in enumerate(out):
+        if n:
+            print()
+        print(comment(f"// {visible(e['selector'])}: selector_offset="
+                      f"{e['selector_offset']}, call-site imm={e['call_site_imm']}"
+                      + ("" if e["name"] else ", no name recovered")))
+        if under is None:
+            _print_landings(image, e)
+        else:
+            _print_runs(image, args.class_name, e)
+        if e["call_sites"] == 0:
+            print(comment("// no call goes through it. The table has rows for the "
+                          "selectors the compiler saw called,"))
+            print(comment(f"//   so this name may be a chance fit{also}"))
+        elif e["call_sites"] is not None:
+            print(comment(f"// {_count(e['call_sites'], 'call')} in "
+                          f"{_count(e['called_from'], 'function')} "
+                          f"{'goes' if e['call_sites'] == 1 else 'go'} through it"
+                          f"; `jadart xrefs FILE function "
+                          f"{spelled(e['call_site_imm'])}` lists them"))
+        elif e.get("calls_not_read"):
+            why = e["calls_not_read"].splitlines()[0]
+            print(comment(f"// its calls are not read: {why}"))
+    return EXIT_OK
+
+
+def _landing_line(image, f, tail) -> str:
+    """One function of `selectors FILE SELECTOR`: a line of `xrefs`, and `tail`."""
+    return _ref_line(image, f) + (f"  {dim(tail)}" if tail else "")
+
+
+def _print_landings(image, e) -> None:
+    """The functions one selector may reach, under a heading for each name, and what of
+    the table they leave unexplained."""
+    from .fill import visible
+    by_name: dict = {}
+    for f in e["functions"]:
+        by_name.setdefault(f["name"], []).append(f)
+    if len(by_name) > 1:
+        print(comment(f"// functions of {len(by_name)} names may be here: selectors "
+                      "whose classes never meet can share an offset,"))
+        print(comment("//   and the call does not say which it is"))
+    for name, fs in by_name.items():
+        print(heading(f"  {visible(name) or '(no name)'}")
+              + dim(f"  ({_count(len(fs), 'function')})"))
+        for f in sorted(fs, key=lambda f: f["pc_offset"]):
+            print(_landing_line(image, f, f"{visible(f['library'])}  for "
+                                          f"{_count(f['classes'], 'class', 'classes')}"))
+    c = e["cells"]
+    other, loose = c["fit_another_offset"], c["unexplained"]
+    print(comment(f"// {_count(c['filled'], 'class has', 'classes have')} a function "
+                  f"at this offset; {c['listed']:,} of them run one listed here"))
+    if other:
+        print(comment(f"// {other:,} run one that fits another offset, so it is most "
+                      "likely not this call's"))
+    if loose:
+        print(comment(f"// {loose:,} run one nothing explains: another selector's, or "
+                      "this one's under a name that was dropped"))
+    if other or loose:
+        print(comment("//   (of functions with the same code the snapshot may keep one). "
+                      "`-j` lists their code, and"))
+        print(comment("//   `--class NAME` says what an object of one class runs"))
+
+
+def _print_runs(image, receiver, e) -> None:
+    """What each class at or below `--class` runs for one selector."""
+    from .fill import visible
+    print(comment(f"// what an object of {visible(receiver)}, or of a class that extends "
+                  "or implements it, runs, read from its cell"))
+    away = sum(len(f["classes"]) for f in e["runs"] if f["fit_another_offset"])
+    if away:
+        print(comment(f"// for {_count(away, 'class', 'classes')} the cell fits "
+                      "another offset, so an object of one is most likely never "
+                      "called through this"))
+    for f in e["runs"]:
+        if f["fit_another_offset"]:
+            continue
+        some = ", ".join(map(visible, f["classes"][:4]))
+        more = len(f["classes"]) - 4
+        print(_landing_line(image, f, ("" if f["explained"] or not f["name"] else
+                                       "(or one with the same code)  ")
+                            + f"for {some}" + (f" and {more} more" if more > 0 else "")))
+
+
+def _xrefs_to_selector(args, image, fr, hdr, needle) -> int:
+    """`xrefs` of a selector as tier 3 prints one with no name: the calls that go
+    through it. What they land on is `selectors`' to say."""
+    from .disasm import va_of
+    from .dispatch import origin_element, spelled, spelled_in
+    imms = spelled_in(needle)
+    if len(imms) != 1:
+        return _xrefs_usage(args, f"{needle!r} names more than one selector")
+    imm = imms[0]
+    hits, why = _selector_sites(image, imm)
+    if hits is None:
+        return _fail(JadartError(why))
+    found, bad = hits
+    if not found:
+        return _xrefs_miss(args, needle, "function", f"nothing matching {needle!r}: no "
+                           "call of this binary goes through that selector")
+    who = _ref_namer(image, fr)
+    size = {cr.pc_offset: cr.size for cr in image.all_ranges}
+    refs = [{"pc_offset": pc, "va": va_of(image, pc), "size": size.get(pc, 0),
+             **who(pc), "sites": [va_of(image, a) for a in at]}
+            for pc, at in sorted(found.items())]
+    total = sum(len(r["sites"]) for r in refs)
+    if getattr(args, "json", False):
+        return emit({"ok": True, "pattern": needle, "kind": "selector",
+                     "count": len(refs), "call_sites": total, "call_site_imm": imm,
+                     "selector_offset": imm + origin_element(image), "called_by": refs,
+                     "undecodable": len(bad)})
+    print(comment(f"// {spelled(imm)}: {_count(total, 'virtual call')} in "
+                  f"{_count(len(refs), 'function')}; `jadart selectors FILE "
+                  f"{spelled(imm)}` lists what they can land on"))
+    for r in refs:
+        n = len(r["sites"])
+        print(_ref_line(image, r) + (dim(f"  {n} calls") if n > 1 else ""))
+    if bad:
+        print(comment(f"// {_count(len(bad), 'code range')} would not decode, so a call "
+                      "in one is missing"))
+    return EXIT_OK
+
+
 def cmd_selectors(args) -> int:
-    """Tier 3: selector names recovered from the serialized dispatch table."""
+    """Tier 3: selector names recovered from the serialized dispatch table, or what a
+    call through one selector can land on."""
+    if getattr(args, "selector", None) is not None:
+        return _selector_query(args)
+    if getattr(args, "class_name", None):
+        return _xrefs_usage(args, "--class needs the SELECTOR to look up")
     from .disasm import load_instructions
     from .dispatch import recover_selectors, origin_element
     try:
@@ -2336,6 +2700,11 @@ def cmd_xrefs(args) -> int:
     if kind == "field":
         return _xrefs_to_static(args, image, fr, needle)
 
+    if kind in (None, "function"):
+        from .dispatch import spelled_in
+        if spelled_in(needle):
+            return _xrefs_to_selector(args, image, fr, hdr, needle)
+
     if kind == "function":
         rc = _xrefs_to_function(args, image, fr, needle)
         return rc if rc is not None else _xrefs_miss(
@@ -2819,7 +3188,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-l", "--library", metavar="URL",
                    help="keep only functions owned by a matching library")
     p.add_argument("-s", "--sort", choices=("addr", "size", "callers", "name"),
-                   default="addr", help="order (default addr)")
+                   help="order (default addr; with --uses, the nearest use first)")
+    p.add_argument("--uses", action="append", metavar="TEXT",
+                   help="keep only functions that load a string or a constant with TEXT "
+                        "in it, or call a function so named. Give it again for "
+                        "functions that use both")
+    p.add_argument("--depth", type=int, metavar="N",
+                   help="with --uses: count what the functions it calls use, up to N "
+                        "direct calls away (default 0)")
     p.add_argument("-n", "--limit", type=int, default=200, metavar="N",
                    help="show at most N (default 200; 0 for all)")
     p.add_argument("--named", action="store_true", help="only functions with a name")
@@ -2961,7 +3337,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     p.set_defaults(func=cmd_signatures)
 
-    p = _add(sub, common, "selectors", "recovered virtual-dispatch selector names")
+    p = _add(sub, common, "selectors",
+             "recovered virtual-dispatch selector names, or what one can reach")
+    p.add_argument("selector", nargs="?", metavar="SELECTOR",
+                   help="list the functions a call through this selector can land on. "
+                        "Give it as a body prints it: sel_m0xe6c, sel_0x4def, a name "
+                        "such as createElement, or the whole call")
+    p.add_argument("--class", dest="class_name", metavar="NAME",
+                   help="with SELECTOR: only what an object of this class, or of one "
+                        "under it, runs")
+    _add_sigs(p)
     p.set_defaults(func=cmd_selectors)
 
     p = _add(sub, common, "constants",
