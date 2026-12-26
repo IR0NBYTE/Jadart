@@ -1471,3 +1471,7 @@ def test_the_uses_print_under_each_function_the_nearest_first():
     assert rows[3].startswith("    through benchFetchToken: loads ")
     # A label is spelled as it can be printed, once.
     assert '    loads "\\n"  pool_0x' in _ask("functions", CLEAN, "--uses", "\\n")[1]
+    # A constant's numbers are looked for as `lift` prints them.
+    key = "LogicalKeyboardKey{field_0x8: 0x100000104}"
+    rc, text, _err = _ask("functions", CLEAN, "--uses", key)
+    assert rc == 0 and f"    loads const {key}  pool_0x" in text, text

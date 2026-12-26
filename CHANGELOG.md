@@ -42,8 +42,9 @@ recovered, so compare two exports only when the same version made both.
   a line prints it, or a recovered name, and `--class NAME` says what one receiver runs.
   `xrefs FILE function sel_0x4def` lists the calls. It ended with an error (#745).
 - `functions --uses TEXT` finds a function by what it does: the ones that load a string
-  or a constant with TEXT in it, or call a function so named. `--uses` twice asks for
-  both, and `--depth N` counts what the functions it calls use (#745).
+  or a constant with TEXT in it, spelled as `lift` prints it, or call a function so
+  named. `--uses` twice asks for both, and `--depth N` counts what the functions it calls
+  use (#745, #753).
 - The handler of a `try` prints as a catch entry, with the calls it covers and the
   exception and stack trace by name (#720).
 - A call whose arguments are not read says which constants its argument registers hold:
