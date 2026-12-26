@@ -2998,3 +2998,101 @@ def test_a_part_of_an_arm_that_leaves_does_not_lose_the_register_it_writes():
     name = next(m[1] for ln in got for m in [re.fullmatch(r"if \((t\d+) >= x7\) {", ln)]
                 if m)
     assert f"{name} = x2;" in got and f"{name} = x6;" in got, got
+
+
+#: A label two gotos reach, past a frame slot filled above both.
+_SLOT_LABEL = """{top}
+ cbz x1, two
+ {one}
+ cbz x2, join
+ mov x9, x6
+ b mid
+two:
+ stur x7, [x29, #-0x10]
+ cbz x7, join
+mid:
+ stur x9, [x20, #0x1f]
+ ret
+join:
+ ldur x5, [x29, #-8]
+ stur x5, [x20, #0x17]
+ cbz x5, far
+ stur x7, [x20, #0x27]
+ stur x7, [x20, #0x2f]
+ stur x7, [x20, #0x37]
+ stur x7, [x20, #0x3f]
+ stur x7, [x20, #0x47]
+ stur x7, [x20, #0x4f]
+ stur x7, [x20, #0x57]
+far:
+ stur x7, [x20, #0x67]
+ stur x7, [x20, #0x6f]
+ stur x7, [x20, #0x77]
+ ret
+"""
+
+
+def _slot_at_label(top="stur x3, [x29, #-8]", one="stur x6, [x29, #-0x10]"):
+    """What the reload at the label of `_SLOT_LABEL` is stored as, and the lines."""
+    lines = _lift_485(_SLOT_LABEL.format(top=top.replace("; ", "\n"),
+                                         one=one.replace("; ", "\n")))
+    assert any(ln.startswith("goto ") for ln in lines), lines
+    got, = [ln for ln in lines if ln.startswith("x20.field_0x18 = ")]
+    return got.partition(" = ")[2].rstrip(";"), lines
+
+
+def test_a_label_keeps_the_frame_slot_no_way_in_stores_to():
+    """A store to one slot between a label and its dominator dropped every slot, and a
+    reload of another printed the frame, `(FP - 8).field_0x0`, with no line that fills
+    it. The slot no block in between writes holds one value on every way in."""
+    got, lines = _slot_at_label()
+    assert got == "x3", lines
+    assert not any("FP - 8" in ln for ln in lines), lines
+    # A field read above both ways is named where it was read, so a store to the field or
+    # a call on one way in changes the memory and not the slot.
+    field = "ldur x3, [x20, #0xf]; stur x3, [x29, #-8]"
+    for one in ("stur x6, [x20, #0xf]; stur x6, [x29, #-0x10]",
+                "bl #0x1000; stur x6, [x29, #-0x10]"):
+        got, lines = _slot_at_label(field, one)
+        assert f"var {got} = x20.field_0x10;" in lines, lines
+    # A push for a call on one way is off SP, below every slot off FP.
+    got, lines = _slot_at_label(
+        "stp x29, x30, [x15, #-0x10]!; mov x29, x15; sub x15, x15, #0x20; "
+        "stur x3, [x29, #-8]", "str x6, [x15, #-8]!; add x15, x15, #8")
+    assert got == "x3", lines
+
+
+def test_a_label_forgets_the_frame_slot_a_way_in_may_have_changed():
+    """The slot itself stored to, whole or in part, off FP, through a pointer to it or
+    off SP; its text made of a register written since; or of a loop's own name. The
+    reload stays the read of the frame it is."""
+    for top, one in (
+            ("stur x3, [x29, #-8]", "stur x6, [x29, #-8]"),
+            ("stur x3, [x29, #-8]", "stur x6, [x29, #-0xc]"),
+            ("stur x3, [x29, #-8]", "mov x3, #1; stur x3, [x29, #-0x10]"),
+            ("stur x3, [x29, #-8]; sub x9, x29, #8", "stur x6, [x9]"),
+            ("stur x3, [x29, #-8]", "str x6, [x15, #-8]!; add x15, x15, #8"),
+            ("stp x29, x30, [x15, #-0x10]!; mov x29, x15; sub x15, x15, #0x20; "
+             "stur x3, [x29, #-8]", "str w6, [x15, #0x1c]"),
+            ("mov x3, #0; head:; add x3, x3, #1; stur x3, [x29, #-8]; cmp x3, #9; "
+             "b.lt head", "stur x6, [x29, #-0x10]")):
+        got, lines = _slot_at_label(top, one)
+        assert f"var {got} = (FP - 8).field_0x0;" in lines, (one, lines)
+
+
+def test_a_label_on_a_cycle_two_ways_enter_counts_what_its_own_code_stores():
+    """The label and the block that jumps back to it are entered from above each, so
+    neither is a loop's head, and what the label's own code stores to the slot is there
+    the next time round. No block between the label and its dominator does so."""
+    tail = _SLOT_LABEL[_SLOT_LABEL.index("join:"):].replace(
+        "stur x7, [x20, #0x27]", "stur x7, [x29, #-8]").replace(
+        " ret\n", " cbz x2, pin\nout:\n ret\n")
+    lines = _lift_485("""stur x3, [x29, #-8]
+ cbz x1, join
+pin:
+ stur x6, [x29, #-0x10]
+ stur x6, [x20, #0x1f]
+ cbz x6, out
+""" + tail)
+    assert "var t0 = (FP - 8).field_0x0;" in lines, lines
+    assert "x20.field_0x18 = t0;" in lines, lines
