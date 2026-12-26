@@ -160,7 +160,7 @@ def signatures(image, fr, window: int = WINDOW, min_score: int = MIN_SCORE) -> d
     every range on its own, and the second adds the callees. One level deep only: at the
     second level the callees are mostly the same runtime stubs for every function.
     """
-    pool_map = build_pool_map(fr, getattr(image, "arch", None))
+    pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
     kinds = _pool_kinds(fr)
 
     first, edges = {}, {}

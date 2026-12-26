@@ -1370,11 +1370,12 @@ def pool_byte_offset(idx: int, arch=None) -> int:
 
 
 @kept
-def build_pool_map(fr, arch=None) -> dict:
+def build_pool_map(fr, arch=None, image=None) -> dict:
     """ObjectPool byte offset -> annotation string, as a PoolMap. Refs to a String, a
     Function or a const list get a readable label; other kinds of object are left
     unlabelled. On arm64 the pool is loaded into PP (x27, untagged), and `ldr xN, [x27,
-    #off]` reads pool entry (off - 0x10) // 8.
+    #off]` reads pool entry (off - 0x10) // 8. `image` lets a const instance print the
+    numbers it holds (held.Holdings), so every command hands it over.
 
     Each object is labelled once, however many slots name it. Nothing bounds how many
     do: a crafted pool naming one long list or string from every slot would otherwise
@@ -1385,7 +1386,7 @@ def build_pool_map(fr, arch=None) -> dict:
     m.descs = descs = {}
     m.strs = strs = set()
     from .held import Holdings
-    m.held = Holdings(fr, arch)
+    m.held = Holdings(fr, arch, image)
     smis, seen, at = None, {}, []
     # Where the vm snapshot was read, its own objects are known and are not the VM's
     # cached descriptors: only the refs below them are objects no file holds.

@@ -7,9 +7,9 @@ Everything here comes out of the binary and is printed, so it is bounded: a stri
 and escaped by fill.quoted, a name comes through fr.names, an instance is spelled to at
 most _CUT characters and _DEPTH levels (an instance can name itself), and each answer is
 worked out once per object. Where the snapshot does not say what a thing is, the answer is
-the class id or the ref. A field the class keeps unboxed is `?`, since its bits alone do
-not say whether they are an int or a double, and an object of the vm snapshot is only a
-ref.
+the class id or the ref. A field the class keeps unboxed is a number where rawslots.py
+proves it an int or a double, and else the word itself marked `/* raw */`, since its bits
+alone do not say which it is. An object of the vm snapshot is only a ref.
 """
 from __future__ import annotations
 
@@ -81,10 +81,13 @@ class Holdings:
     """What each pool slot and each object it names holds, for one FillResult.
 
     Built with the pool map and asked lazily: a lift asks about the few slots its body
-    loads, `xrefs pool` about one."""
+    loads, `xrefs pool` about one. `image` is the code, where it was read: a method's
+    code can prove what an unboxed field holds (rawslots.py)."""
 
-    def __init__(self, fr, arch=None):
+    def __init__(self, fr, arch=None, image=None):
         self.fr = fr
+        self.image = image
+        self._kinds = None
         self.arch = arch
         spans = getattr(fr, "spans", None) or []
         self._spans = spans
@@ -106,7 +109,7 @@ class Holdings:
         # A copy (cache.py writes one) starts with nothing worked out: the tables hold
         # functions, and what was asked so far depends on the command.
         return {**vars(self), "_memo": {}, "_texts": {}, "_tables": None,
-                "_groups": None, "_same_text": None}
+                "_groups": None, "_same_text": None, "_kinds": None}
 
     # -- the slot ---------------------------------------------------------------------
 
@@ -164,7 +167,7 @@ class Holdings:
             return f"immediate {v}" + (f" ({d} as a double)" if d else "")
         if k == "instance":
             return v if v is not None else f"instance of class id {got['cid']}"
-        if k in ("int", "double", "string", "function", "list") and v is not None:
+        if k in ("int", "double", "bool", "string", "function", "list") and v is not None:
             return f"{k} {v}"
         if k == "null":
             return "null"
@@ -197,8 +200,9 @@ class Holdings:
         if kind != "ref" or val not in self._insts:
             return None
         got = self._inst_text(val, 0)
-        # Two objects can spell alike (an unboxed field prints `?`); a lift that met both
-        # would join them as one value, so a text that names more than one stays a slot.
+        # Two objects can spell alike (a field prints `?`, or is cut). A lift that met
+        # both would join them as one value, so a text that names more than one stays a
+        # slot.
         return got if got is not None and not self._alike(val, got) else None
 
     def lift_value(self, off: int):
@@ -412,6 +416,9 @@ class Holdings:
             # The first base object every release adds is null (AddVMIsolateBaseObjects);
             # an arguments descriptor's terminator is read the same way (disasm).
             return {"kind": "null"}
+        b = (getattr(fr, "bools", None) or {}).get(ref)
+        if b is not None:
+            return {"kind": "bool", "value": b}
         if 0 < ref < self._vm_made:
             return {"kind": "vm object", "ref": ref}
         s = fr.strings.get(ref)
@@ -485,6 +492,9 @@ class Holdings:
                 f["name"] = names[off]
             if raw:
                 f["raw"] = f"0x{v:x}"
+                kind = self._kind(cls, off)
+                if kind is not None:
+                    f["kind"], f["value"] = kind, self._raw_text(cls, off, v)
             else:
                 f["value"] = self._value_text(v, 1)
             listed.append(f)
@@ -545,7 +555,8 @@ class Holdings:
         parts, total = [], len(head) + 2
         for off, raw, v in self._slots(bitmap, fields):
             name = names.get(off) or f"field_0x{off:x}"
-            val = "?" if raw else self._value_text(v, depth + 1)
+            val = (self._raw_text(cls, off, v) if raw
+                   else self._value_text(v, depth + 1))
             piece = f"{name}: {val}"
             if total + len(piece) + 5 > _CUT:
                 parts.append("...")
@@ -553,6 +564,28 @@ class Holdings:
             parts.append(piece)
             total += len(piece) + 2
         return head + "{" + ", ".join(parts) + "}"
+
+    def _kind(self, cls: int, off: int):
+        """"int" or "double" where the unboxed slot of `cls` at `off` is proved to hold
+        one, else None (rawslots.SlotKinds). On a 32-bit target the two halves of such a
+        slot are two fields here, and neither is the number."""
+        if self.arch is None or self._word() != 8:
+            return None
+        if self._kinds is None:
+            from .rawslots import SlotKinds
+            self._kinds = SlotKinds(self.image, self.fr, self.arch)
+        return self._kinds.kind(cls, off)
+
+    def _raw_text(self, cls: int, off: int, word: int) -> str:
+        """The word an unboxed field holds: as the number it is proved to be, else as the
+        word with a mark that says nothing proves which number that is."""
+        kind = self._kind(cls, off)
+        got = None
+        if kind == "int":
+            got = _int_text(word - (1 << 64) if word >> 63 else word)
+        elif kind == "double":
+            got = double_text(word) or "double.nan"      # a NaN of other bits
+        return got if got is not None else f"0x{word:x} /* raw */"
 
     def _value_text(self, ref: int, depth: int) -> str:
         """A field's value inside an instance: short, and `?` for what is not known."""
@@ -567,7 +600,7 @@ class Holdings:
         k = got["kind"]
         if k == "null":
             return "null"
-        if k in ("int", "double", "function") and "value" in got:
+        if k in ("int", "double", "bool", "function") and "value" in got:
             return got["value"]
         if k == "list" and "value" in got and len(got["value"]) <= _CUT // 2:
             return got["value"]

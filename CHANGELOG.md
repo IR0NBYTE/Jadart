@@ -70,6 +70,13 @@ recovered, so compare two exports only when the same version made both.
   `pyproject.toml` are at the root, and the install command is `pip install '.[disasm]'`.
   `pip install ./framework` still works from a checkout. The fixtures moved from
   `flubench/artifacts/` to `tests/fixtures/`.
+- The numbers and bools of a const instance print: `const Offset{field_0x8: 0.25,
+  field_0x10: 0.0}` for `const Offset{field_0x8: ?, field_0x10: ?}`. One that nothing
+  proves an int or a double is the raw word, marked `/* raw */`. `xrefs FILE pool -j`
+  gives `kind` and `value` beside `raw` (#742).
+- A small integer prints as the integer where the code proves it is one, in a call's
+  arguments too, and `// 4 if Smi` stands wherever that stays open: at a comparison, a
+  `return` and a call as at a store (#742).
 - `a[i]` in tier 3 is element `i`. It was the machine's index register, which is twice
   the element for a tagged Smi and a byte offset elsewhere (#697).
 - A double, a const closure, a type and a list of type arguments print by value where

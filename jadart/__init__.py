@@ -174,7 +174,7 @@ def decompile(path: str, symbol: str) -> list:
     if not ranges:
         return []
     pc_to_name = function_name_by_pc(image, fr)
-    pool_map = build_pool_map(fr, getattr(image, "arch", None))
+    pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
     arity = make_arity_resolver(image)
     entry = EntryNames(image, fr, hdr.epoch, arity)
     returns = make_return_resolver(image, fr)

@@ -85,9 +85,28 @@ def test_stored_smi_constants_carry_their_untagged_reading():
     # unboxed slot holds a raw value that cannot be a Smi at all.
     assert note("this.field_0x14", "1") == "", "odd values are not Smis"
     assert note("x0.field_0xc", "0") == "", "zero reads the same either way"
-    # element stores may be typed data, which is raw rather than tagged
-    assert note("x0[i]", "8") == ""
+    # An element may be typed data's, which is raw. The note says "if", and the walk asks
+    # for none where the store is no tagged value's width (#742).
+    assert note("x0[i]", "8") == "   // 4 if Smi"
     assert note("x0.field_0x8", "x1") == "", "only plain literals"
+
+
+def test_a_constant_stored_in_an_object_this_body_made_prints_as_the_integer():
+    """Every slot of a `new List()` is tagged, so its length and elements are Smis for
+    certain: `t0.field_0xc = 6;   // 3 if Smi` asked what the file answers (#742)."""
+    from jadart.expr import lift_function
+    from types import SimpleNamespace as NS
+
+    def lift(width, off, compressed=True):
+        rows = [("bl", "#0x900", "  ; -> _iso_stub_AllocateGrowableArrayStub"),
+                ("mov", "x1, #6", ""), ("stur", f"{width}1, [x0, #{off}]", ""),
+                ("ret", "", "")]
+        return [ln.strip() for ln in lift_function(
+            [(i * 4, *r) for i, r in enumerate(rows)],
+            arch=NS(name="arm64", compressed=compressed))]
+    assert "t0.field_0xc = 3;" in lift("w", 0xb), lift("w", 0xb)
+    assert "t0.field_0x10 = 3;" in lift("x", 0xf, compressed=False)
+    assert "t0.field_0x8 = 6;" in lift("x", 7)      # two slots: no Smi
 
 
 def test_bool_singletons_are_the_only_null_offsets_used():

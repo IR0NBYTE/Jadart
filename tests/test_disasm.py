@@ -1426,7 +1426,8 @@ def _arm64_disasm_sample_sha(key):
     disasm.load_instructions = lambda p: loaded
     signatures.names_with_signatures = \
         lambda im, f, s: once("nws", lambda: real_nws(im, f, s))
-    disasm.build_pool_map = lambda f, arch=None: once("pool", lambda: real_pool(f, arch))
+    disasm.build_pool_map = (
+        lambda f, arch=None, image=None: once("pool", lambda: real_pool(f, arch, image)))
     stand_ins = (disasm.load_instructions, signatures.names_with_signatures,
                  disasm.build_pool_map)
     try:

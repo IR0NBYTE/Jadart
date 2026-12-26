@@ -1284,7 +1284,8 @@ def test_a_compressed_slot_compared_with_a_smi_constant_prints_the_integer():
     pointers has none of this."""
     def cond(rows, **kw):
         body = _lift_415(rows + "mov x0, #1\nret\nL:\nmov x0, #2\nret\n", **kw)
-        return body[0]
+        # What is not proved has the note on the line above it (#742).
+        return next(ln for ln in body if ln.startswith("if "))
     load = "ldur w1, [x0, #0xb]\nadd x1, x1, x28, lsl #32\n"
     assert cond(load + "cmp w1, #0x190\nb.ne L\n") == "if (x0.field_0xc == 200) {"
     assert cond(load + "cmp w1, #0x322\nb.eq L\n") == "if (x0.field_0xc != 0x191) {"
@@ -1317,8 +1318,9 @@ def test_an_eight_byte_store_into_an_object_is_no_smi_under_compressed_pointers(
     Smi`, an AES key length left open between 256 and 128 bits. Under compressed
     pointers a tagged slot of an instance is four bytes, so eight bytes at a field's
     offset are an unboxed number (`Lifter._raw_word` cites the lines). The note stays
-    on a four-byte store, on the frame, the thread and the table of statics, whose
-    slots are eight bytes and tagged, and on a build without compressed pointers."""
+    on a four-byte store, on the frame and the table of statics, whose slots are eight
+    bytes and tagged, and on a build without compressed pointers. A constant stored to
+    the thread is its VM tag or a flag, never a Smi (#742)."""
     store = lambda rows, **kw: _lift_415("mov x0, #0x20\n" + rows + "ret\n", **kw)[0]
     assert store("stur x0, [x2, #0x13]\n") == "x2.field_0x14 = 32;"
     assert store("stur x0, [x2, #7]\n") == "x2.field_0x8 = 32;"
@@ -1326,7 +1328,8 @@ def test_an_eight_byte_store_into_an_object_is_no_smi_under_compressed_pointers(
     assert store("stur w0, [x2, #0x13]\n") == "x2.field_0x14 = 32;" + note
     assert store("stur x0, [x2, #0x13]\n", compressed=False) == (
         "x2.field_0x14 = 32;" + note)
-    assert store("str x0, [x26, #0x40]\n") == "THR.field_0x40 = 32;" + note
+    for kw in ({}, {"compressed": False}):
+        assert store("str x0, [x26, #0x40]\n", **kw) == "THR.field_0x40 = 32;"
     assert store("ldr x3, [x26, #0x78]\nstr x0, [x3, #0x1888]\n") == (
         "THR.field_0x78.field_0x1889 = 32;" + note)
     assert store("ldr x3, [x26, #0x78]\nstur x0, [x3, #0x87]\n") == (
@@ -1335,6 +1338,75 @@ def test_an_eight_byte_store_into_an_object_is_no_smi_under_compressed_pointers(
     # an untagged address, which print odd.
     assert store("mov x3, x1\nstr x0, [x3, #0x1888]\n") == (
         "x1.field_0x1889 = 32;" + note)
+
+
+def test_a_value_untagged_as_a_smi_compares_as_the_integer_it_is():
+    """takeBytes of the clean fixture read `t3.field_0xc` once, printed it as
+    `t3.field_0xc.toSigned(32) >> 1` where the code untagged it, and as `t3.field_0xc ==
+    2` where it compared the same word with the integer 1: one value in two units
+    (#742). SmiUntag, `sbfx xD, xN, #1, #0x1f`, is done to a tagged value alone."""
+    head = "ldur w1, [x0, #0xb]\n"
+    tail = "mov x0, #1\nret\nL:\nmov x0, #3\nret\n"
+    use = "sbfx x2, x1, #1, #0x1f\nstur x2, [x0, #0x13]\n"
+    assert "if (x0.field_0xc != 1) {" in _lift_415(
+        head + use + "cmp w1, #2\nb.eq L\n" + tail)
+    # Not proved, the word stays and the note says what it is if it is a Smi.
+    assert ["// 1 if Smi", "if (x0.field_0xc != 2) {"] == _lift_415(
+        head + "cmp w1, #2\nb.eq L\n" + tail)[:2]
+    # Another field of the word is no SmiUntag.
+    got = _lift_415(head + use.replace("#0x1f", "#0x1e") + "cmp w1, #2\nb.eq L\n"
+                    + tail)
+    assert "if (x0.field_0xc != 2) {" in got and "// 1 if Smi" in got, got
+
+
+def test_a_constant_that_may_be_a_smi_says_so_wherever_it_prints():
+    """`x1.field_0xc = 8;   // 4 if Smi` was the one place with a note: the same word in
+    a comparison, a `return` or an argument list printed bare (#742)."""
+    tail = "mov x0, #1\nret\nL:\nmov x0, #3\nret\n"
+    cond = lambda cmp, **kw: _lift_415(cmp + "\nb.eq L\n" + tail, **kw)[:2]
+    assert cond("cmp w1, #8") == ["// 4 if Smi", "if (x1.toUnsigned(32) != 8) {"]
+    assert cond("cmp w1, #7")[0] == "if (x1.toUnsigned(32) != 7) {"     # odd: no Smi
+    assert cond("cmp x1, #8")[0] == "if (x1 != 8) {"        # 64 bits: an unboxed int
+    assert cond("cmp w1, #8", compressed=False)[0].startswith("if (")
+    assert _lift_415("mov x0, #8\nret\n") == ["return 8;   // 4 if Smi"]
+    assert _lift_415("mov x0, #9\nret\n") == ["return 9;"]
+    assert _lift_415("mov x0, #0\nret\n") == ["return 0;"]
+    # An element is a word of a List, and a byte is none.
+    at = "add x3, x2, x1, lsl #2\nmov x0, #0x20\n"
+    assert _lift_415(at + "stur w0, [x3, #0xf]\nret\n")[0].endswith(
+        "[x1] = 32;   // 16 if Smi")
+    assert _lift_415("mov x0, #0x20\nadd x3, x2, x1\nstrb w0, [x3, #0xf]\nret\n")[
+        0].endswith("[x1] = 32;")
+
+
+def test_a_constant_the_code_tagged_is_not_read_as_a_word_again():
+    """`mov x1, #6; sbfiz x2, x1, #1, #0x1f` is the Smi 6, and prints as 6. Stored in a
+    list it was halved once more, to 3, and a `return` of it said `// 3 if Smi`."""
+    from types import SimpleNamespace as NS
+    from jadart.expr import lift_function
+    made = "mov x1, #6\nsbfiz x{}, x1, #1, #0x1f\n"
+    assert _lift_415(made.format(0) + "ret\n") == ["return 6;"]
+    assert _lift_415(made.format(2) + "stur w2, [x3, #0xb]\nret\n")[0] \
+        == "x3.field_0xc = 6;"
+
+    def lift(rows, **kw):
+        return [ln.strip() for ln in lift_function(
+            [(i * 4, *row) for i, row in enumerate(rows)],
+            arch=NS(name="arm64", compressed=True), **kw)]
+
+    tag = [("mov", "x1, #6", ""), ("sbfiz", "x2, x1, #1, #0x1f", "")]
+    new = ("bl", "#0x900", "  ; -> _iso_stub_AllocateGrowableArrayStub")
+    end = [("stur", "w2, [x0, #0xb]", ""), ("ret", "", "")]
+    assert "t0.field_0xc = 6;" in lift([new, *tag, *end])
+    assert "t0.field_0xc = 6;" in lift([new, ("mov", "x2, #12", ""), *end])
+    call = [("bl", "#0x9000", ""), ("mov", "x15, x29", ""),
+            ("ldp", "x29, x30, [x15], #0x10", ""), ("ret", "", "")]
+    for kind in ("smi", None):
+        arity = lambda pc: 2
+        arity.takes_int = lambda pc, at: kind
+        got = lift([("stp", "x29, x30, [x15, #-0x10]!", ""), ("mov", "x29, x15", ""),
+                    *tag, ("mov", "x1, x5", ""), *call], arity=arity)
+        assert got == ["return sub_0x9000(x5, 6);"], kind
 
 
 def test_a_32_bit_comparison_reads_the_low_half_of_its_operands():

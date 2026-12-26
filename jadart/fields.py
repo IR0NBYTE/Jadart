@@ -1144,7 +1144,8 @@ def _lifted(image, dis) -> list:
     return [r[:3] for r in x64lift.bare(image, dis)]
 
 
-def _receiver_accesses(dis, nargs: int, arch="arm64"):
+def _receiver_accesses(dis, nargs: int, arch="arm64", kinds=None, names=None,
+                       reg="x1"):
     """{("ld" | "st", byte offset)} for the accesses `dis` makes through the receiver, or
     None where that cannot be said.
 
@@ -1165,22 +1166,71 @@ def _receiver_accesses(dis, nargs: int, arch="arm64"):
     and FP moving by known amounts. Any other write of a register forgets it, and a
     call forgets the registers a call may clobber. An access through a receiver
     register with an index or a writeback it cannot read makes the answer None, because
-    that access could be the one that matters."""
+    that access could be the one that matters.
+
+    A row of `dis` may carry a note as its fourth item, as x64lift.bare writes them.
+
+    `nargs` is None where the number of arguments is not known, and the receiver is then
+    only the register. `names` (function_name_by_pc) says which calls are to a VM stub
+    that gives the registers back. `kinds` is a set that also takes, for each access at a
+    known offset, (whether it is a load, the byte offset, the letter of the register it
+    moves: `d` for a double, `x` for a whole word), whatever the answer is (rawslots.py).
+    It also takes "smi" or "int" where what is done with a register that holds the
+    receiver is done with a tagged value alone, or with an unboxed int alone (`_shape`).
+    `reg` is another argument register to follow in x1's place, or "" for none."""
     from .cfg import TRAPS, build_cfg
     from .expr import target_of, use_target
     with use_target(target_of(arch)):
-        return _receiver_walk([(a, mn, op, "") for a, mn, op in dis], nargs, build_cfg,
-                              TRAPS)
+        return _receiver_walk(
+            [(r[0], r[1], r[2], r[3] if len(r) > 3 else _callee(r[1], r[2], names))
+             for r in dis], nargs, build_cfg, TRAPS, kinds, reg)
 
 
-def _receiver_walk(rows, nargs, build_cfg, traps):
+def _callee(mn: str, op: str, names) -> str:
+    """The note of a `bl` row: the name of what it calls, "" where none is known."""
+    if not names or mn != "bl" or not op.startswith("#0x"):
+        return ""
+    got = names.get(int(op[1:], 16))
+    return f"-> {got}" if got else ""
+
+
+def _shape(mn: str, ops, regs, canon) -> str:
+    """"smi" or "int" where the row `mn ops` does to a register of `regs` what compiled
+    code does only to a tagged value, or only to an unboxed int, else "". For a target
+    with compressed pointers, whose tagged values are compared in four bytes.
+
+    Tagged: SmiUntag, `sbfx xD, xN, #1, #0x1f`, and a comparison with null. Unboxed:
+    SmiTag, `sbfiz xD, xN, #1, #0x1f`, which BoxInt64 opens with, a comparison of all
+    eight bytes and a division in place. A Smi is compared in kObjectBytes and untagged
+    into another register before it is divided (EmitSmiComparisonOp and
+    BinarySmiOpInstr, il_arm64.cc:962 and :3400 at 3.12.2; EmitUnboxedIntComparisonOp,
+    :994). A multiplication is not here: BinarySmiOp multiplies a tagged operand."""
+    held = [canon(o) in regs for o in ops]
+    if mn in ("sbfx", "sbfiz"):
+        if (len(ops) == 4 and held[1] and ops[2].strip() == "#1"
+                and ops[3].strip() in ("#0x1f", "#31")):
+            return "smi" if mn == "sbfx" else "int"
+        return ""
+    if mn in ("cmp", "cmn") and len(ops) == 2 and any(held):
+        if ops[0].strip()[:1] == "w":
+            return "smi" if mn == "cmp" and canon(ops[1]) == "x22" else ""
+        return "" if "x15" in map(canon, ops) else "int"
+    if mn in ("cbz", "cbnz") and held[0] and ops[0].strip()[:1] == "x":
+        return "int"
+    if mn == "sdiv" and len(ops) == 3 and any(held[1:]) and ops[1].strip()[:1] == "x":
+        return "int"
+    return ""
+
+
+def _receiver_walk(rows, nargs, build_cfg, traps, kinds=None, reg="x1"):
     from . import expr as E
     blocks, entry = build_cfg(rows, traps=traps)
     if not blocks or entry not in blocks:
         return None
     # (receiver registers, entry-relative stack addresses holding it, SP and FP as
     # entry-relative offsets or None, registers holding a known constant)
-    start = (frozenset({"x1"}), frozenset({8 * (nargs - 1)}), 0, None, ())
+    start = (frozenset({reg} if reg else ()),
+             frozenset() if nargs is None else frozenset({8 * (nargs - 1)}), 0, None, ())
     preds = {a: [] for a in blocks}
     for a, b in blocks.items():
         for s in b.succ:
@@ -1192,7 +1242,7 @@ def _receiver_walk(rows, nargs, build_cfg, traps):
         return (x[0] & y[0], x[1] & y[1], x[2] if x[2] == y[2] else None,
                 x[3] if x[3] == y[3] else None, tuple(sorted(set(x[4]) & set(y[4]))))
 
-    def step(state, mn, op, record):
+    def step(state, mn, op, note, record):
         regs, homes, sp, fp = set(state[0]), set(state[1]), state[2], state[3]
         consts = dict(state[4])
         ops = E._split_ops(op)
@@ -1243,10 +1293,18 @@ def _receiver_walk(rows, nargs, build_cfg, traps):
                         bad.append(mn)
                     elif index is None:
                         acc.add(("ld" if load else "st", disp + 1))
+                        if kinds is not None:
+                            if disp == -1:
+                                kinds.add("smi")       # the header of an object
+                            for i, o in enumerate(ops[:len(vals)]):
+                                kinds.add((load, disp + 1 + i * width, o.strip()[:1]))
                     elif index in consts and not _scale:
                         acc.add(("ld" if load else "st", consts[index] + disp + 1))
                     else:
                         bad.append(mn)
+                if (kinds is not None and record and not load and width == 8
+                        and disp % 2 and any(r in regs for r in vals)):
+                    kinds.add("int")
                 if load:
                     kill(vals)
             if wb or post:
@@ -1284,9 +1342,13 @@ def _receiver_walk(rows, nargs, build_cfg, traps):
             else:
                 fp = v
             return _pack(regs, homes, sp, fp, consts)
+        if kinds is not None and record and regs:
+            shape = _shape(mn, ops, regs, E.canon)
+            if shape:
+                kinds.add(shape)
         # A call clobbers what a call may (expr._A64_CLOBBERS). The frame slots stay,
         # because a spill slot is this frame's own and a callee writes below its SP.
-        kill(E._def_use(mn, op)[0])
+        kill(E._stub_defs(note, E._def_use(mn, op)[0]))
         return _pack(regs, homes, sp, fp, consts)
 
     IN, OUT = {entry: start}, {}
@@ -1297,8 +1359,8 @@ def _receiver_walk(rows, nargs, build_cfg, traps):
             return None
         a = work.pop()
         st = IN[a]
-        for (_ia, mn, op, _n) in blocks[a].insns:
-            st = step(st, mn, op, False)
+        for (_ia, mn, op, note) in blocks[a].insns:
+            st = step(st, mn, op, note, False)
         if OUT.get(a) == st:
             continue
         OUT[a] = st
@@ -1318,8 +1380,8 @@ def _receiver_walk(rows, nargs, build_cfg, traps):
         st = IN.get(a)
         if st is None:
             continue                         # unreachable from the entry
-        for (_ia, mn, op, _n) in blocks[a].insns:
-            st = step(st, mn, op, True)
+        for (_ia, mn, op, note) in blocks[a].insns:
+            st = step(st, mn, op, note, True)
     return None if bad else acc
 
 
