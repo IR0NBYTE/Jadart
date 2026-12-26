@@ -259,10 +259,12 @@ def test_a_register_read_past_a_stub_that_keeps_it_is_live_before_the_call():
 def test_a_stub_that_gives_the_registers_back_may_still_write_x17():
     """A guard for what #485 leaves as it was. A stub saves the registers Dart allocates
     and not x16 and x17, which any callee may use: a value set in x17 before a loop with
-    a check is not known after it, and the store is of the bare register. With no check
-    the loop has no call and the store is of the 7."""
+    a check is not known after it. The store is of a name that holds the 7 until the
+    check calls the stub, and `x17_unknown` from there (#743). With no check the loop has
+    no call and the store is of the 7."""
     got = _lift_485("mov x17, #7\n" + _second_485(after="stur x17, [x8, #0x17]\n"))
-    assert got[-2:] == ["x8.field_0x18 = x17;", "return x0;"], got
+    assert got[-2:] == ["x8.field_0x18 = t0;", "return x0;"], got
+    assert "var t0 = 7;" in got and "t0 = x17_unknown;" in got, got
     got = _lift_485("mov x17, #7\n"
                     + _second_485(after="stur x17, [x8, #0x17]\n", slow=None))
     assert got[-2:] == ["x8.field_0x18 = 7;", "return x0;"], got
@@ -271,11 +273,12 @@ def test_a_stub_that_gives_the_registers_back_may_still_write_x17():
 def test_a_stub_that_keeps_no_fpu_register_may_write_a_d_register():
     """A guard for what #485 leaves as it was. The stack overflow stub the check calls
     is the one `WithoutFPURegs`, which does not save them: a double set in d1 before a
-    loop with that check is not known after it. With no check the store is of the
-    1.0."""
+    loop with that check is not known after it, and `d1_unknown` where the stub ran
+    (#743). With no check the store is of the 1.0."""
     src = "fmov d1, #1.0\n"
     got = _lift_485(src + _second_485(after="stur d1, [x8, #0x17]\n"))
-    assert got[-2:] == ["x8.field_0x18 = d1;", "return x0;"], got
+    assert got[-2:] == ["x8.field_0x18 = t0;", "return x0;"], got
+    assert "var t0 = 1.0;" in got and "t0 = d1_unknown;" in got, got
     got = _lift_485(src + _second_485(after="stur d1, [x8, #0x17]\n", slow=None))
     assert got[-2:] == ["x8.field_0x18 = 1.0;", "return x0;"], got
 

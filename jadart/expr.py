@@ -7540,10 +7540,6 @@ class Lifter:
         #: `_looped` and `_tripped` count the blocks the bodies and the trips walked.
         self._nested = False
         self._looped = self._tripped = 0
-        #: loop header -> the blocks it can reach while it runs; see _loop_region. And
-        #: per block, what its subtree of `_idom` writes; see _region_written.
-        self._regions: dict = {}
-        self._own_sub: dict = {}
         #: what `_join_kill` asks of the blocks between a join and its dominator, folded
         #: over the dominator tree once; see _kill_fold.
         self._kfold = None
@@ -7572,10 +7568,6 @@ class Lifter:
         #: (header, {reg: name}, copied) for each loop being walked, innermost last. An
         #: exit inside the body has to write the carried names back itself; see _carry_out.
         self._carrying: list = []
-        #: loop header -> the registers a call inside the loop named its result in: x0,
-        #: d0 for a double, x0 and x1 for a pair. Each loop being walked gets it, the
-        #: ones around an inner loop too. See _result and _render_loop (#574).
-        self._made: dict = {}
         #: block -> the state the walk left it in, for `_reenter` and the joins.
         self._exit: dict = {}
         #: block -> the state the goto to it left, after its write-back; see _arrive.
@@ -10035,8 +10027,6 @@ class Lifter:
                 self.results.add(name)
                 st.set(reg, V(f"{name}.$1", P_POST))
                 st.set(_T.ret_second, V(f"{name}.$2", P_POST))
-                for h, _n, _c in self._carrying:
-                    self._made.setdefault(h, set()).update((reg, _T.ret_second))
                 return [decl]
         if reg is None:
             reg = _T.ret_int
@@ -10054,8 +10044,6 @@ class Lifter:
             if callee is not None:
                 self.result_of[name] = callee
             st.set(reg, V(name, P_ATOM))
-            for h, _n, _c in self._carrying:
-                self._made.setdefault(h, set()).add(reg)
             return [decl]
         st.set(reg, V(reg, P_ATOM))
         return [f"{expr};"]
@@ -15073,20 +15061,19 @@ class Lifter:
 
     def _goto_lost(self, addr, got: State) -> None:
         """Put in `lost_reads` each register that a loop this goto leaves forgot at its
-        header, where the loop's own instructions write it, the target at `addr` reads it
-        and `got`, the state the target starts from, still holds it as its bare name.
+        header, where the target at `addr` reads it and `got`, the state the target starts
+        from, still holds it as its bare name.
 
         The target is a section printed later, and the marks its lines are read against
         (`_lost_spelled`) are those of the statement before the section and not this
-        loop's, so the read would go unseen there (#507). Only the loop's own instructions
-        count, as for the mark the end of the loop leaves: a register that only a call in
-        the loop clobbers has no value a name could hold.
+        loop's, so the read would go unseen there (#507). A register that only a call in
+        the loop clobbers counts too, as for the mark the end of the loop leaves (#743).
 
         It is asked of `got` and not of the walk's state: right after a loop the walk
         has dropped what this path still names, and nothing would read a name for it."""
         hit = set()
         for header, regs in self._goto_out(addr):
-            hit |= regs & self._region_written(header)
+            hit |= regs
         # So too what an earlier loop wrote and its exit dropped (`State.opaque`): a goto
         # out of a later loop can take such a register to a block the walk does not run
         # into, and no loop this goto leaves had forgotten it.
@@ -18111,25 +18098,25 @@ class Lifter:
         # live on entry, so the ones the loop assigns without reading first have to be
         # forgotten too, or they would keep their value from before the loop.
         #
-        # `own` is what the loop's own instructions write. After the loop the machine
-        # holds what the last trip put in one of these, while the register's bare name
-        # says the value the function came in with, so a store through it would write a
-        # field of the wrong object (#208).
+        # After the loop the machine holds what the last trip put in one of these, while
+        # the register's bare name says the value the function came in with, so a store
+        # through it would write a field of the wrong object (#208). That goes for a
+        # call's result (#574), and for a register that only a call in the loop
+        # clobbered: on the way that makes no call it holds its value from before the
+        # loop, and on the others what the call left, and the bare name is neither (#743).
         #
-        # A register only a call inside the loop clobbered is left out: it is named where
-        # a straight-line read follows the call (#216), and marking it here as well would
-        # rename the base of most stores after a loop that calls.
-        own = self._region_written(header) - (_SPECIAL - {_lr()})
-        # A call's result is no clobber: it is a value the loop made, as an instruction's
-        # write is, and after the loop the machine holds the last call's result there.
-        # Left out, the code after the loop would read x0 bare, the value the function
-        # came in with (#574).
-        made = self._made.get(header)
-        if made:
-            own = own | made
-        # One the code after the loop writes before it reads is left out too. No text can
-        # come to spell what the loop left in it, so its name in a copy made before the
-        # loop still says the value the function came in with.
+        # One the code after the loop writes before it reads is left out. No text can come
+        # to spell what the loop left in it, so its name in a copy made before the loop
+        # still says the value the function came in with.
+        #
+        # Nor does one count that only a section no entry reaches, or another entry's,
+        # writes: that one is a value nobody knows, below (#278).
+        apart = ()
+        if self._unled() or len(self.roots) > 1:
+            root = self._root_of.get(header)
+            apart = {b for b in nodes if b in self._unled()
+                     or self._root_of.get(b) != root and b not in self.slow_paths}
+        own = self._written([b for b in nodes if b not in apart]) if apart else written
         ways = [self._livein.get(s, 0) for n in self._breakers.get(header, ())
                 for s in self.blocks[n].succ if s not in nodes]
         read = _or_all(ways) if ways else -1
@@ -18176,10 +18163,7 @@ class Lifter:
         # reads as a value nobody knows. No name is carried for it: the section sets
         # none, and the loop would print the value from above as the only one (#278).
         hit = self.exit_hazards.get(header)
-        if hit and (self._unled() or len(self.roots) > 1):
-            root = self._root_of.get(header)
-            apart = {b for b in nodes if b in self._unled()
-                     or self._root_of.get(b) != root and b not in self.slow_paths}
+        if hit and apart:
             for r in sorted(hit & self._written(apart)
                             - carried - own - st.opaque - self._printed_regs):
                 self._bind_lost(header, r, st)
@@ -19059,77 +19043,6 @@ class Lifter:
                     stack.append(p)
         got = self._loops[header] = frozenset(nodes)
         return got
-
-    def _loop_region(self, header) -> frozenset:
-        """The blocks the loop at `header` can reach while it runs: the ones the header
-        dominates, so control cannot be in them without having entered the loop.
-
-        Only the opaque marking at the loop exit asks for it, through `_region_written`,
-        which folds what the region writes up the dominator tree and walks this set only
-        where that tree has no numbers. `_loop_nodes` would not do: it includes blocks
-        that run before the loop, and a store based on a register written there reads a
-        value the register's own name says correctly (#208).
-        """
-        got = self._regions.get(header)
-        if got is not None:
-            return got
-        if self._idom is None:
-            self._dom_tree()
-        nodes, stack = set(), [header]
-        while stack:
-            n = stack.pop()
-            if n in nodes or n not in self.blocks:
-                continue
-            if n != header and not self._dominates(header, n):
-                continue
-            nodes.add(n)
-            stack.extend(self.blocks[n].succ)
-        got = self._regions[header] = frozenset(nodes)
-        return got
-
-    def _region_written(self, header) -> frozenset:
-        """`_own_written` of `_loop_region(header)`, folded up the dominator tree once.
-
-        The region is the header's subtree of `_idom`, a run of its numbering: a block
-        the header dominates is reached from it through blocks it dominates, or a path
-        from the entry would pass it by. So what the region writes is what the header
-        writes and what each child's subtree does, worked out once per block for every
-        loop that asks (#282). Where the header is in no tree, or `_idom` is no forest
-        (cfg.dom_numbers), the region is walked."""
-        if self._idom is None:
-            self._dom_tree()
-        num = self._dnum
-        if num is None or header not in num[0]:
-            return frozenset(self._own_written(self._loop_region(header)))
-        kids, memo = num[2], self._own_sub
-        stack = [header]
-        while stack:
-            n = stack[-1]
-            if n in memo:
-                stack.pop()
-                continue
-            todo = [c for c in kids.get(n, ()) if c not in memo]
-            if todo:
-                stack.extend(todo)
-                continue
-            stack.pop()
-            memo[n] = frozenset(self._own_written((n,))).union(
-                *(memo[c] for c in kids.get(n, ())))
-        return memo[header]
-
-    def _own_written(self, nodes) -> set:
-        """What the instructions in `nodes` write, a call's clobbers left out.
-
-        `_written` folds `_def_use`, which gives a call every volatile register, so it
-        cannot tell a register the loop assigned from one a callee may have changed. A
-        store base needs the first (#208).
-        """
-        w = set()
-        for b in nodes:
-            for (_a, mn, op, _n) in self.blocks[b].insns:
-                if mn not in _CALLS:
-                    w |= _def_use(mn, op)[0]
-        return w
 
     def _written(self, nodes) -> set:
         """What the instructions in `nodes` write. A call's clobbers and a frame move's

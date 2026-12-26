@@ -582,7 +582,9 @@ def test_a_slot_the_loop_does_not_store_to_survives_it():
     assert out[0] == "var t0 = x1.field_0x8;" and out[-2] == "x2.field_0x10 = t0;", out
     # Across a call it has a name from before the loop (_slot_crossings), which holds.
     out = counted(("bl", "#0x100"), before=field)
-    assert out[0] == "var t0 = x1.field_0x8;" and "x2.field_0x10 = t0;" in out, out
+    # x2 is what the call left (#743).
+    assert out[0] == "var t0 = x1.field_0x8;" and "t2.field_0x10 = t0;" in out, out
+    assert "t2 = x2_unknown;" in out, out
     # Nor where the register is written between the store and the loop: the text is
     # still spelled with it after (#140), as `_lShiftDigits`'s `x2 + x3 ~/ 32 + 1` was
     # beside the x3 it had loaded since.
@@ -629,7 +631,7 @@ def test_a_slot_the_loop_does_not_store_to_survives_it():
     field = (("ldur", "w4, [x20, #0xb]"), ("stur", "x4, [x29, #-0x20]"))
     assert "x2.field_0x10 = x20.field_0xc;" in checked(*quiet, before=field)
     out = checked(*busy, before=field)
-    assert out[0] == "var t0 = x20.field_0xc;" and "x2.field_0x10 = t0;" in out, out
+    assert out[0] == "var t0 = x20.field_0xc;" and "t2.field_0x10 = t0;" in out, out
     assert any(ln.endswith("= sub_0x200(...);") for ln in out), out
 
     # And on the clean fixture.
@@ -640,7 +642,7 @@ def test_a_slot_the_loop_does_not_store_to_survives_it():
 
 
 def test_a_store_through_a_base_the_loop_wrote_names_it_unknown():
-    """A store whose base register the LOOP'S OWN code writes goes through a name (#208).
+    """A store whose base register the loop writes goes through a name (#208).
 
     After the loop the machine holds what the last trip put in that register, while the
     register's own name says the value the function came in with, so the store writes a
@@ -648,16 +650,11 @@ def test_a_store_through_a_base_the_loop_wrote_names_it_unknown():
     other end: a fallback must not borrow a name that already means something. 39 stores
     on each fixture.
 
-    Two things are deliberately NOT this, and the cases below hold them:
+    A register written BEFORE the loop is not this, and the cases below hold it: it
+    holds what that block put in it, which its own name says correctly (#228).
 
-    * a register only a CALL inside the loop clobbered. That is #216's class, which names
-      it where a straight-line read follows the call. Treating it here renames the base of
-      every store after a loop that calls, which is most of them, and three loop tests say
-      so; that half wants its own measurement.
-    * a register written BEFORE the loop. `_loop_nodes` returns every ancestor of the
-      header, so the pre-loop blocks are in it (#228), and a register written there holds
-      what that block put in it, which its own name says correctly. The marking asks
-      `_loop_region` instead, the blocks the header dominates.
+    A register only a call inside the loop clobbered was left out too, and read as the
+    entry's after the loop: see test_a_register_a_call_in_a_loop_spoils (#743).
     """
     from jadart.expr import lift_function
 
@@ -673,10 +670,12 @@ def test_a_store_through_a_base_the_loop_wrote_names_it_unknown():
     # loads x2 before it reads it, so a copy at the back edge is a dead store (#504).
     assert "var t1;" not in got and got.count("t0 = x1.field_0x8;") == 1, got
     assert "t0.field_0xc = x5;" in got, got
-    # A loop that only CALLS keeps the bare base: that is #216's class, not this one.
+    # A loop that only calls leaves in x2 what the call did, and it is no entry value
+    # (#743).
     called = lift([("mov", "x9, #3"), ("bl", "#0x100"), ("sub", "x9, x9, #1"),
                    ("cbnz", "x9, #0x4"), ("stur", "x5, [x2, #0xb]"), ("ret", "")])
-    assert "x2.field_0xc = x5;" in called, called
+    assert "t1.field_0xc = t2;" in called, called
+    assert "t1 = x2_unknown;" in called and "t2 = x5_unknown;" in called, called
     # A write BEFORE the loop keeps it too: x2 holds what that line put there.
     before = lift([("ldur", "x2, [x1, #7]"), ("mov", "x9, #3"), ("add", "x8, x8, #1"),
                    ("sub", "x9, x9, #1"), ("cbnz", "x9, #0x8"),

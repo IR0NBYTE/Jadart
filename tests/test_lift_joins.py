@@ -1015,7 +1015,7 @@ def test_a_phi_name_nothing_reads_is_dropped():
     out = lift([("mov", "x19, x1"), "top", ("bl", "#0x100"), ("add", "x19, x19, #1"),
                 ("cbnz", "x20, @top"), ("stur", "x19, [x2, #7]")])
     # (t1, after the call's result the `ret` reads, `var t0;`, #574)
-    assert "var t1 = x1;" in out and "x2.field_0x8 = t1;" in out, out
+    assert "var t1 = x1;" in out and "t2.field_0x8 = t1;" in out, out
     assert out[0] == "var t0;" and out[-1] == "return t0;", out
 
     # and the if-join phi `_phi` binds: `values` on the clean fixture leaves a value NULL
