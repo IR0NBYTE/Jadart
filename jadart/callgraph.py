@@ -1158,7 +1158,7 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None) -> tuple:
     from .disasm import build_pool_map, pool_xrefs
     from .fill import printable, quoted
     idx = _graph(image, fr, None, None)
-    pool = build_pool_map(fr, getattr(image, "arch", None))
+    pool = build_pool_map(fr, getattr(image, "arch", None), image)
     labels = {off: pool.held.text(off, pool.get(off)) or ""
               for off in (pool_byte_offset(i, getattr(image, "arch", None))
                           for i, (kind, _v) in enumerate(fr.pool) if kind == "ref")}
