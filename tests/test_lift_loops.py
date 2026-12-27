@@ -3716,3 +3716,42 @@ def test_the_liveness_of_a_function_keeps_what_a_stub_gives_back():
     live = _liveness(blocks)[0][at]
     assert live & _reg_mask(("x0",)) and live & _reg_mask(("x2",)), live
     assert not live & _reg_mask(("x16",))
+
+
+def test_the_wide_spelling_of_a_double_a_loop_carries_is_not_what_it_held_before():
+    """`q1` and `d1` are one register, and a loop that adds to d1 leaves another q1 on
+    each trip. The store of q1 at the top printed what it held before the loop, a zero, a
+    field or a constant, on every one."""
+    for first, was in (("movi v1.2d, #0", "0"), ("ldur q1, [x9, #7]", "x9.field16_0x8")):
+        lines = _lift_485(f"""{first}
+head:
+stur q1, [x8, #7]
+cbz x4, out
+sub x4, x4, #1
+fadd d1, d1, d2
+b head
+out:
+stur q1, [x8, #0x27]
+stur d1, [x8, #0x17]
+ret""")
+        for at in ("8", "28"):
+            got, = [m[1] for ln in lines
+                    if (m := re.match(rf"x8\.field16_0x{at} = (.+);", ln))]
+            # A local with a declaration and no value: what no name here says.
+            assert got != was and f"var {got};" in lines, (first, lines)
+            assert not any(ln.startswith(f"{got} ") for ln in lines), (first, lines)
+        assert any(re.match(r"t\d+ \+= d2;", ln) for ln in lines), lines
+
+
+def test_guard_the_wide_spelling_of_a_double_a_loop_leaves_alone_reads_as_it_did():
+    lines = _lift_485("""movi v1.2d, #0
+head:
+stur q1, [x8, #7]
+cbz x4, out
+sub x4, x4, #1
+fadd d3, d3, d2
+b head
+out:
+stur d3, [x8, #0x17]
+ret""")
+    assert "x8.field16_0x8 = 0;" in lines, lines
