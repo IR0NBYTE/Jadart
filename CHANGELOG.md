@@ -123,6 +123,10 @@ recovered, so compare two exports only when the same version made both.
   x3 before the loop. It is a local now, `t1`, and `x3_unknown` once a call was made. The
   benchmark's generated programs found it, and the code of the test app has none (#743).
 - The same binary prints the same text in every run (#596).
+- A 16-byte store of a register that a loop adds to as a double no longer prints what the
+  register held before the loop. `q1` and `d1` are one register, and `x8.field16_0x8 = 0;`
+  stood in a loop that changes it on each trip. It reads as a local with no value now
+  (#756).
 - A function lifted alone prints as it does in an export. The first one a process
   lifted could show an argument list of a virtual call that nothing proved (#748).
 - A code body that several functions share is no longer named after one of them. It is

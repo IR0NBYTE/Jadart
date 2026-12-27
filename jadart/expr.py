@@ -18144,6 +18144,10 @@ class Lifter:
         for r in sorted(carried):
             loop_st._stale_lost(r)      # its lost value is gone, carried as a name (#140)
             loop_st.reg[r] = V(names[r], P_ATOM)
+            if _fp_n(r) is not None:
+                # The name is the double. What q1 held on the way in is not what it holds
+                # on the next trip, once a trip has written d1.
+                loop_st._other_views(r, loop_st.reg[r])
             self._fit_carried(header, nodes, r, init[r], loop_st.reg[r])
             loop_st.elem.pop(r, None)
             loop_st.poolbase.pop(r, None)
