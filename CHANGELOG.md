@@ -118,6 +118,10 @@ recovered, so compare two exports only when the same version made both.
 
 ### Fixed
 
+- A register that a loop wrote and no name carries out reads as `x1_unknown` after an
+  endless loop, or one a branch goes round. It printed as the value the function was
+  entered with. Generated programs found it, and the code of the test app has none
+  (#755).
 - A register that a call in a loop spoils no longer prints after the loop as the value
   the function was entered with: `return x3;` where the code returns what it had put in
   x3 before the loop. It is a local now, `t1`, and `x3_unknown` once a call was made. The
@@ -181,6 +185,9 @@ recovered, so compare two exports only when the same version made both.
   justify (#572, #574, #575, #582, #584, #590, #593).
 - A value kept in the frame is still known at a label where no way in stores to its slot.
   It read as the frame, `(FP - 8).field_0x0`, after a store to any other slot (#751).
+  So it is in a loop, and after one that leaves the same value in the slot on every way
+  out: `t1 += 1;` for a loop's next index, `return t1;` for `return (FP - 8).field_0x0;`
+  (#755).
 - `statusCode == 200` prints as that, where it printed the tagged word `0x190` (#687).
 - More calls list their arguments: calls through the dispatch table, calls that pass the
   caller's own arguments on, and calls through a register (#571, #573, #583).

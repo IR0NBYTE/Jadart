@@ -323,8 +323,9 @@ def test_a_slot_some_store_prints_for_prints_each_store_a_read_of_it_may_follow(
         lines = _lift_485(src)
         assert lines.count(store) == 1, " ".join(lines)
         assert _run_582(lines) == want, " ".join(lines)
-    # The slot's stores print once each: the line above the loop is not one more.
-    assert sum("(FP - 16).field_0x0 = " in ln for ln in _lift_485(_HEAD_572)) == 3
+    # The slot's stores print once each: the line above the loop is not one more. The 2
+    # from before it has no line, as no read is left that it reaches (#755).
+    assert sum("(FP - 16).field_0x0 = " in ln for ln in _lift_485(_HEAD_572)) == 2
     if not _unicorn_available():
         return              # the text is held above; the CPU half needs the emulator
     for src, words, _store, want in progs:
@@ -463,6 +464,27 @@ def test_the_index_oracles_catch_an_index_in_the_machines_unit():
         assert pbfuzz.run(60, 6, 3, False, False, index=True)["wrong"] > 0
     finally:
         expr.Lifter._elem_index = real
+
+
+def test_the_frame_slot_oracle_catches_a_value_the_slot_no_longer_holds():
+    """`irfuzz --slots` runs what tier 3 prints for values saved in the frame. A name set
+    again on a way to the reload prints a value the CPU does not store, and the oracle
+    has to say so (#755)."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_the_frame_slot_oracle")
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz_slots
+    from jadart import expr
+
+    assert irfuzz_slots.run(200, 6, 1) == 0
+    bad = (663, 722, 892)
+    assert not any(irfuzz_slots.run(1, 6, 1, first=i) for i in bad)
+    real = expr.Lifter._set_between
+    try:
+        expr.Lifter._set_between = lambda self, name, d, addr, near: False
+        assert all(irfuzz_slots.run(1, 6, 1, first=i) for i in bad)
+    finally:
+        expr.Lifter._set_between = real
 
 
 def test_the_control_flow_memory_oracle_catches_every_defect_it_found():
@@ -1987,14 +2009,15 @@ def test_no_frame_slot_record_outlives_the_path_that_made_it():
     # Both numbers moved at #234, and down: a call that cannot return no longer hands its
     # block's state to the join under it, so a reload on the far side finds the spelling
     # the arm that DOES arrive left. 2,579 to 2,089, and the share with it, 30.3% to
-    # 23.3%, over 451 more records spelled.
-    assert got["wrong"] <= 2089, (
+    # 23.3%, over 451 more records spelled. 1,061 to 149 at #755, where a label and a loop
+    # began to keep the record of a slot nothing on the way stores to.
+    assert got["wrong"] <= 149, (
         f"{got['wrong']} reloads spell a register where the slot held a spelling that was "
-        f"available, up from 2089; see #198. {got['diff_reg']} held another register, "
+        f"available, up from 149; see #198. {got['diff_reg']} held another register, "
         f"{got['expr']} an expression")
-    assert got["wrong"] / max(1, got["spelled"]) <= 0.24, (
+    assert got["wrong"] / max(1, got["spelled"]) <= 0.014, (
         f"{got['wrong']} of {got['spelled']} spelled records read back wrong, a higher "
-        f"share than the 23.3% #234 left; a count that rises with the records spelled is "
+        f"share than the 1.3% #755 left; a count that rises with the records spelled is "
         f"the same residual, a rising share is a new one")
     # 2,856 to 2,886 when the census began to follow `_reenter`'s reset, which is not the
     # same count: main read 2,853 judged against the path printed above a reset, and
@@ -2004,9 +2027,10 @@ def test_no_frame_slot_record_outlives_the_path_that_made_it():
     # frame, so three loop latches, one in each of the `dyn:call` closures at 0x1be718,
     # 0x1bea7c and 0x1bedac, see a slot that held a name out of scope where they saw none.
     # Each prints as a declined read, as the same rows lifted from +8 do.
-    assert got["wrong"] + got["name"] <= 2899, (
+    # 174 since #755.
+    assert got["wrong"] + got["name"] <= 174, (
         f"{got['wrong'] + got['name']} reloads in total name a different value than the "
-        f"slot held, up from 2899, of which {got['name']} are names out of scope")
+        f"slot held, up from 174, of which {got['name']} are names out of scope")
     # And the reader-visible half of #198, which the two numbers above cannot see: they
     # score what `_reload` DECIDES, and the fix for a decline is at the call site, which
     # names the read rather than keeping the load's own register. A register the printed

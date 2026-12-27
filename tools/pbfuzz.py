@@ -912,6 +912,7 @@ def _census_hooks(expr):
                        "stale_on_write", "take")}
     real_merge, real_reload = expr._merge, expr.Lifter._reload
     real_init, real_reenter = expr.Lifter.__init__, expr.Lifter._reenter
+    real_meet = expr.Lifter._meet_slots
 
     def h(st):
         alive.append(st)
@@ -969,6 +970,34 @@ def _census_hooks(expr):
             else None
         hist[id(st)] = dict(h(came)) if came is not None else {}
 
+    def stored(self, addr, top, key):
+        """Whether a row on a way from the end of `top` to `addr` stores to the 8 bytes at
+        `key`, read off the instructions and nothing the lifter worked out."""
+        seen, stack = set(), list(self._preds.get(addr, ()))
+        while stack:
+            b = stack.pop()
+            if b == top or b in seen or b not in self.blocks:
+                continue
+            seen.add(b)
+            stack.extend(self._preds.get(b, ()))
+            for _a, mn, op, _n in self.blocks[b].insns:
+                got = expr._frame_slots(mn, op)
+                if got and key.startswith(got[0]) and any(
+                        -8 < int(key[len(got[0]):]) - int(k[len(got[0]):]) < w
+                        for k, w in got[1]):
+                    return True
+        return False
+
+    def meet(self, st, addr):
+        # A label takes its records from the block above every way in, so the history of
+        # each comes from there too. One a row in between stores to keeps the event of the
+        # path the walk came by, and counts as stale where it is spelled.
+        real_meet(self, st, addr)
+        top = self._idom.get(addr)
+        for k, (v, _f) in st.dropped.items():
+            if not stored(self, addr, top, k):
+                h(st)[k] = ("drop", v.text)
+
     def init(self, *a, **k):
         real_init(self, *a, **k)
         walk["cur"] = {"spelled": 0, "stale": 0, "same_reg": 0, "diff_reg": 0,
@@ -1022,13 +1051,14 @@ def _census_hooks(expr):
     expr.State.forget_slot, expr.State.copy = forget_slot, copy
     expr.State.stale_on_write, expr.State.take = stale_on_write, take
     expr._merge, expr.Lifter._reload, expr.Lifter.__init__ = merge, reload, init
-    expr.Lifter._reenter = reenter
+    expr.Lifter._reenter, expr.Lifter._meet_slots = reenter, meet
 
     def restore():
         for n, f in saved.items():
             setattr(expr.State, n, f)
         expr._merge, expr.Lifter._reload = real_merge, real_reload
         expr.Lifter.__init__, expr.Lifter._reenter = real_init, real_reenter
+        expr.Lifter._meet_slots = real_meet
 
     return restore, tot, walk, hist, alive
 

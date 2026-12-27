@@ -255,7 +255,17 @@ def main() -> int:
     ap.add_argument("--x64", type=int, nargs="?", const=0, metavar="N",
                     help="fuzz generated x86_64 programs, irfuzz_x64.py: N of straight "
                          "code, or as many as --cfg or --cfgmem says (#589)")
+    ap.add_argument("--slots", type=int, metavar="N",
+                    help="fuzz N generated functions that keep values in the frame, "
+                         "irfuzz_slots.py (#755)")
+    ap.add_argument("--pointers", action="store_true",
+                    help="with --slots: store to a slot through a pointer too, and to "
+                         "half of one")
     a = ap.parse_args()
+    if a.slots is not None:
+        import irfuzz_slots
+        return irfuzz_slots.run(a.slots, max(a.trials // 33, 6), a.seed, a.verbose,
+                                a.pointers)
     if a.x64 is not None:
         import irfuzz_x64
         count, mode = ((a.cfgmem, "cfgmem") if a.cfgmem is not None else

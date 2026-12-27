@@ -14,6 +14,7 @@ Each prints its options with `--help`.
 | `quality.py` | counts registers, raw offsets and gotos in tier 3 output | capstone |
 | `irfuzz.py` | runs generated code on an emulated CPU against printed text | unicorn |
 | `irfuzz_x64.py` | the same for x86_64, run as `irfuzz.py --x64` | unicorn |
+| `irfuzz_slots.py` | the same for values kept in the frame, run as `irfuzz.py --slots` | unicorn |
 | `pbfuzz.py` | runs printed bodies of generated code on an emulated CPU | unicorn |
 | `fncheck.py` | runs whole functions of a real binary against their text | unicorn |
 | `parsefuzz.py` | damages a library or its archive and runs commands on it | fork |

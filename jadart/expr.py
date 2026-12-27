@@ -7713,6 +7713,9 @@ class Lifter:
         #: {loop header: {frame slot: the loop's names it holds on every way out printed
         #: so far}}, for the code after the loop; see _leave_slots.
         self._slot_left: dict = {}
+        #: {loop header: {slot: the value it holds on every way out so far}}, the same
+        #: for a value that is none of the loop's names; see _leave_slots.
+        self._slot_same: dict = {}
         #: {(slot, name): loop} of those a slot reads as after its loop.
         self._left_as: dict = {}
         #: Input to the second walk, as `carry_more` is: join addr -> registers to phi.
@@ -7721,6 +7724,10 @@ class Lifter:
         #: by every edge into the join; which edges have written it; and the ones the
         #: join read, for `_lift_function` to check every way in did set them.
         self._join_name: dict = {}
+        #: {name: the join it is set on the ways into, not past}. See _set_between.
+        self._set_into: dict = {}
+        #: {name a loop carries: that loop's head}.
+        self._head_of: dict = {}
         self._join_wrote: dict = {}
         self._join_bound: set = set()
         self._join_nums: set = set()
@@ -15436,56 +15443,136 @@ class Lifter:
             got = self._cyclic[addr] = regs, mem, heap
         return got
 
-    def _meet_slots(self, addr, kill, heap) -> "_Slots":
-        """The frame slots the label at `addr` still holds where a block between it and
-        its immediate dominator stores to the frame: each that none of those blocks
-        writes. On every way in it holds what it held on leaving the dominator.
+    def _meet_slots(self, st: State, addr) -> None:
+        """Set the frame slots, and the records of dropped ones, that the label at `addr`
+        still holds where a block between it and its immediate dominator stores to the
+        frame: each that none of those blocks writes. On every way in it holds what it
+        held on leaving the dominator.
+
+        The blocks between are those on a way from the dominator's last run to the label,
+        so a loop around the two does not bring in the dominator's own stores.
 
         Its text has to be right on every way in too. So it names no register written in
-        between, no name a line there may set again, as a loop's or a join's is, and none
-        declared on one way only, and it reads no memory a store or a call in between may
-        change, the frame's least of all.
+        between, no name a line there may set again (`_set_between`), and none declared
+        on one way only, it reads no memory a store or a call in between may change, the
+        frame's least of all, and it names no register a loop left holding what no name
+        says (`State.opaque`), as the mark may be gone where the slot is read.
 
         A store whose place in the frame is not known leaves none, as does one off SP that
-        may land in a slot off FP (`_slot_store`, `_frame_meets`)."""
-        out, d, fp = _Slots(), self._idom.get(addr), self._fp_reg
-        left, roles = self._exit.get(d), self._killroles[(addr, False)]
-        if (d is None or d == addr or left is None or not left.slot or fp is None
-                or addr in self._root_of or self._frame_escaped() or "FP" in roles
-                or self._met_walked > _MEET_WALK * len(self.blocks)
-                or self._round_bits(addr) & _KILL_STACK):
-            return out
-        moving = _mentions({*self.loop_names, *self.phi_names, *self._join_name.values(),
-                            *(n for _h, ns, _c in self._carrying for n in ns.values())})
-        for k, v in left.slot.items():
-            if v is _UPPER or not v.text or not k.startswith(fp):
+        may land in a slot off FP (`_slot_store`, `_frame_meets`), and a block that holds
+        an address of the frame to store through or to pass (`_lends_frame`).
+
+        A slot that names a register written in between is a dropped one from here on, as
+        it is after such a write on a straight line (`State.dropped`)."""
+        st.slot, st.dropped = _Slots(), {}
+        d, fp = self._idom.get(addr), self._fp_reg
+        left = self._exit.get(d)
+        if (d is None or d == addr or left is None or fp is None
+                or not (left.slot or left.dropped)
+                or addr in self._root_of
+                or self._met_walked > _MEET_WALK * len(self.blocks)):
+            return
+        ring = self._round_bits(addr)
+        if ring & _KILL_STACK or ring and self._frame_escaped():
+            return
+        near, stack = set(), list(self._preds.get(addr, ()))
+        while stack:
+            b = stack.pop()
+            if (b not in near and b != d and b != addr and self._dominates(d, b)
+                    and not self._dominates(addr, b)):
+                near.add(b)
+                stack.extend(self._preds.get(b, ()))
+        self._met_walked += len(near) + 1
+        kill = self._written(near)
+        if ring:
+            kill |= _kill_regs(ring)
+        if fp in kill:
+            return
+        heap, lent = bool(ring & _KILL_HEAP) or self._writes_heap(near), set()
+        for b in near:
+            got = self._may_store(b)
+            if got is None:
+                return
+            lent |= got
+            heap = heap or self._calls_in(b)
+        unknown = left.opaque | left.stale
+        held = [(k, v, True) for k, v in left.slot.items()]
+        held += [(k, v, False) for k, (v, _f) in left.dropped.items()]
+        for k, v, live in held:
+            if v is _UPPER or not v.text or k in lent or not k.startswith(fp):
                 continue
             if self._gone:
                 v = self._untaken(v)
                 if v is None:
                     continue
-            if not (moving(v.text) or "SP" in v.text or "FP" in v.text
-                    or any(canon(m) in kill for m in _REG_RE.findall(v.text))
-                    or any(self._unset_at(int(n), addr)
-                           for n in _TMP_NUM_RE.findall(v.text))):
-                out[k] = v
-        if not out:
+            reads = self._reads_mem(v.text)
+            if ("SP" in v.text or "FP" in v.text or reads and (heap or not live)
+                    or not unknown.isdisjoint(_slot_regs(v.text))
+                    or any(self._set_between(n, d, addr, near)
+                           or self._unset_at(int(n[1:]), addr)
+                           for n in _TMP_RE.findall(v.text))):
+                continue
+            if live and not any(canon(m) in kill for m in _REG_RE.findall(v.text)):
+                st.slot[k] = v
+            elif not reads:
+                st.dropped[k] = (v, False)
+
+    def _may_store(self, b):
+        """The frame slots block `b` may store to, by its own address or through one of
+        the frame's, or None where that is not known."""
+        got = self._met_stores.get(b, False)
+        if got is False:
+            got = self._met_stores[b] = (None if self._lends_frame(b)
+                                         else self._slot_store(b, self._fp_reg))
+        return got
+
+    def _past_loop(self, header, st: State) -> dict:
+        """The records of dropped slots in `st` that hold on every trip of the loop at
+        `header` and after it: those of a slot off FP no block of the loop may store to,
+        of a value that reads no memory, no name a trip may set and no register another
+        loop left unknown (`State.dropped`)."""
+        out, fp = {}, self._fp_reg
+        if not st.dropped or fp is None:
             return out
-        between = self._between(d, addr, self._preds.get(addr, ()))
-        self._met_walked += len(between) + 1
-        for b in between:
-            got = self._met_stores.get(b, False)
-            if got is False:
-                got = self._met_stores[b] = self._slot_store(b, fp)
+        unknown = st.opaque | st.stale
+        body, homes = self._back_loop(header), {**self._set_into, **self._head_of}
+        for k, (v, _f) in st.dropped.items():
+            if (k.startswith(fp) and not self._reads_mem(v.text)
+                    and unknown.isdisjoint(_slot_regs(v.text))
+                    and not any(homes[n] in body if n in homes else n in self.phi_names
+                                for n in _TMP_RE.findall(v.text))):
+                out[k] = (v, False)
+        if not out or fp in self._written(body):
+            return {}
+        for b in body:
+            got = self._may_store(b)
             if got is None:
-                return _Slots()
+                return {}
             for k in got & out.keys():
                 del out[k]
-            heap = heap or self._bl_in(b)
-        if heap:
-            for k in [k for k, v in out.items() if self._reads_mem(v.text)]:
-                del out[k]
         return out
+
+    def _set_between(self, name, d, addr, near) -> bool:
+        """Whether a line on a way from the end of block `d` to the label at `addr`,
+        through the blocks `near`, may set `name` again.
+
+        A name that is bound once is not, where its line stands above `addr` on every
+        way. A join's is set on the ways into the join alone, and no way passes one that
+        is `d` or above it. So with a loop's head and its name, save that a way out of
+        the loop sets it as well: where `d` is in the loop, so are the blocks between, the
+        label and the walk."""
+        head = self._head_of.get(name)
+        at = self._set_into.get(name) if head is None else head
+        if at is None:
+            return name in self.phi_names
+        if at != d and not self._dominates(at, d):
+            return True
+        if head is None:
+            return False
+        body = self._back_loop(at)
+        return d in body and not (
+            addr in body and body.issuperset(near)
+            and any(h == at for h, _n, _c in self._carrying))
 
     def _round_bits(self, addr) -> int:
         """The mask (`_kill_bits`) of what the blocks on a cycle through `addr` that does
@@ -16210,6 +16297,7 @@ class Lifter:
             self._anchor[int(name[1:])] = addr
             self._join_nums.add(int(name[1:]))
             self.phi_names.add(name)
+            self._set_into[name] = addr
             self._join_owner[name] = key
         return name
 
@@ -17473,8 +17561,7 @@ class Lifter:
                     # path into it.
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
                     if mem:
-                        st.slot = self._meet_slots(s[1], kill, heap)
-                        st.dropped.clear()
+                        self._meet_slots(st, s[1])
                         self._met.append(s[1])
                     else:
                         self._stale_slots(st, kill)
@@ -17575,6 +17662,8 @@ class Lifter:
                     self._anchor.update(dict.fromkeys(range(first, st.tmpc[0]), top))
                     if joins[i] is not None:
                         self._anchor.update((int(n[1:]), joins[i]) for n in armed)
+                        for n in (*named.values(), *(v.text for v in slots.values())):
+                            self._set_into.setdefault(n, joins[i])
                 self._arm_take(out, self._render_if(cond_txt, tlines, elines, pad,
                                                     indent, neg_txt), tlines, elines)
                 if tfalls and efalls:
@@ -18136,11 +18225,13 @@ class Lifter:
             if above:
                 backs += line
             del loop_st.slot[k]
-        # A record does not cross into the loop. The body's own fills happen in this copy
-        # and are never reconciled back, so a record carried in would survive a store the
-        # body makes on every trip (#199). What the loop itself drops is recorded again on
-        # the way out, by `_stale_slots` through `_exit_slots`.
-        loop_st.dropped.clear()
+        # A record crosses into the loop, and past it, where no block of the loop may
+        # store to its slot (`_past_loop`). The body's own fills happen in this copy and
+        # are never reconciled back, so any other would survive a store the body makes on
+        # every trip (#199). What the loop itself drops is recorded again on the way out,
+        # by `_stale_slots` through `_exit_slots`.
+        across = self._past_loop(header, st)
+        loop_st.dropped = dict(across)
         for r in sorted(carried):
             loop_st._stale_lost(r)      # its lost value is gone, carried as a name (#140)
             loop_st.reg[r] = V(names[r], P_ATOM)
@@ -18192,7 +18283,9 @@ class Lifter:
                 self._dead_carried[header] = dead
         dead = dead or frozenset()
         self._slot_left.pop(header, None)
+        self._slot_same.pop(header, None)
         self._carrying.append((header, names, set()))
+        self._head_of.update(dict.fromkeys(names.values(), header))
         try:
             blines, _f = self.walk(body, loop_st, indent, depth + 1, header)
             if _f and header in (self.labels if self.joinable is None
@@ -18409,10 +18502,10 @@ class Lifter:
         # Which return register the function last wrote was decided in the body, which has
         # just run.
         st.result = loop_st.result
-        # No record survives the loop either: `_exit_slots` subtracts from the state
+        # No other record survives the loop either: `_exit_slots` subtracts from the state
         # before the loop, so a key the loop filled is absent here and no removal fires
         # for it (#199).
-        st.dropped.clear()
+        st.dropped = across
         self._exit_slots(st, header)
         # A frame slot the loop stored to that holds one of its names on every way out
         # (`_leave_slots`) reads as that name. Otherwise a reload of it after the loop
@@ -18423,6 +18516,19 @@ class Lifter:
             if said and k not in st.slot:
                 st.slot[k] = V(min(said, key=lambda n: (len(n), n)), P_ATOM)
                 self._left_as[(k, st.slot[k].text)] = header
+        # One that holds another value, the same on every way out, holds it after the
+        # loop, where every store in the loop has a place that is known and the head is
+        # the one way into it: a block no edge leads to may come in with it rewritten.
+        same = self._slot_same.pop(header, None)
+        if same and any(self._may_store(b) is None
+                        or b != header and not self._dominates(header, b)
+                        for b in self._back_loop(header)):
+            same = None
+        if same:
+            moved = self._near_written(header)[0] | carried
+            for k, v in sorted(same.items()):
+                if k not in st.slot and moved.isdisjoint(_slot_regs(v.text)):
+                    st.slot[k] = v
         return out
 
     def _leave_slots(self, st: State, here, brk: bool, target) -> None:
@@ -18452,6 +18558,19 @@ class Lifter:
             was = self._slot_left.get(header)
             self._slot_left[header] = left if was is None else {
                 k: n & was[k] for k, n in left.items() if k in was}
+            # So too for one that holds another value, where no line past here sets again
+            # a name it has. Of 16 bytes the text may say the low 8 alone.
+            was, same = self._slot_same.get(header), {}
+            if frame is inner and was != {}:
+                moved, wide = _mentions(names.values()), self._wide_slots()
+                unknown = st.opaque | st.stale
+                same = {k: v for k, v in st.slot.items()
+                        if (was is None or was.get(k) == v) and k.startswith(fp)
+                        and v is not _UPPER and v.text and not moved(v.text)
+                        and k not in wide and unknown.isdisjoint(_slot_regs(v.text))
+                        and "FP" not in v.text and "SP" not in v.text
+                        and not self._reads_mem(v.text)}
+            self._slot_same[header] = same
 
     def _drop_left(self, addr, st: State) -> None:
         """Forget at the label `addr` each slot that reads as a name a loop left in it,
@@ -18817,14 +18936,15 @@ class Lifter:
                 return _NO_EXIT
             got = stores.get(b, False)
             if got is False:
-                got = stores[b] = self._slot_store(b, fp) if fp is not None else None
+                got = stores[b] = (None if fp is None or self._lends_frame(b)
+                                   else self._slot_store(b, fp))
             return (self._block_defs(b), got,
                     self._flag(self._heap_blocks, self._heap_block, b),
                     self._flag(self._bl_blocks, self._bl_in, b))
         got = self._fold(body, "exit", one, _exit_join)
         if got is None:
             got = _exit_join([one(b) for b in sorted(body)])
-        if fp is None or self._frame_escaped() or fp in got[0]:
+        if fp is None or fp in got[0]:
             st.slot = _Slots()
             return
         if sp is not None:
@@ -18846,7 +18966,8 @@ class Lifter:
         on, block by block. True where it cleared the map, which it does at the first
         block that calls for it."""
         loop = {b for b in body if not self._quiet(b)}
-        if fp is None or self._frame_escaped() or fp in self._written(loop):
+        if (fp is None or fp in self._written(loop)
+                or any(self._lends_frame(b) for b in loop)):
             st.slot = _Slots()
             return True
         if sp is not None:
@@ -23998,6 +24119,16 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
                 lifter = lines = None
                 lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist,
                                      phi_shown)
+    # A register a loop wrote that is read past it, where no walk above had the loop carry
+    # it, is still spelled as itself, and says the value the function came in with. One
+    # walk more has every such loop leave it as a value nobody knows (#755).
+    bare = lifter.lost_reads - printed
+    if bare:
+        bare &= {canon(r) for ln in lines for r in _REG_RE.findall(ln)}
+    if bare:
+        unsaid[0] = {h: unsaid[0].get(h, frozenset()) | bare for h in lifter._unset}
+        lifter = lines = None
+        lifter, lines = walk(keep, carry, join_phi, printed_prior, hoist, phi_shown)
     # A goto-join phi is declared once, above the body, since no single edge into the join
     # dominates it; `_drop_dead_phis` drops the ones nothing read.
     #
