@@ -76,6 +76,7 @@ jobs:
           python tools/irfuzz.py --cfg 300
           python tools/irfuzz.py --cfgmem 300 --seed-outputs --nested
           python tools/irfuzz.py --x64 300
+          python tools/irfuzz.py --slots 1000
           python tools/pbfuzz.py --cases 2000
 
       # One unclosed fence in SKILL.md, which agents read, turned 8 of its 13 headings

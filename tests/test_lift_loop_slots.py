@@ -176,6 +176,111 @@ def test_a_slot_a_loop_leaves_is_not_the_name_a_break_left_behind():
     assert any("= (FP - 32).field16_0x0;" in ln for ln in lines), lines
 
 
+def test_a_slot_that_holds_one_value_on_every_way_out_of_a_loop_reads_as_it():
+    """`nextBreak` keeps the field it read in the frame, tests it and calls, and returns
+    what it kept. Both ways out leave the slot holding that name, which is none the loop
+    carries, and the text ended `return (FP - 8).field_0x0` (#755)."""
+    def left(inside="", late="", after=""):
+        return _lift_485(f"""stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x30
+stur x20, [x29, #-0x18]
+head:
+ldur x3, [x20, #0xf]
+stur x3, [x29, #-8]
+cbz x3, out
+bl #0x1000
+ldur x20, [x29, #-0x18]
+{inside}
+tbnz w0, #0, head
+{late}
+out:
+ldur x0, [x29, #-8]
+ret
+{after}
+""".replace("\n\n", "\n"))
+    lines = left()
+    assert "t1 = t0.field_0x10;" in lines and lines[-1] == "return t1;", lines
+    # One way out stores another value: each returns its own.
+    lines = left(late="stur x20, [x29, #-8]")
+    assert "return t0.field_0x10;" in lines and lines[-1] == "return t0;", lines
+    # A store in the loop whose place is not known, or one through a pointer to the slot,
+    # and a block no edge leads to that comes in at the head with the slot rewritten.
+    for kw in ({"inside": "str x20, [x29, x7]"},
+               {"inside": "sub x7, x29, #8\nstur x20, [x7]"},
+               {"after": "stur x9, [x29, #-8]\nb head"}):
+        lines = left(**kw)
+        name, = [m[1] for ln in lines if (m := re.match(
+            r"var (t\d+) = \(FP - 8\)\.field_0x0;", ln))]
+        assert f"return {name};" in lines, (kw, lines)
+
+
+def test_each_way_out_of_a_loop_has_a_say_in_what_a_slot_holds_after_it():
+    """Two ways out leave the slot holding two values, and the one walked last does not
+    decide alone."""
+    lines = _lift_485("""stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x30
+head:
+stur x6, [x29, #-8]
+ldur x3, [x20, #0xf]
+cbz x3, out
+stur x7, [x29, #-8]
+cbz x10, out
+sub x10, x10, #1
+b head
+out:
+ldur x5, [x29, #-8]
+stur x5, [x20, #0x47]
+ret""")
+    name, = [m[1] for ln in lines if (m := re.match(
+        r"var (t\d+) = \(FP - 8\)\.field_0x0;", ln))]
+    assert f"x20.field_0x48 = {name};" in lines, lines
+
+
+def test_a_register_a_loop_wrote_and_no_name_carries_is_unknown_past_it():
+    """An endless loop, one a branch goes round, and one that ends in a copy. The code
+    after each printed the register bare, which says what the function came in with."""
+    frame = "stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nsub x15, x15, #0x30\n"
+    for r, src in (("x1", """ldur x1, [x20, #0x17]
+cbnz x1, z
+h:
+ldur x1, [x29, #-0x18]
+b h
+z:
+stur x1, [x20, #0x27]
+ret"""), ("x1", """stur x0, [x29, #-0x18]
+stur x1, [x29, #-0x20]
+cbnz x7, a
+h:
+ldur x1, [x29, #-0x20]
+cbz x10, o
+b h
+o:
+b z
+a:
+ldur x1, [x29, #-0x18]
+z:
+stur x1, [x20, #0x27]
+ret"""), ("x4", """stur x4, [x29, #-0x10]
+ldur x4, [x29, #-0x28]
+cbz x2, z
+sub x10, x10, #1
+h:
+ldur x4, [x29, #-0x18]
+cbz x10, o
+b h
+o:
+stur x4, [x29, #-0x10]
+mov x4, #7
+z:
+ldur x1, [x29, #-0x10]
+stur x1, [x20, #0x27]
+ret""")):
+        lines = _lift_485(frame + src)
+        assert not any(re.search(rf"\b{r}\b", ln) for ln in lines), lines
+
+
 #: A store to the frame as the lifter prints one it does not keep as a spill (#582).
 _CELL_STORE_582 = re.compile(r"FP\b[^=;]*\.field\w* [-+*&|^]?= ")
 
@@ -585,20 +690,17 @@ def test_a_slot_the_loop_does_not_store_to_survives_it():
     # x2 is what the call left (#743).
     assert out[0] == "var t0 = x1.field_0x8;" and "t2.field_0x10 = t0;" in out, out
     assert "t2 = x2_unknown;" in out, out
-    # Nor where the register is written between the store and the loop: the text is
-    # still spelled with it after (#140), as `_lShiftDigits`'s `x2 + x3 ~/ 32 + 1` was
-    # beside the x3 it had loaded since.
+    # Where the register is written between the store and the loop, its text is still what
+    # the function came in with, as no line sets x2: what was loaded since is spelled as
+    # the field it is, and not as a second x2 (#140).
     out = counted(("add", "x8, x8, #1"), before=(
         ("add", "x4, x2, #1"), ("stur", "x4, [x29, #-0x20]"), ("ldur", "x2, [x2, #7]")))
-    assert _reads_frame(out, "x2.field_0x10"), out
+    assert "x2.field_0x8.field_0x10 = x2 + 1;" in out, out
     reg = (("stur", "x5, [x29, #-0x20]"),)
     assert "x2.field_0x10 = x5;" in counted(("add", "x7, x7, #1"), before=reg)
     out = counted(("add", "x5, x5, #1"), before=reg)
     # The loop reassigns x5, so the slot goes and the reload spells the x5 it held
-    # (#196): the loop carries its own name, so nothing printed assigns x5. The #140 case
-    # above keeps its decline, because a record does not survive a loop boundary and the
-    # region kill that replaces it cannot cover a text naming a register the region
-    # reloaded (#199).
+    # (#196): the loop carries its own name, so nothing printed assigns x5.
     assert "x2.field_0x10 = x5;" in out, out
 
     # A loop's own stack check: its slow path, laid out after the `ret`, is a block

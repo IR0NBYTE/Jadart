@@ -3064,20 +3064,194 @@ def test_a_label_keeps_the_frame_slot_no_way_in_stores_to():
 
 def test_a_label_forgets_the_frame_slot_a_way_in_may_have_changed():
     """The slot itself stored to, whole or in part, off FP, through a pointer to it or
-    off SP; its text made of a register written since; or of a loop's own name. The
-    reload stays the read of the frame it is."""
+    off SP; or its text made of a loop's own name. The reload
+    stays the read of the frame it is."""
     for top, one in (
             ("stur x3, [x29, #-8]", "stur x6, [x29, #-8]"),
             ("stur x3, [x29, #-8]", "stur x6, [x29, #-0xc]"),
-            ("stur x3, [x29, #-8]", "mov x3, #1; stur x3, [x29, #-0x10]"),
             ("stur x3, [x29, #-8]; sub x9, x29, #8", "stur x6, [x9]"),
             ("stur x3, [x29, #-8]", "str x6, [x15, #-8]!; add x15, x15, #8"),
             ("stp x29, x30, [x15, #-0x10]!; mov x29, x15; sub x15, x15, #0x20; "
              "stur x3, [x29, #-8]", "str w6, [x15, #0x1c]"),
+            ("sub x9, x29, #8; stur x3, [x29, #-8]", "mov x1, x9; bl #0x1000"),
             ("mov x3, #0; head:; add x3, x3, #1; stur x3, [x29, #-8]; cmp x3, #9; "
              "b.lt head", "stur x6, [x29, #-0x10]")):
         got, lines = _slot_at_label(top, one)
         assert f"var {got} = (FP - 8).field_0x0;" in lines, (one, lines)
+
+
+#: A loop over a list as `dispose` has one: the item in FP-0x10, the next index in FP-8,
+#: and in its body a label two tests go to and a call only one way makes.
+_SLOT_LOOP = """
+stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x30
+stur x2, [x29, #-0x18]
+mov x3, #0
+head:
+ldur x9, [x29, #-0x18]
+cmp x3, #9
+b.ge out
+add x16, x9, x3, lsl #3
+ldur x6, [x16, #0xf]
+stur x6, [x29, #-0x10]
+add x5, x3, #1
+stur x5, [x29, #-8]
+ldur x1, [x6, #0x17]
+cbz x1, one
+ldur x7, [x1, #0x27]
+cbnz x7, skip
+one:
+cbnz x1, call
+mov x0, x6
+b set
+call:
+{call}
+bl #0x1000
+ldur x0, [x29, #-0x10]
+set:
+stur x4, [x0, #0x17]
+skip:
+ldur x3, [x29, #-8]
+b head
+out:
+ret
+"""
+
+
+def test_a_label_in_a_loop_keeps_the_slot_the_same_trip_filled():
+    """Going round the loop the ways into the label pass the block that filled the slots,
+    and its own stores dropped them. The loop's next index printed as the frame, so the
+    text did not say that it counts up (#755)."""
+    def index(call):
+        lines = _lift_485(_SLOT_LOOP.format(call=call))
+        n, = [m[1] for ln in lines if (m := re.match(r"var (t\d+) = 0;", ln))]
+        return n, lines
+    n, lines = index("nop")
+    item, = [m[1] for ln in lines if (m := re.match(rf"var (t\d+) = x2\[{n}\];", ln))]
+    assert f"{n} += 1;" in lines, lines
+    assert not any("FP - 8)" in ln or "FP - 16)" in ln for ln in lines), lines
+    assert sum(ln.endswith(f" = {item};") for ln in lines) == 3, lines
+    # What one way in stores, whole or in part, is what the slot holds on that way alone.
+    for call in ("stur x4, [x29, #-8]", "stur w4, [x29, #-4]"):
+        n, lines = index(call)
+        assert f"{n} += 1;" not in lines, lines
+
+
+def test_a_slot_saved_from_a_register_written_raw_on_a_way_in_reads_as_the_frame():
+    """The slot holds what x3 was, and a line on one way to the label prints a write to
+    x3 under its own name, so past it `x3` says something else."""
+    got, lines = _slot_at_label(one="mrs x3, nzcv; stur x6, [x29, #-0x10]")
+    assert "mrs x3, nzcv" in lines, lines
+    assert f"var {got} = (FP - 8).field_0x0;" in lines, lines
+
+
+def test_a_slot_saved_from_a_register_a_loop_wrote_is_not_the_one_the_function_had():
+    """A loop loads x3 on each trip and the frame keeps the last one. x3 is written again
+    after that, so the mark that a loop left it is gone where the slot is read, at a
+    label or past another loop, and `x3` there would be the function's own."""
+    loop = """stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x30
+h:
+ldur x3, [x20, #0x57]
+cbz x10, e
+sub x10, x10, #1
+b h
+e:
+stur x3, [x29, #-8]
+"""
+    label = """cbnz x2, j
+stur x0, [x29, #-0x20]
+mov x3, #4
+cbz x1, k
+j:
+ldur x0, [x29, #-8]
+cbnz x4, k
+k:
+stur x0, [x20, #0x1f]
+ret"""
+    again = """add x3, x1, x5
+g:
+sub x3, x2, x5
+cbz x10, m
+b g
+m:
+ldur x0, [x29, #-8]
+stur x0, [x20, #0x1f]
+ret"""
+    for rest in (label, again):
+        lines = _lift_485(loop + rest)
+        assert not any(re.search(r"\bx3\b", ln) for ln in lines), lines
+        assert any(ln.endswith(" = (FP - 8).field_0x0;") for ln in lines), lines
+
+
+def test_a_name_set_on_a_way_in_is_not_what_the_slot_holds_at_the_label():
+    """A slot saved above a loop holds the value a name had then. The loop sets the name
+    again on each trip, and the label is past it."""
+    lines = _lift_485("""
+stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x30
+mov x3, #0
+outer:
+stur x3, [x29, #-8]
+cbz x1, join
+stur x6, [x29, #-0x10]
+inner:
+add x3, x3, #1
+cmp x3, #9
+b.lt inner
+cbz x2, join
+stur x3, [x20, #0x27]
+b next
+join:
+ldur x5, [x29, #-8]
+stur x5, [x20, #0x17]
+stur x7, [x20, #0x2f]
+stur x7, [x20, #0x37]
+stur x7, [x20, #0x3f]
+stur x7, [x20, #0x47]
+stur x7, [x20, #0x4f]
+stur x7, [x20, #0x57]
+next:
+add x3, x3, #1
+cmp x3, #0x40
+b.lt outer
+ret
+""")
+    got, = [ln for ln in lines if ln.startswith("x20.field_0x18 = ")]
+    assert got == "x20.field_0x18 = t0;", lines
+    assert not any(re.match(r"t0 \+= ", ln) for ln in lines[:lines.index(got)]), lines
+
+
+def test_a_record_of_an_entry_register_crosses_a_label_and_a_loop():
+    """x3 is saved at the top and written since, so the slot is the only place its value
+    is left. A label and a loop that store to other slots alone leave it there."""
+    got, lines = _slot_at_label(one="mov x3, #1; stur x3, [x29, #-0x10]")
+    assert got == "x3", lines
+    loop = """
+stp x29, x30, [x15, #-0x10]!
+mov x29, x15
+sub x15, x15, #0x30
+stur x3, [x29, #-8]
+ldur x3, [x20, #7]
+mov x9, #3
+head:
+{inside}
+sub x9, x9, #1
+cbnz x9, head
+ldur x6, [x29, #-8]
+stur x6, [x20, #0x17]
+stur x3, [x20, #0x1f]
+ret
+"""
+    lines = _lift_485(loop.format(inside="stur x9, [x29, #-0x10]"))
+    assert "x20.field_0x18 = x3;" in lines, lines
+    for inside in ("stur x9, [x29, #-8]", "stur w9, [x29, #-4]", "str x9, [x29, x7]",
+                   "sub x8, x29, #8\nstur x9, [x8]"):
+        lines = _lift_485(loop.format(inside=inside))
+        assert "x20.field_0x18 = x3;" not in lines, (inside, lines)
 
 
 def test_a_label_on_a_cycle_two_ways_enter_counts_what_its_own_code_stores():
