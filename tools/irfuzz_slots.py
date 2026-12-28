@@ -15,14 +15,15 @@ A register under its own name is what the function came in with. A frame read wi
 that fills it is the lifter saying it does not know, and is counted and not compared: the
 slots start out unknown to the reader.
 
-One fault it finds is older than it and not mended: with `--pointers` a store to a slot
-that a printed one went to before it has no line. The other it found is mended: about one
-function in 800, whose loops jump into each other, printed a register one of them wrote as
-the function's own (#759).
+What it has found is mended: a register that loops jumping into each other wrote, printed
+as the function's own (#759), a slot whose register a raw line in a loop writes (#761), a
+register a raw line writes on one way only (#764), and with `--pointers` a store with no
+line to a slot that a printed one went to before, and half a slot read as all of it
+(#760).
 
     python3 tools/irfuzz.py --slots 1000
     python3 tools/irfuzz.py --slots 1000 --raw         # lines printed as instructions
-    python3 tools/irfuzz.py --slots 1000 --pointers    # stores through one to a slot too
+    python3 tools/irfuzz.py --slots 1000 --pointers    # through one to a slot, and halves
 """
 from __future__ import annotations
 
@@ -98,18 +99,29 @@ def _row(rng, lent, raw=False) -> list:
         return [_add(r, rng.choice(REGS), rng.choice(REGS), rng.random() < 0.3)]
     if pick < 0.94:
         return [ir._enc_ldur(r, BASE, 7 + 8 * rng.randrange(3))]
-    if pick < 0.97 or not lent:
+    if pick < 0.955 or not lent:
         return [ir._enc_stur(r, BASE, 7 + 8 * rng.randrange(3))]
-    if pick < 0.985:
+    # Through x11, which holds the address of a slot or of its upper half, and four
+    # bytes of a slot: the w form of a store or a load is its x form less bit 30.
+    half, wide = 4 * rng.randrange(2), ~0x40000000
+    if pick < 0.97:
         return [_addi(11, 29, 8 * k, True), ir._enc_stur(r, 11, 0)]
-    return [ir._enc_stur(r, 29, -8 * k + 4 * rng.randrange(2)) & ~0x40000000]
+    if pick < 0.976:
+        return [_addi(11, 29, 8 * k - half, True), ir._enc_stur(r, 11, 0) & wide]
+    if pick < 0.982:
+        return [_addi(11, 29, 8 * k, True), ir._enc_ldur(r, 11, 0)]
+    if pick < 0.987:
+        return [_addi(11, 29, 8 * k - half, True), ir._enc_ldur(r, 11, 0) & wide]
+    if pick < 0.994:
+        return [ir._enc_stur(r, 29, -8 * k + half) & wide]
+    return [ir._enc_ldur(r, 29, -8 * k + half) & wide]
 
 
 def program(rng, lent: bool = False, raw: bool = False) -> list:
-    """The words of one function, with stores through a pointer to a slot and stores of
-    half a slot where `lent` asks for them, and with instructions tier 3 prints as they
-    are where `raw` does. A block ends in a test and a jump on, a jump
-    back that the count in x10 bounds, or by running on into the next."""
+    """The words of one function, with stores and loads through a pointer to a slot and
+    of half a slot where `lent` asks for them, and with instructions tier 3 prints as
+    they are where `raw` does. A block ends in a test and a jump on, a jump back that
+    the count in x10 bounds, or by running on into the next."""
     n = rng.randrange(4, 11)
     blocks = [[w for _ in range(rng.randrange(1, 5)) for w in _row(rng, lent, raw)]
               for _ in range(n)]

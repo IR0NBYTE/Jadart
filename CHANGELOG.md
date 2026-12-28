@@ -219,6 +219,12 @@ recovered, so compare two exports only when the same version made both.
   made after a loop names its context (#692).
 - `summary.txt` of an `export --dart` says how much of the tree is kept as text (#602).
 - `tools/bench.py --check` no longer fails on machine load (#603).
+- A store to a frame slot prints where a line has already set the slot and the text
+  reads it afterwards. A store through a pointer to the slot printed, `(FP - 32).field_0x0
+  = x0;`, a later store to the slot itself did not, and a read of the slot past both
+  gave the first value. Where a line can set a slot, four bytes of it are read and
+  stored as half of its word, `(FP - 32).field_0x0.toUnsigned(32)`: the plain spelling
+  read or set all eight (#760).
 - x86_64: `lea` of a number into a 32 bit register is not sign extended to 64 bits.
 - Without capstone, the first refused `lift` is no longer held in memory for as long as
   the process runs (#657).
