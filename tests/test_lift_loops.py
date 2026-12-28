@@ -3806,3 +3806,45 @@ def test_guard_a_register_every_trip_writes_in_a_printed_line_stays_bare():
         "ldur x3, [x20, #0x17]", "sub x10, x10, #1"))
     assert "rbit x3, x0" in got and got[-2] == "x20.field_0x38 = x3;", got
     assert [ln for ln in got if re.match(r"var t\d+", ln)] == ["var t0 = x10;"], got
+
+
+#: Each trip saves x4, writes it, and loads it back.
+_SAVED_ROUND = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x20
+    a:
+    stur x4, [x29, #-0x10]
+    sub x10, x10, #1
+    %s
+    ldur x4, [x29, #-0x10]
+    ldur x2, [x29, #-0x10]
+    cbz x10, d
+    b a
+    d:
+    stur x2, [x20, #0x2f]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    """
+
+
+def test_a_loop_name_is_not_put_back_as_a_register_a_printed_line_of_the_loop_wrote():
+    """x4 is the same on every trip, so the loop's name for it went, and each use read
+    `x4` again. But the body prints `rbit x4, x5`, and past that line `x4` is what the
+    line left: `t1 = x4;` at the break, where the machine has the x4 loaded back. The
+    name stays (#767)."""
+    got = _lift_485(_SAVED_ROUND % "rbit x4, x5")
+    name = re.fullmatch(r"x20\.field_0x30 = (t\d+);", got[-2])
+    at = got.index("rbit x4, x5")
+    held = next(m[1] for m in map(re.compile(r"var (t\d+) = x4;").fullmatch, got) if m)
+    assert name and f"{name[1]} = {held};" in got[at:], got
+    assert not [ln for ln in got[at + 1:] if re.search(r"\bx4\b", ln)], got
+
+
+def test_guard_a_loop_name_no_trip_changes_is_put_back_where_no_line_writes_it():
+    """The guard on the test above. With no printed line that writes x4, the register's
+    own name is right all through, and the loop makes no name for it."""
+    got = _lift_485(_SAVED_ROUND % "nop")
+    assert "t1 = x4;" in got and got[-2] == "x20.field_0x30 = t1;", got
+    assert not [ln for ln in got if re.fullmatch(r"var t\d+ = x4;", ln)], got

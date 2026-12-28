@@ -169,6 +169,13 @@ recovered, so compare two exports only when the same version made both.
   carries it under a name. Nor is `x4 + 4` kept at a label that one way reaches past a
   printed line that wrote x4. Generated programs found both, and the code of the test
   app has none (#764).
+- A register that a loop writes with no line and a `goto` takes out of the loop no
+  longer reads as itself in the code the `goto` reaches, where a name is set on the way
+  to a label: `t4 = x2 - 4;` read the x2 the function was entered with. The loop
+  carries it out. Nor does a loop put a register's own name back for a value no trip
+  changes where a line of the loop printed as an instruction, `rbit x4, x5`, wrote
+  that register. Generated programs found both, and the code of the test app has none
+  (#767).
 - `lift`, `disasm` and `xrefs` take `Class.method`, and a private name without the key
   after its `@` (#673).
 - `xrefs --class` keeps the references of every class of the name (#678). `xrefs string`

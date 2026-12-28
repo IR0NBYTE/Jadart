@@ -15345,6 +15345,12 @@ class Lifter:
                     if not want:
                         if side == "reg":
                             got.forget(k)
+                            # Its own name now, which says the value the function came
+                            # in with, and it holds what the loop left. A line a later
+                            # walk prints at the target may read it after all, a name
+                            # set on the way into a label past it, and the mark puts
+                            # that read on record for the loop to carry (#767).
+                            got.opaque.add(k)
                         else:
                             del held[k]
                         continue
@@ -18615,12 +18621,24 @@ class Lifter:
         # repeated at each use.
         pairs, drop = [], set()
         head_join = header in (self.labels if self.joinable is None else self.joinable)
+        # The registers a line of the body, printed as an instruction, wrote. The bare
+        # name of one is what that line left from there on, so a name that holds its
+        # value from before the loop is not put back for it: a trip may save the
+        # register, run the line and load it back, and it holds the old value where the
+        # text would say the line's (#767).
+        raws = ()
+        if self._shown_rows and any(_held(loop_st.get(r)).text == names[r]
+                                    for r in carried):
+            shown = self._shown_rows
+            raws = _mask_regs(_or_all(shown.get(t[0], 0) for b in nodes
+                                      for t in self.blocks[b].insns))
         for r in sorted(carried):
             v = _held(loop_st.get(r))
             if v.text != names[r]:
                 if r not in dead:
                     pairs.append((names[r], v))
-            elif init[r].prec == P_ATOM and r not in copied and not head_join:
+            elif (init[r].prec == P_ATOM and r not in copied and not head_join
+                  and init[r].text not in raws):
                 # `copied` means an exit inside the body already assigned this name. The
                 # register is then loop-carried even though the back edge leaves it alone,
                 # and substituting the entry value would turn that assignment's left-hand
