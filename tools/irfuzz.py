@@ -261,11 +261,13 @@ def main() -> int:
     ap.add_argument("--pointers", action="store_true",
                     help="with --slots: store to a slot through a pointer too, and to "
                          "half of one")
+    ap.add_argument("--raw", action="store_true",
+                    help="with --slots: draw lines printed as instructions (#761)")
     a = ap.parse_args()
     if a.slots is not None:
         import irfuzz_slots
         return irfuzz_slots.run(a.slots, max(a.trials // 33, 6), a.seed, a.verbose,
-                                a.pointers)
+                                a.pointers, raw=a.raw)
     if a.x64 is not None:
         import irfuzz_x64
         count, mode = ((a.cfgmem, "cfgmem") if a.cfgmem is not None else

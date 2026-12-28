@@ -1233,7 +1233,8 @@ _STEP = 400
 
 def run_body(lines, st, defs):
     """Run a printed body; ("return", text or None) of the one it reached. `defs` says
-    what a line that is an instruction writes: (registers, whether memory too)."""
+    what a line that is an instruction writes: (registers, whether memory too). Its
+    "raw", where it has one, runs such a line itself, and says whether it did."""
     from irfuzz import _flatten, _parse_stmts, _Undecidable
     count = [0]
 
@@ -1280,6 +1281,8 @@ def run_body(lines, st, defs):
         m = _SET.match(s)
         if m:
             st.assign(*m.groups())
+            continue
+        if "raw" in defs and defs["raw"](st, a):
             continue
         if s not in defs:
             raise Undecidable(f"statement {s!r}")
