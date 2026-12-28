@@ -215,6 +215,74 @@ ret
         assert f"return {name};" in lines, (kw, lines)
 
 
+_FRAME_761 = "stp x29, x30, [x15, #-0x10]!\nmov x29, x15\nsub x15, x15, #0x40\n"
+_READ_761 = "ldur x7, [x29, #-8]\nstur x7, [x20, #0x57]\n"
+_ROUND_761 = "cbz x9, out\nsub x9, x9, #1\nb head\nout:\n"
+
+
+def _stored_761(src):
+    """What `src` stores to field_0x58, a frame read by the name of its slot, and the
+    lines."""
+    lines = _lift_485(_FRAME_761 + src + "ret")
+    got, = [m[1] for ln in lines if (m := re.match(r"x20\.field_0x58 = (.+);", ln))]
+    for ln in lines:
+        if ln.startswith(f"var {got} = (FP - 8).field_0x0;"):
+            return "FP - 8", lines
+    return got, lines
+
+
+def test_a_slot_filled_above_a_loop_takes_no_name_from_a_line_in_it():
+    """x2 is saved above the loop and a line of the loop writes x2. The slot took a name
+    in front of that line, `t1 = x2;`, which on the second trip is what the line wrote on
+    the first. The reload stands after the line, above it, past the loop, or past a loop
+    inside the one that saves nothing (#761)."""
+    for loop in (f"head:\nrbit x2, x0\n{_ROUND_761}{_READ_761}",
+                 f"head:\nrbit x2, x0\n{_READ_761}{_ROUND_761}",
+                 f"head:\n{_READ_761}rbit x2, x0\n{_ROUND_761}",
+                 "head:\nmov x4, #3\nin:\nrbit x2, x0\nsub x4, x4, #1\ncbnz x4, in\n"
+                 f"{_READ_761}{_ROUND_761}"):
+        got, lines = _stored_761("stur x2, [x29, #-8]\n" + loop)
+        assert got == "FP - 8", lines
+        assert not any(re.match(r"(var )?t\d+ = x2;", ln) for ln in lines), lines
+    # Filled on the same trip, it holds what x2 was then, and takes its name there.
+    got, lines = _stored_761("head:\nadd x3, x0, x2\nstur x3, [x29, #-8]\nrbit x2, x0\n"
+                             f"{_READ_761}{_ROUND_761}")
+    assert got != "FP - 8" and got.startswith("x0 + t"), lines
+    # And where nothing in the loop writes x2 the slot is x2.
+    got, lines = _stored_761(f"stur x2, [x29, #-8]\nhead:\nrbit x3, x0\n{_ROUND_761}"
+                             f"{_READ_761}")
+    assert got == "x2", lines
+
+
+def test_a_store_through_a_saved_address_of_a_slot_reaches_it():
+    """The address of FP-8 goes to memory and comes back, and a store through it writes
+    the slot, in a loop, on one way or on the only one (#761)."""
+    for save, load in (("stur x11, [x29, #-0x10]", "ldur x12, [x29, #-0x10]"),
+                       ("stur x11, [x20, #7]", "ldur x12, [x20, #7]")):
+        top = f"sub x11, x29, #8\n{save}\nstur x1, [x29, #-8]\n"
+        for rest in (f"{load}\nstur x2, [x12]\n{_READ_761}",
+                     f"{load}\ncbz x3, skip\nstur x2, [x12]\nskip:\n{_READ_761}",
+                     f"head:\n{load}\nstur x2, [x12]\n{_ROUND_761}{_READ_761}"):
+            got, lines = _stored_761(top + rest)
+            assert got == "FP - 8", lines
+    # A saved value that is no address of the frame says nothing about one read back.
+    got, lines = _stored_761("stur x2, [x29, #-0x10]\nstur x1, [x29, #-8]\n"
+                             "ldur x12, [x29, #-0x10]\nstur x3, [x12, #7]\n" + _READ_761)
+    assert got == "x1", lines
+
+
+def test_sixteen_bytes_read_from_a_slot_eight_filled_are_not_the_eight():
+    """`ldur q3` over a slot d1 was saved to, and the slot above it. The other way round,
+    8 bytes of 16 are the low half and read as before (#761)."""
+    lines = _lift_485(_FRAME_761 + "stur d1, [x29, #-0x20]\nstur x2, [x29, #-0x18]\n"
+                      "ldur q3, [x29, #-0x20]\nstur q3, [x8, #0x27]\nret")
+    assert "var t0 = (FP - 32).field16_0x0;" in lines, lines
+    assert "x8.field16_0x28 = t0;" in lines, lines
+    lines = _lift_485(_FRAME_761 + "stur q1, [x29, #-0x20]\nldur q3, [x29, #-0x20]\n"
+                      "stur q3, [x8, #0x27]\nret")
+    assert "x8.field16_0x28 = q1;" in lines, lines
+
+
 def test_each_way_out_of_a_loop_has_a_say_in_what_a_slot_holds_after_it():
     """Two ways out leave the slot holding two values, and the one walked last does not
     decide alone."""

@@ -127,6 +127,11 @@ recovered, so compare two exports only when the same version made both.
   x3 before the loop. It is a local now, `t1`, and `x3_unknown` once a call was made. The
   benchmark's generated programs found it, and the code of the test app has none (#743).
 - The same binary prints the same text in every run (#596).
+- A reload of a frame slot prints the read of the frame, and not a value the slot no
+  longer holds, in three more places: a slot filled above a loop from a register a line
+  of the loop writes, a slot written through its own address after that was saved and
+  read back, and 16 bytes read where a store filled 8. No function of the test app
+  printed one (#761).
 - A 16-byte store of a register that a loop adds to as a double no longer prints what the
   register held before the loop. `q1` and `d1` are one register, and `x8.field16_0x8 = 0;`
   stood in a loop that changes it on each trip. It reads as a local with no value now

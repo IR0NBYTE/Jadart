@@ -7622,6 +7622,8 @@ class Lifter:
         #: (header, {reg: name}, copied) for each loop being walked, innermost last. An
         #: exit inside the body has to write the carried names back itself; see _carry_out.
         self._carrying: list = []
+        #: {slot: text} at the head of each of those loops; see _from_above.
+        self._head_slots: list = []
         #: block -> the state the walk left it in, for `_reenter` and the joins.
         self._exit: dict = {}
         #: block -> the state the goto to it left, after its write-back; see _arrive.
@@ -8263,6 +8265,9 @@ class Lifter:
                         or held is st.reg and not live & _reg_mask((key,))
                         or held is st.slot and not (
                             key.startswith(fp) and self._slot_live_after(key))):
+                    continue
+                if held is st.slot and self._from_above(key, v):
+                    del st.slot[key]
                     continue
                 tmp, decl = self._mint(st, v.text)
                 out.append(decl)
@@ -10701,10 +10706,11 @@ class Lifter:
         """What a load of `reg` with `mn` from slot `key` reads: the slot's value, else
         the register's own name.
 
-        A load of 8 bytes or more reads the slot's value where no narrower store fills the
-        slot anywhere in the function, and a narrower load where every store that fills it
-        is as wide as the load. Otherwise the load reads part of the value, or bytes the
-        store left alone (#162). Of a 16-byte slot, the low 8 bytes are the value's.
+        A load of 8 bytes or more reads the slot's value where no store of fewer bytes
+        than it reads fills the slot anywhere in the function, and a narrower load where
+        every store that fills it is as wide as the load. Otherwise the load reads part of
+        the value, or bytes the store left alone (#162). Of a 16-byte slot, the low 8
+        bytes are the value's.
 
         A load into the other register file reads the bits as another kind of value, as
         `fmov d3, x0` does, which is kept raw for that reason. So every store that
@@ -10721,7 +10727,7 @@ class Lifter:
         kind = _reg_file(reg)
         # The width rule and the file rule refuse the key, so they refuse what a record of
         # it holds as well as the slot (#495).
-        refused = (((held and min(held) < 8) if width >= 8 else held != {width})
+        refused = (((held and min(held) < width) if width >= 8 else held != {width})
                    or files != {kind})
         got = _UPPER if refused else st.slot.get(key, _UPPER)
         signed = mn in _SIGNED_LOADS
@@ -11265,6 +11271,15 @@ class Lifter:
         self.raw_names.add(name)
         return V(name, P_ATOM)
 
+    def _from_above(self, key: str, v: V) -> bool:
+        """Whether the slot `key` came to the head of a loop being walked holding `v`.
+
+        Its value cannot be named in the loop. The slot was filled once, and a line there
+        would run on each trip and name what the text says by then: after `rbit x2, x0`
+        the second `t1 = x2;` is not the x2 that was saved above the loop. So the slot is
+        dropped, and a reload prints the read of the frame."""
+        return any(was.get(key) == v.text for was in self._head_slots)
+
     def _pin(self, st: State, name: str, live=None, regs: bool = False) -> list:
         """Give a name to every tracked value that mentions `name`, before `name` changes.
         Returns the lines that declare them.
@@ -11296,6 +11311,9 @@ class Lifter:
                 if key == name or name not in v.text or not pat.search(v.text):
                     continue
                 if live is not None and holder is st.reg and not live & _reg_mask((key,)):
+                    continue
+                if holder is st.slot and self._from_above(key, v):
+                    del st.slot[key]
                     continue
                 tmp, decl = self._mint(st, v.text)
                 out.append(decl)
@@ -18288,7 +18306,16 @@ class Lifter:
         dead = dead or frozenset()
         self._slot_left.pop(header, None)
         self._slot_same.pop(header, None)
+        # A reload above a line of the body that writes x2 comes after it on the next
+        # trip, where the name says something else. Whether a write prints as a line is
+        # known once the body is walked, so the first walk asks for another.
+        for k, v in list(loop_st.slot.items()):
+            hit = [r for r in _slot_regs(v.text) if r in writes or r in carried]
+            if any(r in self._printed_regs or r in self.printed_prior for r in hit):
+                del loop_st.slot[k]
+            self.spelled_regs.update(hit)
         self._carrying.append((header, names, set()))
+        self._head_slots.append({k: v.text for k, v in loop_st.slot.items()})
         self._head_of.update(dict.fromkeys(names.values(), header))
         try:
             blines, _f = self.walk(body, loop_st, indent, depth + 1, header)
@@ -18297,6 +18324,7 @@ class Lifter:
                 self._back_edge(header, loop_st)
         finally:
             _h, _n, copied = self._carrying.pop()
+            self._head_slots.pop()
         walked = blines
 
         # A phi whose operands are all the same value is no choice and collapses
@@ -19169,9 +19197,10 @@ class Lifter:
         hold one, and any other write, a load or a call among them, gives it a value of
         its own.
 
-        A frame address spilled and read back is missed. It is rare, and taking every
-        value loaded back after any spill as a frame address would flag the heap
-        pointers a whole function stores through."""
+        A function that stores such a register may read the address back from anywhere, so
+        there every load gives one. That is asked of what the ALU made
+        and not of FP and SP themselves, which every prologue saves. Six functions of the
+        test app do it, most of them stubs (#761)."""
         if self._taint is not None:
             return self._taint
         self._taint = {}
@@ -19185,7 +19214,7 @@ class Lifter:
         raw = self.raw
         seen = {}
         out: dict = {}
-        changed = True
+        changed, spilled = True, False
         while changed:
             changed = False
             for b in order:
@@ -19197,7 +19226,16 @@ class Lifter:
                         mn, op = raw[a]
                     if mn in _STORES or _raw_store(mn) or mn in _CALLS:
                         seen[a] = m
-                    m = self._taint_step(m, mn, op, frame, clob)
+                    if m and not spilled and (mn in _STORES or _raw_store(mn)):
+                        ops = _split_ops(op)
+                        at = next((i for i, o in enumerate(ops) if "[" in o), 0)
+                        if m & _reg_mask(tuple(
+                                canon(o) for o in ops[:at] if o[:1] in "xr")):
+                            spilled = changed = True
+                    got = self._taint_step(m, mn, op, frame, clob)
+                    if spilled and mn in _LOADS:
+                        got |= _def_use_masks(mn, op)[0] & ~frame
+                    m = got
                 if out.get(b) != m:
                     out[b] = m
                     changed = True

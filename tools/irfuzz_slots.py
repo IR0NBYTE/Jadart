@@ -20,12 +20,14 @@ loops jump into each other prints a register one of them wrote as the function's
 with `--pointers` a store to a slot that a printed one went to before it has no line.
 
     python3 tools/irfuzz.py --slots 1000
+    python3 tools/irfuzz.py --slots 1000 --raw         # lines printed as instructions
     python3 tools/irfuzz.py --slots 1000 --pointers    # stores through one to a slot too
 """
 from __future__ import annotations
 
 import os
 import random
+import re
 import struct
 import sys
 
@@ -55,8 +57,32 @@ def _add(d, n, m, sub=False):
     return (0xCB000000 if sub else 0x8B000000) | m << 16 | n << 5 | d
 
 
-def _row(rng, lent) -> list:
+def _rbit(d, n):
+    return 0xDAC00000 | n << 5 | d
+
+
+_RAW = re.compile(r"rbit (x\d+), (x\d+)(?:   // \2 holds (.+))?$")
+
+
+def _run_raw(st, line) -> bool:
+    """Run `line` in the reader's state `st` where it is a `rbit`, which tier 3 prints as
+    the instruction it is, with what its source holds where the text knows better."""
+    m = _RAW.match(line)
+    if m is None:
+        return False
+    try:
+        v = st.integer(fz.parse(m[3] or m[2]))
+    except fz.Undecidable:
+        st.forget(m[1])
+    else:
+        st.env[m[1]] = fz.s64(int(f"{v & fz.M64:064b}"[::-1], 2))
+    return True
+
+
+def _row(rng, lent, raw=False) -> list:
     """One or two instructions of a block."""
+    if raw and rng.random() < 0.08:
+        return [_rbit(rng.choice(REGS), rng.choice(REGS))]
     r, k = rng.choice(REGS), rng.choice(SLOTS)
     pick = rng.random()
     if pick < 0.34:
@@ -78,12 +104,13 @@ def _row(rng, lent) -> list:
     return [ir._enc_stur(r, 29, -8 * k + 4 * rng.randrange(2)) & ~0x40000000]
 
 
-def program(rng, lent: bool = False) -> list:
+def program(rng, lent: bool = False, raw: bool = False) -> list:
     """The words of one function, with stores through a pointer to a slot and stores of
-    half a slot where `lent` asks for them. A block ends in a test and a jump on, a jump
+    half a slot where `lent` asks for them, and with instructions tier 3 prints as they
+    are where `raw` does. A block ends in a test and a jump on, a jump
     back that the count in x10 bounds, or by running on into the next."""
     n = rng.randrange(4, 11)
-    blocks = [[w for _ in range(rng.randrange(1, 5)) for w in _row(rng, lent)]
+    blocks = [[w for _ in range(rng.randrange(1, 5)) for w in _row(rng, lent, raw)]
               for _ in range(n)]
     ends: list = [None] * n
     for i in range(n - 1):
@@ -118,9 +145,9 @@ def program(rng, lent: bool = False) -> list:
     return words + list(LEAVE)
 
 
-def case(seed: int, index: int, lent: bool = False) -> list:
+def case(seed: int, index: int, lent: bool = False, raw: bool = False) -> list:
     """The words of case `index` of `seed`, each case drawn on its own."""
-    return program(random.Random(seed * 1_000_003 + index), lent)
+    return program(random.Random(seed * 1_000_003 + index), lent, raw)
 
 
 def lift(words) -> tuple:
@@ -159,7 +186,7 @@ def trial(words, lines, rng) -> dict:
     widths.update({OBJ + 8 + 8 * k: (64, "i") for k in range(16)})
     mem = {OBJ + 8 + i: b for i, b in enumerate(struct.pack("<16Q", *fields))}
     st = fz.State(env, mem, widths)
-    fz.run_body(lines, st, {})
+    fz.run_body(lines, st, {"raw": _run_raw})
     out = {}
     for r in REGS:
         at = OBJ + 0x20 + 8 * r
@@ -170,13 +197,13 @@ def trial(words, lines, rng) -> dict:
 
 
 def run(count: int, trials: int, seed: int, verbose: bool = False,
-        lent: bool = False, first: int = 0) -> int:
+        lent: bool = False, first: int = 0, raw: bool = False) -> int:
     if ir._unicorn() is None:
         print("SKIP: unicorn is not installed")
         return 0
     right = unknown = undecided = wrong = reads = 0
     for index in range(first, first + count):
-        words = case(seed, index, lent)
+        words = case(seed, index, lent, raw)
         rows, lines = lift(words)
         reads += sum(".field_0x0" in ln and "(FP - " in ln.partition(" = ")[2]
                      for ln in lines)
