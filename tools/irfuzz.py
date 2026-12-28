@@ -259,8 +259,8 @@ def main() -> int:
                     help="fuzz N generated functions that keep values in the frame, "
                          "irfuzz_slots.py (#755)")
     ap.add_argument("--pointers", action="store_true",
-                    help="with --slots: store to a slot through a pointer too, and to "
-                         "half of one")
+                    help="with --slots: store and load through a pointer to a slot "
+                         "too, and half of one")
     ap.add_argument("--raw", action="store_true",
                     help="with --slots: draw lines printed as instructions (#761)")
     a = ap.parse_args()

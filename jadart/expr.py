@@ -7677,14 +7677,22 @@ class Lifter:
         self.cells_given: dict = {}
         #: What the rows did to the frame's cells as this walk printed them, each cell a
         #: (first byte, byte past the last) off FP. See `_mixed_cells`. In order: row ->
-        #: the spills that printed no line; row -> the ones that printed; row -> the read
-        #: it printed as memory; loop header -> the cells written back above the loop; and
-        #: (header, block) -> the ones written on the way in from that block.
+        #: the spills that printed no line; row -> the stores that printed; row -> the
+        #: reads it printed as memory, (None, 0) for one of a cell its text does not
+        #: place; loop header -> the cells written back above the loop; and (header,
+        #: block) -> the ones written on the way in from that block.
         self._cell_silent: dict = {}
         self._cell_shown: dict = {}
         self._cell_read: dict = {}
         self._cell_back: dict = {}
         self._cell_fill: dict = {}
+        #: The cells a store through a copy of a frame address printed a line for,
+        #: {offset off FP: width}, and the rows whose line stores to a place in the
+        #: frame that its text gives no offset for (#760). See `_line_cell`.
+        self._cell_lined: dict = {}
+        #: The loads met before anything asked `_frame_escaped`, for `_mixed_cells`.
+        self._cell_late: list = []
+        self._cell_wild: set = set()
         #: loop header -> the slots its ways in from above write, off the walks before
         #: this one, and the ones this walk found to need it; see `_head_fill`.
         self.head_fills: dict = {}
@@ -9347,7 +9355,7 @@ class Lifter:
             return []               # every store to it has printed: the cell holds `v`
         if into is not None:
             into[off] = width
-        return [self._assign(self._frame_read(fp, off, None, width), v)]
+        return [self._cell_assign(fp, off, None, width, v)]
 
     def _refilled(self, header) -> bool:
         """Whether a goto may take a latch back to the head of the loop at `header`.
@@ -9385,6 +9393,95 @@ class Lifter:
             self._cell_fill.setdefault((header, p), {}).update(cells)
         return lines
 
+    def _cell_assign(self, base: str, disp: int, at, width: int, v: V) -> str:
+        """The line that stores `width` bytes of `v` to the frame cell at `disp` off
+        `base` in the row at `at`.
+
+        `.field_0x0` is four bytes or eight, and a slot of the frame is a word, which
+        is how its reloads read it. So a store of four bytes is spelled as the word it
+        leaves, the other half kept: the plain line would say that the whole word is
+        `v` (#760). That line reads the word, as a reload does (`_mixed_cells`)."""
+        lo = self._cell_of(base, disp, at) if width == 4 else None
+        word = None if lo is None else self._cell_half(lo, at)
+        if word is None:
+            return self._assign(self._frame_read(base, disp, at, width), v)
+        word = self._frame_read(base, disp - lo % 8, at, 8)
+        if lo % 8:
+            new = _bin(_bin(word, "&", _num(0xffffffff), P_AND), "|",
+                       _bin(v, "<<", _num(32), P_SHIFT), P_OR)
+        else:
+            new = _bin(_bin(word, "&", _num(0xffffffff00000000), P_AND), "|",
+                       _bin(v, "&", _num(0xffffffff), P_AND), P_OR)
+        return f"{word.text} = {new.text};"
+
+    def _cell_half(self, lo: int, at):
+        """The four bytes at `lo` off FP as a read prints them: half of the word they
+        are in, zero-extended. None where they keep the plain `.field_0x0`.
+
+        That spelling is four bytes or eight, and says which nowhere (#221). It is
+        kept where no line can say what a slot holds, since the read is then of a cell
+        the text knows nothing of. A line can where a frame address is in a register,
+        which a store through it prints, and where a loop may write a slot back above
+        its head. There the plain read would be of the whole word the line set, and
+        four bytes stored of the whole register (#760)."""
+        if _T.word != 8 or lo % 4 or not (self._frame_escaped() or self._loop_heads()):
+            return None
+        word = self._frame_read(self._fp_reg, lo - lo % 8, at, 8)
+        got = self._cell_read.setdefault(at, []) if isinstance(at, int) else None
+        if got is not None and (lo - lo % 8, 8) not in got:
+            got.append((lo - lo % 8, 8))
+        return _bin(word, ">>>", _num(32), P_SHIFT) if lo % 8 else _narrow(word)
+
+    def _text_cell(self, text: str, at):
+        """The offset off FP of the frame cell `text` is, `(FP - 32).field_0x0`, in the
+        row at `at`. False where it is another place in the frame, one off SP where the
+        rows do not say where SP is, or at an offset no row gives, and None where it is
+        not in the frame at all."""
+        m = _FRAME_CELL.fullmatch(text)
+        if m is None:
+            # What the access is made off: the text less its last field or index.
+            root = text.rsplit("[" if text.endswith("]") else ".", 1)[0]
+            return False if _FRAME_ROOT.match(root) else None
+        off = int(m[6], 16) + (int(m[3], 0) * (-1 if m[2] == "-" else 1) if m[3] else 0)
+        if (m[1] or m[4]) == "SP":
+            got = self.sp_at.get(at) if isinstance(at, int) else None
+            return got[0] + off if got and not got[1] else False
+        return off
+
+    def _line_cell(self, at, text: str, width: int, lent: bool, spans: list):
+        """Note the frame cell that the line storing to `text` in the row at `at` sets
+        (#760), and give its offset off FP, or None. `lent` says the row stores through
+        a register that may hold a frame address, and `spans` takes the cell.
+
+        A spill prints no line, which is right while no line says what its cell holds.
+        A store through a copy of a frame address does print, `(FP - 32).field_0x0 =
+        x0;`, and from then on the text says the cell holds x0. `_mixed_cells` is told
+        of it, so that a spill to those bytes which a read of the cell may follow
+        prints too. Where the text gives no offset, the line may have set any cell."""
+        lo = self._text_cell(text, at)
+        if lo is None and not lent:
+            return None
+        if lo is None or lo is False:
+            self._cell_wild.add(at)
+            return None
+        spans.append((lo, lo + width))
+        self._cell_lined[lo] = max(width, self._cell_lined.get(lo, 0))
+        return lo
+
+    def _read_cell(self, at, text: str, width: int, lent: bool) -> None:
+        """Note that the row at `at` printed, or holds to print, a read of the frame
+        cell `text` through a copy of a frame address, as `_name_blind` notes a reload
+        (`_mixed_cells`). Where the text gives no offset it may be a read of any cell,
+        filed with no offset. One at an index, `FP[x4 + 2]`, is of the words a caller
+        pushed, above any slot, and is not filed (`_pin_frame`)."""
+        lo = self._text_cell(text, at)
+        if lo is None and not lent or lo is False and text.endswith("]"):
+            return
+        got = self._cell_read.setdefault(at, [])
+        cell = (None, 0) if lo is None or lo is False else (lo, width)
+        if cell not in got:
+            got.append(cell)
+
     def _cell_stores(self, st: State, at, base: str, words, width: int) -> list:
         """The store lines of a spill whose bytes reach a slot a loop forgot (#582).
 
@@ -9407,8 +9504,7 @@ class Lifter:
                 continue
             if cells and any(off in cells and cells[off] > lo - off
                              for off in range(lo - 15, lo + width)):
-                lines.append(self._assign(self._frame_read(base, d, at, width),
-                                          self._leaf(reg, st)))
+                lines.append(self._cell_assign(base, d, at, width, self._leaf(reg, st)))
                 shown.append((lo, lo + width))
             else:
                 silent.append((lo, lo + width))
@@ -9432,17 +9528,40 @@ class Lifter:
         an older value than the machine reads (#572). A read of a cell no line stores to
         says only that the cell is read, and is left as it is.
 
+        A store through a copy of a frame address puts a cell in the text too, `(FP -
+        32).field_0x0 = x0;`, and a spill to the cell after it would leave the text
+        saying it still holds x0 (#760). The lines are printed in the order of the
+        walk, which is not the order they run in round a loop or past a goto, so what
+        has printed so far cannot say which spills those are. The rows say it once the
+        walk is over (`_line_before`).
+
         So each read printed as memory, of a cell some line stores to, is followed back
         along every path to the line that fills all of it: a store that printed, or a
         write back on a way into a loop from above. A silent store to any of its bytes
         met before that is one the text has to show."""
-        cells = self._materialized
-        if not cells or not self._cell_silent or not self._cell_read:
+        cells, wild = self._materialized, self._cell_wild
+        if self._cell_lined:
+            cells = dict(cells)
+            for off, width in self._cell_lined.items():
+                cells[off] = max(width, cells.get(off, 0))
+        if not (cells or wild) or not self._cell_silent:
+            return {}
+        late, self._cell_late = self._cell_late, []
+        for at, mn, op, text, width in late if self._frame_escaped() else ():
+            self._read_cell(at, text, width, self._through_frame(at, mn, op, True))
+        if not self._cell_read:
             return {}
         where, found = None, {}
-        for at, (off, width) in sorted(self._cell_read.items()):
-            if not any(o in cells and cells[o] > off - o
-                       for o in range(off - 15, off + width)):
+        reads = sorted((at, off, width) for at, got in self._cell_read.items()
+                       for off, width in got if off is not None)
+        # A read at an offset its text does not give, of any cell: every spill that
+        # may come before it counts, and no line is known to fill what it reads.
+        reads += [(at, None, 0) for at, got in sorted(self._cell_read.items())
+                  if (None, 0) in got]
+        for at, off, width in reads:
+            if off is not None and not wild and not any(
+                    o in cells and cells[o] > off - o
+                    for o in range(off - 15, off + width)):
                 continue
             if where is None:
                 where = {t[0]: (b, i) for b in self.blocks
@@ -9455,26 +9574,65 @@ class Lifter:
                 rows = self.blocks[b].insns
                 for j in range(i - 1, -1, -1):
                     a = rows[j][0]
+                    if off is None:
+                        for lo, hi in self._cell_silent.get(a, ()):
+                            if self._line_before((b, j), lo, hi - lo):
+                                found[lo] = max(hi - lo, found.get(lo, 0))
+                        continue
                     if any(lo < off + width and hi > off
                            for lo, hi in self._cell_silent.get(a, ())):
-                        found[off] = max(width, found.get(off, 0))
-                        todo = []
+                        # The spills above this one on the way have no such line
+                        # before them either, where this one has none.
+                        if self._line_before((b, j), off, width):
+                            found[off] = max(width, found.get(off, 0))
+                            todo = []
                         break
                     if any(lo <= off and hi >= off + width
                            for lo, hi in self._cell_shown.get(a, ())):
                         break
                 else:
-                    back = self._cell_back.get(b, {}).get(off, 0) >= width
+                    back = off is not None and (
+                        self._cell_back.get(b, {}).get(off, 0) >= width)
                     for p in self._preds.get(b, ()):
                         if p in seen or p not in self.blocks:
                             continue
                         if back and not self._under(b, p):
                             continue
-                        if self._cell_fill.get((b, p), {}).get(off, 0) >= width:
+                        if off is not None and (
+                                self._cell_fill.get((b, p), {}).get(off, 0) >= width):
                             continue
                         seen.add(p)
                         todo.append((p, len(self.blocks[p].insns)))
         return found
+
+    def _line_before(self, start, off: int, width: int) -> bool:
+        """Whether a line that sets bytes of the cell of `width` bytes at `off` off FP
+        may run before the row at `start`, a (block, index) (`_mixed_cells`).
+
+        A spill that no such line can come before leaves the text as right as it was:
+        a read past it is of a cell the text says nothing of, or of what a line after
+        the spill put there. So it stays out of the text. A loop writes a cell of
+        `_materialized` back above its head, which is such a line wherever the spill
+        is. A store through a copy of a frame address counts where a way leads from it
+        to the spill, round a loop too: the walk may print it below the spill."""
+        cells = self._materialized
+        if cells and any(o in cells and cells[o] > off - o
+                         for o in range(off - 15, off + width)):
+            return True
+        wild, shown = self._cell_wild, self._cell_shown
+        todo, seen = [start], set()
+        while todo:
+            b, i = todo.pop()
+            for row in self.blocks[b].insns[:i]:
+                a = row[0]
+                if a in wild or a in shown and any(
+                        lo < off + width and hi > off for lo, hi in shown[a]):
+                    return True
+            for p in self._preds.get(b, ()):
+                if p not in seen and p in self.blocks:
+                    seen.add(p)
+                    todo.append((p, len(self.blocks[p].insns)))
+        return False
 
     def _trip_nodes(self, header) -> frozenset:
         """The blocks a second trip round the loop at `header` runs, or none.
@@ -10698,10 +10856,17 @@ class Lifter:
         if _off_frame(ops):
             out = self._pin_frame(st)
             _forget_frame(st)
+            # The row prints, and gives no offset off FP for `_mixed_cells` (#760). One
+            # whose address does not parse is in the frame only where it reads SP, FP
+            # or a register that may hold an address off them.
+            if _addr(ops) is not None or _DEFUSE_CACHE[mn][op].masks[1] & (
+                    self._frame_taint().get(at, 0) | _reg_mask(_frame_regs())):
+                self._cell_wild.add(at)
             if _addr(ops) is not None:
                 return out
         elif self._through_frame(at, mn, op):
             _forget_frame(st)       # and it may write the heap all the same
+            self._cell_wild.add(at)
         st.stale_mem()
         out = self._pin_call(st, _def_use(mn, op)[0])
         if self._flags is not None and self._flags_wanted():
@@ -10855,8 +11020,10 @@ class Lifter:
                 continue
             v = self._frame_read(base, disp, at, width)
             lo = self._cell_of(base, disp, at)
-            if lo is not None:
-                self._cell_read[at] = (lo, width)
+            if lo is not None and (lo, width) not in self._cell_read.setdefault(at, []):
+                self._cell_read[at].append((lo, width))
+            if width == 4 and lo is not None and _reg_file(op) == "x":
+                v = self._cell_half(lo, at) or v
             # The spelling says how many bytes were read, `(FP - 8).field2_0x0`, so an
             # unsigned read needs no mask. The sign is a separate fact about the
             # destination's 64 bits, and only the shift pair says it (#221).
@@ -13860,6 +14027,7 @@ class Lifter:
             if frame and index is not None:
                 st.slot = _Slots()           # an offset _fold_frame_offsets left
                 st.dropped.clear()
+                self._cell_wild.add(at)      # a line that stores to some slot (#760)
                 return self._verbatim(st, mn, op, op)
             if frame:                                        # spill to a stack slot
                 width = _access_width(mn, ops[0])
@@ -13897,7 +14065,8 @@ class Lifter:
                     for k in [disp] + ([pair[1]] if pair else []):
                         st.slot[f"{base}{k + 8:+d}"] = _UPPER
                 return out
-            if self._through_frame(at, mn, op) or _T.roles.get(base) == "SP":
+            lent = self._through_frame(at, mn, op) or _T.roles.get(base) == "SP"
+            if lent:
                 # It may be a slot: `sub x16, x29, #8` (#165), or SP past a write no
                 # row says the place of (#581).
                 _forget_frame(st)
@@ -13932,6 +14101,7 @@ class Lifter:
                 base, index, scale, st, pair[1], _access_width(mn, ops[1]),
                 ext) is not None)
             newobj = header = False
+            cells = []
             for k, (d, reg, v) in enumerate(words):
                 raw = smi = False
                 if k:
@@ -14019,6 +14189,13 @@ class Lifter:
                     # Smi, and the header of an object these rows allocated (#360).
                     header = hdr and not off
                     newobj = fresh and header and pair is None and not delta
+                half = None
+                if lent or self._escaped:    # `_through_frame` has asked
+                    half = self._line_cell(at, tgt.text, w, lent, cells)
+                    if cells:
+                        self._cell_shown[at] = cells
+                    if w != 4 or _T.word != 8 or _reg_file(reg) != "x":
+                        half = None
                 # The value being stored was read off the map before this, so `+=` still
                 # renders: the right side keeps the field's own spelling even when a
                 # register holding it is pinned here.
@@ -14053,6 +14230,10 @@ class Lifter:
                     v = got[1]               # the store rounds it, see `fcvt`
                 if smi:
                     v, raw = _untagged_const(v, self.compressed), True
+                if half is not None:
+                    # Four bytes of a frame slot, as a spill of them prints.
+                    out.append(self._cell_assign(self._fp_reg, half, at, 4, v))
+                    continue
                 out.append(self._assign(tgt, v, not header and not raw))
             self._last_mem = ("store", base, disp, src0)
             return out + self._bump(st, base, delta)
@@ -14369,6 +14550,18 @@ class Lifter:
                     # A read at its address, at any offset: a store through any base may
                     # write it, and its spelling is no field of that base (#329, #341).
                     self._at_read(v.text, self._at_computed(base, at_base, bv))
+                    if self._escaped is None:
+                        # Nothing has asked yet whether a frame address is in a
+                        # register, and `_mixed_cells` asks where it comes to matter.
+                        self._cell_late.append((here, mn, op, v.text, wk))
+                    elif self._escaped and self._live_after & _reg_mask((r,)):
+                        self._read_cell(here, v.text, wk,
+                                        self._through_frame(here, mn, op, True))
+                    if (wk == 4 and _T.word == 8 and ("FP" in v.text or "SP" in v.text)
+                            and _reg_file(ops[k]) == "x"):
+                        lo = self._text_cell(v.text, here)
+                        if lo is not None and lo is not False:
+                            v = self._cell_half(lo, here) or v
                     # A stack argument, by the name its parameter has (#420).
                     name = (self.stack_names.get(off) if wk == 8 and bv.text == "FP"
                             and self._here not in self.stack_skip else None)
@@ -19274,9 +19467,9 @@ class Lifter:
         return self._escaped
 
     def _frame_taint(self) -> dict:
-        """{address of a store or a call: the mask of the registers that may hold a frame
-        address before it}. Empty in a function where no frame address reaches a register
-        (_frame_escaped).
+        """{address of a store, a load or a call: the mask of the registers that may hold
+        a frame address before it}. Empty in a function where no frame address reaches a
+        register (_frame_escaped).
 
         A store through such a register may write a slot, as `sub x16, x29, #8; str x1,
         [x16]` writes FP-8 (#165). This is a forward analysis: a register holds a frame
@@ -19311,7 +19504,8 @@ class Lifter:
                 for (a, mn, op, _n) in self.blocks[b].insns:
                     if mn == "nop" and a in raw:
                         mn, op = raw[a]
-                    if mn in _STORES or _raw_store(mn) or mn in _CALLS:
+                    if (mn in _STORES or mn in _LOADS or _raw_store(mn)
+                            or mn in _CALLS):
                         seen[a] = m
                     if m and not spilled and (mn in _STORES or _raw_store(mn)):
                         ops = _split_ops(op)
@@ -19346,11 +19540,11 @@ class Lifter:
             return m | de & ~frame
         return m & ~de
 
-    def _through_frame(self, a, mn: str, op: str) -> bool:
+    def _through_frame(self, a, mn: str, op: str, load: bool = False) -> bool:
         """Whether the store at `a` is through a register that may hold a frame address
-        (_frame_taint), off neither SP nor FP."""
+        (_frame_taint), off neither SP nor FP. A load is asked about with `load`."""
         m = self._frame_taint().get(a)
-        if not m:
+        if not m or not load and mn in _LOADS:
             return False
         got = _addr(_split_ops(op))
         if got is None:

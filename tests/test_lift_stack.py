@@ -2456,9 +2456,12 @@ def test_a_frame_or_stack_slot_is_spelled_at_the_offset_it_reads():
             ([("sub", "x2, x29, #16"), ("stur", "x1, [x2, #-8]"),
               ("ldur", "x0, [x29, #-24]")],
              ["(FP - 24).field_0x0 = x1;", "var t0 = (FP - 24).field_0x0;"]),
+            # Four bytes of a slot a line sets are half of its word: the plain pair of
+            # lines returned all of x1 (#760).
             ([("mov", "x2, x29"), ("stur", "w1, [x2, #-12]"),
               ("ldur", "w0, [x29, #-12]")],
-             ["(FP - 12).field_0x0 = x1;", "var t0 = (FP - 12).field_0x0;"]),
+             ["(FP - 16).field_0x0 = (FP - 16).field_0x0 & 0xffffffff | x1 << 32;",
+              "var t0 = (FP - 16).field_0x0 >>> 32;"]),
             ([("mov", "x2, x15"), ("str", "x1, [x2, #8]"), ("ldr", "x0, [x15, #8]")],
              ["SP.field_0x8 = x1;", "var t0 = SP.field_0x8;"])):
         got = lift(*rows)

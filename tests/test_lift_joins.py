@@ -224,6 +224,143 @@ def test_guard_a_slot_an_arm_of_an_if_does_not_surely_fill_reads_as_the_memory()
     assert not any(re.match(r"t\d+ = t0\.", ln) for ln in lines), lines
 
 
+#: #760's shape: x11 is the address of a frame slot. `{body}` stores through it and to
+#: the slot, and reads the slot.
+_CELL_760 = """sub x11, x29, #0x20
+{body}
+stur x1, [x20, #0x1f]
+ret
+"""
+_ARM_760 = "cbz x4, L1\nstur x7, [x29, #-0x20]\nL1:\n"
+_CELL = "(FP - 32).field_0x0"
+
+
+def _cell_760(body):
+    return _lift_485(_CELL_760.format(body=body))
+
+
+def test_a_spill_to_a_cell_a_line_has_set_prints_its_store_where_the_cell_is_read():
+    """A store through a copy of a frame address prints, `(FP - 32).field_0x0 = x0;`, and
+    a spill prints nothing. A spill to that slot in one arm of an `if` left the text
+    saying the slot still held x0 at the reload past the join, which is a read of the
+    frame there (#760). The spill prints where such a read may follow it: by a reload
+    or through the pointer, past a store the text gives no offset for, and round a
+    loop, where the line that set the cell is printed below the read and the spill."""
+    read = "ldur x1, [x29, #-0x20]\n"
+    lines = _cell_760("stur x0, [x11]\n" + _ARM_760 + read)
+    assert lines[:5] == [_CELL + " = x0;", "if (x4 != 0) {", _CELL + " = x7;", "}",
+                         "var t0 = " + _CELL + ";"], lines
+    lines = _cell_760("stur x0, [x11]\n" + _ARM_760 + "ldur x1, [x11]\n")
+    assert lines[2:5] == [_CELL + " = x7;", "}", "x20.field_0x20 = " + _CELL + ";"], lines
+    # The address is one of two, and the line that stores through it names neither.
+    lines = _cell_760("cbz x3, L2\nsub x11, x29, #0x28\nL2:\nstur x0, [x11]\n"
+                      + _ARM_760 + read)
+    assert _CELL + " = x7;" in lines and "t0.field_0x1 = x0;" in lines, lines
+    # A store printed raw says no offset either.
+    lines = _cell_760("st1 {v0.16b}, [x11]\n" + _ARM_760 + read)
+    assert _CELL + " = x7;" in lines, lines
+    lines = _cell_760("mov x9, #3\nL2:\n" + read + """stur x1, [x20, #0x27]
+    stur x7, [x29, #-0x20]
+    cbz x4, L1
+    stur x0, [x11]
+    L1:
+    sub x9, x9, #1
+    cbnz x9, L2
+    """)
+    at = lines.index(_CELL + " = x7;")
+    assert lines[at - 2:at + 3] == [
+        "var t2 = " + _CELL + ";", "x20.field_0x28 = t2;", _CELL + " = x7;",
+        "if (x4 != 0) {", _CELL + " = x0;"], lines
+
+
+def test_a_spill_of_half_a_cell_a_line_has_set_prints_the_word_it_leaves():
+    """`.field_0x0` is four bytes or eight, and a reload reads a slot as a word. A
+    four-byte spill that has to print is the word with one half put in, as the plain
+    line would say the whole word is the register (#760). A two-byte one says its
+    width."""
+    read = "ldur x1, [x29, #-0x20]\n"
+    lines = _cell_760("stur x0, [x11]\nstur w4, [x29, #-0x20]\n" + read)
+    assert lines[1] == (_CELL + " = " + _CELL
+                        + " & 0xffffffff00000000 | x4 & 0xffffffff;"), lines
+    lines = _cell_760("stur x0, [x11]\nstur w4, [x29, #-0x1c]\n" + read)
+    assert lines[1] == _CELL + " = " + _CELL + " & 0xffffffff | x4 << 32;", lines
+    lines = _cell_760("stur x0, [x11]\nsturh w4, [x29, #-0x20]\n" + read)
+    assert lines[:3] == [_CELL + " = x0;", "(FP - 32).field2_0x0 = x4;",
+                         "var t0 = " + _CELL + ";"], lines
+    # So is the line that writes a slot back above a loop that forgets it: the upper
+    # half is what the frame held, which that line said was the register's.
+    lines = _lift_485("""stur w1, [x29, #-8]
+    L1:
+    sub x11, x29, #0x18
+    stur x2, [x11]
+    cbz x23, L2
+    sub x23, x23, #1
+    b L1
+    L2:
+    ldur x5, [x29, #-8]
+    stur x5, [x20, #0x47]
+    ret
+    """)
+    assert lines[0] == ("(FP - 8).field_0x0 = (FP - 8).field_0x0 & 0xffffffff00000000"
+                        " | x1 & 0xffffffff;"), lines
+    assert "(FP - 8).field_0x0 = x1;" not in lines, lines
+
+
+def test_four_bytes_of_a_frame_slot_read_or_stored_are_half_of_its_word():
+    """Four bytes of a slot printed as `.field_0x0`, which a line that sets the slot
+    makes the whole word: the reload of four bytes read all eight of x0, and four
+    bytes stored through the pointer set all eight (#760). A read is the word's lower
+    half, `.toUnsigned(32)`, or its upper, `>>> 32`, by a reload and through the
+    pointer, and a store through the pointer is the word it leaves."""
+    for load, want in (("ldur w1, [x29, #-0x20]", ".toUnsigned(32)"),
+                       ("ldur w1, [x11]", ".toUnsigned(32)"),
+                       ("ldur w1, [x29, #-0x1c]", " >>> 32"),
+                       ("sub x12, x29, #0x1c\nldur w1, [x12]", " >>> 32")):
+        lines = _cell_760("stur x0, [x11]\n" + load + "\n")
+        assert lines[0] == _CELL + " = x0;", (load, lines)
+        assert any(ln.endswith(" = " + _CELL + want + ";") for ln in lines), (load, lines)
+    read = "ldur x1, [x29, #-0x20]\n"
+    lines = _cell_760("stur w6, [x11]\n" + read)
+    assert lines[0] == (_CELL + " = " + _CELL
+                        + " & 0xffffffff00000000 | x6 & 0xffffffff;"), lines
+    lines = _cell_760("sub x12, x29, #0x1c\nstur w6, [x12]\n" + read)
+    assert lines[0] == _CELL + " = " + _CELL + " & 0xffffffff | x6 << 32;", lines
+    # A guard: four bytes of an object's field keep the plain spelling, which is all a
+    # compressed pointer has there, and so do eight bytes of a slot. So do four bytes
+    # of a slot where no line can set one: no frame address in a register, no loop.
+    lines = _lift_485("stur x0, [x29, #-0x20]\nbl CALL\nldur w1, [x29, #-0x20]\n"
+                      "stur x1, [x20, #0x1f]\nret\n")
+    assert "var t1 = " + _CELL + ";" in lines, lines
+    lines = _cell_760("stur x0, [x11]\nldur w1, [x20, #7]\nstur w1, [x20, #0xf]\n"
+                      "ldur x1, [x11]\n")
+    assert lines[:3] == [_CELL + " = x0;", "x20.field_0x10 = x20.field_0x8;",
+                         "x20.field_0x20 = " + _CELL + ";"], lines
+
+
+def test_guard_a_spill_no_read_of_a_set_cell_follows_prints_no_store():
+    """A guard for #760: a spill stays out of the text where the reload spells what it
+    stored, where the line is for another slot, where the only line that sets the cell
+    runs after the read or after the spill, and where no line sets a cell at all. The
+    read is then of the register, of a cell the text says nothing of or of what the
+    later line put there, which is right without the line."""
+    read = "ldur x1, [x29, #-0x20]\n"
+    lines = _cell_760("stur x0, [x11]\nstur x7, [x29, #-0x20]\n" + read)
+    assert lines == [_CELL + " = x0;", "x20.field_0x20 = x7;", "return x0;"], lines
+    for body in ("sub x12, x29, #0x28\nstur x0, [x12]\n" + _ARM_760 + read,
+                 _ARM_760 + read + "stur x0, [x11]\n",
+                 "stur w4, [x29, #-0x20]\n" + read + "stur x0, [x11]\n",
+                 "stur x7, [x29, #-0x20]\nst1 {v0.16b}, [x11]\n" + read,
+                 _ARM_760 + read):
+        lines = _cell_760(body)
+        assert not any(" = x7;" in ln or " = x4;" in ln or "0xffffffff" in ln
+                       for ln in lines), (body, lines)
+        assert "var t0 = " + _CELL + ";" in lines, (body, lines)
+    # With no frame address in a register the join names what the arms stored.
+    lines = _lift_485("stur x0, [x29, #-0x20]\n" + _ARM_760 + read
+                      + "stur x1, [x20, #0x1f]\nret\n")
+    assert not any("FP" in ln for ln in lines), lines
+
+
 def test_bit_test_branches_name_the_bit_not_the_branch_target():
     # `tbz x0, #0, #0x10` tests bit 0 of x0. The old rendering was `bit(x0, #0, #0x10)`,
     # which put the BRANCH TARGET inside what reads as a call: a predicate over a value
