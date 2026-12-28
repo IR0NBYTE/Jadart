@@ -163,6 +163,12 @@ recovered, so compare two exports only when the same version made both.
   programs found it, and the code of the test app has none. Nor is a register that a
   loop wrote, saved to the frame after it and read back past a call: the loop carries
   it out as a local, or it reads as `x5_unknown` (#759).
+- A register that one way writes unseen and another in a line printed as an
+  instruction, `rbit x3, x0`, no longer reads as `x3` where the two meet past a loop:
+  that says the value the function came in with on the way the line never ran. The loop
+  carries it under a name. Nor is `x4 + 4` kept at a label that one way reaches past a
+  printed line that wrote x4. Generated programs found both, and the code of the test
+  app has none (#764).
 - `lift`, `disasm` and `xrefs` take `Class.method`, and a private name without the key
   after its `@` (#673).
 - `xrefs --class` keeps the references of every class of the name (#678). `xrefs string`

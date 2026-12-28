@@ -1530,3 +1530,46 @@ def test_guard_759_a_label_above_its_way_in_keeps_a_register_no_row_wrote_unseen
     past, set_at = _past_759(got)
     assert "umulh x1, x1, x10" in got and past[0] == "x20.field_0x28 = x1;", got
     assert set_at == "}" and not [ln for ln in got if "_unknown" in ln], got
+
+
+#: x3 is set above two ways to the label at `r`, and one of them writes x4 on the way.
+_NAMED_RAW = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x20
+    add x3, x4, #4
+    cbnz x5, q
+    r:
+    cbnz x3, s
+    q:
+    %s
+    cbz x10, s
+    b r
+    s:
+    stur x3, [x20, #0x37]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    """
+
+
+def test_a_text_that_names_a_register_a_printed_line_wrote_is_not_kept_at_a_label():
+    """No way to the label writes x3, so it kept its text there, `x4 + 4`. But one way
+    comes past `rbit x4, x3`, a line printed as an instruction, and past it `x4` is what
+    that line left: `if ((x4 + 4) == 0)` tested another value on that way round. Each
+    way in sets a name, as for a register they disagree about (#764)."""
+    got = _lift_485(_NAMED_RAW % "rbit x4, x3")
+    at = next(i for i, ln in enumerate(got) if ln.startswith("L_"))
+    name = re.fullmatch(r"(t\d+) = x4 \+ 4;", got[at - 1])
+    assert name and f"if ({name[1]} == 0) {{" in got[at:], got
+    raw = next(i for i, ln in enumerate(got) if ln.startswith("rbit x4, x3"))
+    back = got.index(f"goto {got[at][:-1]};")
+    assert raw < back and not [ln for ln in got[raw:back] if "x4 + 4" in ln], got
+    assert re.fullmatch(rf"{name[1]} = t\d+;", got[back - 1]), got
+
+
+def test_guard_a_text_that_names_a_register_written_unseen_is_kept_at_a_label():
+    """The guard on the test above. A sum that prints no line leaves `x4` the value the
+    function came in with in every text, and x3 is still `x4 + 4` past the label."""
+    got = _lift_485(_NAMED_RAW % "add x4, x4, #1")
+    assert "if ((x4 + 4) == 0) {" in got and got[-2] == "x20.field_0x38 = x4 + 4;", got

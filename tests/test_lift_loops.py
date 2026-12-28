@@ -3755,3 +3755,54 @@ out:
 stur d3, [x8, #0x17]
 ret""")
     assert "x8.field16_0x8 = 0;" in lines, lines
+
+
+#: A loop with an `if` whose one arm writes x3 in a line printed as an instruction.
+_RAW_ARM = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x20
+    %s
+    b:
+    cbz x4, c
+    rbit x3, x0
+    c:
+    cbz x10, d
+    %s
+    b b
+    d:
+    stur x3, [x20, #0x37]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    """
+
+
+def test_a_register_one_arm_in_a_loop_writes_in_a_printed_line_is_carried_out():
+    """x3 holds the field loaded above the loop on every trip that goes round the `rbit`.
+    Both arms of the `if` spelled it `x3`, so the break took it for what the printed line
+    says, and `x20.field_0x38 = x3;` past the loop read as the x3 the function came in
+    with wherever that line never ran. The loop carries it under a name (#764)."""
+    got = _lift_485(_RAW_ARM % ("ldur x3, [x20, #0x17]", "sub x10, x10, #1"))
+    name = re.fullmatch(r"x20\.field_0x38 = (t\d+);", got[-2])
+    assert name and f"var {name[1]} = x20.field_0x18;" in got, got
+    at = got.index("rbit x3, x0")
+    arm = re.fullmatch(r"(t\d+) = x3;", got[at + 1])
+    assert arm and f"{name[1]} = {arm[1]};" in got[at:], got
+    # So too where an earlier loop loaded it: that loop carries it to this one.
+    first = "a:\nldur x3, [x20, #0x17]\ncbz x10, b\nsub x10, x10, #1\nb a"
+    got = _lift_485(_RAW_ARM % (first, "nop"))
+    name = re.fullmatch(r"x20\.field_0x38 = (t\d+);", got[-2])
+    assert name and "rbit x3, x0" in got, got
+    left = next(m[1] for m in map(re.compile(r"(t\d+) = x20\.field_0x18;").fullmatch,
+                                  got) if m)
+    assert f"var {name[1]} = {left};" in got, got
+
+
+def test_guard_a_register_every_trip_writes_in_a_printed_line_stays_bare():
+    """The guard on the test above. Where every way round the loop runs the printed
+    line, the bare register is what that line says, and no name is made."""
+    got = _lift_485(_RAW_ARM.replace("cbz x4, c\n", "") % (
+        "ldur x3, [x20, #0x17]", "sub x10, x10, #1"))
+    assert "rbit x3, x0" in got and got[-2] == "x20.field_0x38 = x3;", got
+    assert [ln for ln in got if re.match(r"var t\d+", ln)] == ["var t0 = x10;"], got
