@@ -3149,7 +3149,8 @@ def test_a_slot_saved_from_a_register_written_raw_on_a_way_in_reads_as_the_frame
 def test_a_slot_saved_from_a_register_a_loop_wrote_is_not_the_one_the_function_had():
     """A loop loads x3 on each trip and the frame keeps the last one. x3 is written again
     after that, so the mark that a loop left it is gone where the slot is read, at a
-    label or past another loop, and `x3` there would be the function's own."""
+    label or past another loop, and `x3` there would be the function's own. The loop
+    carries the value out under a name, and the slot holds that (#759)."""
     loop = """stp x29, x30, [x15, #-0x10]!
 mov x29, x15
 sub x15, x15, #0x30
@@ -3183,7 +3184,10 @@ ret"""
     for rest in (label, again):
         lines = _lift_485(loop + rest)
         assert not any(re.search(r"\bx3\b", ln) for ln in lines), lines
-        assert any(ln.endswith(" = (FP - 8).field_0x0;") for ln in lines), lines
+        name, = [m[1] for ln in lines
+                 if (m := re.match(r"(t\d+) = x20\.field_0x58;", ln))]
+        assert lines[lines.index(f"{name} = x20.field_0x58;") + 1] == "break;", lines
+        assert any(ln.endswith(f" = {name};") for ln in lines), lines
 
 
 def test_a_name_set_on_a_way_in_is_not_what_the_slot_holds_at_the_label():

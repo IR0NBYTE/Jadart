@@ -156,6 +156,13 @@ recovered, so compare two exports only when the same version made both.
 - `decompile`, `lift`, `disasm` and `xrefs` find a recovered name of an obfuscated build
   with and without its `~`, and print it alike (#722).
 - `lift` and `disasm` print all of a function longer than 4,000 instructions (#690).
+- A register read at a label that is printed above the one `goto` to it is no longer
+  the value the function was entered with. Loops that jump into each other's heads end
+  that way, and `x20.field_0x20 = x0;` stood past two of them that had put 2 in x0. The
+  `goto` sets a name to what it brings, `t2 = 2;`, and the label reads `t2`. Generated
+  programs found it, and the code of the test app has none. Nor is a register that a
+  loop wrote, saved to the frame after it and read back past a call: the loop carries
+  it out as a local, or it reads as `x5_unknown` (#759).
 - `lift`, `disasm` and `xrefs` take `Class.method`, and a private name without the key
   after its `@` (#673).
 - `xrefs --class` keeps the references of every class of the name (#678). `xrefs string`

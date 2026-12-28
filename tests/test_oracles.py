@@ -487,6 +487,27 @@ def test_the_frame_slot_oracle_catches_a_value_the_slot_no_longer_holds():
         expr.Lifter._set_between = real
 
 
+def test_the_frame_slot_oracle_catches_a_register_read_above_the_goto_that_brings_it():
+    """Loops that jump into each other's heads leave by a goto printed below the label it
+    goes to. Without a name the goto sets, the label reads the register as the value the
+    function came in with, and the oracle has to say so (#759)."""
+    if not _unicorn_available() or not _capstone_available():
+        _skip("  SKIP test_the_frame_slot_oracle (a label above its goto)")
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import irfuzz_slots
+    from jadart import expr
+
+    bad = ((1, 1208), (2, 127), (3, 561), (4, 2472))
+    assert not any(irfuzz_slots.run(1, 6, seed, first=i) for seed, i in bad)
+    real = expr.Lifter._join_unproved
+    try:
+        expr.Lifter._join_unproved = lambda self, addr, st: (
+            real(self, addr, st) if len(self._preds.get(addr, ())) > 1 else None)
+        assert all(irfuzz_slots.run(1, 6, seed, first=i) for seed, i in bad)
+    finally:
+        expr.Lifter._join_unproved = real
+
+
 def test_the_control_flow_memory_oracle_catches_every_defect_it_found():
     """Teeth for `--cfgmem`, the only instrument that reads the printed program AS A
     PROGRAM: statements in order, on the path the CPU took.
