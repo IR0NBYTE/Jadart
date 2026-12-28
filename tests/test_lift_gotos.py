@@ -1573,3 +1573,59 @@ def test_guard_a_text_that_names_a_register_written_unseen_is_kept_at_a_label():
     function came in with in every text, and x3 is still `x4 + 4` past the label."""
     got = _lift_485(_NAMED_RAW % "add x4, x4, #1")
     assert "if ((x4 + 4) == 0) {" in got and got[-2] == "x20.field_0x38 = x4 + 4;", got
+
+
+#: The second loop writes x2 with no line and is left by a goto, to a section that reads
+#: x2 where it sets a name on its way to the label past the loop.
+_LEFT_BY_GOTO = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x30
+    a:
+    cbz x10, h
+    sub x10, x10, #1
+    b a
+    h:
+    stur x6, [x29, #-0x18]
+    sub x2, x5, #1
+    ldur x7, [x29, #-0x18]
+    cbnz x7, m
+    ldur x5, [x29, #-0x28]
+    cbnz x1, m
+    cbz x10, e
+    b h
+    e:
+    sub x7, %s, #4
+    cbnz x6, n
+    m:
+    stur x7, [x29, #-0x20]
+    n:
+    ldur x7, [x29, #-0x20]
+    stur x7, [x20, #0x57]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    """
+
+
+def test_a_register_a_goto_takes_out_of_a_loop_is_not_bare_where_a_later_walk_reads_it():
+    """The goto hands its target what x2 holds, `t1 - 1`, written out under a name while
+    it still means that. The first walk printed no line that read it, so the next left
+    the name out and x2 went on as itself. But that walk names the label past the loop,
+    and the line that sets the name read it: `t4 = x2 - 4;`, the x2 the function came in
+    with. The read goes on record, and the loop carries x2 out (#767)."""
+    got = _lift_485(_LEFT_BY_GOTO % "x2")
+    assert not [ln for ln in got if re.search(r"\bx2\b", ln)], got
+    at = next(i for i, ln in enumerate(got) if ln.startswith("goto L_"))
+    name = re.fullmatch(r"(t\d+) = (t\d+) - 1;", got[at - 1])
+    assert name and f"var {name[2]} = x5;" in got, got
+    section = got[got.index(got[at][5:-1] + ":"):]
+    assert [ln for ln in section if ln.endswith(f" = {name[1]} - 4;")], got
+
+
+def test_guard_a_register_no_loop_wrote_stays_bare_past_a_goto_out_of_one():
+    """The guard on the test above. x3 is written nowhere, so it is what the function
+    came in with in the section the goto goes to, and takes no name."""
+    got = _lift_485(_LEFT_BY_GOTO % "x3")
+    assert [ln for ln in got if ln.endswith(" = x3 - 4;")], got
+    assert not [ln for ln in got if "_unknown" in ln], got
