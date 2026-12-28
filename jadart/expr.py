@@ -7793,6 +7793,11 @@ class Lifter:
         #: word alone, and the ones it left bare.
         self._join_asked: set = set()
         self.join_bare: set = set()
+        #: {(label, register): the registers its text names that a way in writes}, where
+        #: no line printed as an instruction had written one of them yet (`_met_raw`).
+        self._join_spelt: dict = {}
+        #: The registers a line printed as an instruction wrote on the walk before.
+        self._raw_prior = None
         #: The entry the callers of a monomorphic body come in at, by no edge.
         self.unseen = None
         #: For each block, the mask of the registers written on some path from an
@@ -15290,6 +15295,27 @@ class Lifter:
             if hit and addr not in self._trip_body(header):
                 yield header, hit
 
+    def _meet_unset(self, st: State, a: State, b: State) -> None:
+        """Keep the mark of a register a loop forgot at its header (`_unset`) past an
+        `if` where one arm still held it so and the other wrote it in a line printed as
+        an instruction.
+
+        Both arms spell the register as itself, so the meet does too, and no name is made
+        (`_phi`). But only the one arm's line says what it holds. On the other it is what
+        the header forgot, and a break that leaves with it is the hazard it would have
+        been with no `if` on the way (`_render_loop`, #764)."""
+        for header, _names, _copied in self._carrying:
+            for r, marks in self._unset.get(header, {}).items():
+                va, vb = a.reg.get(r), b.reg.get(r)
+                if va is vb:
+                    continue
+                v = st.reg.get(r)
+                if (v is not None and v.text == r and not v.smi
+                        and any(va is m or vb is m for m in marks)
+                        and not any(v is m for m in marks)):
+                    st.reg[r] = V(r, P_ATOM)
+                    marks.append(st.reg[r])
+
     def _leaves_loop(self, addr) -> bool:
         """True when a goto to `addr` jumps out of the loop currently being walked."""
         if not self._carrying:
@@ -15464,6 +15490,36 @@ class Lifter:
                 heap = heap or bool(mask & _KILL_HEAP)
             got = self._cyclic[addr] = regs, mem, heap
         return got
+
+    def _met_raw(self, addr, st: State, kill) -> frozenset:
+        """`kill` at the label `addr`, with each register no way in writes whose text in
+        `st` names one of `kill` that a line printed as an instruction writes.
+
+        A text names a register for the value the function came in with, and that holds
+        on a way in that writes the register unseen. Past a printed `rbit x4, x3` the
+        name is what that line put there, so `x4 + 4` is another value on a way in
+        through it, while the register holds the same on all of them. It gets a name
+        each way in sets, as one the ways in disagree about does.
+
+        Which lines print so further down is known from the walk before. The first walk
+        records what it could not tell, and `_lift_function` asks a name for it (#764)."""
+        if not kill:
+            return kill
+        raw = self._raw_prior
+        if raw is None and self.shown_rows is not None:
+            raw = self._raw_prior = _mask_regs(_or_all(self.shown_rows.values()))
+        more = set()
+        for r, v in st.reg.items():
+            if v.prec == P_ATOM and v.text[0] == "t" or r in kill or v.text == r:
+                continue
+            named = _slot_regs(v.text) & kill
+            if not named:
+                continue
+            if named & self._printed_regs or raw and named & raw:
+                more.add(r)
+            elif raw is None:
+                self._join_spelt[(addr, r)] = named
+        return kill | more if more else kill
 
     def _meet_slots(self, st: State, addr) -> None:
         """Set the frame slots, and the records of dropped ones, that the label at `addr`
@@ -17555,6 +17611,7 @@ class Lifter:
                 # every line of the body.
                 if join:
                     kill, mem, heap = self._goto_kill(s[1])
+                    kill = self._met_raw(s[1], st, kill)
                     if self._left_as:
                         self._drop_left(s[1], st)
                     # A frame register a way in moved: no text naming it is right on
@@ -17714,6 +17771,8 @@ class Lifter:
                                                     indent, neg_txt), tlines, elines)
                 if tfalls and efalls:
                     _merge(st, a, b)
+                    if self._carrying:
+                        self._meet_unset(st, a, b)
                     if self._parts:
                         _keep_parts(st, a, b)
                     if self._low32 or self._fit or self._tagged:
@@ -24093,6 +24152,11 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
         lifter.shown_rows = lifter._shown_rows
         loud = {(j, r) for j, r in lifter._join_asked | lifter.join_bare
                 if not lifter._silent(lifter._ways_in(j), r)}
+    # A register a label kept that is spelled with one a line printed as an instruction
+    # writes further down, on another way in (`Lifter._met_raw`).
+    for (j, r), regs in lifter._join_spelt.items():
+        if regs & printed and r in _mask_regs(lifter._livein.get(j, 0)):
+            lifter._join_phi_set.setdefault(j, set()).add(r)
     join_phi = {j: frozenset(r for r in rs if (j, r) not in loud)
                 for j, rs in lifter._join_phi_set.items()
                 if lifter._join_srcs.get(j, set()) >= lifter._ways_in(j)}
