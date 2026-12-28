@@ -1457,3 +1457,76 @@ def test_a_slot_two_ways_to_a_label_fill_is_read_as_the_slot():
     # A store to another slot on the way leaves this one what it was, and it is said.
     got = _lift_485(_SLOT_MET % "stur x2, [x29, #-24]")
     assert got[-1] == "return x2;", got
+
+
+#: Two loops that jump into each other's heads. Nothing breaks out of either, and the way
+#: on to L6 is a goto from L4, which is printed below it.
+_LOOPS_759 = """
+    %s
+    L0:
+    sub x10, x10, #1
+    L1:
+    %s
+    cbz x10, L3
+    b L0
+    L3:
+    cbz x10, L4
+    b L1
+    L4:
+    cbz x10, L5
+    b L0
+    L5:
+    b L6
+    L6:
+    stur x1, [x20, #0x27]
+    ret
+    """
+
+
+def _past_759(got):
+    """(the lines under the label the last goto of `got` goes to, the line above that
+    goto), where the label is printed above the goto."""
+    at = max(i for i, ln in enumerate(got) if ln.startswith("goto L_"))
+    label = got.index(got[at][5:-1] + ":")
+    assert label < at, got
+    return got[label + 1:label + 3], got[at - 1]
+
+
+def test_a_label_printed_above_its_one_way_in_reads_what_the_goto_sets():
+    """The label past the loops is printed before the goto that is its one way in, so the
+    walk came to it with no state, and x1 printed as itself: `x20.field_0x28 = x1;`, the
+    x1 the function came in with, where the loops had put 8 in it. The goto sets a name
+    to what it brings, as a way into a label where several meet does (#759)."""
+    for pre, row, value in (("nop", "mov x1, #8", "8"),
+                            ("ldur x1, [x20, #0xf]", "nop", "x20.field_0x10"),
+                            ("add x1, x2, #3", "nop", "x2 + 3")):
+        got = _lift_485(_LOOPS_759 % (pre, row))
+        past, set_at = _past_759(got)
+        name = re.fullmatch(r"x20\.field_0x28 = (t\d+);", past[0])
+        assert name and set_at == f"{name[1]} = {value};", (row, got)
+        assert f"var {name[1]};" in got, got
+        assert not [ln for ln in got if re.search(r"\bx1\b", ln)
+                    and not ln.startswith("t")], got
+    # What a loop adds to on each trip is the loop's own name at the goto.
+    got = _lift_485(_LOOPS_759 % ("nop", "add x1, x1, #3"))
+    past, set_at = _past_759(got)
+    name = re.fullmatch(r"x20\.field_0x28 = (t\d+);", past[0])
+    assert name and re.fullmatch(rf"{name[1]} = t\d+;", set_at), got
+    # A call's result is what the call's line names.
+    got = _lift_485(_LOOPS_759 % ("nop", "bl CALL"))
+    past, _set_at = _past_759(got)
+    assert "x1" not in past[0] and past[1] != "return x0;", got
+
+
+def test_guard_759_a_label_above_its_way_in_keeps_a_register_no_row_wrote_unseen():
+    """The guard on the test above. A register no row writes is what the function came in
+    with at that label too, and one that only a line printed raw writes is what that
+    line says: both stay bare, and no name is made for them."""
+    got = _lift_485(_LOOPS_759 % ("nop", "nop"))
+    past, set_at = _past_759(got)
+    assert past == ["x20.field_0x28 = x1;", "return x0;"], got
+    assert set_at == "}" and "var t0;" in got and "var t2;" not in got, got
+    got = _lift_485(_LOOPS_759 % ("umulh x1, x1, x10", "nop"))
+    past, set_at = _past_759(got)
+    assert "umulh x1, x1, x10" in got and past[0] == "x20.field_0x28 = x1;", got
+    assert set_at == "}" and not [ln for ln in got if "_unknown" in ln], got

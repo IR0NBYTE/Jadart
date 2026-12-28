@@ -1408,3 +1408,52 @@ def test_a_register_a_section_nothing_reaches_writes_is_unknown_past_the_loop_it
                           ("sub", "x9, x9, #1"), ("cbnz", "x9, #0x10"),
                           ("cbz", "x4, #0x20"), ("mov", "x0, x2"), ("ret", "")])
         assert "if (x4 != 0) {" in got, got
+
+
+#: A loop writes x5, the code past it saves x5 to the frame and writes x5 again, and a
+#: call comes before the slot is read back.
+_SAVED_759 = """
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    sub x15, x15, #0x20
+    L0:
+    %s
+    cbz x23, L1
+    sub x23, x23, #1
+    b L0
+    L1:
+    stur x5, [x29, #-0x18]
+    mov x5, #3
+    bl CALL
+    cbnz x19, L2
+    stur x1, [x20, #0x17]
+    L2:
+    ldur x6, [x29, #-0x18]
+    stur x6, [x20, #0x4f]
+    mov x15, x29
+    ldp x29, x30, [x15], #0x10
+    ret
+    """
+
+
+def test_a_value_a_loop_left_that_is_saved_keeps_its_mark_past_a_call():
+    """The slot holds what the loop left in x5, spelled `x5`. The `mov` wrote x5 again
+    and the call then forgot it, and with it the mark that said the name was the loop's
+    value, so the reload printed `x20.field_0x50 = x5;`, what the function came in with.
+    The mark stays while the slot spells the register, and the loop carries the value
+    out (#759)."""
+    got = _lift_485(_SAVED_759 % "sub x5, x2, #7")
+    name = re.fullmatch(r"x20\.field_0x50 = (t\d+);", got[-2])
+    assert name and f"{name[1]} = x2 - 7;" in got, got
+    # What a call in the loop left there is a value nobody knows.
+    got = _lift_485(_SAVED_759 % "bl CALL")
+    name = re.fullmatch(r"x20\.field_0x50 = (t\d+);", got[-2])
+    assert name and f"{name[1]} = x5_unknown;" in got, got
+
+
+def test_guard_759_a_saved_register_no_loop_wrote_reads_bare_past_a_call():
+    """The guard on the test above. A loop that leaves x5 alone leaves no mark, and the
+    slot holds the x5 the function came in with."""
+    got = _lift_485(_SAVED_759 % "nop")
+    assert got[-2] == "x20.field_0x50 = x5;", got
+    assert not [ln for ln in got if "_unknown" in ln], got

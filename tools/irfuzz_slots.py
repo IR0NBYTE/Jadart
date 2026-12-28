@@ -15,9 +15,10 @@ A register under its own name is what the function came in with. A frame read wi
 that fills it is the lifter saying it does not know, and is counted and not compared: the
 slots start out unknown to the reader.
 
-Two faults it finds are older than it and not mended: about one function in 800 whose
-loops jump into each other prints a register one of them wrote as the function's own, and
-with `--pointers` a store to a slot that a printed one went to before it has no line.
+One fault it finds is older than it and not mended: with `--pointers` a store to a slot
+that a printed one went to before it has no line. The other it found is mended: about one
+function in 800, whose loops jump into each other, printed a register one of them wrote as
+the function's own (#759).
 
     python3 tools/irfuzz.py --slots 1000
     python3 tools/irfuzz.py --slots 1000 --pointers    # stores through one to a slot too

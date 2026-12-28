@@ -2387,7 +2387,11 @@ class State:
         if self.lost_slot:
             self._stale_lost(reg)
         self.lost.discard(reg)
-        self.stale.discard(reg)
+        # The mark of a value a loop left stays while a text here still spells the
+        # register for it, a slot it was saved to before it was written again: a reload
+        # past a call would read bare, with nothing to say the loop wrote it (#759).
+        if self.stale and reg in self.stale and not self._loop_left(reg):
+            self.stale.discard(reg)
 
     def _stale_lost(self, reg: str):
         """Drop the slots holding `reg` as a lost value, now `reg` is reassigned and its
@@ -15507,10 +15511,13 @@ class Lifter:
                     continue
             reads = self._reads_mem(v.text)
             if ("SP" in v.text or "FP" in v.text or reads and (heap or not live)
-                    or not unknown.isdisjoint(_slot_regs(v.text))
                     or any(self._set_between(n, d, addr, near)
                            or self._unset_at(int(n[1:]), addr)
                            for n in _TMP_RE.findall(v.text))):
+                continue
+            lost = unknown and unknown.intersection(_slot_regs(v.text))
+            if lost:
+                self.lost_reads.update(lost)        # as `_past_loop` does
                 continue
             if live and not any(canon(m) in kill for m in _REG_RE.findall(v.text)):
                 st.slot[k] = v
@@ -15538,10 +15545,16 @@ class Lifter:
         body, homes = self._back_loop(header), {**self._set_into, **self._head_of}
         for k, (v, _f) in st.dropped.items():
             if (k.startswith(fp) and not self._reads_mem(v.text)
-                    and unknown.isdisjoint(_slot_regs(v.text))
                     and not any(homes[n] in body if n in homes else n in self.phi_names
                                 for n in _TMP_RE.findall(v.text))):
-                out[k] = (v, False)
+                lost = unknown and unknown.intersection(_slot_regs(v.text))
+                if lost:
+                    # Given up for the register alone. No line reads it here, so it goes
+                    # on record, and the loop that left it carries it under a name the
+                    # record can keep (#759).
+                    self.lost_reads.update(lost)
+                else:
+                    out[k] = (v, False)
         if not out or fp in self._written(body):
             return {}
         for b in body:
@@ -16158,6 +16171,9 @@ class Lifter:
         it, as for a register they disagree about, and where one cannot, it prints as a
         value nobody knows.
 
+        So too at a label with one way in that is printed above it: the walk had no
+        state to start from but each register's own name (`_reenter`, #759).
+
         Which rows print raw is known from the walk before, so the first walk records
         the pairs and leaves them bare (`_lift_function`). One an earlier label left
         bare is not asked for again where that label's name will reach this one.
@@ -16530,7 +16546,8 @@ class Lifter:
         Where the block has exactly one predecessor, that one's exit state is used, or,
         where a goto takes the edge, the state the goto left, since the printed program
         can write names back on the way (`_arrive`). Anything else drops to symbolic: no
-        path is known to have led here.
+        path is known to have led here, and the answer says so. The one way in may be
+        a goto printed further down, which the walk has yet to make (#759).
         """
         preds = self._preds.get(addr, ())
         carry = None
@@ -16601,6 +16618,7 @@ class Lifter:
         # caller that needs the arriving edge is handed it directly, because a goto-join's
         # phi record is about that edge (`_join_write`).
         st.src, st.via = (preds[0] if carry is not None else None), None
+        return carry is None
 
     def _from_dominator(self, addr, st: State, regs) -> None:
         """Read each of `regs` that `st` holds bare at the label `addr` as what the
@@ -17475,11 +17493,13 @@ class Lifter:
                 # is excluded because `_render_loop` has already bound its carried
                 # registers in this state.
                 came = st.ways()
+                # Whether the block starts from nothing, its ways in not walked yet.
+                blind = False
                 # A proven entry the walk falls into starts from bare registers all the
                 # same: the normal entry is where the callers come in too (#278).
                 if (alive and s[1] not in self.carried
                         and (s[1] in self.roots or self._unjustified(s[1], st))):
-                    self._reenter(s[1], st)
+                    blind = self._reenter(s[1], st)
                 # The fall-through edge into a goto-join writes its phi names before the
                 # label, so a goto that jumps to the label does not run them again (#123).
                 if join and alive:
@@ -17494,7 +17514,7 @@ class Lifter:
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
                 label(s[1])
                 if not alive:
-                    self._reenter(s[1], st)
+                    blind = self._reenter(s[1], st)
                     # A block with no successor (a trap, a return, or an indirect jump out
                     # of the function), reached by a goto and not by falling through,
                     # hands its state to no later line. That state can spell a value with
@@ -17586,6 +17606,14 @@ class Lifter:
                                     self._join_phi_set[s[1]].add(r)
                                 st.forget(r)
                         st.elem.clear()
+                    self._join_unproved(s[1], st)
+                elif blind and len(self._preds.get(s[1], ())) == 1:
+                    # A label printed above the goto that is its one way in, as past a
+                    # loop nothing breaks out of, where a section below jumps back into
+                    # the loop's head and on to here. No state was handed over yet, and
+                    # `_reenter` left each register as itself, which says the value the
+                    # function came in with. One a row on the way wrote takes a name the
+                    # goto sets, as at a label where ways meet (#759).
                     self._join_unproved(s[1], st)
                 blines, bfalls = self._lift_block(s[1], st)
                 out.extend(pad + ln for ln in blines)
