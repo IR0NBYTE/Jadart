@@ -1205,8 +1205,9 @@ def test_a_width_conversion_is_neither_a_call_nor_a_read_of_memory():
 #: a register's spelling came to be folded to its bit once, 53,744 until what a row
 #: reads and writes came to be kept with its masks, and 52,064 until a text worked out
 #: before came to be looked up without a call (#596). 33,202 until four passes that ask
-#: every row what it reads and writes came to read that cache themselves.
-_CALLS_346 = 31819
+#: every row what it reads and writes came to read that cache themselves. 31,819 until
+#: each block came to ask whether a register it reads bare was written on the way to it.
+_CALLS_346 = 32051
 
 
 def _handler_table(*handlers, listed=True, start=0x1000):
@@ -2206,9 +2207,10 @@ def test_a_signature_that_does_not_match_the_callee_code_lists_nothing():
 
 
 def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
-    """A slow path saves d0 around its call and pops it: `d0` is all there is to print
-    for it, the value loaded before the test, and it is no value the function was entered
-    with. Naming the join would add three lines and say no more than `d0` does."""
+    """A slow path saves d0 around its call and pops it. d0 holds the value loaded before
+    the test, which nothing past the join spells, and it is no value the function was
+    entered with. A bare `d0` said it was, so it prints as a value nobody knows. Naming
+    the join would add three lines and say no more than that does."""
     got = _lift_485("""
         stp x29, x30, [x15, #-16]!
         mov x29, x15
@@ -2225,8 +2227,8 @@ def test_guard_a_register_popped_after_a_call_is_not_one_put_back():
         ldp x29, x30, [x15], #16
         ret
     """)
-    assert got[-2:] == ["t5.field_0x8 = d0;", "return d0;"], got
-    assert not any(ln.endswith(" = d0;") for ln in got[:-2]), got
+    assert got[-2:] == ["t5.field_0x8 = d0_unknown;", "return d0;"], got
+    assert not any(ln.endswith((" = d0;", " = d0_unknown;")) for ln in got[:-2]), got
 
 
 def test_only_a_short_tail_with_no_call_in_it_is_copied():

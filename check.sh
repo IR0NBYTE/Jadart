@@ -75,6 +75,10 @@ if [ "$FULL" = 1 ]; then
   for f in "$CLEAN" "$OBF"; do
     step "no function claims an edge its CFG lacks" "$PY" tools/cfgcheck.py "$f"
   done
+  # A bare register says the value the function came in with. One that some row wrote and
+  # no line shows reads as well as a right one.
+  step "every register printed bare is the one it names" \
+    "$PY" tools/regcheck.py "$CLEAN" "$OBF"
   # That compares the rendering with the CFG, so it passes a wrong CFG rendered
   # faithfully: arm32's `pop {fp, pc}` ran on into the code after it in a quarter of its
   # functions and it read 0 (#45). Its exit check reads the words through capstone

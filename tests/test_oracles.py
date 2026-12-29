@@ -914,6 +914,63 @@ def test_census_reads_a_note_after_a_throw_as_no_statement():
     assert pbfuzz._shape(["throw t0;", note, "return x0;"])["dead"] == 1
 
 
+def _regcheck(run):
+    """The faults tools/regcheck.py reports in what `run` lifts."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import regcheck
+    got = regcheck.check(run)
+    assert got.count["reads"] and not got.count["not settled"], got.count
+    return [(f.name, f.kind, f.line) for f in got.faults]
+
+
+#: A double loaded or left alone, then stored: the way that loads it and the way that
+#: does not meet at the store.
+_BARE_ROWS = [("cbz", "x5, #0x10"), ("ldur", "d0, [x0, #7]"), ("fadd", "d1, d0, d0"),
+              ("b", "#0x14"), ("fmov", "d1, #2.0"), ("stur", "d1, [x1, #7]"),
+              ("stur", "d0, [x1, #15]"), ("ret", "")]
+
+
+def test_the_register_check_reports_a_register_no_line_says_was_written():
+    """`tools/regcheck.py` asks of every bare register which rows can have set it. With
+    the rules that name a value the walk lost taken out, the text states the register the
+    function came in with, and the check has to say so, with the line it stands in."""
+    from jadart import expr
+
+    def lift(rows):
+        return lambda: expr.lift_function(
+            [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)])
+    # A call in the way: x3 past it is what the call left there.
+    call = [("mov", "x0, x3"), ("bl", "#0x9000"), ("cbz", "x0, #0x10"),
+            ("stur", "x3, [x1, #7]"), ("stur", "x3, [x20, #15]"), ("ret", "")]
+    assert _regcheck(lift(_BARE_ROWS)) == _regcheck(lift(call)) == []
+    real = expr.Lifter._leaf
+    try:
+        expr.Lifter._leaf = lambda self, reg, st: (
+            expr.V("x3", expr.P_ATOM) if reg == "x3" else real(self, reg, st))
+        got = _regcheck(lift(call))
+    finally:
+        expr.Lifter._leaf = real
+    assert [g[:2] for g in got] == [("x3", "never")] * 2, got
+    assert got[1][2] == "x20.field_0x10 = x3;", got
+
+
+def test_the_register_check_finds_what_the_last_guard_of_the_walk_stops():
+    """With `_own_no_more` out, a value a slow path's call destroyed prints as d1, and the
+    check reports the store of it, and nothing with the guard in."""
+    from jadart import expr
+    from test_fields import _converted
+    assert _regcheck(lambda: _converted(stub="Await")) == []
+    assert _regcheck(_converted) == []
+    real = expr.Lifter._own_no_more
+    try:
+        expr.Lifter._own_no_more = lambda *a, **k: None
+        got = _regcheck(lambda: _converted(stub="Await"))
+    finally:
+        expr.Lifter._own_no_more = real
+    assert [g[:2] for g in got] == [("d1", "some way")], got
+    assert got[0][2].endswith(".field_0x8 = d1;"), got
+
+
 def _fncheck():
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     import fncheck

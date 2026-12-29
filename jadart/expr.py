@@ -2150,6 +2150,18 @@ def _came_in(reg: str) -> V:
     return _CAME_IN.get(reg) or _CAME_IN.setdefault(reg, V(reg, P_ATOM))
 
 
+#: What `_line_says` gives, one object for each register.
+_LINE_SAYS: dict = {}
+
+
+def _line_says(reg: str) -> V:
+    """The value of a register a line printed as an instruction has set, spelled as the
+    register that line names. One object for each register, as `_came_in` gives, so a
+    copy of it a frame slot gave back is told from one whose value was dropped
+    (`Lifter._own_no_more`)."""
+    return _LINE_SAYS.get(reg) or _LINE_SAYS.setdefault(reg, V(reg, P_ATOM))
+
+
 class State:
     __slots__ = ("reg", "slot", "elem", "result", "poolbase", "spill", "tmpc", "pair",
                  "src", "via", "views", "lost", "lost_slot", "slot_by_reg", "dropped",
@@ -6276,15 +6288,36 @@ def _saved_round(rows, i: int) -> dict:
     move. A V register has to be saved whole, as the call takes the top half of one
     saved as d."""
     out: dict = {}
+    for k, j in _pops_of(rows, i, i):
+        n = {"str": 1, "stp": 2}[rows[j][1]]
+        out[k] = _split_ops(rows[j][2])[:n]
+    return out
+
+
+def _call_loads(rows, i: int) -> int:
+    """Where the rows that load the call at `rows[i]`, its argument and entry point,
+    begin: the row after the last one before it that touches the stack, stores or
+    branches."""
+    sp = _frame_regs()[0]
+    while i and rows[i - 1][1] in ("mov", "fmov", "ldr", "ldur", "add") and (
+            sp not in rows[i - 1][2]):
+        i -= 1
+    return i
+
+
+def _pops_of(rows, i: int, top: int):
+    """(index of a pop, index of the push it mirrors) for each register pushed in the
+    rows that end before `rows[top]` and popped in those past the call at `rows[i]`, as
+    `_saved_round` says."""
     k, to = i + 1, None
     if k < len(rows) and rows[k][1] == "mov":
         ops = _split_ops(rows[k][2])
         if len(ops) != 2 or ops[1] != _T.ret_int or _T.roles.get(canon(ops[0])):
-            return out
+            return
         to = canon(ops[0])
         k += 1
     sp = _frame_regs()[0]
-    for j in range(i - 1, -1, -1):
+    for j in range(top - 1, -1, -1):
         n = {"str": 1, "stp": 2}.get(rows[j][1])
         if n is None or k >= len(rows) or rows[k][1] != ("", "ldr", "ldp")[n]:
             break
@@ -6296,9 +6329,8 @@ def _saved_round(rows, i: int) -> dict:
                 or _addr(push) != ((sp, -size, None, 0, True), 0)
                 or _addr(pop) != ((sp, 0, None, 0, False), size)):
             break
-        out[k] = regs
+        yield k, j
         k += 1
-    return out
 
 
 def _frame_moves(blocks, raw, wrote=None) -> dict:
@@ -7353,6 +7385,10 @@ class Lifter:
         #: {address of a pop: what x0 held at the push} for the pops that give back what
         #: is saved round the last allocation stub walked; see _keep_saved.
         self._given_back: dict = {}
+        #: {address of a push: [(register, what it held)]}, and the same for each pop that
+        #: gives them back past a call that is not to an allocation stub (`_saved_past`).
+        self._pushed: dict = {}
+        self._put_back: dict = {}
         #: What is live past each row of the block being walked (`_live_after` by row).
         self._row_live = ()
         #: Temporaries minted for a call result. Only these may be folded back into their
@@ -7655,6 +7691,9 @@ class Lifter:
         #: (`_lost_in`), as the base of a store or in a call's arguments. `_lift_function`
         #: has their loops carry them.
         self.lost_reads: set = set()
+        #: The (block, register) pairs the walk read bare past a write no raw line shows
+        #: (`_own_no_more`).
+        self.bare_in: set = set()
         #: The ones of those a condition printed `?` for.
         self.lost_tests: set = set()
         self._fp_read_set = None         # `_fp_read`, once a function (#591)
@@ -7794,6 +7833,9 @@ class Lifter:
         self._shown_rows: dict = {}
         self.shown_rows = None
         self._silent_out = None
+        #: `_written_in`'s table, and the pass over the graph `_quiet_at` reads.
+        self._come_in = self._quiet_out = None
+        self._made: dict = {}
         #: The back edges the walk before took round a loop itself (`_back_edges`), which
         #: this one has not come to yet at the loop's label.
         self.back_prior: dict = {}
@@ -7848,7 +7890,7 @@ class Lifter:
         "_table_two",
         "_read_ahead", "_read_in", "_xw", "_vw", "_xp", "_us", "_vo", "_idom", "_dnum",
         "_root_of", "_escaped", "_taint", "_wide", "_ended", "_ridom", "_rnum",
-        "_spills", "_slot_marks", "_slot_rows", "_slot_after")
+        "_spills", "_slot_marks", "_slot_rows", "_slot_after", "_made", "_come_in")
 
     def _pairs(self) -> bool:
         """Whether this function's `ret` hands back x1 beside x0 (#502). Asked at every
@@ -8110,6 +8152,44 @@ class Lifter:
         fpu = live & _ALL_FPU
         self._fpu_read_ahead(0)
         return live & (~fpu | self._read_in.get(join, fpu))
+
+    def _note_push(self, st: State, at, regs):
+        """Keep what each of `regs` holds as the row at `at` pushes it, for the pop that
+        gives it back (`_saved_past`). Of a whole V register it is what its dN holds, the
+        half the body reads."""
+        got = []
+        for reg in regs:
+            r = canon(reg)
+            r = "d" + r[1:] if r[0] == "q" else r
+            v = st.reg.get(r)
+            if v is None and not (st.fpview and st.peek(r).text != r):
+                v = _came_in(r)
+            got.append((r, v if r not in st.lost else None))
+        self._pushed[at] = got
+
+    def _saved_past(self, tgt, tgt_val):
+        """Work out what each pop after the call at this row gives back, where the call
+        is to a stub of the VM that runs no code of the program (`_runs_dart`).
+
+        Where a double does not fit a Smi, the slow path of its conversion pushes what is
+        live, calls DoubleToInteger through the pool and pops it all again
+        (DoubleToIntegerSlowPath, il_arm64.cc). Its rows load the argument and the entry
+        point between the pushes and the call, over registers just saved, so each value
+        is the one its push noted and not what the register holds at the call. The stub
+        writes nothing above SP.
+
+        A register that had lost its value is left to the pop to read off the stack, and
+        so is one whose text reads what the stub may move."""
+        stub = self._pool_stub(tgt, tgt_val)
+        if stub is None or _runs_dart(stub):
+            return
+        rows = self._insns
+        for k, j in _pops_of(rows, self._at, _call_loads(rows, self._at)):
+            vals = self._pushed.get(rows[j][0])
+            if vals and all(v is not None and not self._stub_moves(v.text) and (
+                    v.text != r or v is _came_in(r) or v is _line_says(r))
+                    for r, v in vals):
+                self._put_back[rows[k][0]] = vals
 
     def _keep_saved(self, st: State) -> frozenset:
         """The registers the slow path being walked saves round the allocation stub it
@@ -9201,6 +9281,7 @@ class Lifter:
                     lo |= live_in.get(s, 0)
                 return use[b] | (lo & ~dfn[b])
             self._backward(step, live_in, 0)
+            self._made = dfn
             self._printed = (reads, live_in, {
                 b: _or_all(live_in.get(s, 0) for s in self.blocks[b].succ)
                 for b in self.blocks})
@@ -10150,7 +10231,7 @@ class Lifter:
         for r in sorted(defs):
             st.opaque.discard(r)        # from this line on the name says what it holds
             st.stale.discard(r)
-            st.set(r, V(r, P_ATOM))
+            st.set(r, _line_says(r))
             self._printed_regs.add(r)
         self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
                                         | _reg_mask(defs))
@@ -11375,7 +11456,7 @@ class Lifter:
                 else _bin(cur, "+", _num(delta), P_ADD))
         out = self._pin(st, base)
         out.append(self._assign(V(base, P_ATOM), step))
-        st.set(base, V(base, P_ATOM))
+        st.set(base, _line_says(base))
         self._printed_regs.add(base)
         self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
                                         | _reg_mask((base,)))
@@ -13673,7 +13754,7 @@ class Lifter:
         out = self._step_rest(st, addr, _FLAG_VALUE.get(mn, mn), op, note, ops, g)
         if pushed and type(t) is _Temps:
             t.nofp = nofp
-        if isq and _rv_pop(mn, op):
+        if isq and _rv_pop(mn, op) and addr not in self._put_back:
             for r in ops[:-2]:
                 st.popped_fp(_fp_n(canon(r)))
         # In one place, after the branch that modelled the instruction, because the rule
@@ -13876,6 +13957,8 @@ class Lifter:
             dyn = (self._dynamic_call(st, pushed, self._plans.get(addr), tgt_val)
                    if disp is None else None)
             _drop_outgoing(st)          # consumed by this call; must not reach the next
+            if self._pushed and disp is None and dyn is None:
+                self._saved_past(tgt, tgt_val)
             # Read here, before the call destroys the registers.
             unread = self._held_note(st, "...", held.text if held is not None else "")
             if disp is not None:                         # X21 dispatch-table (virtual) call
@@ -13996,6 +14079,8 @@ class Lifter:
                 # post-index store lands where the register was, one move below where it
                 # is now, off FP as off SP (#162).
                 disp -= delta
+                if wb and delta < 0 and _T.roles.get(base) == "SP":
+                    self._note_push(st, here, ops[:2 if mn == "stp" else 1])
             # `stp a, b, [base, #d]` writes two registers: a at d and b one slot further
             # on. A slot is as wide as the register: `stp q0, q1` puts q1 16 bytes on
             # (#162).
@@ -14435,6 +14520,11 @@ class Lifter:
             if frame and index is not None:
                 return self._verbatim(st, mn, op, op, dst)       # as for a store
             if frame:                                        # reload a stack slot
+                if here in self._put_back:
+                    for r, v in self._put_back[here]:
+                        st.set(r, v)
+                    self._frame_moved(st, base, delta)
+                    return []
                 if here in self._given_back:
                     # The register never lost its value here, but for x0, which had the
                     # allocation's result since.
@@ -16517,44 +16607,147 @@ class Lifter:
             return True
         got = self._silent_out
         if got is None:
-            got, defs, unled = {}, {}, self._unled()
-            for b, blk in self.blocks.items():
-                quiet = wrote = 0
-                kept: dict = {}
-                for i, (a, mn, op, note) in enumerate(blk.insns):
-                    de = _reg_mask(self.cut_writes.get(a, ()))
-                    if mn == "bl" and "_iso_stub_" in note:
-                        de |= _reg_mask(_stub_defs(note, _def_use(mn, op)[0]))
-                    elif mn != "nop":
-                        de |= _def_use_masks(mn, op)[0]
-                    if mn == "bl" and b not in unled:
-                        # What the rows save round the call and give back is not written,
-                        # at the call or at the pop. This is not applied in a section no
-                        # entry reaches, where what they save is not known either.
-                        for k, regs in _saved_round(blk.insns, i).items():
-                            kept[k] = _reg_mask(regs)
-                            de &= ~kept[k]
-                    de &= ~kept.get(i, 0)
-                    quiet = (quiet & ~de) | (de & ~shown.get(a, 0))
-                    wrote |= de
-                got[b], defs[b] = quiet, ~wrote
-            work, queued = sorted(got, reverse=True), set(got)
-            while work:
-                b = work.pop()
-                queued.discard(b)
-                apart = b in unled
-                for s in self.blocks[b].succ:
-                    if s not in got or apart and s not in unled:
-                        continue
-                    new = got[s] | (got[b] & defs[s])
-                    if new != got[s]:
-                        got[s] = new
-                        if s not in queued:
-                            queued.add(s)
-                            work.append(s)
-            self._silent_out = got
+            got = self._silent_out = self._silent_pass(shown)
         bit = _reg_mask((r,))
         return any(got.get(b, bit) & bit for b in srcs)
+
+    def _silent_pass(self, shown) -> dict:
+        """{block: the registers whose last write on some way to its end is no line of
+        `shown`, as a mask}, for `_silent` and `_quiet_at`."""
+        got, defs, unled, cut = {}, {}, self._unled(), self.cut_writes
+        for b, blk in self.blocks.items():
+            quiet = wrote = 0
+            kept: dict = {}
+            rows = blk.insns
+            for i, (a, mn, op, note) in enumerate(rows):
+                de = _reg_mask(cut[a]) if a in cut else 0
+                if mn == "bl":
+                    if "_iso_stub_" in note:
+                        de |= _reg_mask(_stub_defs(note, _def_use(mn, op)[0]))
+                    else:
+                        de |= _DEFUSE_CACHE[mn][op].masks[0]
+                    # What the rows save round the call and give back is not written, at
+                    # the call or at the pop. This is not applied in a section no entry
+                    # reaches, where what they save is not known either. A pop is one of
+                    # the two rows past the call or there is none.
+                    if b not in unled and any(
+                            row[1] in ("ldr", "ldp") for row in rows[i + 1:i + 3]):
+                        for k, regs in _saved_round(rows, i).items():
+                            kept[k] = _reg_mask(regs)
+                            de &= ~kept[k]
+                elif mn != "nop" and not (
+                        mn == "add" and "lsl #32" in op and _same_pointer(op)):
+                    de |= _DEFUSE_CACHE[mn][op].masks[0]
+                if i in kept:
+                    de &= ~kept[i]
+                if de:
+                    quiet = (quiet & ~de) | (de & ~shown.get(a, 0))
+                    wrote |= de
+            got[b], defs[b] = quiet, ~wrote
+        work, queued = sorted(got, reverse=True), set(got)
+        while work:
+            b = work.pop()
+            queued.discard(b)
+            apart = b in unled
+            for s in self.blocks[b].succ:
+                if s not in got or apart and s not in unled:
+                    continue
+                new = got[s] | (got[b] & defs[s])
+                if new != got[s]:
+                    got[s] = new
+                    if s not in queued:
+                        queued.add(s)
+                        work.append(s)
+        return got
+
+    def _written_in(self) -> dict:
+        """{block: the registers live into it that a row on some way there writes, as a
+        mask}, less the blocks with none. More than `_quiet_at` has, since a printed raw
+        line's writes count, and worked out from masks liveness has made already."""
+        livein, (made, blocks) = self._livein, (self._made, self.blocks)
+        for a, regs in self.cut_writes.items():
+            b = max((b for b in blocks if b <= a), default=None)
+            if b is not None:
+                made[b] |= _reg_mask(regs)
+        out, work = dict(made), sorted(blocks, reverse=True)
+        into = dict.fromkeys(blocks, 0)
+        while work:
+            b = work.pop()
+            m = out[b]
+            for s in blocks[b].succ:
+                if s in into and m & ~into[s]:
+                    into[s] |= m
+                    if m & ~out[s]:
+                        out[s] |= m
+                        work.append(s)
+        got = self._come_in = {b: m & livein[b] for b, m in into.items()
+                               if m & livein.get(b, 0)}
+        return got
+
+    def _quiet_at(self, addr, ways=None) -> int:
+        """The registers whose last write on some way into the block at `addr` no raw line
+        shows (`_silent`), as a mask: spelled as itself there, such a register would read
+        as the value the function came in with. Until a walk has shown which rows print
+        raw it is every register written on the way. `ways` are the blocks to ask, or None
+        for every way in.
+
+        Nothing is asked at a proven entry, nor at the entry callers come in at past a
+        monomorphic one, which bring the register itself (#278). A slow path cut from the
+        text is no way in: what its stub writes counts where its check was
+        (`cut_writes`)."""
+        if addr in self.roots or addr == self.unseen:
+            return 0
+        got = self._quiet_out
+        if got is None:
+            got = self._quiet_out = (
+                self._silent_out or self._silent_pass(self.shown_rows or {}))
+        if ways is None:
+            ways, unled = self._preds.get(addr, ()), self._unled()
+            ways = [b for b in ways if b not in self.slow_paths
+                    and (b not in unled or addr in unled)]
+        return _or_all(got.get(b, 0) for b in ways)
+
+    def _own_no_more(self, addr, st: State, want: int, again=False) -> None:
+        """Let no register of `want` (`_written_in`) that the block at `addr` goes on to
+        read say the value the function came in with where a row on the way here wrote it
+        and no line says so (`_quiet_at`).
+
+        Each rule that gives a value up leaves the register as itself, and most see to
+        what that then says: a label names it (`_join_unproved`), a loop carries it, a
+        call names what it left. This is the end of that line, asked at every block of
+        every register still bare there, so one that any of them missed reads as a value
+        nobody knows and never as a wrong one.
+
+        A block that leads nowhere may be printed once for each way into it (`again`), or
+        under some of them with copies for the others (`_throws_in_place`). Only the ways
+        the walk came by are asked about there.
+
+        The first walk records the pairs and leaves them bare, as `_join_unproved` does:
+        only the walk after it knows which rows print raw."""
+        held, left, bare = st.reg, st.opaque | st.stale, []
+        for r in _mask_regs(want):
+            v = held.get(r)
+            if (v is None or v.text == r and not v.smi and v is not _came_in(r)
+                    and v is not _line_says(r)) and r not in left and (
+                    r not in _SPECIAL):
+                bare.append(r)
+        if not bare:
+            return
+        ways = None
+        if again or not self.blocks[addr].succ and addr not in self.labels:
+            ways = st.ways()
+            if isinstance(ways, int):
+                ways = (ways,)
+        want = _reg_mask(bare) & self._quiet_at(addr, ways)
+        if want & _ALL_FPU:
+            want = self._join_live(addr, want)
+        for r in sorted(_mask_regs(want)) if want else ():
+            if r not in held and st.fpview and st.peek(r).text != r:
+                continue
+            if self.spell_lost:
+                self._bind_lost(addr, r, st)
+            else:
+                self.bare_in.add((addr, r))
 
     def _loop_blocks(self, header) -> frozenset:
         """The blocks the loop at `header` prints in its own body, outside any loop
@@ -16631,9 +16824,16 @@ class Lifter:
         bit = _reg_mask((r,))
         return not srcs or any(reach.get(b, bit) & bit for b in srcs)
 
-    def _lift_block(self, addr, st: State):
-        """Return (lines, falls_through) for one basic block, mutating `st`."""
+    def _lift_block(self, addr, st: State, again=False):
+        """Return (lines, falls_through) for one basic block, mutating `st`. `again` is
+        whether this is a copy of the block, printed where the walk came to it."""
         blk = self.blocks[addr]
+        want = (self._written_in() if self._come_in is None
+                else self._come_in).get(addr, 0)
+        if want:
+            self._own_no_more(addr, st, want, again)
+        if self._pushed:
+            self._pushed, self._put_back = {}, {}
         self._order.append(addr)
         self._flags = self._flags_in(addr, st)
         # Both are claims about consecutive instructions, which a branch breaks.
@@ -17783,7 +17983,9 @@ class Lifter:
                 # row anchors is dropped there as at the label. If it were kept, a loop
                 # whose names the walk cannot trust (#505) would read it on every trip,
                 # where the CPU reloads the value.
-                if s[1] in self.idle_backs:
+                # Not in a section no entry reaches, where nothing dominates and every
+                # name would go: the row before this one is the only way in that prints.
+                if s[1] in self.idle_backs and s[1] not in self._unled():
                     _forget_temps(st, lambda k: self._unset_at(k, s[1]))
                 label(s[1])
                 if not alive:
@@ -18138,7 +18340,7 @@ class Lifter:
                 if self._carrying:
                     self._note_goto(s[1])
                     self._left_behind(st, s[1])
-                blines, _bfalls = self._lift_block(s[1], st)
+                blines, _bfalls = self._lift_block(s[1], st, True)
                 out.extend(pad + ln for ln in blines)
                 falls = alive = False
             elif kind == "goto":
@@ -18680,6 +18882,15 @@ class Lifter:
             # the occurrences this function created.
             sub = {names[r]: init[r].text for r in drop}
             pat = re.compile(r"\b(" + "|".join(map(re.escape, sub)) + r")\b")
+            # What another register came in with may spell a lost one as well, a copy made
+            # between the two loops, and the lines read it here for the first time (#769).
+            lost = st.opaque | st.stale
+            if lost and (hit := [n for n, text in sub.items() if any(
+                    canon(x) in lost for x in _REG_RE.findall(text))]):
+                body = "\n".join(blines + tail)
+                for n in hit:
+                    if re.search(rf"\b{n}\b", body):
+                        self._lost_text(sub[n], lost)
             blines = [_no_self_holds(pat.sub(lambda m: sub[m.group(1)], ln))
                       for ln in blines]
             tail = [pat.sub(lambda m: sub[m.group(1)], ln) for ln in tail]
@@ -22127,6 +22338,14 @@ def _forget_temps(st: State, gone) -> None:
 _TMP_NUM_RE = re.compile(r"\bt(\d+)\b")
 
 
+def _same_pointer(op: str) -> bool:
+    """Whether the `add` of `op` makes a compressed pointer whole in the register that
+    holds it, `add x1, x1, x28, lsl #32`: it reads as the same value after."""
+    ops = _split_ops(op)
+    return (len(ops) > 2 and _T.roles.get(canon(ops[2])) == "HEAP"
+            and canon(ops[0]) == canon(ops[1]))
+
+
 #: Where the numbers of the values `_join_unproved` lost start: apart from `State`'s, so
 #: one says nothing about how the other temps are numbered; `_name_unknown` renames it.
 _LOST_FIRST = 10 ** 9
@@ -24375,6 +24594,10 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     join_phi = {j: rs for j, rs in join_phi.items() if rs}
     spell[0] = True
     bare = {r for _j, r in lifter.join_bare - loud}
+    if lifter.bare_in:
+        lifter.shown_rows, lifter._quiet_out = lifter._shown_rows, None
+        bare |= {r for b, r in lifter.bare_in
+                 if lifter._quiet_at(b) & _reg_mask((r,))}
     if bare:
         bare &= {canon(r) for ln in lines for r in _REG_RE.findall(ln)}
     moved = None

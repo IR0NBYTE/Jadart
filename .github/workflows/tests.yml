@@ -117,6 +117,16 @@ jobs:
           done
           python tools/cfgcheck.py --synthetic
 
+      # A bare `x3` says the value the function came in with. One that a row wrote and no
+      # line shows was found by hand, by a user or by a lucky seed about forty times, each
+      # in another path of the lifter. This asks it of every one printed.
+      - name: every register printed bare is the one it names
+        if: matrix.python == '3.13'
+        run: |
+          python tools/regcheck.py tests/fixtures/clean/lib/arm64-v8a/libapp.so \
+                                   tests/fixtures/obf/lib/arm64-v8a/libapp.so \
+                                   tests/fixtures/clean-x64/lib/x86_64/libapp.so
+
       # Python randomises string hashing per process, and a set of register names iterated
       # in hash order has already shipped here once: two runs over the same binary named
       # the same values differently, about one run in five. Repeating a run inside ONE

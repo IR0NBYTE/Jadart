@@ -1724,12 +1724,13 @@ _THROWS_505 = "LT1:\nbl THROW\nLT2:\nbl THROW\n"
 
 
 def _named_505(got, reg=5):
-    """Whether the loop of `_COUNT_505` reads its two names, and not the registers as
-    it did under the label in it before #505. It reads one or the other. The label,
+    """Whether the loop of `_COUNT_505` reads its two names, and not a register nobody
+    knows, as it does where a name can't be kept. It reads one or the other. The label,
     which its check's slow path laid out after the throw jumped back to, is gone
     (#423)."""
     named = ["if (t0 >= x19) break;", "t0 += 1;", "t1 += 3;"]
-    bare = [f"if (x{reg} >= x19) {{", f"t0 = x{reg} + 1;", "t1 = x6 + 3;"]
+    bare = [f"if (x{reg}_unknown >= x19) {{", f"t0 = x{reg}_unknown + 1;",
+            "t1 = x6_unknown + 3;"]
     at = got.index("while (true) {")
     assert got[at - 2:at + 1] == ["var t0 = 0;", "var t1 = 0;", "while (true) {"], got
     assert not got[at + 1].startswith("L_0x"), got
@@ -1808,6 +1809,39 @@ def test_a_loop_count_past_a_type_testing_stub_reads_a_name_no_row_sets():
                               "t0 = x5_unknown + 1;", "t1 = x6_unknown;"], got
 
 
+def test_a_loop_in_a_handler_counts_past_its_stack_check():
+    """A counting loop in a section no edge reaches, a catch handler, whose stack check
+    has its slow path after a throw of the body. The names a loop holds were dropped at
+    the row that path comes back to unless a block that dominates the row sets them, and
+    nothing dominates a row no entry reaches. So it printed `if (x5 < x19) {` and `goto`,
+    with neither register ever set: a loop that never moves on, and `return x6 + x5;`."""
+    got = _lift_485(_checks_485(
+        "cbz x3, LT\nmov x0, x1\nret\nLH:\nmov x5, #0\nmov x6, x2\nL1:\nCHECK\n"
+        "cmp x5, x19\nb.ge LX\nadd x5, x5, #1\nadd x6, x6, #3\nb L1\nLX:\n"
+        "add x0, x6, x5\nret\nLT:\nbl THROW\n"))
+    at = got.index("L_0x1014:")
+    assert got[at - 2:] == ["t0 = 0;", "t1 = x2;", "L_0x1014:", "if (t0 < x19) {",
+                            "t0 += 1;", "t1 += 3;", "goto L_0x1014;", "}",
+                            "return t1 + t0;"], got
+
+
+def test_a_copy_of_what_a_loop_left_is_still_known_in_the_next_loop():
+    """The first loop leaves x5's value in x0, x0 is copied to x5, and the second loop
+    writes x0 and puts x5 back as it was. The second loop's name for x5 goes, as no trip
+    changes it, and the text it came in with stood in its lines: `t3 + x0[t2]`, where x0
+    is an argument nobody passed. Only a register spelled as itself was put on record
+    there, so no walk had the first loop carry x0 (#769)."""
+    got = _lift_485(_checks_485(
+        "cbz x9, LT\nldur x0, [x2, #0xf]\nstur x0, [x29, #-0x48]\nmov x6, #0\nL1:\n"
+        "CHECK\ncmp x6, x3\nb.ge LX\nldur x5, [x29, #-0x48]\nadd x6, x6, #1\n"
+        "mov x0, x5\nb L1\nLX:\nmov x5, x0\nmov x6, #0\nmov x7, #0\nL2:\nCHECK\n"
+        "cmp x6, #9\nb.ge LY\nmov x0, x4\nldr x1, [x5, x6, lsl #3]\nadd x7, x7, x1\n"
+        "add x6, x6, #1\nmov x8, x5\nmov x5, #0\nmov x5, x8\nb L2\nLY:\nmov x0, x7\n"
+        "ret\nLT:\nbl THROW\n"))
+    assert "var t0 = x2.field_0x10;" in got and "t0 = x2.field_0x10;" in got, got
+    assert "var t5 = t4 + t0[t3];" in got, got
+
+
 @_gotos_kept
 def test_guard_a_loop_by_an_if_arm_that_runs_on_past_a_throw_reads_registers():
     """A guard (#505). An arm of an `if` throws, and a label under the throw starts
@@ -1817,15 +1851,17 @@ def test_guard_a_loop_by_an_if_arm_that_runs_on_past_a_throw_reads_registers():
     then dropped by the loop itself, which carried nothing: `if (x19 != 0) {` and
     `return 0 + x19;`, wrong on an arm64 CPU in 36 of 40 states. With the `if` after
     the loop and under a label, the rows after it read the loop's name for a register
-    the arm set: wrong in 5 of 40. Either way the registers are read as before. The
+    the arm set: wrong in 5 of 40. Either way no name of the loop's is read there. The
     label the check's slow path printed is gone, and the names go at its row all the
-    same (#423)."""
+    same (#423). What is left past it is no value the function came in with, which a
+    bare register would say, so it reads as one nobody knows."""
     src = ("mov x5, x19\nmov x6, #0\ncbz x20, LT0\nL1:\nCHECK\ncbz x5, LX\n" + _ARMS_505
            + "b L1\nLX:\nadd x0, x6, x5\nret\nLT0:\nbl THROW\n" + _THROWS_505)
     got = _lift_485(_checks_485(src))
-    assert got[1:4] == ["var t0 = x19;", "var t1 = 0;", "while (true) {"], got
-    assert got[4] == "if (x5 != 0) {" and got.count("if (x5 == x25) {") == 2, got
-    assert got.count("t0 = x5;") == 2 and "return t1 + t0;" in got, got
+    assert got[3:6] == ["var t0 = x19;", "var t1 = 0;", "while (true) {"], got
+    assert got[6] == "if (x5_unknown != 0) {", got
+    assert got.count("if (x5_unknown == x25) {") == 2, got
+    assert got.count("t0 = x5_unknown;") == 2 and "return t1 + t0;" in got, got
     after = "tbnz w23, #3, LK\n" + _ARMS_505 + "LK:\n"
     got = _lift_485(_checks_485(_count_505(after=after) + _THROWS_505))
     assert not _named_505(got) and got.count("if (t0 == x25) {") == 2, got

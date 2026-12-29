@@ -2343,6 +2343,50 @@ def _pool_call(rows, slots=None, pool=None):
     return [ln.strip() for ln in lift_function(ann, pool, allocs=allocs)]
 
 
+def _converted(pops=("x1, x2", "q0, q1"), stub="DoubleToInteger"):
+    """Tier 3 of a double made an int, `d0.floor()`, with x1, x2, d0 and d1 = 2.0 saved
+    round the call its slow path makes, and all four read after it."""
+    from jadart.expr import lift_function
+    from jadart.fields import AllocLayout
+    size = {"x": 0x10, "q": 0x20}
+    rows = [("fmov", "d1, #2.0"), ("fcmp", "d0, d0"), ("b.vs", "#0x34"),
+            ("fcvtms", "x3, d0"), ("asr", "x16, x3, #0x1e"),
+            ("cmp", "x16, x3, asr #63"), ("b.ne", "#0x34"), ("lsl", "x3, x3, #1"),
+            ("stur", "d1, [x2, #7]"), ("stur", "d0, [x2, #15]"),
+            ("stur", "x3, [x2, #0x17]"), ("mov", "x0, x1"), ("ret", ""),
+            ("stp", "q0, q1, [x15, #-0x20]!"), ("stp", "x1, x2, [x15, #-0x10]!"),
+            ("fmov", "d0, d1"), ("mov", "x0, #0x46"), ("ldr", "x30, [x27, #0x20]"),
+            ("ldur", "x30, [x30, #7]"), ("blr", "x30"), ("mov", "x3, x0"),
+            *(("ldp", f"{p}, [x15], #{size[p[0]]:#x}") for p in pops), ("b", "#0x20")]
+    allocs = AllocLayout()
+    allocs.stub_slots = {0x20: stub}
+    return [ln.strip() for ln in lift_function(
+        [(i * 4, mn, op, "") for i, (mn, op) in enumerate(rows)], None, allocs=allocs)]
+
+
+def test_a_value_saved_round_a_conversion_s_call_is_what_it_was():
+    """The slow path of a double made an int saves the live registers, calls
+    DoubleToInteger through the pool and puts them back (DoubleToIntegerSlowPath,
+    il_arm64.cc). It loads the call over d0 and x0 after saving them, so the pops were
+    read as loads of unknown words: `x2.field_0x8 = d1;`, the d1 the function came in
+    with, for a store of 2.0, and `t7 = SP.field_0x0` for x1."""
+    got = _converted()
+    assert got[-4:] == ["x2.field_0x8 = 2.0;", "x2.field_0x10 = d0;",
+                        "x2.field_0x18 = t1;", "return x1;"], got
+    assert not any("SP" in ln or "_unknown" in ln for ln in got), got
+
+
+def test_guard_only_a_pop_that_mirrors_its_push_past_such_a_stub_gives_a_value_back():
+    """A pop into other registers than were pushed gives back something else, and a stub
+    that runs code of the program may write the fields a saved value reads. Neither puts
+    back what was there before."""
+    got = _converted(pops=("x2, x1", "q0, q1"))
+    assert "x2.field_0x8 = 2.0;" not in got and "return x1;" not in got, got
+    got = _converted(stub="Await")
+    assert "x2.field_0x8 = 2.0;" not in got and "return x1;" not in got, got
+    assert not any(re.search(r"= d[01];", ln) for ln in got), got
+
+
 def test_a_stub_called_through_its_code_in_the_pool_prints_its_name():
     # `pool_0x2650.field_0x8(...)` was a stub the snapshot names: the pool slot holds
     # its Code and the call goes through the word at 7, the entry point.

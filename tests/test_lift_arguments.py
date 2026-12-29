@@ -1610,19 +1610,20 @@ def test_what_a_callee_hands_on_does_not_hang_on_which_call_was_lifted_first():
 
 def test_guard_a_register_a_way_back_hands_on_lost_is_not_the_entry_s():
     """A guard (#504). The goto back to the loop's head hands x19 on with no value any
-    walk names, so the head's join names nothing for it. Dropped to bare there, the
-    count would start from the x19 the function came in with, where an arm64 CPU
-    counts down from x3 & 3, and 8 of 24 entry states disagreed. It kept what the way
-    the walk falls in by holds, `x3 & 3`, which was right on the first trip alone: the
-    goto back ran the line again and the count started over. Nobody knows it there, and
-    the text says so (#589)."""
+    walk names. Dropped to bare at the head, the count would start from the x19 the
+    function came in with, where an arm64 CPU counts down from x3 & 3, and 8 of 24
+    entry states disagreed. With `x3 & 3` read under the label, the goto back ran the
+    line again and the count started over (#589). The way in from the entry sets the
+    label's name to it above the label, and the goto sets it to a value nobody knows."""
     got = _lift_485("and x19, x3, #3\nL3:\ncbz x19, L4\nsub x19, x19, #1\nL5:\n"
                     "cbz x25, L6\ncbz x23, L8\nbl CALL\ncbnz x0, L2\nb L4\nL8:\n"
                     "tbz w25, #1, L2\nb L5\nL6:\nb L3\nL4:\nret\nL2:\nmov x0, x3\n")
-    assert got[got.index("while (true) {") - 1] == "var t0 = x19_unknown;", got
+    assert got[got.index("while (true) {") - 3:][:3] == [
+        "t0 = x3 & 3;", "L_0x1004:", "var t1 = t0;"], got
+    assert got[-2:] == ["t0 = x19_unknown;", "goto L_0x1004;"], got
     assert "var x19_unknown;" in got
     assert not any(re.search(r"\bx19\b", ln) for ln in got), got
-    assert not any("x3 & 3" in ln for ln in got), got
+    assert sum("x3 & 3" in ln for ln in got) == 1, got
 
 
 def test_receiver_against_argument_reads_whole():
