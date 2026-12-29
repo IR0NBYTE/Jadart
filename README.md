@@ -57,9 +57,9 @@ python3 -m pip install '.[disasm]'
 reads machine code needs. Without it `info`, `classes`, `libraries`, `strings` and
 `verify` still work. Jadart is not on PyPI.
 
-This installs the `main` branch, which is ahead of release 1.5.0: the
-[changelog](CHANGELOG.md) lists the difference under Unreleased. Releases up to 1.5.0
-install with `pip install './framework[disasm]'`, a command that still works here.
+This installs the `main` branch. For the last release, run `git checkout v1.6.0` before
+the install; the [changelog](CHANGELOG.md) says what each one changed. Releases up to
+1.5.0 install with `pip install './framework[disasm]'`, a command that still works here.
 
 ## Quick start
 

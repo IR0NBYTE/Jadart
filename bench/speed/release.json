@@ -1,12 +1,12 @@
 {
-  "jadart": "1.5.0",
+  "jadart": "1.6.0",
   "python": "3.14.7",
   "machine": {
     "cpu": "Apple M4 Max",
     "arch": "arm64",
     "system": "Darwin 25.6.0"
   },
-  "taken": "2026-12-15",
+  "taken": "2026-12-30",
   "repetitions": 7,
   "fixtures_mb": {
     "clean": 3.1,
@@ -15,43 +15,43 @@
   "workloads": {
     "info": {
       "doc": "header and epoch only",
-      "median_s": 0.048,
-      "peak_rss_mb": 28.5
+      "median_s": 0.106,
+      "peak_rss_mb": 47.9
     },
     "classes": {
       "doc": "Tier 0 skeleton (snapshot layer only)",
-      "median_s": 0.128,
-      "peak_rss_mb": 47.2
+      "median_s": 0.148,
+      "peak_rss_mb": 60.4
     },
     "strings": {
       "doc": "the identifier pool",
       "median_s": 0.111,
-      "peak_rss_mb": 42.4
+      "peak_rss_mb": 47.8
     },
     "functions": {
       "doc": "the call graph over the whole image",
-      "median_s": 0.594,
-      "peak_rss_mb": 77.6
+      "median_s": 0.597,
+      "peak_rss_mb": 87.5
     },
     "xrefs": {
       "doc": "who loads this string",
-      "median_s": 0.187,
-      "peak_rss_mb": 57.4
+      "median_s": 0.191,
+      "peak_rss_mb": 64.3
     },
     "export": {
       "doc": "Tier 3 source tree for the whole binary",
-      "median_s": 4.72,
-      "peak_rss_mb": 79.8
+      "median_s": 3.919,
+      "peak_rss_mb": 87.5
     },
     "exportobf": {
       "doc": "the same on an --obfuscate build",
-      "median_s": 4.253,
-      "peak_rss_mb": 67.0
+      "median_s": 3.431,
+      "peak_rss_mb": 73.7
     },
     "lift": {
       "doc": "Tier 3 for every code range, digest included",
-      "median_s": 23.731,
-      "peak_rss_mb": 112.7
+      "median_s": 21.289,
+      "peak_rss_mb": 122.7
     }
   }
 }

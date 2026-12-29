@@ -78,7 +78,7 @@ from .source import open_source as _resolve
 #: shape of `--json`, and the names in `__all__`. Everything under `jadart.*` is
 #: implementation. A new format epoch is a minor release, since it only adds binaries that
 #: parse. ../../CHANGELOG.md is the record, and a test pins the two together.
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 __all__ = [
     "header", "program", "verify", "export", "decompile", "strings", "selectors",
