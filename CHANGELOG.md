@@ -13,6 +13,24 @@ recovered, so compare two exports only when the same version made both.
 
 ## Unreleased
 
+### What a script has to change
+
+No command, option or exported name is gone. These answer differently from 1.5.0:
+
+- `export` into a folder that holds an export exits with 2 and wants `--replace`.
+  `jadart.export()` raises `InputError` there and wants `replace=True` (#595).
+- `lift` and `disasm` of a name that more than 8 functions carry exit with 1 and list
+  them; `--all` prints every one. `decompile` of a name that two classes have exits with
+  1 too, and `-l` picks one. All printed something and exited with 0 (#673, #728).
+- `strings -g PATTERN` exits with 1 where nothing matches. It exited with 0 (#732).
+- `lift`, `disasm`, `xrefs` and `diff` exit with 2 on a build they do not read. They
+  exited with 1 (#657).
+- With `-j`, a command line that is refused is a JSON document (#662).
+- A signature file made by 1.5.0 still names functions. It has to be built again to
+  name classes and arguments too (#681).
+- A command leaves tables under `~/.cache/jadart` that hold names, strings and code of
+  the app. `JADART_CACHE=0` keeps nothing (#739).
+
 ### Added
 
 - Tier 3 reads x86_64: `lift`, `decompile`, `export` and `ffi` print pseudo code for an
@@ -114,8 +132,12 @@ recovered, so compare two exports only when the same version made both.
 - A call that never returns prints as a throw (#594, #688).
 - A `goto` that leaves the statement around it prints as `break L;`, with the label on
   the statement as Dart has it. That is about one in seven on the test app (#715).
-- Tier 3 takes about 9% less CPU than 1.5.0 and prints the same (#596), and `lift` of
-  one function takes about 36% fewer CPU cycles (#656).
+- `export` of the test app takes about 11% fewer CPU instructions than 1.5.0 (#596).
+- The first command on a binary does more than in 1.5.0. `lift` of one function takes
+  about 40% more CPU instructions on the test app, because a call through the dispatch
+  table lists its arguments now (#571), and `info` reads the whole snapshot to say
+  whether the build is obfuscated (#694): 0.3 s of CPU on the test app where it took
+  0.1 s. Later commands read the cache, all but `info`.
 - `lift`, `disasm`, `xrefs` and `diff` exit with 2 on a build they do not read, as every
   other command does. They exited with 1 (#657).
 - A build from a Dart release that is not read is refused with the name of the release
@@ -242,6 +264,8 @@ recovered, so compare two exports only when the same version made both.
 - An object allocated in line is named as `new` of its class (#576, #577), and a closure
   made after a loop names its context (#692).
 - `summary.txt` of an `export --dart` says how much of the tree is kept as text (#602).
+- `export --dart` and `lift --dart` spell the function of a const closure, `&lerp`, as
+  one name, `$and$lerp`. Dart could not parse the file that held one.
 - `tools/bench.py --check` no longer fails on machine load (#603).
 - A store to a frame slot prints where a line has already set the slot and the text
   reads it afterwards. A store through a pointer to the slot printed, `(FP - 32).field_0x0
@@ -250,6 +274,9 @@ recovered, so compare two exports only when the same version made both.
   stored as half of its word, `(FP - 32).field_0x0.toUnsigned(32)`: the plain spelling
   read or set all eight (#760).
 - x86_64: `lea` of a number into a 32 bit register is not sign extended to 64 bits.
+- x86_64: a double kept in a register over the slow path of an allocation has its value
+  after it, where two or more were kept at once. It printed a name that no line sets,
+  261 times in the two test apps.
 - Without capstone, the first refused `lift` is no longer held in memory for as long as
   the process runs (#657).
 

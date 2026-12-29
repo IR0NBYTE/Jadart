@@ -73,8 +73,9 @@ starting, hashing the binary, and reading the tables back. The cache of this app
 | `strings -g` | 0.68 s | 0.16 s |
 | `info` | 0.05 s | 0.07 s |
 
-The table was measured on release 1.5.0. `lift` of one function has taken about 36%
-fewer CPU cycles on its own since (#656).
+The table was measured on release 1.5.0. On its own, with no cache, `lift` of one
+function takes about 40% more CPU instructions since, on the test app: a call through
+the dispatch table lists its arguments now (#571).
 
 The first command that needs a table builds it, at the cost it has on its own; the server
 keeps it for the next. About 0.07 s of every served call is the client starting and

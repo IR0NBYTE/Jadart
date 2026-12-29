@@ -110,6 +110,7 @@ editor or a script built on a Dart parser can read it.
 | `const C{f: v}` | `const C(f: v)` | a constant object |
 | `const C{...}` | `const C(more)` | a constant object cut for length |
 | `C.(a)` | `C.new(a)` | the unnamed constructor |
+| `&f` | `$and$f` | the function of a const closure |
 | `x;` in a class | `var x;` | a field |
 | `f();  // no code` | `external f();  // no code` | a function with no body |
 

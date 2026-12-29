@@ -3,6 +3,7 @@ import os
 import pickle
 import stat
 import sys
+import threading
 
 import pytest
 
@@ -313,6 +314,15 @@ def test_a_file_or_directory_another_user_could_write_is_not_read(cache):
     assert store.hits == 0 and again["strings"] == got["strings"]
     # the link is replaced by a file, not written through
     assert not path.is_symlink() and real.exists()
+    # a pipe there is not read either, and nobody waits for the other end of it
+    path.unlink()
+    os.mkfifo(path)
+    done = threading.Event()
+    asked = []
+    threading.Thread(target=lambda: (asked.append(ask()[0].hits), done.set()),
+                     daemon=True).start()
+    assert done.wait(60) and asked == [0], "a pipe in the cache held the command"
+    assert path.is_file()
     for d in (path.parent, cache):
         os.chmod(d, 0o777)
         assert ask()[0].hits == 0

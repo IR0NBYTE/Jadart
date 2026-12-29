@@ -1615,6 +1615,46 @@ def test_x64_tier_three_reads_the_fixture_in_x86_64s_own_names():
     assert [c["name"] for f in got for c in f["calls"]] == ["=="], got
 
 
+def test_x64_every_fpu_register_a_slow_path_saves_comes_back():
+    """The slow path of an allocation keeps every live FPU register round its call:
+    `sub rsp, 0x20; movups [rsp], xmm0; movups [rsp + 0x10], xmm1`, and the same back.
+    One register was followed and two or more were not, so a double read after it was a
+    name no line sets, `var t16; ... t15 = t16;`: 261 reads in the two test apps."""
+    _needs_capstone()
+    import re
+    from jadart import x64lift
+    save = {1: "4883ec10 0f110424", 2: "4883ec20 0f110424 0f114c2410",
+            3: "4883ec30 0f110424 0f114c2410 0f11542420"}
+    back = {1: "0f100424 4883c410", 2: "0f100424 0f104c2410 4883c420",
+            3: "0f100424 0f104c2410 0f10542420 4883c430"}
+
+    def rows(code):
+        return [(r[1], r[2]) for r in x64lift.translate(_x64_ann(code)[0])]
+
+    for k in (1, 2, 3):
+        got = rows("554889e5" + save[k] + "ffd0" + back[k] + "5dc3")
+        assert [r for r in got if r[1].startswith("q")] == [
+            ("str", f"q{x}, [x15, #-0x10]!") for x in reversed(range(k))] + [
+            ("ldr", f"q{x}, [x15], #0x10") for x in range(k)], (k, got)
+    # A run that leaves a hole, or takes back more than it read, is not that.
+    for code in (save[2].replace("0f114c2410", "0f114c2418"),
+                 save[2].replace("4883ec20", "4883ec30")):
+        assert not [r for r in rows("554889e5" + code + "ffd04889ec5dc3")
+                    if r[0] == "str" and r[1].endswith("[x15, #-0x10]!")], code
+
+    import contextlib
+    import io
+    from jadart import cli
+    _x64_fixture()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["lift", CLEAN_X64, "0x276414"]) == 0
+    text = out.getvalue()
+    assert text.count(".field_0x8 = t") == 2, text
+    for t in re.findall(r"= (t\d+);", text):
+        assert re.search(rf"\b{t} = ", text), (t, text)
+
+
 def test_x64_what_reads_only_arm64_still_refuses_by_name():
     """`diff` compares arm64 words and `hook` writes a script for arm64's calling
     convention. Tier 3 on x86_64 changes neither, and both say so (#589)."""
