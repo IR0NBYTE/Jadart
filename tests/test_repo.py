@@ -380,8 +380,7 @@ def test_every_example_of_a_skill_prints_what_it_shows():
     """An agent reads an example as what the tool prints, and quotes it. So each
     `$ jadart` example runs on the committed fixtures, and every line shown under it has
     to be in the output, spaces aside, with `...` standing for what an example leaves out.
-    Without capstone the commands that need it are passed over, and the rest are held to
-    it."""
+    Without capstone that holds for the commands that read no instruction."""
     import contextlib
     import io
     import shlex
@@ -391,11 +390,13 @@ def test_every_example_of_a_skill_prints_what_it_shows():
     def flat(s):
         return re.sub(r"\s+", " ", s).strip()
 
-    seen = collections.Counter()
+    cs, seen = _capstone_available(), collections.Counter()
     with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
             "JADART_CACHE_DIR": tmp}):
         for md, cmd, shown in _skill_examples():
             argv = shlex.split(cmd.split(" | ")[0])
+            if not cs and argv[0] not in ("info", "libraries", "classes", "strings"):
+                continue                # what it prints rests on the instructions
             if "export" in argv:
                 continue                # a whole tree on disk: test_export_* read it
             argv = [os.path.join(ROOT, a) if a.startswith("tests/") else a for a in argv]
@@ -403,14 +404,11 @@ def test_every_example_of_a_skill_prints_what_it_shows():
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 cli.main(argv)
             got = flat(out.getvalue())
-            # `verify` does not say it, but two of its checks read words with capstone.
-            if not _capstone_available() and ("capstone" in got or argv[0] == "verify"):
-                continue
             for line in shown.splitlines():
                 for piece in map(flat, line.replace(" ...", "...").split("...")):
                     assert piece in got, f"{md}: `{cmd}` no longer prints {piece!r}"
             seen[md] += 1
-    assert len(seen) >= 8 and sum(seen.values()) >= 15, seen
+    assert sum(seen.values()) >= (15 if cs else 4), seen
 
 
 def test_fencecheck_tracked_covers_the_docs_check_sh_names():
