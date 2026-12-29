@@ -403,7 +403,8 @@ def test_every_example_of_a_skill_prints_what_it_shows():
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 cli.main(argv)
             got = flat(out.getvalue())
-            if not _capstone_available() and "capstone" in got:
+            # `verify` does not say it, but two of its checks read words with capstone.
+            if not _capstone_available() and ("capstone" in got or argv[0] == "verify"):
                 continue
             for line in shown.splitlines():
                 for piece in map(flat, line.replace(" ...", "...").split("...")):
