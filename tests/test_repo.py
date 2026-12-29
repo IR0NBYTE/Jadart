@@ -378,9 +378,10 @@ def _skill_examples():
 
 def test_every_example_of_a_skill_prints_what_it_shows():
     """An agent reads an example as what the tool prints, and quotes it. So each
-    `$ jadart` example runs on the committed fixtures, and every line shown under it has to be in the
-    output, spaces aside, with `...` standing for what an example leaves out. Without
-    capstone the commands that need it are passed over, and the rest are held to it."""
+    `$ jadart` example runs on the committed fixtures, and every line shown under it has
+    to be in the output, spaces aside, with `...` standing for what an example leaves out.
+    Without capstone the commands that need it are passed over, and the rest are held to
+    it."""
     import contextlib
     import io
     import shlex
