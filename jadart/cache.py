@@ -60,6 +60,10 @@ _LOCK = "writer.lock"
 #: removes: a binary's directory, and in it a table, a table half written, the lock.
 _OUR_DIR = re.compile(r"[0-9a-f]{32}-[0-9a-f]{16}")
 _OUR_FILE = re.compile(r"[0-9a-f]{32}\.tbl(\.[0-9]+\.tmp)?|writer\.lock")
+#: How a table is opened to be read: through no link, and without waiting where a pipe
+#: stands in its place.
+_READ = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+         | getattr(os, "O_CLOEXEC", 0))
 #: A process that outlives its command to write gives up after this long, and a lock
 #: older than _STALE_SECONDS belongs to one that was killed.
 WRITE_SECONDS = 300
@@ -420,8 +424,7 @@ class Store:
         if self._home(False) is None:
             raise Miss("no cache directory")
         try:
-            fd = os.open(self._file(key), os.O_RDONLY | os.O_NOFOLLOW
-                         | getattr(os, "O_CLOEXEC", 0))
+            fd = os.open(self._file(key), _READ)
         except OSError:
             raise Miss("no file") from None
         with open(fd, "rb") as fh:
@@ -713,7 +716,7 @@ class Store:
             # Another command wrote the same bytes meanwhile: its file will do, and
             # the files built on it stay good. Every byte is compared, since a
             # damaged file keeps its seal.
-            with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:
+            with open(os.open(path, _READ), "rb") as fh:
                 st = os.fstat(fh.fileno())
                 if (_mine(st, stat.S_ISREG)
                         and st.st_size == len(_MAGIC) + 32 + len(payload)

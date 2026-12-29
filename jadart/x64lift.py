@@ -1926,23 +1926,48 @@ class _Tr:
         self.put("b.ls", to=self._target(i + 1))
         return 2
 
+    def _fpu_run(self, i, saves: bool):
+        """The FPU registers a run of `movups` rows from row `i` on saves to
+        [rsp], [rsp + 0x10] and up, or restores from there: the lowest first, as the
+        assembler writes them. No jump comes in past the first row of the whole."""
+        out = []
+        while i + len(out) < self.n and self.ann[i + len(out)][1] == "movups":
+            if (out or saves) and i + len(out) in self.leaders:
+                break
+            ops = self.ops[i + len(out)]
+            at = f"xmmword ptr [rsp + {16 * len(out):#x}]" if out else "xmmword ptr [rsp]"
+            if len(ops) != 2 or ops[0 if saves else 1] != at:
+                break
+            x = self._x(ops[1 if saves else 0])
+            if x is None or x in out:
+                break
+            out.append(x)
+        return out
+
     def _d_save(self, i):
-        """A whole FPU register pushed, `sub rsp, 0x10; movups [rsp], x`."""
-        if (self.ops[i] != ["rsp", "0x10"] or self.wants.get(i) or self.frame[i] < 0
-                or not self._is(i, 1, "movups", "xmmword ptr [rsp]", None)):
+        """Whole FPU registers pushed, `sub rsp, 0x20; movups [rsp], x; movups
+        [rsp + 0x10], y`: the slow path of an allocation keeps every live one so."""
+        if (self.ops[i][0] != "rsp" or self.wants.get(i) or self.frame[i] < 0
+                or i + 1 >= self.n):
             return 0
-        self.put("str", f"q{self._x(self.ops[i + 1][1])}, [x15, #-0x10]!")
-        return 2
+        regs = self._fpu_run(i + 1, True)
+        if not regs or self.ops[i][1] != f"{16 * len(regs):#x}":
+            return 0
+        for x in reversed(regs):
+            self.put("str", f"q{x}, [x15, #-0x10]!")
+        return 1 + len(regs)
 
     def _d_restore(self, i):
-        """A whole FPU register popped, `movups x, [rsp]; add rsp, 0x10`."""
-        d = self._x(self.ops[i][0])
-        if (d is None or self.ops[i][1] != "xmmword ptr [rsp]"
-                or self.frame[i] < 0 or not self._is(i, 1, "add", "rsp", "0x10")
-                or self.wants.get(i + 1)):
+        """Whole FPU registers popped, `movups x, [rsp]; movups y, [rsp + 0x10];
+        add rsp, 0x20`."""
+        regs = self._fpu_run(i, False)
+        k = len(regs)
+        if (not k or self.frame[i] < 0 or self.wants.get(i + k)
+                or not self._is(i, k, "add", "rsp", f"{16 * k:#x}")):
             return 0
-        self.put("ldr", f"q{d}, [x15], #0x10")
-        return 2
+        for x in regs:
+            self.put("ldr", f"q{x}, [x15], #0x10")
+        return k + 1
 
     def _d_sign(self, i):
         """A double negated or made positive: `mov r, [thread + slot]; movups t, [r];

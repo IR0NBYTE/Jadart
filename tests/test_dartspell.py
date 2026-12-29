@@ -297,8 +297,11 @@ def test_export_with_dart_parses(tmp_path):
     if dart is None:
         _skip("  SKIP test_export_with_dart_parses (no dart on the path)")
     from jadart.export import export
-    for name, how in (("default", {}), ("dart", {"dart": True})):
-        export(CLEAN, str(tmp_path / name), app_only=True, **how)
+    # The app's own code is enough to see the default refused. What must parse is every
+    # body: 33 of the 330 files did not while `&f`, a closure's function, had no spelling.
+    for name, how in (("default", {"app_only": True}),
+                      ("dart", {"dart": True, "jobs": 4})):
+        export(CLEAN, str(tmp_path / name), **how)
         p = subprocess.run([dart, "format", "-o", "none",
                             str(tmp_path / name / "sources")],
                            capture_output=True, text=True, timeout=600)
@@ -347,6 +350,8 @@ def test_lift_with_dart_prints_a_function_the_default_reads_back_from(capsys):
 #: Lines an obfuscated build can print: a name spelled like a word Dart reserves, in
 #: each place a name stands. Beside each, what `--dart` prints.
 _DART_KEYWORD_NAMES = {
+    "f(const Closure{function: &in}, &_a@12, t1 & t2);":
+        "f(const Closure(function: $and$in$n$), $and$_a$12, t1 & t2);",
     "if (t0.as(a1) u< t1) {": "if (ult(t0.as(a1), t1)) {",
     "}": "}",
     "if (in.field_0x8 u< t1) return C.(a) u< b;":

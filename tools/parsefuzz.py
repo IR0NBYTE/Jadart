@@ -471,7 +471,9 @@ def run_one(path, commands, timeout, max_rss_mb, out_dir) -> dict:
     except ValueError:
         rows = []
     return {"rows": rows, "seconds": time.perf_counter() - t0,
-            "rss_mb": usage.ru_maxrss // 1024, "hang": hang,
+            # Linux counts it in kilobytes, macOS in bytes.
+            "rss_mb": usage.ru_maxrss // (1 << 20 if sys.platform == "darwin" else 1024),
+            "hang": hang,
             "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) and not hang else 0}
 
 

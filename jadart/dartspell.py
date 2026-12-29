@@ -25,6 +25,7 @@ table of the names seen:
     $_           :                                    get:iterator   ->  get$_iterator
     $$           $                                    a$b            ->  a$$b
     $word$       what `_CODES` lists for the word     ==             ->  $eq$
+                 `&f`, the function of a closure      &lerp          ->  $and$lerp
     $x2c$        any other character, by code point
     $n$          nothing: it keeps a name of the binary apart from a word of this mode
                  (`unknown$n$`), or from a number (`$n$0abc`)
@@ -503,6 +504,9 @@ def _spell_code(code: str) -> str:
                 out.append(["name", "unknown"])
                 operand = True
                 continue
+            if text == "&" and not operand and after and after[0] in ("name", "angle"):
+                out.append(["name", encode(text)])  # `&lerp`, a closure's function: one
+                continue                            # identifier with the name after it
             if text == "...":
                 out.append(["name", "unknownArgs"])
                 operand = True

@@ -140,10 +140,10 @@ refused with its version hash and the command that identifies it.
   build, and the identifiers the app shares with it: class and argument names. A name
   only the app uses cannot be recovered.
 - **A large app takes minutes to export.** `export` took one to six minutes on each of
-  the 12 apps of the benchmark. Every other command parses the file again each time it
-  runs: under a second on the test app, up to a few seconds on a 26 MB library. `jadart
-  serve` keeps a binary loaded between commands. See
-  [docs/performance.md](docs/performance.md).
+  the 12 apps of the benchmark. The first command on a binary parses it: about a second
+  on the test app, up to ten on an 18 MB library. It keeps its tables under
+  `~/.cache/jadart`, so a later one takes a second or two there. `jadart serve` keeps a
+  binary loaded between commands. See [docs/performance.md](docs/performance.md).
 - **There is no graphical interface.**
 
 ## How it is checked
