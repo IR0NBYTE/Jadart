@@ -70,6 +70,12 @@ recovered, so compare two exports only when the same version made both.
 
 ### Changed
 
+- The skill file for coding agents, `skills/flutter-reverse-engineering/`, is a short
+  `SKILL.md` with the rules and a map from a question to a command, and nine files it
+  loads as a task needs them: a whole app from start to finish, a first pass, reading
+  tier 3, tracing one question, a security review, obfuscated builds, two builds compared,
+  dynamic tools and scripting. Every example in them runs in the tests (#771).
+- `docs/output.md` says what the index of `FP[n]` counts: words of eight bytes (#771).
 - The second command on a binary is faster: the tables a command builds are kept under
   `~/.cache/jadart`. On an 18 MB library `lift` of one function goes from 4.7 s to 0.9 s
   and `functions` from 9.1 s to 0.4 s. The files hold names, strings and code of the app

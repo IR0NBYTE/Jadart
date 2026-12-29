@@ -1,7 +1,9 @@
 """The repository as a whole: exit codes, the version, the public API, imports."""
+import collections
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 import jadart
@@ -239,56 +241,174 @@ def test_every_lift_call_site_passes_the_target():
     assert not missing, "lift_function called without arch=: " + ", ".join(missing)
 
 
-def test_the_skill_file_names_only_commands_that_exist():
-    """SKILL.md tells an agent which command answers which question. An agent follows it
-    literally, so a name that has drifted is worse than no file at all: it sends the reader
-    somewhere that does not exist and the failure looks like the tool being broken.
+def _skills(root):
+    """Every skill directory: a folder under skills/ that holds a SKILL.md."""
+    import glob
+    return sorted(os.path.dirname(p)
+                  for p in glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+
+
+def _markdown_under(skill_dir):
+    """SKILL.md and every reference markdown file of one skill."""
+    import glob
+    return sorted(glob.glob(os.path.join(skill_dir, "**", "*.md"), recursive=True))
+
+
+def _parser_commands_and_options():
+    """The subcommand names and every option string the CLI parser defines."""
+    from jadart.cli import build_parser
+    parser = build_parser()
+    commands, options = set(), set()
+    for action in parser._actions:
+        options |= set(action.option_strings)
+        choices = getattr(action, "choices", None)
+        if isinstance(choices, dict):                       # the subparsers action
+            for name, sub in choices.items():
+                commands.add(name)
+                for sub_action in getattr(sub, "_actions", []):
+                    options |= set(sub_action.option_strings)
+    return commands, options
+
+
+def _jadart_flags(text):
+    """Flags written as arguments to `jadart` in TEXT.
+
+    Only tokens on a line (or a pipeline segment) that invokes `jadart` count, so the
+    `-U`/`-l` of a `frida` example or the `-Tsvg` of a `dot` pipe are not mistaken for a
+    jadart flag. A dash must follow a non-word, non-dash character, so a mid-word hyphen
+    ("byte-exact") is never read as a flag. `jadart` has to appear as a command word
+    (followed by a space), so the path `~/.jadart/app.sock` in a `mkdir` line is not read
+    as an invocation."""
+    flags = set()
+    for line in text.splitlines():
+        for segment in line.split("|"):
+            if not re.search(r"(?:^|[\s`$(])jadart\s", segment):
+                continue
+            flags |= set(re.findall(r"(?<![\w-])(--?[A-Za-z][A-Za-z0-9-]*)", segment))
+    return flags
+
+
+def test_every_skill_has_valid_frontmatter_and_names_only_real_commands():
+    """Each skill routes an agent to commands and flags, and an agent follows it
+    literally, so a name or flag that has drifted is worse than no file: it sends the
+    reader somewhere that does not exist and the failure looks like the tool being broken.
+    This generalises over every skill under skills/*/SKILL.md and every reference file
+    beside it, commands and flags alike.
 
     The same drift already happened to the prose in this repo, where the README claimed
     both "fifteen epochs" and "one supported epoch today". Documentation that is not
     checked goes stale; this is the check."""
-    import os
-    import re as _re
-
     root = os.path.join(os.path.dirname(__file__), "..")
-    skill = os.path.join(root, "skills", "flutter-reverse-engineering", "SKILL.md")
-    if not os.path.exists(skill):
-        _skip("  SKIP test_the_skill_file_names_only_commands_that_exist (no SKILL.md)")
-    text = open(skill).read()
+    skills = _skills(root)
+    assert skills, "no skills found under skills/*/SKILL.md"
+    commands, options = _parser_commands_and_options()
+    assert commands and options, "could not read the command list off the parser"
 
-    # The frontmatter is what makes the file loadable at all: an agent runtime reads
-    # `name` and `description` to decide whether the skill applies, and the directory has
-    # to be named for the skill or it will not be found. A file with drifted frontmatter
-    # is not a skill, it is a markdown document nobody will ever see.
-    assert text.startswith("---\n"), "SKILL.md must open with YAML frontmatter"
-    fm = text.split("---", 2)[1]
-    name = _re.search(r"^name:\s*(\S+)\s*$", fm, _re.M)
-    desc = _re.search(r"^description:\s*(\S.*)$", fm, _re.M)
-    assert name, "frontmatter has no `name:`"
-    assert desc, "frontmatter has no `description:`"
-    assert name.group(1) == os.path.basename(os.path.dirname(skill)), (
-        f"skill is named {name.group(1)!r} but sits in "
-        f"{os.path.basename(os.path.dirname(skill))!r}; the two have to match")
-    assert len(desc.group(1)) > 60, (
-        "the description is what a runtime matches on; one line of detail is the "
-        "difference between the skill firing and never being offered")
+    for skill_dir in skills:
+        folder = os.path.basename(skill_dir)
+        text = open(os.path.join(skill_dir, "SKILL.md"), encoding="utf-8").read()
+        # The frontmatter makes the file loadable: a runtime reads `name` and
+        # `description` to decide whether the skill applies, and the directory has to be
+        # named for the skill or it will not be found.
+        assert text.startswith("---\n"), f"{folder}/SKILL.md must open with frontmatter"
+        fm = text.split("---", 2)[1]
+        name = re.search(r"^name:\s*(\S+)\s*$", fm, re.M)
+        desc = re.search(r"^description:\s*(\S.*)$", fm, re.M)
+        assert name, f"{folder}: frontmatter has no `name:`"
+        assert desc, f"{folder}: frontmatter has no `description:`"
+        assert name.group(1) == folder, (
+            f"skill is named {name.group(1)!r} but sits in {folder!r}; they must match")
+        assert len(desc.group(1)) > 60, (
+            f"{folder}: the description is what a runtime matches on; one line of detail "
+            "is the difference between the skill firing and never being offered")
 
-    from jadart.cli import build_parser
-    parser = build_parser()
-    known = set()
-    for action in parser._actions:
-        if hasattr(action, "choices") and action.choices:
-            known |= {c for c in action.choices}
-    assert known, "could not read the command list off the parser"
+        named, used_flags = set(), set()
+        for md in _markdown_under(skill_dir):
+            body = open(md, encoding="utf-8").read()
+            named |= set(re.findall(r"`jadart (\w+)", body)) | set(
+                re.findall(r"^jadart (\w+)", body, re.M))
+            used_flags |= _jadart_flags(body)
+        named -= {"install"}
+        assert named, f"{folder} names no commands, so it cannot be routing anything"
+        unknown_cmds = sorted(named - commands)
+        assert not unknown_cmds, (
+            f"{folder} sends an agent to commands that do not exist: {unknown_cmds}. "
+            f"Known: {sorted(commands)}")
+        unknown_flags = sorted(used_flags - options)
+        assert not unknown_flags, (
+            f"{folder} names jadart flags that do not exist: {unknown_flags}. "
+            f"Known: {sorted(options)}")
 
-    named = set(_re.findall(r"`jadart (\w+)", text)) | set(
-        _re.findall(r"^jadart (\w+)", text, _re.M))
-    named -= {"install"}
-    assert named, "SKILL.md names no commands, so it cannot be routing anything"
-    unknown = sorted(named - known)
-    assert not unknown, (
-        f"SKILL.md sends an agent to commands that do not exist: {unknown}. "
-        f"Known commands: {sorted(known)}")
+
+def test_every_relative_link_in_a_skill_resolves():
+    """A skill that links to a reference file or a doc is only as good as the link: a
+    broken relative link strands the reader mid-analysis, so every one has to point at a
+    file that exists."""
+    root = os.path.join(os.path.dirname(__file__), "..")
+    broken = []
+    for skill_dir in _skills(root):
+        for md in _markdown_under(skill_dir):
+            here = os.path.dirname(md)
+            body = open(md, encoding="utf-8").read()
+            for m in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", body):
+                target = m.group(1)
+                if target.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                path = target.split("#", 1)[0]
+                if not os.path.exists(os.path.normpath(os.path.join(here, path))):
+                    broken.append(f"{os.path.relpath(md, root)} -> {target}")
+    assert not broken, "relative links that do not resolve: " + "; ".join(broken)
+
+
+def _skill_examples():
+    """(file, command, the lines shown under it) for each `$ jadart` example of the
+    skills, with the `F=...` a file sets filled in."""
+    for skill_dir in _skills(ROOT):
+        for md in _markdown_under(skill_dir):
+            text = open(md, encoding="utf-8").read()
+            names = dict(re.findall(r"^([A-Z])=(\S+)$", text, re.M))
+            for block in re.findall(r"^```\w*\n(.*?)^```", text, re.M | re.S):
+                for part in re.split(r"^(?=\$ )", block, flags=re.M):
+                    if part.startswith("$ jadart "):
+                        cmd, _nl, shown = part.partition("\n")
+                        yield (os.path.basename(md), re.sub(
+                            r"\$([A-Z])\b", lambda m: names[m[1]], cmd[len("$ jadart "):]),
+                            shown)
+
+
+def test_every_example_of_a_skill_prints_what_it_shows():
+    """An agent reads an example as what the tool prints, and quotes it. So each `$ jadart`
+    example runs on the committed fixtures, and every line shown under it has to be in the
+    output, spaces aside, with `...` standing for what an example leaves out. Without
+    capstone the commands that need it are passed over, and the rest are held to it."""
+    import contextlib
+    import io
+    import shlex
+    from unittest import mock
+    from jadart import cli
+
+    def flat(s):
+        return re.sub(r"\s+", " ", s).strip()
+
+    seen = collections.Counter()
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+            "JADART_CACHE_DIR": tmp}):
+        for md, cmd, shown in _skill_examples():
+            argv = shlex.split(cmd.split(" | ")[0])
+            if "export" in argv:
+                continue                # a whole tree on disk: test_export_* read it
+            argv = [os.path.join(ROOT, a) if a.startswith("tests/") else a for a in argv]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                cli.main(argv)
+            got = flat(out.getvalue())
+            if not _capstone_available() and "capstone" in got:
+                continue
+            for line in shown.splitlines():
+                for piece in map(flat, line.replace(" ...", "...").split("...")):
+                    assert piece in got, f"{md}: `jadart {cmd}` no longer prints {piece!r}"
+            seen[md] += 1
+    assert len(seen) >= 8 and sum(seen.values()) >= 15, seen
 
 
 def test_fencecheck_tracked_covers_the_docs_check_sh_names():
