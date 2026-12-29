@@ -199,7 +199,11 @@ a class. `x3.field_0x8` keeps its offset even when some class has a field there,
 nothing in the binary says what `x3` is.
 
 The frame and the thread are not heap objects, so their offsets carry no tag:
-`FP.field_0x10` is offset 0x10 exactly, and so is `THR.field_0x68`.
+`FP.field_0x10` is offset 0x10 exactly, and so is `THR.field_0x68`. `FP[n]` is a stack
+argument read at an index worked out as the function runs, and `n` counts words of eight
+bytes: `FP[2]` is the slot `FP.field_0x10`, and in
+`FP[(x4.field_0x18.toSigned(32) >> 1) + 2]` the index comes from the arguments
+descriptor, `x4`. That is how a function finds its optional arguments.
 
 A static field prints as `Class.field`, and a field of a library as its bare name, where
 the snapshot kept its `Field` object: `Zone._current@5048458 = t2;`. The code reads a
