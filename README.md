@@ -176,10 +176,10 @@ by Jadart's authors, and one of its two tracks favours Jadart by construction: r
 
 [skills/flutter-reverse-engineering/SKILL.md](skills/flutter-reverse-engineering/SKILL.md)
 is an instruction file for coding agents that run Jadart from a shell. It holds the rules
-for reading the output, how to report a gap in it, and a map from a question to the command
-that answers it. The files in `reference/` beside it are loaded as a task needs them: a
-whole app from start to finish, a first pass, tier 3 output, tracing one question, a
-security review, obfuscated builds, two builds compared, dynamic tools and scripting.
+for reading the output, how to report a gap in it, and a map from a question to the
+command that answers it. The files in `reference/` beside it are loaded as a task needs
+them: a whole app from start to finish, a first pass, tier 3 output, tracing one question,
+a security review, obfuscated builds, two builds compared, dynamic tools and scripting.
 
 ## Contributing
 

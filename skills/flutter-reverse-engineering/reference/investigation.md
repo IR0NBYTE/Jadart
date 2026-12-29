@@ -34,10 +34,10 @@ $ jadart xrefs $F string "FLUBENCH{str_literal_compare}"
 ```
 
 One function loads it, `benchCheckSecret`. The string sits in object pool slot `0x9760`;
-`xrefs ... pool 0x9760` gives the same from the slot side and takes a slot any body printed
-as `pool_0x9760`. A string can match and show **no** loader: a closure or a value built at
-runtime can still reach it, so "no direct load" is evidence, not proof. The count of such
-unloaded matches ends the output, and `-j` lists them under `unloaded`.
+`xrefs ... pool 0x9760` gives the same from the slot side and takes a slot any body
+printed as `pool_0x9760`. A string can match and show **no** loader: a closure or a value
+built at runtime can still reach it, so "no direct load" is evidence, not proof. The count
+of such unloaded matches ends the output, and `-j` lists them under `unloaded`.
 
 ## Walk to the callers, then read the decision
 
@@ -50,8 +50,8 @@ $ jadart xrefs $F function benchWithdraw
 
 Direct call sites and virtual call sites are listed apart; a virtual site shows how many
 implementations the selector has. Then `lift` the function that decides, and read it with
-[reading-output.md](reading-output.md). For the shape of a neighbourhood rather than one hop, ask for
-a graph instead of chaining `xrefs`:
+[reading-output.md](reading-output.md). For the shape of a neighbourhood rather than one
+hop, ask for a graph instead of chaining `xrefs`:
 
 ```
 jadart xrefs $F function benchRunAll --graph --depth 2 -j   # nodes, edges, kinds
@@ -64,8 +64,8 @@ An edge of kind `virtual` is a call that **may** land there, not one that does.
 ## When the call is virtual: `selectors`
 
 A body often shows `t1.sel_0x4def(...)` or `dispatch(...)`: a virtual call whose selector
-has no recovered name. `selectors` lists what it can reach, taking the spelling as printed,
-a recovered name, or the whole call:
+has no recovered name. `selectors` lists what it can reach, taking the spelling as
+printed, a recovered name, or the whole call:
 
 ```
 $ jadart selectors $F sel_m0xe6c
@@ -100,8 +100,8 @@ and offsets first, then pull one with `constants $F @0xOFFSET`. The lengths are 
 - **64 words** starting `0x428a2f98, 0x71374491, ...` is SHA-256's round-constant table; a
   nearby **8 words** is often an embedded digest to compare against.
 - **256 bytes** is a substitution table (an S-box or a permutation).
-- **an odd length matching no known algorithm** is usually the app's own data: a keystream,
-  a lookup table, an encoded payload.
+- **an odd length matching no known algorithm** is usually the app's own data: a
+  keystream, a lookup table, an encoded payload.
 
 Then find the code that reads the interesting slot and lift it:
 
@@ -111,9 +111,9 @@ jadart lift $F <that function>       # the arithmetic around it
 ```
 
 A recovered loop shows the multiplier, addend, mask and shift of a keystream generator
-directly (see the `benchDecodeFlag` reading in [reading-output.md](reading-output.md), where the XOR
-key `66` falls straight out). Combine the constants with the recovered arithmetic and
-reproduce the computation offline. None of it requires running the app.
+directly (see the `benchDecodeFlag` reading in [reading-output.md](reading-output.md),
+where the XOR key `66` falls straight out). Combine the constants with the recovered
+arithmetic and reproduce the computation offline. None of it requires running the app.
 
 ## Inventory, when you do not have a string to start from
 
@@ -125,8 +125,8 @@ address           size  calls    in   vin  name
 ...
 ```
 
-`in` is direct callers, `vin` virtual call sites that could reach it. `-s callers` sorts by
-how heavily a function is called (stubs and hot helpers rise to the top); `-s size`,
+`in` is direct callers, `vin` virtual call sites that could reach it. `-s callers` sorts
+by how heavily a function is called (stubs and hot helpers rise to the top); `-s size`,
 `-s name`, `-s addr` also. `-l URL` groups by library, `-v` adds the owning library,
 `--named`/`--anonymous`/`--called`/`--virtual` filter. On an obfuscated build, finding a
 function by what it *does* rather than its name is `functions --uses`; see

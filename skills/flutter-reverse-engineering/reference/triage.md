@@ -10,8 +10,8 @@ F=tests/fixtures/clean/lib/arm64-v8a/libapp.so
 
 ## Find the code inside the container
 
-`jadart` opens the container for you and reads the library in place; nothing is unpacked to
-disk. Give it any of:
+`jadart` opens the container for you and reads the library in place; nothing is unpacked
+to disk. Give it any of:
 
 - an **APK** (Android), an **IPA** (iOS), an **AAB**, or a split bundle (**XAPK**, APKM,
   APKS): jadart reaches `lib/<abi>/libapp.so`, or the iOS `App`, inside;
@@ -49,14 +49,14 @@ $ jadart info $F
 ```
 
 - `epoch` and `version_hash` name the Dart release. The snapshot carries a hash of the VM
-  source, not a version number, so jadart keys on the hash. An unregistered hash is refused
-  with `unknown format epoch` and the command that identifies it: report the hash, do not
-  force it.
+  source, not a version number, so jadart keys on the hash. An unregistered hash is
+  refused with `unknown format epoch` and the command that identifies it: report the hash,
+  do not force it.
 - `target` is the architecture and pointer model. arm64/compressed is the common Android
   case; iOS is arm64 uncompressed; emulators and desktop are x86_64.
-- `[flutter]` names the Flutter release **when the engine is beside the snapshot** (an APK,
-  IPA or folder). A bare `libapp.so`, like this fixture, has no engine, so the line reads
-  `unknown`. On a real APK it prints, for example, `release 3.44.4 (Dart 3.12.2)`.
+- `[flutter]` names the Flutter release **when the engine is beside the snapshot** (an
+  APK, IPA or folder). A bare `libapp.so`, like this fixture, has no engine, so the line
+  reads `unknown`. On a real APK it prints, for example, `release 3.44.4 (Dart 3.12.2)`.
 - `[addresses]` gives the anchor symbol (`_kDartIsolateSnapshotInstructions`, or
   `_kDartSnapshotText` from Dart 3.13). Every address jadart prints is this plus the
   code's offset, so it lines up with a debugger and a rebased load.
@@ -128,10 +128,11 @@ not a parse failure.
 
 ## Deferred components
 
-An app with deferred imports ships its root unit as `libapp.so` and each deferred unit as a
-`libapp.so-N.part.so` beside it. jadart reads the **root** unit: every class and function
-**name** is visible, and the code of the root unit is lifted. The code of a deferred unit
-is in its part file, which jadart refuses, so its methods are listed with a note:
+An app with deferred imports ships its root unit as `libapp.so` and each deferred unit as
+a `libapp.so-N.part.so` beside it. jadart reads the **root** unit: every class and
+function **name** is visible, and the code of the root unit is lifted. The code of a
+deferred unit is in its part file, which jadart refuses, so its methods are listed with a
+note:
 
 ```
 $ jadart decompile tests/fixtures/deferred/lib/arm64-v8a/libapp.so Vault

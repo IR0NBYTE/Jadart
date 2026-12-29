@@ -41,12 +41,12 @@ Two things make these safe to paste into a disassembler:
 - Every offset is relative to the exported instructions anchor
   (`_kDartIsolateSnapshotInstructions`, or `_kDartSnapshotText` from Dart 3.13), so a
   rebased load still lines up. `jadart info` prints the anchor.
-- A script checks the image size and the bytes of three functions and applies **nothing** to
-  a binary it was not built for, so you cannot silently misname the wrong file.
+- A script checks the image size and the bytes of three functions and applies **nothing**
+  to a binary it was not built for, so you cannot silently misname the wrong file.
 
 A function with a monomorphic entry gets a second label where calls land; its range still
-starts at the class-check entry. Names are reduced to `[A-Za-z0-9_]` plus the address, with
-the full Dart name carried in a comment.
+starts at the class-check entry. Names are reduced to `[A-Za-z0-9_]` plus the address,
+with the full Dart name carried in a comment.
 
 ## `hook`: a Frida logging script on the right address
 
@@ -69,25 +69,25 @@ frida -U -f com.example.app -l hook.js
   calls actually land. A refusal for another target is about the target, not the app.
 - It reads arguments from where that Dart release passes them: the argument registers
   (`x1, x2, x3, x5, x6, x7` from Dart 3.4 for most functions) or the Dart stack (before
-  that, and for closures). This is exactly the ambiguity static reading leaves, and the hook
-  logs the real values.
+  that, and for closures). This is exactly the ambiguity static reading leaves, and the
+  hook logs the real values.
 - **It only logs. It changes nothing in the process.** Use it to observe the argument a
-  `(...)` hid, the value a `?` could not resolve, or which function a virtual call reached;
-  then go back to the static reading with the fact in hand. Hook one function or a few you
-  reasoned your way to, named as `functions`/`symbols` print them; `--all` hooks every match
-  of an ambiguous name.
+  `(...)` hid, the value a `?` could not resolve, or which function a virtual call
+  reached; then go back to the static reading with the fact in hand. Hook one function or
+  a few you reasoned your way to, named as `functions`/`symbols` print them; `--all` hooks
+  every match of an ambiguous name.
 
 ## When you need the native side
 
 A platform channel's native handler and any `dart:ffi` target live outside `libapp.so` --
-in `classes.dex`, the app's own `.so`, or the Mach-O. `jadart ffi` names the shared objects
-the pool mentions and the lines where symbol names appear; take those names and addresses to
-a native-code tool. Keep the boundary clear in a report: what crosses the channel, versus
-what the native code then does with it.
+in `classes.dex`, the app's own `.so`, or the Mach-O. `jadart ffi` names the shared
+objects the pool mentions and the lines where symbol names appear; take those names and
+addresses to a native-code tool. Keep the boundary clear in a report: what crosses the
+channel, versus what the native code then does with it.
 
 ## Scope
 
 These are observation tools for a build you are authorised to run and analyse. Logging
-calls and reading arguments to understand and document behaviour is in scope; using the same
-access to tamper with another party's app, bypass its protections in the field, or evade its
-defences is not. Report what you observed and the command that observed it.
+calls and reading arguments to understand and document behaviour is in scope; using the
+same access to tamper with another party's app, bypass its protections in the field, or
+evade its defences is not. Report what you observed and the command that observed it.

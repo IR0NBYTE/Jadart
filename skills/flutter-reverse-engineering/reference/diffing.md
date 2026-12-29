@@ -1,10 +1,10 @@
 # Comparing two builds: `diff`
 
 `jadart diff OLD NEW` pairs the functions of two builds of one app and sorts each pair by
-what it can prove. Addresses and pool offsets move whenever one function grows, so the code
-is compared with those taken out: a call is the function it reaches, a pool load is what the
-slot holds. arm64 only. Use it to see what an update changed, and to carry names from a
-build that has them onto one that does not.
+what it can prove. Addresses and pool offsets move whenever one function grows, so the
+code is compared with those taken out: a call is the function it reaches, a pool load is
+what the slot holds. arm64 only. Use it to see what an update changed, and to carry names
+from a build that has them onto one that does not.
 
 The two committed fixtures are a clean and an obfuscated build of one source, which is the
 sharpest demonstration:
@@ -32,8 +32,9 @@ Read the summary line first, then the category you care about:
   equal: a call by its partner, a pool slot by its content, a static by its partner.
 - **unchanged by position**: the same instructions resting on a class or field identified
   only by its class id or offset (the row's `basis` says which). Between two builds of one
-  source this is as good as unchanged; between two **versions** of an app it is not, because
-  a new Dart or Flutter release renumbers class ids and offsets. The output spells this out.
+  source this is as good as unchanged; between two **versions** of an app it is not,
+  because a new Dart or Flutter release renumbers class ids and offsets. The output spells
+  this out.
 - **changed**: a difference that was read, with a reason: `code` (different instructions),
   `call`, `pool` or `static` (same instructions reaching another function, constant or
   static). Read the `code` rows first; across two releases many `code` rows are only
@@ -43,10 +44,10 @@ Read the summary line first, then the category you care about:
 - **removed / added**: no partner in the other build. A **look-alike** group is identical
   code nothing tells apart: do not pair those by hand from their order.
 
-The dispatch-table line is its own comparison: a virtual call is matched by the table offset
-it carries, not by what the table holds, so an otherwise-unchanged caller can still reach
-different code through an entry that differs. The `strings` line summarises literals added
-and removed.
+The dispatch-table line is its own comparison: a virtual call is matched by the table
+offset it carries, not by what the table holds, so an otherwise-unchanged caller can still
+reach different code through an entry that differs. The `strings` line summarises literals
+added and removed.
 
 ## Carry names across builds: where did a function go?
 
@@ -61,9 +62,9 @@ $ jadart diff $C $G --only unchanged -f benchCheckSecret -j
 ```
 
 `benchCheckSecret` in the clean build is proven to be `sub_0x159098` in the obfuscated one
-(the same address `functions --uses` found in [obfuscated.md](obfuscated.md)). `--only unchanged`
-is proof; `--only position` is the weaker "same instructions resting on a class/field by
-number", good within one source, not across app versions.
+(the same address `functions --uses` found in [obfuscated.md](obfuscated.md)). `--only
+unchanged` is proof; `--only position` is the weaker "same instructions resting on a
+class/field by number", good within one source, not across app versions.
 
 ## Flags that keep the output readable
 
@@ -73,8 +74,8 @@ number", good within one source, not across app versions.
 - `-f STR` narrows by a name in either build; `--only LIST` picks one group
   (`changed`, `undecided`, `added`, `removed`, `unchanged`, `position`, `lookalike`);
   `-n N` bounds each list (`0` for all).
-- `--body` prints a tier-3 diff of the first five changed functions (needs capstone); narrow
-  with `-f` first so you diff the functions you mean.
+- `--body` prints a tier-3 diff of the first five changed functions (needs capstone);
+  narrow with `-f` first so you diff the functions you mean.
 
 ## Two cautions
 

@@ -371,14 +371,14 @@ def _skill_examples():
                 for part in re.split(r"^(?=\$ )", block, flags=re.M):
                     if part.startswith("$ jadart "):
                         cmd, _nl, shown = part.partition("\n")
-                        yield (os.path.basename(md), re.sub(
-                            r"\$([A-Z])\b", lambda m: names[m[1]], cmd[len("$ jadart "):]),
-                            shown)
+                        cmd = re.sub(r"\$([A-Z])\b", lambda m: names[m[1]],
+                                     cmd[len("$ jadart "):])
+                        yield os.path.basename(md), cmd, shown
 
 
 def test_every_example_of_a_skill_prints_what_it_shows():
-    """An agent reads an example as what the tool prints, and quotes it. So each `$ jadart`
-    example runs on the committed fixtures, and every line shown under it has to be in the
+    """An agent reads an example as what the tool prints, and quotes it. So each
+    `$ jadart` example runs on the committed fixtures, and every line shown under it has to be in the
     output, spaces aside, with `...` standing for what an example leaves out. Without
     capstone the commands that need it are passed over, and the rest are held to it."""
     import contextlib
@@ -406,7 +406,7 @@ def test_every_example_of_a_skill_prints_what_it_shows():
                 continue
             for line in shown.splitlines():
                 for piece in map(flat, line.replace(" ...", "...").split("...")):
-                    assert piece in got, f"{md}: `jadart {cmd}` no longer prints {piece!r}"
+                    assert piece in got, f"{md}: `{cmd}` no longer prints {piece!r}"
             seen[md] += 1
     assert len(seen) >= 8 and sum(seen.values()) >= 15, seen
 

@@ -1,10 +1,10 @@
 # Obfuscated builds
 
-`--obfuscate` renames identifiers in the app and in the Dart and Flutter libraries it uses.
-It does **not** encrypt strings, touch const data, or change structure or the call graph.
-So on an obfuscated build you lose names and keep everything else. Stop searching by name;
-search by shape, by string, and by call-graph position. The examples use the obfuscated
-fixture:
+`--obfuscate` renames identifiers in the app and in the Dart and Flutter libraries it
+uses. It does **not** encrypt strings, touch const data, or change structure or the call
+graph. So on an obfuscated build you lose names and keep everything else. Stop searching
+by name; search by shape, by string, and by call-graph position. The examples use the
+obfuscated fixture:
 
 ```
 G=tests/fixtures/obf/lib/arm64-v8a/libapp.so
@@ -55,8 +55,8 @@ address           size  calls    in   vin  name
 string it loads. `--uses` matches `strings -g` form, given twice asks for both texts, and
 `--depth N` follows up to N direct calls so a function that reaches the text through a
 helper is found too (the line then says the path). Virtual calls are not followed, so a
-listed function has the code and an unlisted one may still reach the text another way. Then
-`lift $G 0x159098` reads it.
+listed function has the code and an unlisted one may still reach the text another way.
+Then `lift $G 0x159098` reads it.
 
 Behaviour-level categories (`behavior`) are weak here, because most code has no library:
 the report says how many functions it could not place. Lead with `strings`,
@@ -94,19 +94,20 @@ jadart symbols $G --sigs dart312.sig --identifiers
   are better than one: a shape two functions share names nothing, and references disagree
   rather than guess.
 - On an obfuscated build the file also recovers **identifiers**: class and argument names
-  the app shares with a reference, because the obfuscator gives each identifier one new name
-  for the whole program. `symbols --identifiers` lists each with its witnesses and evidence;
-  only identifiers two or more functions agree on and nothing contradicts are shown.
-- A recovered name can be asked for as printed (`State~`), without the mark (`State`), or as
-  the binary has it (`Xy`); all three find it.
+  the app shares with a reference, because the obfuscator gives each identifier one new
+  name for the whole program. `symbols --identifiers` lists each with its witnesses and
+  evidence; only identifiers two or more functions agree on and nothing contradicts are
+  shown.
+- A recovered name can be asked for as printed (`State~`), without the mark (`State`), or
+  as the binary has it (`Xy`); all three find it.
 
 ## What cannot be recovered
 
 The app's own code is in no reference, so a class or function only the app defines stays
 unnamed: `signatures` names library code and shared identifiers, not the app's private
-names. Virtual-dispatch selectors get almost no names on an obfuscated build, because naming
-a selector needs class names to agree on it; `selectors` recovering few names there is
-expected, not a malfunction. Say this plainly in a report: library code and shared
+names. Virtual-dispatch selectors get almost no names on an obfuscated build, because
+naming a selector needs class names to agree on it; `selectors` recovering few names there
+is expected, not a malfunction. Say this plainly in a report: library code and shared
 identifiers were recovered by reference; the app's own identifiers were not, and no static
 method recovers them. If you must have them, that is a job for a dynamic trace
 ([dynamic.md](dynamic.md)), not for a guess.

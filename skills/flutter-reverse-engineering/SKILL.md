@@ -52,8 +52,8 @@ dynamic trace, a reference binary, the app's own network calls), not what it mig
 ### The vocabulary of a gap
 
 Every spelling below means *the tool declined to guess*, not *the tool failed*. Learn
-these before you read any output; [reading-output.md](reference/reading-output.md) has the full list with
-worked translations from real output into honest Dart.
+these before you read any output; [reading-output.md](reference/reading-output.md) has the
+full list with worked translations from real output into honest Dart.
 
 | You see | It means | Do not say |
 |---|---|---|
@@ -79,8 +79,8 @@ Two spellings carry a security signal in themselves. A name holding a `\u` escap
 (`\u202e`, `\u200b`, a control or bidi character) is a name the binary really carries with
 a character that would reorder, hide or colour the text around it: quote it as written; it
 says the binary was crafted or tampered with. A string literal is escaped the same way,
-and a quote inside it prints as `\"`, so `"a\" ; isAdmin = true"` is one string, never code
-after a string.
+and a quote inside it prints as `\"`, so `"a\" ; isAdmin = true"` is one string, never
+code after a string.
 
 The tempting case is the one where structure is fully recovered and only names are
 missing: `if (a1 > this.field_0x8) { return false; }`. Tell the structure ("compares its
@@ -94,13 +94,14 @@ alone. `jadart classes` will say whether the class declares a name for offset 8.
 Knowing this stops you hunting for things that cannot exist.
 
 - **Usually survives.** Class names and their library. Method names. String and identifier
-  literals. The call graph. Virtual-dispatch selector names. Const data tables (keystreams,
-  lookup tables, magic constants). Which native libraries are named and what is read out.
+  literals. The call graph. Virtual-dispatch selector names. Const data tables
+  (keystreams, lookup tables, magic constants). Which native libraries are named and what
+  is read out.
 - **Usually gone.** Local variable names. Most field names (a minority survive, and
-  `jadart` prints those). Generic type arguments after erasure. Anything only a debug build
-  carries.
-- **`--obfuscate` renames identifiers.** It does **not** encrypt strings and does not touch
-  const data. On an obfuscated build you lose names and keep structure, string
+  `jadart` prints those). Generic type arguments after erasure. Anything only a debug
+  build carries.
+- **`--obfuscate` renames identifiers.** It does **not** encrypt strings and does not
+  touch const data. On an obfuscated build you lose names and keep structure, string
   cross-references and every embedded table. See [obfuscated.md](reference/obfuscated.md).
 - **Where a secret lives.** A plain-literal secret is a `strings` hit; no decompiler is
   needed. When `strings` is empty the interesting cases are a value derived at runtime
@@ -125,8 +126,9 @@ everything downstream rests on a parse checked against the format; if it refuses
 it. `libraries -a` and `behavior` turn a 100 MB binary into a short map of what the app is
 made of and what it reaches for. From there, pick a thread and pull it. Do not start with
 `export`: on a real app it is well over a hundred thousand lines and buries the answer
-along with your context budget. [triage.md](reference/triage.md) has the full first pass, including
-how to find `libapp.so` inside an APK/IPA/AAB/XAPK and how to read a deferred app.
+along with your context budget. [triage.md](reference/triage.md) has the full first pass,
+including how to find `libapp.so` inside an APK/IPA/AAB/XAPK and how to read a deferred
+app.
 
 ---
 
@@ -190,8 +192,9 @@ interrupted. A miss is `1`, not `2`: the file was fine and the name is not in it
 ## Reporting
 
 State what was recovered, then what was not, then what would close the gap. A finding is
-worth more when its limits are on the page: "the check compares the input's SHA-256 against
-an embedded digest at pool offset 0xb9d8; the digest is recoverable but the accepted input
-is not, since a hash cannot be inverted" is a real answer. "The password is probably
-admin123" is not an answer at all. Quote the command and the line of output your claim
-rests on. [security-review.md](reference/security-review.md) has the shape of a write-up.
+worth more when its limits are on the page: "the check compares the input's SHA-256
+against an embedded digest at pool offset 0xb9d8; the digest is recoverable but the
+accepted input is not, since a hash cannot be inverted" is a real answer. "The password is
+probably admin123" is not an answer at all. Quote the command and the line of output your
+claim rests on. [security-review.md](reference/security-review.md) has the shape of a
+write-up.
