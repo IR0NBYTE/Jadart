@@ -74,6 +74,7 @@ version is read from the file, and nothing else in the bytes contradicts it.
 |---|---|---|
 | `tools/cfgcheck.py` | every edge the structured output shows with the CFG | yes |
 | `tools/cfgcheck.py --spelling` | where each `break L;` goes with its `goto L;` | no |
+| `tools/regcheck.py` | each register printed bare with the rows that may have set it | yes |
 | determinism | the output under two values of `PYTHONHASHSEED` | yes |
 | `tools/irfuzz.py` | printed values with an emulated CPU, on generated code | short run |
 | `tools/pbfuzz.py` | printed bodies with an emulated CPU, on generated code | short run |
@@ -108,6 +109,12 @@ corpus, which CI does not have.
   what it holds, are held to the slot of the pool that prints them. A run that
   reaches a line kept as an instruction is counted undecided, apart from one that
   disagreed.
+- `regcheck` runs nothing. A bare `x3` says the value the function came in with, or
+  what a line printed as an instruction wrote. For each one printed, in every function,
+  it works out which rows may have written the register last, by a pass over the code
+  that shares nothing with the walk that printed it, and reports a register whose writer
+  the text does not show. The others find such a line only where a run gets there. It
+  reads no `tN`, and it says nothing about a value it cannot place.
 - Each oracle is itself tested: a known defect is put back and the oracle must report
   it.
 

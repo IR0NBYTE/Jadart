@@ -63,6 +63,8 @@ recovered, so compare two exports only when the same version made both.
   (#600). It reads the text of this version (#741).
 - For work on Jadart: `tools/fncheck.py` runs whole functions of a real binary against
   their text on an emulated CPU, and a sample of the test app runs in CI (#735, #737).
+  `tools/regcheck.py` runs nothing and asks of every register printed bare, in every
+  function of a binary, which rows can have set it. CI holds the test app to 0 (#770).
   `tools/parsefuzz.py` damages a file and runs commands on it, `tools/engine_corpus.py`
   builds test programs with the compilers of any Flutter release, `tools/tagwatch.py`
   reports Dart tags whose hash is not registered, and `tools/appsweep.py --abi` picks
@@ -124,6 +126,15 @@ recovered, so compare two exports only when the same version made both.
 
 ### Fixed
 
+- A register printed bare is the value the function came in with, or what a line printed
+  as an instruction wrote, everywhere in the test app and in every shape the tests hold.
+  Four ways round that are closed. A loop in a `catch` handler lost the names it counts
+  with at its stack check and never moved on: `if (x5 < x19) {` with no line setting x5.
+  A register lost on one way into a label nobody jumps to read as itself, and reads as
+  `x3_unknown`. What the slow path of `floor()`, `round()` and the like saves round its
+  call keeps its value: `x2.field_0x8 = 2.0;` where `d1` stood, and `this` where a local
+  held `(FP - 64).field_0x0`. A copy of what one loop left, read in the next loop, has
+  the name the first loop gives it: `t7[t22]` where it printed `x0[t21]` (#769).
 - A register that a loop wrote and no name carries out reads as `x1_unknown` after an
   endless loop, or one a branch goes round. It printed as the value the function was
   entered with. Generated programs found it, and the code of the test app has none

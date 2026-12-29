@@ -758,8 +758,8 @@ def test_a_monomorphic_section_starts_bare_again_at_the_normal_entry():
     rows = _MONO_ROWS[:6] + [("b.eq", "#0x1024"), ("mov", "x0, x16"), ("ret", ""),
                              ("mov", "x0, x22"), ("ret", "")]
     body = _lift_rows(rows, 0x1000, receiver={"x1": "this"}, mono=0x1008)
-    assert body[6:] == ["if (? != ?) {", "return x16;", "} else {", "return NULL;",
-                        "}"], body
+    assert body[7:] == ["if (? != ?) {", "return x16_unknown;", "} else {",
+                        "return NULL;", "}"], body
 
 
 def test_a_section_running_into_a_monomorphic_body_takes_the_rejoin_note():
@@ -1796,10 +1796,10 @@ def test_a_join_of_two_moves_has_a_name_the_lines_after_it_read():
         "t0 = 2;", "}", "t1 = t0;", "} else {", "t1 = 3;", "}", "return t1;"]
 
 
-def test_a_join_one_way_in_lost_the_register_at_stays_the_register():
-    """A guard, which passes on main: where one way in changed the register and ends
-    with it spelled as itself, that way has no value to give a name, so the join stays
-    the bare register, which is a gap and says nothing false (#409). Here the slow
+def test_a_join_one_way_in_lost_the_register_at_is_a_value_nobody_knows():
+    """Where one way in changed the register and ends with it spelled as itself, that way
+    has no value to give a name. The join was left the bare register, taken for a gap
+    (#409), and it is none: a bare d0 is the d0 the function came in with. Here the slow
     path of an allocation pushes q1, calls the stub and pops that into q0."""
     stub = "  ; -> _iso_stub_AllocateDoubleStub"
     rows = [("ldur", "d0, [x0, #7]", ""), ("cbz", "x5, #0x14", ""),
@@ -1809,8 +1809,8 @@ def test_a_join_one_way_in_lost_the_register_at_stays_the_register():
     from jadart.expr import lift_function
     got = [ln.strip() for ln in lift_function(
         [(i * 4, mn, op, note) for i, (mn, op, note) in enumerate(rows)])]
-    assert "t5.field_0x8 = d0;" in got, got
-    assert not [ln for ln in got if re.search(r"t\d+ = d0;", ln)], got
+    assert "t5.field_0x8 = d0_unknown;" in got, got
+    assert not [ln for ln in got if re.search(r"= d0;", ln)], got
 
 
 def test_naming_plain_joins_costs_the_same_per_row_at_any_length():

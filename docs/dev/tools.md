@@ -10,6 +10,7 @@ Each prints its options with `--help`.
 | `measure.py` | prints the measured tables of the docs; `--check` checks them | |
 | `fencecheck.py` | checks that Markdown code fences pair up | |
 | `cfgcheck.py` | compares the structured output with the control flow graph | capstone |
+| `regcheck.py` | finds registers printed bare that no printed row wrote | capstone |
 | `bench.py` | times whole-image workloads against the committed baseline | capstone |
 | `quality.py` | counts registers, raw offsets and gotos in tier 3 output | capstone |
 | `irfuzz.py` | runs generated code on an emulated CPU against printed text | unicorn |

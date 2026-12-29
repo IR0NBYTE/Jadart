@@ -262,11 +262,13 @@ def test_a_join_a_goto_reaches_has_a_name_every_way_in_writes():
         "return t1;"]
 
 
-def test_a_way_into_a_goto_join_that_lost_the_register_leaves_it_bare():
-    """A guard, which passes on main: a way into a join a goto reaches that changed
-    the register and ends with it spelled as itself has no value to give a name, so
-    that register stays bare there, a gap, and the others the ways in disagree about
-    are named (#414). The slow path of an allocation pushes q1 and pops it into q0."""
+def test_a_way_into_a_goto_join_that_lost_the_register_does_not_leave_it_bare():
+    """A way into a join a goto reaches that changed the register and ends with it
+    spelled as itself has no value to give a name. The register stayed bare at the join,
+    taken for a gap (#414), and the store there printed the d0 the function came in
+    with, where the other way brings the double it loaded. Each way in sets a name now,
+    and the way that lost it one nobody knows. The slow path of an allocation pushes q1
+    and pops it into q0."""
     stub = "  ; -> _iso_stub_AllocateDoubleStub"
     rows = [("ldur", "d0, [x0, #7]", ""), ("cbz", "x1, #0x18", ""),
             ("str", "q1, [x15, #-0x10]!", ""), ("bl", "#0x100", stub),
@@ -276,9 +278,10 @@ def test_a_way_into_a_goto_join_that_lost_the_register_leaves_it_bare():
     from jadart.expr import lift_function
     got = [ln.strip() for ln in lift_function(
         [(i * 4, mn, op, note) for i, (mn, op, note) in enumerate(rows)])]
-    assert re.fullmatch(r"t\d+\.field_0x8 = d0;", got[-3]), got
+    m = re.fullmatch(r"t\d+\.field_0x8 = (t\d+);", got[-3])
+    assert m and f"{m[1]} = x0.field_0x8;" in got, got
     assert re.fullmatch(r"t\d+\.field_0x10 = t\d+;", got[-2]), got
-    assert not [ln for ln in got if re.search(r"t\d+ = d0;", ln)], got
+    assert any(ln.endswith(" = d0_unknown;") for ln in got), got
 
 
 @_gotos_kept
