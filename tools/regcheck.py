@@ -146,7 +146,7 @@ class Writers:
 
     def _step(self, st, at, mn, op, note):
         """Run one row over `st`."""
-        if mn == "nop":                 # a check cut from the text, and what its stub writes
+        if mn == "nop":         # a check cut from the text, and what its stub writes
             for r in self.lifter.cut_writes.get(at, ()):
                 st[r] = frozenset((f"{mn}@{at:x}:{r}",))
             return
