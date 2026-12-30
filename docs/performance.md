@@ -8,17 +8,17 @@ it parses the snapshot from the start, with nothing kept from a command before i
 <!-- bench:start -->
 | workload | what it does | median | peak RSS |
 |---|---|---|---|
-| `info` | header and epoch only | 0.05 s | 28 MB |
-| `classes` | Tier 0 skeleton (snapshot layer only) | 0.13 s | 47 MB |
-| `strings` | the identifier pool | 0.11 s | 42 MB |
-| `functions` | the call graph over the whole image | 0.59 s | 78 MB |
-| `xrefs` | who loads this string | 0.19 s | 57 MB |
-| `export` | Tier 3 source tree for the whole binary | 4.72 s | 80 MB |
-| `exportobf` | the same on an --obfuscate build | 4.25 s | 67 MB |
-| `lift` | Tier 3 for every code range, digest included | 23.73 s | 113 MB |
+| `info` | header and epoch only | 0.11 s | 48 MB |
+| `classes` | Tier 0 skeleton (snapshot layer only) | 0.15 s | 60 MB |
+| `strings` | the identifier pool | 0.11 s | 48 MB |
+| `functions` | the call graph over the whole image | 0.60 s | 88 MB |
+| `xrefs` | who loads this string | 0.19 s | 64 MB |
+| `export` | Tier 3 source tree for the whole binary | 3.92 s | 88 MB |
+| `exportobf` | the same on an --obfuscate build | 3.43 s | 74 MB |
+| `lift` | Tier 3 for every code range, digest included | 21.29 s | 123 MB |
 
 Median of 7 fresh processes on the FluBench fixtures (clean 3.1 MB, obf 2.6 MB), Apple M4
-Max, Python 3.14.7, jadart 1.5.0, taken 2026-12-15 with `tools/bench.py --baseline`.
+Max, Python 3.14.7, jadart 1.6.0, taken 2026-12-30 with `tools/bench.py --baseline`.
 
 `./check.sh --full` reruns these against the same file and fails when a median grows past
 1.5x its baseline or peak RSS past 1.25x, so the table cannot go stale quietly. The

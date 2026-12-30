@@ -52,7 +52,7 @@ with the full Dart name carried in a comment.
 
 ```
 $ jadart hook $F benchWithdraw | head
-// Jadart 1.5.0 Frida hooks: 1 function(s) in ... Dart 3.12.2 (objectheader-3.12), arm64.
+// Jadart 1.6.0 Frida hooks: 1 function(s) in ... Dart 3.12.2 (objectheader-3.12), arm64.
 // Run: frida -U -f <package> -l <this file>  (Frida 16.7 or later, or 17)
 // The hooks only log. Each one is placed at the address calls land on ...
 const MODULE = 'libapp.so';  // the engine's default; an app can rename it in its manifest

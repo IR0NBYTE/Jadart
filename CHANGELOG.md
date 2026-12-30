@@ -11,7 +11,7 @@ minor release. Support for a new Dart release is a minor release.
 Tier 3 text is not part of the interface. It changes in most releases as more of it is
 recovered, so compare two exports only when the same version made both.
 
-## Unreleased
+## 1.6.0 - 2026-12-30
 
 ### What a script has to change
 
@@ -132,12 +132,13 @@ No command, option or exported name is gone. These answer differently from 1.5.0
 - A call that never returns prints as a throw (#594, #688).
 - A `goto` that leaves the statement around it prints as `break L;`, with the label on
   the statement as Dart has it. That is about one in seven on the test app (#715).
-- `export` of the test app takes about 11% fewer CPU instructions than 1.5.0 (#596).
+- `export` of the test app takes 3.9 s where 1.5.0 took 4.7 s, with about 11% fewer CPU
+  instructions (#596).
 - The first command on a binary does more than in 1.5.0. `lift` of one function takes
   about 40% more CPU instructions on the test app, because a call through the dispatch
   table lists its arguments now (#571), and `info` reads the whole snapshot to say
-  whether the build is obfuscated (#694): 0.3 s of CPU on the test app where it took
-  0.1 s. Later commands read the cache, all but `info`.
+  whether the build is obfuscated (#694): 0.11 s on the test app where it took 0.05 s.
+  Later commands read the cache, all but `info`.
 - `lift`, `disasm`, `xrefs` and `diff` exit with 2 on a build they do not read, as every
   other command does. They exited with 1 (#657).
 - A build from a Dart release that is not read is refused with the name of the release
