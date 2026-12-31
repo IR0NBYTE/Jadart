@@ -27,21 +27,51 @@ import threading
 #: read, and the smallest pipe a system gives holds this many without a reader.
 MAX_PIECES = 256
 
-#: The most workers started unasked. More gain little for the memory they take.
-MAX_JOBS = 8
+#: The most workers started unasked: four pieces each. All but a fiftieth of the CPU
+#: time of an export is the workers', so each CPU up to here shortens it. With more,
+#: the pieces are too few to even out, and the longest one decides when the export
+#: ends (docs/performance.md).
+MAX_JOBS = MAX_PIECES // 4
 
 #: Where Linux says how much memory a container may take: control groups 2, then 1.
 _LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+
+#: Where it says how much CPU time: control groups 2 in one file, `quota period` with
+#: `max` for no limit, then 1 in two, with -1 for none.
+_QUOTAS = (("/sys/fs/cgroup/cpu.max",),
+           ("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+            "/sys/fs/cgroup/cpu/cpu.cfs_period_us"))
 
 _SIZE = struct.Struct("<Q")
 
 
 def cpus() -> int:
-    """How many CPUs this process may run on."""
+    """How many CPUs this process may run on. On macOS that is every core, the
+    efficiency cores with the rest: a worker on a slow core takes fewer pieces from the
+    queue, and the pieces handed out last are small (export._pieces)."""
     try:
         return len(os.sched_getaffinity(0))
     except AttributeError:                      # macOS
         return os.cpu_count() or 1
+
+
+def _quota(have: int) -> int:
+    """`have`, or the CPUs that the CPU time the container this runs in may take comes
+    to, rounded up, where that is less. A container given the time of two CPUs on a
+    machine of 32 is still listed all 32 to run on, and 32 workers there would take
+    the memory of 32 to do the work of two."""
+    for names in _QUOTAS:
+        try:
+            words = []
+            for name in names:
+                with open(name, encoding="ascii") as fh:
+                    words += fh.read().split()
+            quota, period = int(words[0]), int(words[1])
+        except (OSError, ValueError, IndexError):   # no such file, or `max`
+            continue
+        if quota > 0 and period > 0:
+            have = min(have, -(-quota // period))
+    return have
 
 
 def _allowed(have: int) -> int:
@@ -59,8 +89,12 @@ def _allowed(have: int) -> int:
 def automatic() -> int:
     """How many workers to start when nobody said: one per CPU up to MAX_JOBS, and no
     more than fit in a quarter of the machine's memory if each holds what this process
-    does. At least one."""
-    jobs = min(cpus(), MAX_JOBS)
+    does. At least one.
+
+    A worker comes to hold less than that, and not much less: at the end of an export
+    the memory of its own was 58% to 67% of what the parent held at the fork with four
+    workers, and 78% with two (docs/performance.md)."""
+    jobs = _quota(min(cpus(), MAX_JOBS))
     try:
         import resource
         held = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -79,10 +113,14 @@ def can_fork() -> bool:
     return hasattr(os, "fork") and threading.active_count() == 1 and not below
 
 
-def spread(work, pieces: list, jobs: int):
+def spread(work, pieces: list, jobs: int, order=None):
     """Yield the answer for each item of each of `pieces`, a list of lists of items, in
     order. `work(piece)` runs in one of `jobs` forked processes and gives a list as long
     as the piece.
+
+    `order` is the order the workers take the pieces in, as indexes into `pieces`: the
+    order they are in where it is not given. The answers come in the order of `pieces`
+    whatever it is, and a piece it leaves out is the caller's.
 
     An item is None where no worker gave its answer, and is the caller's to work out.
     Close the generator to stop the workers early."""
@@ -91,7 +129,7 @@ def spread(work, pieces: list, jobs: int):
     except OSError:                             # out of descriptors
         yield from [None] * sum(map(len, pieces))
         return
-    os.write(ask, bytes(range(len(pieces))))
+    os.write(ask, bytes(range(len(pieces)) if order is None else order))
     os.close(ask)                               # so a worker that finds it empty is done
     pids, inbox = {}, {}                        # by the descriptor its answers come on
     sel = selectors.DefaultSelector()

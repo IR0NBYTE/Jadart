@@ -75,6 +75,13 @@ class SlotKinds:
         self._seen: dict = {}           # (declaring class, offset) -> {"int", "double"}
         self._names = None
 
+    def ready(self) -> None:
+        """Build the two tables of the whole program a first question would: what the
+        Fields declare, and the methods of each class (held.Holdings.ready)."""
+        self._declared()
+        if self._methods is None:
+            self._methods = self._by_class()
+
     def kind(self, cls: int, off: int):
         if off % self._cws:
             return None

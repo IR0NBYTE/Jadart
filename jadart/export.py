@@ -347,8 +347,14 @@ def _makedirs(outdir: str, path: str) -> None:
         raise _os_refusal(outdir, "write", exc, path) from exc
 
 
-#: The least code, in bytes, that makes a worker process worth starting.
-_JOB_CODE = 64 << 10
+#: The least code, in bytes, that makes a worker process worth starting: half a second
+#: of lifting. With less for each, an export gets no shorter. Its longest run of code is
+#: one class, which is not cut, and the other workers would wait for the one that has
+#: it: four small exports took as long with 8 to 16 KB for each worker as with 17, and
+#: two of them a tenth longer with 23. A worker costs little to start, a fork of 1 to
+#: 5 ms and 10 to 40 ms of pages copied, and more to run: 0.1 to 0.7 s of work that
+#: another worker does too (docs/performance.md).
+_JOB_CODE = 16 << 10
 
 
 #: How many code ranges a file of sources/_ranges/ holds.
@@ -426,28 +432,52 @@ def _kept(lines, spans) -> dict:
     return out
 
 
-def _rendered(render_piece, ks: list, size, jobs):
+def _pieces(ks: list, sizes: list, most: int) -> tuple:
+    """(`ks` cut into up to `most` runs, the order to hand them out in): the work of an
+    export as its workers take it. `sizes` is how much code each item holds.
+
+    The runs get shorter: each takes 1 - ((m - 1) / m) ** 1.5 of the code that is left
+    when it starts, m being the runs still to cut. Of 256 the first so holds one and a
+    half times the mean and the last a sixteenth of it. They are handed out longest
+    first, and in the order of `ks` where two hold as much.
+
+    The export ends when the last worker is done with the last run it took, and the
+    others wait for it. With runs of one length taken in the order of the files that
+    wait was 0.4 to 0.7 s of an export on 16 CPUs: an item is not cut, so a class with
+    the code of four runs could be among the last taken (docs/performance.md)."""
+    left = whole = sum(sizes)
+    pieces, held = [[]], [0]
+    for k, n in zip(ks, sizes):
+        m = most - len(pieces) + 1
+        # In whole numbers, so that every machine cuts at the same items.
+        if m > 1 and left and left * left * m ** 3 <= whole * whole * (m - 1) ** 3:
+            pieces.append([])
+            held.append(0)
+            whole = left
+        pieces[-1].append(k)
+        held[-1] += n
+        left -= n
+    return pieces, sorted(range(len(pieces)), key=lambda j: -held[j])
+
+
+def _rendered(render_piece, ks: list, size, jobs, before=None):
     """Yield for each item of `ks`, a class or a _Code, in order, what a worker process
     rendered of it, or None where the caller has to render it. Every item is None where a
     single process is asked for or is all there can be.
 
-    The items go out in up to workers.MAX_PIECES runs of about the same amount of code,
-    so that no worker is left with a long one at the end."""
+    The items go out in up to workers.MAX_PIECES runs (`_pieces`). `before` is called
+    before the first worker starts, and not at all where none does."""
     from .workers import MAX_PIECES, automatic, can_fork, spread
     if jobs is None:
         jobs = automatic()
     if jobs > 1 and can_fork():
         sizes = [size(k) for k in ks]
-        total = sum(sizes)
-        jobs = min(jobs, total // _JOB_CODE)
-        pieces, at = [[]], 0
-        for k, n in zip(ks, sizes):
-            if len(pieces) < MAX_PIECES and at * MAX_PIECES >= total * len(pieces):
-                pieces.append([])
-            pieces[-1].append(k)
-            at += n
+        jobs = min(jobs, sum(sizes) // _JOB_CODE)
         if jobs > 1:
-            yield from spread(render_piece, pieces, jobs)
+            pieces, order = _pieces(ks, sizes, MAX_PIECES)
+            if before is not None:
+                before()
+            yield from spread(render_piece, pieces, jobs, order)
             return
     for _k in ks:
         yield None
@@ -465,9 +495,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     library, and code no library is known for goes to sources/_ranges/ by address.
     `max_methods` cuts each class there, which the class and summary.txt then say.
 
-    `jobs` is how many processes render, None for as many as suit the machine
-    (workers.automatic). The tree is the same whatever it is: this process does all the
-    writing, in order, and renders itself what a worker could not.
+    `jobs` is the most processes that render, None for as many as suit the machine
+    (workers.automatic); little code starts fewer (`_JOB_CODE`). The tree is the same
+    whatever it is: this process does all the writing, in order, and renders itself what
+    a worker could not.
 
     `dart` prints tier 3 in the spelling the Dart parser takes (dartspell): the same text,
     token for token, and `dartspell.unspell` gives the default tree back.
@@ -802,6 +833,29 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     room = headroom() if jobs != 1 else 0
 
+    def first_use() -> None:
+        # What the first body lifted builds and every later one finds: the names of
+        # callees, the index of call sites (expr.make_return_resolver builds it on the
+        # first question), the tables of the pool's objects and of the functions at
+        # each entry. Built before the workers start, they are every worker's. Left to
+        # the workers, each built its own: a second of its time on an 18 MB library,
+        # and its own copy of each table and of the pages read to build it.
+        if tier < 3:
+            return
+        try:
+            rebaser(image, fr)
+            cr = next((cr for cr in image.all_ranges if cr.size), None)
+            if cr is not None:
+                returns(cr.pc_offset)
+            held = getattr(pool_map, "held", None)
+            if held is not None:
+                held.ready()
+            entry.ready()
+        except Exception:
+            # The body that needs the table builds it again and says what stops it,
+            # after the files written before it, as it does with one process.
+            pass
+
     def render_piece(ks) -> list:
         # In a worker. Tier 3 prints a body flat when its recursion runs out, so the limit
         # moves by the difference in call depth between here and where `render` is called
@@ -813,7 +867,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         return out
 
     ready = _rendered(render_piece, [k for _f, _n, _h, ks in todo for k in ks], size,
-                      jobs)
+                      jobs, first_use)
     stats = {"libraries": 0, "classes": 0, "methods": 0, "no_code": 0, "cut_methods": 0,
              "ranges": 0, "bodies": 0, "cut_bodies": 0, "bytes_printed": 0,
              "bytes_total": sum(cr.size for cr in image.all_ranges), "files": [],

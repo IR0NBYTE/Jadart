@@ -111,6 +111,19 @@ class Holdings:
         return {**vars(self), "_memo": {}, "_texts": {}, "_tables": None,
                 "_groups": None, "_same_text": None, "_kinds": None}
 
+    def ready(self) -> None:
+        """Build the tables of the whole pool that a first question would build: of the
+        classes and functions, of the instances a slot names, of the texts two objects
+        share, and of the methods that say what an unboxed field holds. For a caller
+        about to fork, whose children would each build their own (export)."""
+        self._tab()
+        self._grouped()
+        if self._same_text is None:
+            self._same_text = _same_text(self.fr, self.arch)
+        kinds = self._slot_kinds()
+        if kinds is not None:
+            kinds.ready()
+
     # -- the slot ---------------------------------------------------------------------
 
     def index(self, off: int):
@@ -385,6 +398,13 @@ class Holdings:
         """Whether another instance a slot names spells as `ref` does. Only an instance
         of a class with the same name can, so only those are spelled. The class of each
         slot's instance is its cluster's, known without reading the instance."""
+        groups, t = self._grouped(), self._tab()
+        cname = t["cname"].get(t["by_cid"].get(self._insts[ref][0]), "")
+        return any(other != ref and self._inst_text(other, 0) == text
+                   for other in sorted(groups.get(cname, ())))
+
+    def _grouped(self) -> dict:
+        """class name -> the instances the pool's slots name of a class so named."""
         if self._groups is None:
             t = self._tab()
             cid_of = getattr(self._insts, "cid_of", None)
@@ -397,10 +417,7 @@ class Holdings:
                 if cls is not None:
                     groups.setdefault(t["cname"].get(cls) or "", set()).add(val)
             self._groups = groups
-        t = self._tab()
-        cname = t["cname"].get(t["by_cid"].get(self._insts[ref][0]), "")
-        return any(other != ref and self._inst_text(other, 0) == text
-                   for other in sorted(self._groups.get(cname, ())))
+        return self._groups
 
     # -- objects ----------------------------------------------------------------------
 
@@ -569,12 +586,18 @@ class Holdings:
         """"int" or "double" where the unboxed slot of `cls` at `off` is proved to hold
         one, else None (rawslots.SlotKinds). On a 32-bit target the two halves of such a
         slot are two fields here, and neither is the number."""
+        kinds = self._slot_kinds()
+        return kinds.kind(cls, off) if kinds is not None else None
+
+    def _slot_kinds(self):
+        """The rawslots.SlotKinds of this snapshot, or None on a target it has no
+        answer for."""
         if self.arch is None or self._word() != 8:
             return None
         if self._kinds is None:
             from .rawslots import SlotKinds
             self._kinds = SlotKinds(self.image, self.fr, self.arch)
-        return self._kinds.kind(cls, off)
+        return self._kinds
 
     def _raw_text(self, cls: int, off: int, word: int) -> str:
         """The word an unboxed field holds: as the number it is proved to be, else as the

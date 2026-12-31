@@ -118,6 +118,28 @@ for pipes, all_there in ((3, want), (1, [None] * 80), (0, [None] * 80)):
     left[0] = pipes
     assert list(spread(work, pieces, 5)) == all_there, pipes
     assert gone()
+os.pipe = pipe
+# The pieces are taken in the order given and answered in their own. One the order
+# leaves out is the caller's, as is one whose worker died, and more workers than
+# there are pieces change nothing.
+told, tell = os.pipe()
+
+def telling(piece):
+    os.write(tell, bytes([piece[0]]))
+    if piece[0] == 11:
+        os._exit(3)
+    return [-v for v in piece]
+
+order = [38, 5, 39, 0, 11] + [n for n in range(1, 38) if n not in (5, 11, 17)]
+want = [None if n in (11, 17) else -v for n, p in enumerate(pieces) for v in p]
+for jobs in (2, 50):
+    assert list(spread(telling, pieces, jobs, order)) == want, jobs
+    assert sorted(os.read(told, 99)) == sorted(order)
+    assert gone()
+# One worker takes them as they are ordered, and this one is gone at the fifth.
+assert list(spread(telling, pieces, 1, order)) == [
+    -v if n in (38, 5, 39, 0) else None for n, p in enumerate(pieces) for v in p]
+assert list(os.read(told, 99)) == order[:5]
 assert gc.get_freeze_count() == 0
 print("ok")
 """
@@ -134,12 +156,12 @@ def counted():
     forks.append(fork())
     return forks[-1]
 
-def tree(name, jobs):
+def tree(name, jobs, started=None, **how):
     del forks[:]
     top = os.path.join(out, name)
     err = None
     try:
-        export(so, top, max_methods=1, jobs=jobs)
+        export(so, top, jobs=jobs, **(how or {"max_methods": 1}))
     except InputError as e:
         err = str(e)
     got = {}
@@ -147,7 +169,9 @@ def tree(name, jobs):
         for f in files:
             with open(os.path.join(d, f), "rb") as fh:
                 got[os.path.relpath(os.path.join(d, f), top)] = fh.read()
-    assert len(forks) == (jobs if jobs > 1 else 0), (jobs, forks)
+    if started is None:
+        started = jobs if jobs > 1 else 0
+    assert len(forks) == started, (jobs, forks)
     return got, err
 
 os.fork = counted
@@ -160,9 +184,18 @@ def noting(ann, *a, **kw):
 expr.lift_function = noting
 one = tree("a", 1)
 assert one[1] is None
-for jobs in (2, 4):
+for jobs in (2, 4, 16):
+    # 16 are more than most machines have CPUs for. The number asked for is the
+    # number started where each has 16 KB of code to lift, as here: 450 KB in all.
     got = tree(f"b{jobs}", jobs)
     assert got == one, [k for k in one[0] if got[0].get(k) != one[0][k]][:5]
+
+# With less code than that for each, fewer are started: 4 of the 8 asked for, for the
+# 70 KB of the app's own libraries. More would not shorten the export, whose longest
+# run of code is one class: the others would wait for the worker that has it.
+few = tree("i", 1, app_only=True, tier=1)
+assert few[1] is None and len(few[0]) > 9
+assert tree("j", 8, 4, app_only=True, tier=1) == few
 
 # The stack a body has in a worker is the one it has without, down to the last call:
 # with this little of it some bodies print flat.
@@ -188,6 +221,19 @@ seen = tree("e", 1)
 assert seen[1] == "this one does not lift"
 assert 0 < len(seen[0]) < len(one[0]) - 9
 assert tree("f", 3) == seen
+
+# So is an error out of a table the first body builds, which the workers are handed
+# ready: it is that body's to report, and is not met before the workers start.
+from jadart import callgraph
+expr.lift_function = lift
+
+def unnamed(image, fr):
+    raise InputError("no callee has a name")
+
+callgraph.callee_names = unnamed
+seen = tree("g", 1)
+assert seen[1] == "no callee has a name" and len(seen[0]) < 9
+assert tree("h", 3) == seen
 print("ok")
 """
 
@@ -225,10 +271,15 @@ def test_the_number_of_workers_follows_the_cpus_and_the_memory(monkeypatch, tmp_
     pages = {"SC_PAGE_SIZE": 4096}
     monkeypatch.setattr(workers.os, "sysconf", pages.__getitem__)
     monkeypatch.setattr(workers, "_LIMITS", ())
-    for cpus, room, jobs in ((4, 99, 4), (64, 99, 8), (8, 3.5, 3), (8, 0.5, 1)):
+    monkeypatch.setattr(workers, "_QUOTAS", ())
+    # Every CPU up to 64 gets a worker: eight were the most, and half of a machine of
+    # 16 stood idle through an export. Memory bounds them as before, down to one.
+    for cpus, room, jobs in ((4, 999, 4), (16, 999, 16), (64, 999, 64), (96, 999, 64),
+                             (64, 3.5, 3), (8, 3.5, 3), (8, 0.5, 1), (64, 0.5, 1)):
         monkeypatch.setattr(workers, "cpus", lambda cpus=cpus: cpus)
         pages["SC_PHYS_PAGES"] = int(held * 4 * room) // 4096
         assert workers.automatic() == jobs, (cpus, room)
+    monkeypatch.setattr(workers, "cpus", lambda: 8)
     # In a container the machine's memory is not what there is to take.
     pages["SC_PHYS_PAGES"] = int(held * 4 * 99) // 4096
     limit = tmp_path / "memory.max"
@@ -236,6 +287,88 @@ def test_the_number_of_workers_follows_the_cpus_and_the_memory(monkeypatch, tmp_
     for said, jobs in ((str(int(held * 4 * 3.5)), 3), ("max\n", 8), ("", 8)):
         limit.write_text(said)
         assert workers.automatic() == jobs, said
+
+
+def test_the_number_of_workers_follows_the_cpu_time_of_a_container(monkeypatch,
+                                                                   tmp_path):
+    """A container given the time of two CPUs on a machine of 32 is still listed all 32
+    to run on, and nothing read its quota: an export there started a process for each
+    CPU listed, each with its own copy of the tables, to do the work of two."""
+    if not hasattr(os, "fork"):
+        _skip("  SKIP no fork on this platform")
+    from jadart import workers
+    monkeypatch.setattr(workers.os, "sysconf", {"SC_PAGE_SIZE": 4096,
+                                                "SC_PHYS_PAGES": 1 << 40}.__getitem__)
+    monkeypatch.setattr(workers, "_LIMITS", ())
+    monkeypatch.setattr(workers, "cpus", lambda: 32)
+    one, quota, period = (tmp_path / name for name in ("cpu.max", "quota", "period"))
+    absent = str(tmp_path / "absent")
+    # Control groups 2: the quota and its period in one file.
+    monkeypatch.setattr(workers, "_QUOTAS", ((absent,), (str(one),)))
+    for said, jobs in (("200000 100000\n", 2), ("max 100000\n", 32), ("150000 100000", 2),
+                       ("50000 100000", 1), ("6400000 100000", 32), ("", 32),
+                       ("x y", 32), ("100000", 32), ("0 100000", 32), ("100000 0", 32)):
+        one.write_text(said)
+        assert workers.automatic() == jobs, said
+    # Control groups 1: one file for each, and -1 for no quota.
+    monkeypatch.setattr(workers, "_QUOTAS", ((absent,), (str(quota), str(period))))
+    for said, jobs in (("400000", 4), ("-1", 32), ("250000", 3), ("", 32)):
+        quota.write_text(said + "\n")
+        period.write_text("100000\n")
+        assert workers.automatic() == jobs, said
+    period.unlink()
+    assert workers.automatic() == 32
+    # The memory still bounds what the quota allows.
+    period.write_text("100000\n")
+    quota.write_text("3200000\n")
+    import resource
+    held = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    held *= 1 if sys.platform == "darwin" else 1024
+    limit = tmp_path / "memory.max"
+    limit.write_text(str(int(held * 4 * 5.5)))
+    monkeypatch.setattr(workers, "_LIMITS", (str(limit),))
+    assert workers.automatic() == 5
+
+
+def test_the_work_of_an_export_is_cut_into_runs_that_get_shorter():
+    """The runs held about the same amount of code each and went out in the order of
+    the files. The last ones taken were so as long as any, and an export ended when
+    the worker that had the longest of them did: 0.4 to 0.7 s after the work of all
+    would have on 16 CPUs, by the times of three exports replayed."""
+    from jadart.export import _pieces
+    ks = list(range(60000))
+    sizes = [40] * 60000
+    pieces, order = _pieces(ks, sizes, 256)
+    assert [k for p in pieces for k in p] == ks and len(pieces) == 256
+    held = [sum(sizes[k] for k in p) for p in pieces]
+    mean = sum(held) / 256
+    assert 1.45 < held[0] / mean < 1.55 and 0.04 < held[-1] / mean < 0.1
+    assert held == sorted(held, reverse=True) and min(held) > 0
+    # Longest first, and in the order of the files where two hold as much.
+    assert sorted(order) == list(range(256))
+    assert order == sorted(range(256), key=lambda j: (-held[j], j)) == list(range(256))
+    # A class with the code of many runs is the end of a run, which is taken first,
+    # and the runs after it share what is left as the ones before it did.
+    sizes[30000] = 40 * 3000
+    pieces, order = _pieces(ks, sizes, 256)
+    assert [k for p in pieces for k in p] == ks and len(pieces) == 256
+    held = [sum(sizes[k] for k in p) for p in pieces]
+    at = next(j for j, p in enumerate(pieces) if 30000 in p)
+    assert order[0] == at and pieces[at][-1] == 30000
+    assert order[1:] == [j for j in range(256) if j != at]
+    assert len(pieces[at + 1]) > 100 and held[at + 1] > held[at + 2] > held[-1] > 0
+    # Fewer items than runs: each with code ends one, and no run is empty.
+    assert _pieces(list("abcd"), [5, 1, 0, 3], 256) == (
+        [["a"], ["b"], ["c", "d"]], [0, 2, 1])
+    assert _pieces(list("abcd"), [5, 1, 0, 3], 2) == ([["a", "b"], ["c", "d"]], [0, 1])
+    assert _pieces(list("abcd"), [5, 1, 0, 3], 1) == ([list("abcd")], [0])
+    assert _pieces(list("abc"), [5, 0, 0], 256) == ([list("abc")], [0])
+    assert _pieces(list("ab"), [0, 0], 256) == ([["a", "b"]], [0])
+    assert _pieces([], [], 256) == ([[]], [0])
+    # The same cut on every machine: whole numbers, however much code there is.
+    big = [1 << 40] * 1000
+    assert [len(p) for p in _pieces(list(range(1000)), big, 256)[0]] == [
+        len(p) for p in _pieces(list(range(1000)), [1] * 1000, 256)[0]]
 
 
 def test_nothing_forks_while_a_thread_runs():
@@ -1044,7 +1177,7 @@ def test_export_with_dart_is_of_tier_3_only(tmp_path, capsys):
 
 
 _EXPORT_SPREAD = r"""import os, sys
-from jadart import expr
+from jadart import callgraph, expr, held, rawslots
 from jadart.export import export
 so, out = sys.argv[1:]
 lift, here = expr.lift_function, []
@@ -1054,6 +1187,24 @@ def noting(ann, *a, **kw):
     return lift(ann, *a, **kw)
 
 expr.lift_function = noting
+# The tables of the whole program that the first body lifted builds. Each says here
+# which process built it, in a file the workers write to as well.
+built = os.open(out + ".built", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+
+def telling(holder, name):
+    build = getattr(holder, name)
+
+    def told(*a, **kw):
+        os.write(built, f"{name} {os.getpid()}\n".encode())
+        return build(*a, **kw)
+
+    setattr(holder, name, told)
+
+tables = ((callgraph, "callee_names"), (expr, "_bl_sites"), (held, "_same_text"),
+          (rawslots.SlotKinds, "_by_class"),
+          (sys.modules["jadart.program"], "_double_supertypes"))
+for holder, name in tables:
+    telling(holder, name)
 export(so, out, max_methods=1, jobs=3)
 lifted = 0
 for d, _dirs, files in os.walk(os.path.join(out, "sources")):
@@ -1062,6 +1213,12 @@ for d, _dirs, files in os.walk(os.path.join(out, "sources")):
             lifted += fh.read().count("\n")
 assert lifted > 10000, lifted
 assert here == [], len(here)
+# Every one of them was built before the workers started, by this process alone:
+# each worker built its own, and held its own copy.
+with open(out + ".built") as fh:
+    by = [line.split() for line in fh]
+assert {name for name, _pid in by} == {name for _holder, name in tables}, by
+assert {pid for _name, pid in by} == {str(os.getpid())}, by
 print("ok")
 """
 
@@ -1108,6 +1265,10 @@ def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
     # the work it spreads only body by body. What is left is the spreading: a worker
     # that answers nothing hands its piece back to the parent, which lifts it alone,
     # writes the same tree and is only slower. So the parent here lifts no body.
+    #
+    # And the workers build no table of the whole program: what the first lift builds
+    # is built before they start. Each built its own, a second of its time on an
+    # 18 MB library, and kept a copy of it.
     if not _capstone_available():
         _skip("  SKIP test_guard_a_parallel_export_... (no capstone)")
     _run_forking(_EXPORT_SPREAD, CLEAN, str(tmp_path / "out"))

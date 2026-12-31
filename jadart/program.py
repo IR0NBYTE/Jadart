@@ -274,6 +274,19 @@ class EntryNames:
                 arity.takes_int = self._takes_int
                 arity.alone = lambda pc: len(self._run_as(pc)) == 1 and self._whole
 
+    def ready(self) -> None:
+        """Build the tables of the whole program that the first questions build: which
+        Functions run the code of each range, the kind of each, and the classes a
+        double may be declared as. For a caller about to fork, whose children would
+        each build their own (export)."""
+        if getattr(self, "_on", 0) is None:
+            self._run_as(0)
+        if self._fr is not None:
+            if getattr(self, "_could", 0) is None:
+                self._could = _double_supertypes(self._fr, self._epoch.cid_table)
+            if self._kinds is None:
+                self._kinds = {r: kt & 0x1F for r, _n, _o, kt in self._fr.functions}
+
     def _takes_int(self, pc, at):
         """"smi" or "int" where the code a call to `pc` lands on proves that it takes a
         tagged value at `at`, or an unboxed int, else None (rawslots.argument_kind).
@@ -348,12 +361,13 @@ class EntryNames:
             for ref, ci in fr.func_code_index.items():
                 by.setdefault(ci, []).append(ref)
             # Two entries can be at one address (Epoch.code_text_inline).
-            self._on = {}
+            on: dict = {}
             for i, at in enumerate(image.pcs, 1):       # not `pc`, which was asked for
-                self._on[at] = self._on.get(at, ()) + tuple(by.get(i, ()))
+                on[at] = on.get(at, ()) + tuple(by.get(i, ()))
             self._starts = sorted(cr.pc_offset for cr in image.all_ranges)
             self._whole = not any(cr.owner_ref == -1 or cr.owner_ref in fr.smi_values
                                   for cr in image.all_ranges)
+            self._on = on               # last, so a build that stops leaves no table
         i = bisect.bisect_right(self._starts, pc) - 1
         return self._on.get(self._starts[i], ()) if i >= 0 else ()
 

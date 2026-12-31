@@ -62,8 +62,10 @@ out/
 
 - `-a`, `--app` leaves out the framework and writes the app's own libraries.
 - `-t N` chooses the tier; 3 is the default.
-- `--jobs N` sets the number of processes. The default is one per CPU up to eight. The
-  files are the same whatever the number.
+- `--jobs N` sets the most processes to start. The default is one per CPU up to 64, and
+  no more than fit in a quarter of the memory. In a container it is the CPU time and the
+  memory the container is given that count. Fewer are started where there is little
+  code: one for each 16 KB of it. The files are the same whatever the number.
 - A folder that already holds an export is refused. `--replace` removes the earlier
   export first, and only the names listed above.
 - An export that was stopped, by Ctrl-C or a full disk, leaves a `summary.txt` that says

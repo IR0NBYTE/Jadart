@@ -434,12 +434,17 @@ class _Servers:
         self.env, self.cwd, self.started = env, cwd, []
 
     def start(self, lib, path, *extra):
+        import signal
         import socket
         import subprocess
         import time
+        # A shell starts a background job with SIGINT ignored, and what the job starts
+        # ignores it too. So a suite run with `&` had a server Ctrl-C does not stop.
         p = subprocess.Popen([sys.executable, "-m", "jadart", "serve", lib, "--socket",
                               path, *extra], env=self.env, cwd=self.cwd,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             preexec_fn=lambda: signal.signal(signal.SIGINT,
+                                                              signal.SIG_DFL))
         self.started.append(p)
         for _ in range(800):                   # until it answers, or has given up
             if p.poll() is not None:

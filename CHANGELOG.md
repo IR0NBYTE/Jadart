@@ -15,6 +15,20 @@ recovered, so compare two exports only when the same version made both.
 
 ### Changed
 
+- `export` starts a process for each CPU up to 64. It stopped at eight, and half of a
+  machine of 16 stood idle: an 18 MB app that took about 44 s there takes about 26,
+  by the times of its runs of code replayed (`docs/performance.md`). Memory bounds the
+  number as before, and `--jobs N` starts at most N (#778).
+- `export` starts a process for each 16 KB of code to lift, where it took 64 KB. With
+  `-a`, an app's own 276 KB got four processes on any machine and took 3.6 s. On 16
+  CPUs they get 16 and take 2.1 s, by the same replay. With less code for each, more
+  processes do not shorten an export (#778).
+- In a container, `export` counts the CPU time the container is given (`cpu.max`), not
+  the CPUs it lists. It started a process for each CPU listed (#778).
+- The files of an export are the same as before, whatever the number of processes.
+  The work is cut into runs that get shorter and handed out longest first, so no
+  process ends long after the others, and the tables the first function lifted
+  builds are built once, before the processes start (#778).
 - Tier 3 lifts a whole binary with about 5% less CPU time, and the text is the same byte
   for byte. The rows after a call are decoded as they are read, a word printed before is
   not handed to capstone again, a register or an operand is looked up where it was
