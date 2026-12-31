@@ -3164,8 +3164,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="only the app's own libraries, skipping dart: and package:flutter")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     p.add_argument("--jobs", type=_jobs, metavar="N",
-                   help="processes to decompile with (default one per CPU, up to 8 and "
-                        "to a quarter of the memory); the output is the same")
+                   help="the most processes to decompile with (default one per CPU, up "
+                        "to 64 and to a quarter of the memory); the output is the same")
     p.add_argument("--dart", action="store_true", help=_DART_HELP)
     _add_sigs(p)
     p.set_defaults(func=cmd_export)

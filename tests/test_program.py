@@ -6,7 +6,8 @@ import jadart
 from jadart.program import emit_tier0, recover_program
 
 from helpers import (
-    CLEAN, CORPUS, EPOCH_HASHES, _EXTRA, IOS_DYLIB, _capstone_available, _skip,
+    CLEAN, CLEAN_X64, CORPUS, EPOCH_HASHES, _EXTRA, IOS_DYLIB, _capstone_available,
+    _needs_capstone, _skip,
 )
 
 
@@ -419,3 +420,30 @@ def test_two_classes_of_one_name_are_listed_and_a_library_picks_one():
     alone = run("BenchAccount")
     assert alone[0] == 0 and alone[1] == run("BenchAccount", "-l", "flubench")[1]
     assert run("BenchAccount", "-l", "dart:ui")[0] == cli.EXIT_MISS
+
+
+def test_decompile_binds_the_lifters_tables_for_the_bodies_of_a_class(monkeypatch):
+    """As `export`: a class of an x86_64 library bound the lifter's tables at each of
+    its methods, and at each question a method's header asks between two of them."""
+    _needs_capstone()
+    from jadart import expr
+    from jadart.program import decompile_class
+    use, lift, seen = expr.use_target, expr.lift_function, []
+
+    def binding(tgt):
+        if tgt is not expr._T:
+            seen.append("bound")
+        return use(tgt)
+
+    def lifting(ann, *a, **kw):
+        seen.append("body")
+        return lift(ann, *a, **kw)
+
+    monkeypatch.setattr(expr, "use_target", binding)
+    monkeypatch.setattr(expr, "lift_function", lifting)
+    text = decompile_class(CLEAN_X64, "Offset")
+    assert text.count(") {  // 0x") > 9 and seen.count("body") > 9, text
+    first, last = seen.index("body"), len(seen) - seen[::-1].index("body")
+    assert "bound" not in seen[first:last], seen[first:last]
+    # And nothing is left bound: the next command may read another machine's code.
+    assert expr._T is expr.ARM64

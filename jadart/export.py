@@ -347,8 +347,25 @@ def _makedirs(outdir: str, path: str) -> None:
         raise _os_refusal(outdir, "write", exc, path) from exc
 
 
-#: The least code, in bytes, that makes a worker process worth starting.
-_JOB_CODE = 64 << 10
+#: The least code, in bytes, that makes a worker process worth starting: half a second
+#: of lifting. With less for each, an export gets no shorter: four small exports took
+#: as long with 8 to 16 KB for each worker as with 17, and two of them a tenth longer
+#: with 23. A worker costs little to start, a fork of 1 to 5 ms and 10 to 40 ms of
+#: pages copied, and more to run: 0.1 to 0.7 s of work that another worker does too
+#: (docs/performance.md).
+_JOB_CODE = 16 << 10
+
+
+#: The most code, in bytes, of a class that goes to one worker whole. A class with more
+#: goes out as runs of its methods with at most this much each, a method not cut, and
+#: the first process puts their text together in order (`_Part`). A class was one piece
+#: of work whatever its size, and an export ended no sooner than the worker that had
+#: its longest class: 1.55 s after the first fork for an app's own 958 KB of code, a
+#: quarter of them in one class, with 16 workers and with 32. In runs of 8 KB they end
+#: after 1.32 and 0.78 s. With runs of 16 KB four such exports end 0.1 to 0.3 s later
+#: with 32 workers, by the time each method took, and with 4 KB no sooner than with
+#: 8: the longest method decides (docs/performance.md).
+_CLASS_CODE = 8 << 10
 
 
 #: How many code ranges a file of sources/_ranges/ holds.
@@ -361,6 +378,15 @@ class _Code(NamedTuple):
     ref: int            # the owner of its Code, -1 where there is none
     cr: object          # its CodeRange, None for a function without code
     note: str           # what the snapshot says it belongs to
+
+
+class _Part(NamedTuple):
+    """Rows `lo` to `hi` of a class too long for one worker (`_CLASS_CODE`), as one item
+    of an export's work. The text of the class is the text of its parts in order, each
+    on the line after the one before."""
+    k: object
+    lo: int
+    hi: int
 
 
 def _function_notes(fr):
@@ -426,28 +452,111 @@ def _kept(lines, spans) -> dict:
     return out
 
 
-def _rendered(render_piece, ks: list, size, jobs):
+def _apart(lines, spans, pad) -> bool:
+    """Whether dartspell.spell reads `lines`, some rows of a class with their bodies at
+    `spans`, as export printed them: a body from its header to the brace `pad` deep
+    under it, and no body anywhere else. Then it spells the lines of a part of a class
+    as it spells them in the whole class. A name out of the snapshot could look like a
+    header, or a line of a body like its end, and the speller would then be in another
+    place at the end of the part than this part's printer."""
+    from .dartspell import _HEADER
+    end, at = pad + "}", 0
+    for a, b in spans:                  # the header is the line before, the brace `b`
+        m = _HEADER.match(lines[a - 1])
+        if (m is None or m.group(1) != pad or end in lines[a:b]
+                or any(_HEADER.match(ln) for ln in lines[at:a - 1])):
+            return False
+        at = b + 1
+    return not any(_HEADER.match(ln) for ln in lines[at:])
+
+
+def _joined(parts: list) -> tuple:
+    """What `render` gives for a class, from what it gave for its parts, in order."""
+    held = parts[0][3]
+    if held is not None:
+        held = {w: {what: sum(p[3][w][what] for p in parts) for what in n}
+                for w, n in held.items()}
+    return ("\n".join(p[0] for p in parts), sum(p[1] for p in parts),
+            sum(p[2] for p in parts), held, sum(p[4] for p in parts))
+
+
+def _pieces(ks: list, sizes: list, most: int, jobs: int) -> tuple:
+    """(`ks` cut into up to `most` runs, the order to hand them out in): the work of an
+    export as its `jobs` workers take it. `sizes` is how much code each item holds.
+
+    The runs get shorter: each takes 1 - ((m - 1) / m) ** 1.5 of the code that is left
+    when it starts, m being the runs still to cut. Of 256 the first so holds one and a
+    half times the mean and the last a sixteenth of it.
+
+    The export ends when the last worker is done with the last run it took, and the
+    others wait for it. With runs of one length taken in the order of the files that
+    wait was 0.4 to 0.7 s of an export on 16 CPUs: an item is not cut, so a function
+    with the code of four runs could be among the last taken (docs/performance.md).
+
+    So the runs go out in the order of `ks`, which is the order the files are written
+    in, but for those that are long for their place: such a run is taken as much
+    earlier as it has to be (`_order`)."""
+    left = whole = sum(sizes)
+    pieces, held = [[]], [0]
+    for k, n in zip(ks, sizes):
+        m = most - len(pieces) + 1
+        # In whole numbers, so that every machine cuts at the same items.
+        if m > 1 and left and left * left * m ** 3 <= whole * whole * (m - 1) ** 3:
+            pieces.append([])
+            held.append(0)
+            whole = left
+        pieces[-1].append(k)
+        held[-1] += n
+        left -= n
+    return pieces, _order(held, jobs)
+
+
+def _order(held: list, jobs: int) -> list:
+    """The order `jobs` workers take runs with `held` code each in: their own, a run
+    moved up only where it would be the last one done.
+
+    A run does not end the export late where the code behind it in the order keeps
+    the other workers busy as long as it takes: jobs - 1 times its own code, and
+    twice that here, since a run took 0.6 to 1.7 times the mean time for its code in
+    three exports. The order is made from its end: each place is for the last run
+    that may stand there, and for the shortest one left where none may. Where the
+    workers are many for the code, that is longest first.
+
+    Longest first for all, the first file was written late: the runs that end with a
+    long class are longer than the first one, with 4 workers a third of the work of a
+    6 MB library, and the first process held their answers until then. By the times
+    of 43 exports replayed, this order ends within 0.03 s of longest first, and is
+    done with the first run when the order of the files is."""
+    left, back, behind = set(range(len(held))), [], 0
+    while left:
+        j = max((j for j in left if 2 * (jobs - 1) * held[j] <= behind),
+                default=None)
+        if j is None:
+            j = min(left, key=lambda r: (held[r], -r))
+        back.append(j)
+        left.discard(j)
+        behind += held[j]
+    return back[::-1]
+
+
+def _rendered(render_piece, ks: list, size, jobs, before=None):
     """Yield for each item of `ks`, a class or a _Code, in order, what a worker process
     rendered of it, or None where the caller has to render it. Every item is None where a
     single process is asked for or is all there can be.
 
-    The items go out in up to workers.MAX_PIECES runs of about the same amount of code,
-    so that no worker is left with a long one at the end."""
+    The items go out in up to workers.MAX_PIECES runs (`_pieces`). `before` is called
+    before the first worker starts, and not at all where none does."""
     from .workers import MAX_PIECES, automatic, can_fork, spread
     if jobs is None:
         jobs = automatic()
     if jobs > 1 and can_fork():
         sizes = [size(k) for k in ks]
-        total = sum(sizes)
-        jobs = min(jobs, total // _JOB_CODE)
-        pieces, at = [[]], 0
-        for k, n in zip(ks, sizes):
-            if len(pieces) < MAX_PIECES and at * MAX_PIECES >= total * len(pieces):
-                pieces.append([])
-            pieces[-1].append(k)
-            at += n
+        jobs = min(jobs, sum(sizes) // _JOB_CODE)
         if jobs > 1:
-            yield from spread(render_piece, pieces, jobs)
+            pieces, order = _pieces(ks, sizes, MAX_PIECES, jobs)
+            if before is not None:
+                before()
+            yield from spread(render_piece, pieces, jobs, order)
             return
     for _k in ks:
         yield None
@@ -465,9 +574,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     library, and code no library is known for goes to sources/_ranges/ by address.
     `max_methods` cuts each class there, which the class and summary.txt then say.
 
-    `jobs` is how many processes render, None for as many as suit the machine
-    (workers.automatic). The tree is the same whatever it is: this process does all the
-    writing, in order, and renders itself what a worker could not.
+    `jobs` is the most processes that render, None for as many as suit the machine
+    (workers.automatic); little code starts fewer (`_JOB_CODE`). The tree is the same
+    whatever it is: this process does all the writing, in order, and renders itself what
+    a worker could not.
 
     `dart` prints tier 3 in the spelling the Dart parser takes (dartspell): the same text,
     token for token, and `dartspell.unspell` gives the default tree back.
@@ -487,7 +597,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                          va_of)
     from .signatures import names_with_signatures
     from .cfg import render_function
-    from .expr import lift_function, make_arity_resolver, make_return_resolver
+    from .expr import (image_target, lift_function, make_arity_resolver,
+                       make_return_resolver)
     from .dispatch import origin_element, recover_selectors
     from .fields import (recover_accessors, recover_allocations, recover_casts,
                          recover_fields)
@@ -532,17 +643,28 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     shared = shared_bodies(image, fr)
 
-    def render(k) -> tuple:
+    def render(k, lo=0, hi=None) -> tuple:
         """(text, bodies in it, bytes of code they print, what of it is kept as text,
         bodies cut at MAX_INSNS) for a class or a _Code. The fourth is _kept's count
-        with `dart`, else None."""
+        with `dart`, else None.
+
+        `lo` and `hi` are the rows of a class to print, for one that goes out in parts
+        (`_Part`). The first part begins with the head of the class and the last ends
+        with its foot. No row's text hangs on another row, so the text of the class is
+        that of its parts in order. With `dart` that takes a speller that is between
+        two bodies where a part ends (`_apart`): where it is not, the answer is None,
+        and the class is printed whole."""
         lone = isinstance(k, _Code)
+        whole = True
         if lone:
             out, rows = [f"// {k.note}"] if k.note else [], [k]
             # Nothing else prints this code, so it is not cut at MAX_INSNS.
             pad, depth, most = "", 1, (k.cr.size or 512) + 1 if k.cr else 0
         else:
-            out, rows = class_head(k), class_rows(k)
+            rows = class_rows(k)
+            listed, last = len(rows), hi is None or hi >= len(rows)
+            whole = last and not lo
+            out, rows = ([] if lo else class_head(k)), rows[lo:hi]
             pad, depth, most = "  ", 2, MAX_INSNS
         bodies = printed = cuts = 0
         spans = []                       # where each body's lines are in `out`
@@ -594,15 +716,21 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                        show=rebaser(image)))
             spans.append((at, len(out)))
             out.append(pad + "}")
-        if not isinstance(k, _Code):
-            left = len(methods.get(k.ref, [])) - len(rows)
+        if not lone and last:
+            left = len(methods.get(k.ref, [])) - listed
             if left:
                 out.append(f"  // {left} more methods left out: max_methods is "
                            f"{max_methods}")
             out.append("}")
         held = None
         if dart:
-            out = spell(out)            # line for line, so `spans` still holds
+            if not whole and not _apart(out, spans, pad):
+                return None
+            if lo:
+                # Spelled as the lines of a class: under the line that begins it.
+                out = spell(class_head(k)[:1] + out)[1:]
+            else:
+                out = spell(out)        # line for line, so `spans` still holds
             held = _kept(out, spans)
         return "\n".join(out), bodies, printed, held, cuts
 
@@ -797,10 +925,67 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     def size(k) -> int:
         """How much code `render(k)` reads, for sharing the work out."""
-        rows = [k] if isinstance(k, _Code) else class_rows(k)
+        if isinstance(k, _Part):
+            rows = class_rows(k.k)[k.lo:k.hi]
+        else:
+            rows = [k] if isinstance(k, _Code) else class_rows(k)
         return sum(c.cr.size or 0 for c in rows if c.cr is not None)
 
+    apart: dict = {}                    # id of a class that goes out in parts -> them
+
+    def items(k) -> tuple:
+        """`k` as the items of work it goes out as: a class with more code than
+        _CLASS_CODE as runs of its rows with that much, anything else as it is. A row
+        is a method and is not cut."""
+        if jobs == 1 or isinstance(k, _Code):
+            return (k,)
+        sizes = [c.cr.size or 0 if c.cr is not None else 0 for c in class_rows(k)]
+        if sum(sizes) <= _CLASS_CODE:
+            return (k,)
+        out, lo, held = [], 0, 0
+        for i, n in enumerate(sizes):
+            if held and held + n > _CLASS_CODE:
+                out.append(_Part(k, lo, i))
+                lo, held = i, 0
+            held += n
+        if not out:
+            return (k,)
+        out.append(_Part(k, lo, len(sizes)))
+        apart[id(k)] = out
+        return out
+
     room = headroom() if jobs != 1 else 0
+
+    def first_use() -> None:
+        # What the first body lifted builds and every later one finds: the names of
+        # callees, the index of call sites (expr.make_return_resolver builds it on the
+        # first question), the tables of the pool's objects and of the functions at
+        # each entry. Built before the workers start, they are every worker's. Left to
+        # the workers, each built its own: a second of its time on an 18 MB library,
+        # and its own copy of each table and of the pages read to build it.
+        if tier < 3:
+            return
+        try:
+            rebaser(image, fr)
+            cr = next((cr for cr in image.all_ranges if cr.size), None)
+            if cr is not None:
+                returns(cr.pc_offset)
+            held = getattr(pool_map, "held", None)
+            if held is not None:
+                held.ready()
+            entry.ready()
+        except Exception:
+            # The body that needs the table builds it again and says what stops it,
+            # after the files written before it, as it does with one process.
+            pass
+
+    def lifting():
+        # The lifter's tables for this image, bound over a run of bodies. Each lift binds
+        # them for itself, and where they are not the ones the lifter starts with
+        # (x86_64, the arm64 of 2.18) it then forgets at its end what its operands read
+        # as: 4 to 8% of the time of such an export. Not over anything a caller of
+        # export runs: its code would read another image under this one's tables.
+        return image_target(image) if tier >= 3 else contextlib.nullcontext()
 
     def render_piece(ks) -> list:
         # In a worker. Tier 3 prints a body flat when its recursion runs out, so the limit
@@ -808,12 +993,16 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         # below, and a body gets the same depth in both (cli._answer).
         sys.setrecursionlimit(sys.getrecursionlimit() + room - headroom())
         out = []
-        for k in ks:
-            out.append(render(k))
+        with lifting():
+            for k in ks:
+                # No call between here and `render` that the caller below does not
+                # make too: a body is printed at one depth, here and there.
+                out.append(render(*k) if isinstance(k, _Part) else render(k))
         return out
 
-    ready = _rendered(render_piece, [k for _f, _n, _h, ks in todo for k in ks], size,
-                      jobs)
+    ready = _rendered(render_piece,
+                      [p for _f, _n, _h, ks in todo for k in ks for p in items(k)],
+                      size, jobs, first_use)
     stats = {"libraries": 0, "classes": 0, "methods": 0, "no_code": 0, "cut_methods": 0,
              "ranges": 0, "bodies": 0, "cut_bodies": 0, "bytes_printed": 0,
              "bytes_total": sum(cr.size for cr in image.all_ranges), "files": [],
@@ -826,22 +1015,35 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             _makedirs(outdir, os.path.dirname(dest) or src)
             body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}",
                     *heads, *(PREAMBLE if dart else ()), ""]
-            for k in ks:
-                text, bodies, printed, held, cuts = next(ready) or render(k)
-                stats["cut_bodies"] += cuts
-                body += (text, "")
-                for w, n in (held or {}).items():
-                    for what in ("lines", "bodies"):
-                        stats["kept"][w][what] += n[what]
-                stats["bodies"] += bodies
-                stats["bytes_printed"] += printed
-                rows = 1
-                if not isinstance(k, _Code):
-                    rows = len(class_rows(k))
-                    stats["classes"] += 1
-                    stats["cut_methods"] += len(methods.get(k.ref, [])) - rows
-                stats["methods" if entries else "ranges"] += rows
-                stats["no_code"] += rows - bodies
+            with lifting():             # a file at a time: `progress` is the caller's
+                for k in ks:
+                    parts = apart.get(id(k))
+                    if parts is None:
+                        got = next(ready) or render(k)
+                    else:
+                        got = [next(ready) for _p in parts]
+                        if any(got):
+                            # What no worker printed of it is printed here, part by
+                            # part, and the class whole where a part says it cannot be.
+                            for j, p in enumerate(parts):
+                                if got[j] is None:
+                                    got[j] = render(*p)
+                        got = _joined(got) if all(got) else render(k)
+                    text, bodies, printed, held, cuts = got
+                    stats["cut_bodies"] += cuts
+                    body += (text, "")
+                    for w, n in (held or {}).items():
+                        for what in ("lines", "bodies"):
+                            stats["kept"][w][what] += n[what]
+                    stats["bodies"] += bodies
+                    stats["bytes_printed"] += printed
+                    rows = 1
+                    if not isinstance(k, _Code):
+                        rows = len(class_rows(k))
+                        stats["classes"] += 1
+                        stats["cut_methods"] += len(methods.get(k.ref, [])) - rows
+                    stats["methods" if entries else "ranges"] += rows
+                    stats["no_code"] += rows - bodies
             stats["libraries"] += entries
             with _writing(outdir, dest) as fh:
                 fh.write("\n".join(body))

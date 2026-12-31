@@ -15,10 +15,40 @@ recovered, so compare two exports only when the same version made both.
 
 ### Changed
 
+- `export` starts a process for each CPU up to 64. It stopped at eight, and half of a
+  machine of 16 stood idle: an 18 MB app that took about 44 s there takes about 26,
+  by the times of its runs of code replayed (`docs/performance.md`). Memory bounds the
+  number as before, and `--jobs N` starts at most N (#778).
+- `export` starts a process for each 16 KB of code to lift, where it took 64 KB. With
+  `-a`, an app's own 276 KB got four processes on any machine and took 3.6 s. On 16
+  CPUs they get 16 and take 2.1 s, by the same replay. With less code for each, more
+  processes do not shorten an export (#778).
+- In a container, `export` counts the CPU time the container is given (`cpu.max`), not
+  the CPUs it lists. It started a process for each CPU listed (#778).
+- The files of an export are the same as before, whatever the number of processes.
+  The work is cut into runs that get shorter, handed out in the order of the files
+  with a run that is long for its place taken earlier, so no process ends long after
+  the others and files are written all through the export, as before. The tables the
+  first function lifted builds are built once, before the processes start (#778).
+- `export` hands a class with more than 8 KB of code to its processes as runs of its
+  methods and puts the text of the class together, the same text. A class was one
+  piece of work, and the export waited for the process that had the longest one. An
+  app's own 958 KB of code with one class of 244 KB take 2.8 s on 16 CPUs and 2.3 s on
+  32 where they took 3.0, by the times of their runs replayed (#778).
 - Tier 3 lifts a whole binary with about 5% less CPU time, and the text is the same byte
   for byte. The rows after a call are decoded as they are read, a word printed before is
   not handed to capstone again, a register or an operand is looked up where it was
   worked out for each pass, and a callee on x86_64 is translated once (#776).
+  One case can differ: a body nested so deep that Python's recursion runs out under it
+  prints flat, and the lifter now needs up to four frames fewer or two more. Such a body
+  could already print either way, by what was lifted before it. Of 318,425 functions
+  none needs more than 300 of the 985 or so frames there are.
+- `export` of an x86_64 library takes 4 to 8% less CPU time, and of an arm64 library
+  of Dart 2.18 8% less, with the same text. The lifter's tables for the library's
+  machine are bound once for the bodies of a file, and by `decompile` for those of a
+  class. Bound at each body, the lifter forgot between two of them what an operand
+  reads as. An arm64 library of Dart 2.19 or later is lifted with the tables the
+  lifter starts with, as before (#778).
 
 ## 1.6.0 - 2026-12-30
 

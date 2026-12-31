@@ -118,6 +118,28 @@ for pipes, all_there in ((3, want), (1, [None] * 80), (0, [None] * 80)):
     left[0] = pipes
     assert list(spread(work, pieces, 5)) == all_there, pipes
     assert gone()
+os.pipe = pipe
+# The pieces are taken in the order given and answered in their own. One the order
+# leaves out is the caller's, as is one whose worker died, and more workers than
+# there are pieces change nothing.
+told, tell = os.pipe()
+
+def telling(piece):
+    os.write(tell, bytes([piece[0]]))
+    if piece[0] == 11:
+        os._exit(3)
+    return [-v for v in piece]
+
+order = [38, 5, 39, 0, 11] + [n for n in range(1, 38) if n not in (5, 11, 17)]
+want = [None if n in (11, 17) else -v for n, p in enumerate(pieces) for v in p]
+for jobs in (2, 50):
+    assert list(spread(telling, pieces, jobs, order)) == want, jobs
+    assert sorted(os.read(told, 99)) == sorted(order)
+    assert gone()
+# One worker takes them as they are ordered, and this one is gone at the fifth.
+assert list(spread(telling, pieces, 1, order)) == [
+    -v if n in (38, 5, 39, 0) else None for n, p in enumerate(pieces) for v in p]
+assert list(os.read(told, 99)) == order[:5]
 assert gc.get_freeze_count() == 0
 print("ok")
 """
@@ -134,12 +156,12 @@ def counted():
     forks.append(fork())
     return forks[-1]
 
-def tree(name, jobs):
+def tree(name, jobs, started=None, **how):
     del forks[:]
     top = os.path.join(out, name)
     err = None
     try:
-        export(so, top, max_methods=1, jobs=jobs)
+        export(so, top, jobs=jobs, **(how or {"max_methods": 1}))
     except InputError as e:
         err = str(e)
     got = {}
@@ -147,7 +169,9 @@ def tree(name, jobs):
         for f in files:
             with open(os.path.join(d, f), "rb") as fh:
                 got[os.path.relpath(os.path.join(d, f), top)] = fh.read()
-    assert len(forks) == (jobs if jobs > 1 else 0), (jobs, forks)
+    if started is None:
+        started = jobs if jobs > 1 else 0
+    assert len(forks) == started, (jobs, forks)
     return got, err
 
 os.fork = counted
@@ -160,9 +184,18 @@ def noting(ann, *a, **kw):
 expr.lift_function = noting
 one = tree("a", 1)
 assert one[1] is None
-for jobs in (2, 4):
+for jobs in (2, 4, 16):
+    # 16 are more than most machines have CPUs for. The number asked for is the
+    # number started where each has 16 KB of code to lift, as here: 450 KB in all.
     got = tree(f"b{jobs}", jobs)
     assert got == one, [k for k in one[0] if got[0].get(k) != one[0][k]][:5]
+
+# With less code than that for each, fewer are started: 4 of the 8 asked for, for the
+# 70 KB of the app's own libraries. More would not shorten the export, whose longest
+# run of code is one class: the others would wait for the worker that has it.
+few = tree("i", 1, app_only=True, tier=1)
+assert few[1] is None and len(few[0]) > 9
+assert tree("j", 8, 4, app_only=True, tier=1) == few
 
 # The stack a body has in a worker is the one it has without, down to the last call:
 # with this little of it some bodies print flat.
@@ -188,6 +221,19 @@ seen = tree("e", 1)
 assert seen[1] == "this one does not lift"
 assert 0 < len(seen[0]) < len(one[0]) - 9
 assert tree("f", 3) == seen
+
+# So is an error out of a table the first body builds, which the workers are handed
+# ready: it is that body's to report, and is not met before the workers start.
+from jadart import callgraph
+expr.lift_function = lift
+
+def unnamed(image, fr):
+    raise InputError("no callee has a name")
+
+callgraph.callee_names = unnamed
+seen = tree("g", 1)
+assert seen[1] == "no callee has a name" and len(seen[0]) < 9
+assert tree("h", 3) == seen
 print("ok")
 """
 
@@ -225,10 +271,15 @@ def test_the_number_of_workers_follows_the_cpus_and_the_memory(monkeypatch, tmp_
     pages = {"SC_PAGE_SIZE": 4096}
     monkeypatch.setattr(workers.os, "sysconf", pages.__getitem__)
     monkeypatch.setattr(workers, "_LIMITS", ())
-    for cpus, room, jobs in ((4, 99, 4), (64, 99, 8), (8, 3.5, 3), (8, 0.5, 1)):
+    monkeypatch.setattr(workers, "_QUOTAS", ())
+    # Every CPU up to 64 gets a worker: eight were the most, and half of a machine of
+    # 16 stood idle through an export. Memory bounds them as before, down to one.
+    for cpus, room, jobs in ((4, 999, 4), (16, 999, 16), (64, 999, 64), (96, 999, 64),
+                             (64, 3.5, 3), (8, 3.5, 3), (8, 0.5, 1), (64, 0.5, 1)):
         monkeypatch.setattr(workers, "cpus", lambda cpus=cpus: cpus)
         pages["SC_PHYS_PAGES"] = int(held * 4 * room) // 4096
         assert workers.automatic() == jobs, (cpus, room)
+    monkeypatch.setattr(workers, "cpus", lambda: 8)
     # In a container the machine's memory is not what there is to take.
     pages["SC_PHYS_PAGES"] = int(held * 4 * 99) // 4096
     limit = tmp_path / "memory.max"
@@ -236,6 +287,201 @@ def test_the_number_of_workers_follows_the_cpus_and_the_memory(monkeypatch, tmp_
     for said, jobs in ((str(int(held * 4 * 3.5)), 3), ("max\n", 8), ("", 8)):
         limit.write_text(said)
         assert workers.automatic() == jobs, said
+
+
+def test_the_number_of_workers_follows_the_cpu_time_of_a_container(monkeypatch,
+                                                                   tmp_path):
+    """A container given the time of two CPUs on a machine of 32 is still listed all 32
+    to run on, and nothing read its quota: an export there started a process for each
+    CPU listed, each with its own copy of the tables, to do the work of two."""
+    if not hasattr(os, "fork"):
+        _skip("  SKIP no fork on this platform")
+    from jadart import workers
+    monkeypatch.setattr(workers.os, "sysconf", {"SC_PAGE_SIZE": 4096,
+                                                "SC_PHYS_PAGES": 1 << 40}.__getitem__)
+    monkeypatch.setattr(workers, "_LIMITS", ())
+    monkeypatch.setattr(workers, "cpus", lambda: 32)
+    one, quota, period = (tmp_path / name for name in ("cpu.max", "quota", "period"))
+    absent = str(tmp_path / "absent")
+    # Control groups 2: the quota and its period in one file.
+    monkeypatch.setattr(workers, "_QUOTAS", ((absent,), (str(one),)))
+    for said, jobs in (("200000 100000\n", 2), ("max 100000\n", 32), ("150000 100000", 2),
+                       ("50000 100000", 1), ("6400000 100000", 32), ("", 32),
+                       ("x y", 32), ("100000", 32), ("0 100000", 32), ("100000 0", 32)):
+        one.write_text(said)
+        assert workers.automatic() == jobs, said
+    # Control groups 1: one file for each, and -1 for no quota.
+    monkeypatch.setattr(workers, "_QUOTAS", ((absent,), (str(quota), str(period))))
+    for said, jobs in (("400000", 4), ("-1", 32), ("250000", 3), ("", 32)):
+        quota.write_text(said + "\n")
+        period.write_text("100000\n")
+        assert workers.automatic() == jobs, said
+    period.unlink()
+    assert workers.automatic() == 32
+    # The memory still bounds what the quota allows.
+    period.write_text("100000\n")
+    quota.write_text("3200000\n")
+    import resource
+    held = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    held *= 1 if sys.platform == "darwin" else 1024
+    limit = tmp_path / "memory.max"
+    limit.write_text(str(int(held * 4 * 5.5)))
+    monkeypatch.setattr(workers, "_LIMITS", (str(limit),))
+    assert workers.automatic() == 5
+
+
+def test_the_work_of_an_export_is_cut_into_runs_that_get_shorter():
+    """The runs held about the same amount of code each and went out in the order of
+    the files. The last ones taken were so as long as any, and an export ended when
+    the worker that had the longest of them did: 0.4 to 0.7 s after the work of all
+    would have on 16 CPUs, by the times of three exports replayed."""
+    from jadart.export import _pieces
+    ks = list(range(60000))
+    sizes = [40] * 60000
+    pieces, order = _pieces(ks, sizes, 256, 16)
+    assert [k for p in pieces for k in p] == ks and len(pieces) == 256
+    held = _held(pieces, sizes)
+    mean = sum(held) / 256
+    assert 1.45 < held[0] / mean < 1.55 and 0.04 < held[-1] / mean < 0.1
+    assert held == sorted(held, reverse=True) and min(held) > 0
+    # In the order of the files, which here is longest first.
+    assert order == list(range(256))
+    # A class with the code of many runs is the end of a run, which 16 workers take
+    # first, and the runs after it share what is left as the ones before it did.
+    sizes[30000] = 40 * 3000
+    pieces, order = _pieces(ks, sizes, 256, 16)
+    assert [k for p in pieces for k in p] == ks and len(pieces) == 256
+    held = _held(pieces, sizes)
+    at = next(j for j, p in enumerate(pieces) if 30000 in p)
+    assert order[0] == at and pieces[at][-1] == 30000
+    assert order[1:] == [j for j in range(256) if j != at]
+    assert len(pieces[at + 1]) > 100 and held[at + 1] > held[at + 2] > held[-1] > 0
+    # Fewer items than runs: each with code ends one, and no run is empty.
+    assert _pieces(list("abcd"), [5, 1, 0, 3], 256, 2) == (
+        [["a"], ["b"], ["c", "d"]], [0, 2, 1])
+    assert _pieces(list("abcd"), [5, 1, 0, 3], 2, 2) == (
+        [["a", "b"], ["c", "d"]], [0, 1])
+    assert _pieces(list("abcd"), [5, 1, 0, 3], 1, 2) == ([list("abcd")], [0])
+    assert _pieces(list("abc"), [5, 0, 0], 256, 2) == ([list("abc")], [0])
+    assert _pieces(list("ab"), [0, 0], 256, 2) == ([["a", "b"]], [0])
+    assert _pieces([], [], 256, 2) == ([[]], [0])
+    # The same cut on every machine: whole numbers, however much code there is.
+    big = [1 << 40] * 1000
+    assert [len(p) for p in _pieces(list(range(1000)), big, 256, 4)[0]] == [
+        len(p) for p in _pieces(list(range(1000)), [1] * 1000, 256, 4)[0]]
+
+
+def _held(pieces, sizes):
+    at, held = 0, []
+    for p in pieces:
+        held.append(sum(sizes[at:at + len(p)]))
+        at += len(p)
+    return held
+
+
+def _taken(held, jobs, order):
+    """(when the last run is done, when run 0 is) with `jobs` workers that take the
+    runs in `order`, each when it is done with its own, a byte taking as long in one
+    run as in another."""
+    free, done = [0] * jobs, {}
+    for j in order:
+        k = free.index(min(free))
+        free[k] += held[j]
+        done[j] = free[k]
+    return max(free), done[0]
+
+
+def test_the_runs_of_an_export_go_out_in_the_order_of_the_files_but_for_the_long_ones():
+    """Handed out longest first, the runs that end with a long class all went out
+    before the first run of the first file, which holds the mean and a half and no
+    more. With 4 processes the first file of a 6 MB library was written after 57 s of
+    104 where 1.6.0 had written it after 29 s of 116, and the first process held every
+    answer that came before. The export ended no sooner for it than it does with the
+    long runs moved up only as far as they have to be."""
+    import random
+    from jadart.export import _order, _pieces
+    ks = list(range(60000))
+    sizes = [40] * 60000
+    # Runs that only get shorter are in the order of the files for any workers.
+    for jobs in (2, 4, 16, 64, 300):
+        assert _pieces(ks, sizes, 256, jobs)[1] == list(range(256)), jobs
+    # A class with the code of many runs, among the last files. It is taken at the
+    # last place that leaves the other workers twice the code to be busy with while
+    # it is done, and first where no place does. The other runs stay as they are.
+    sizes[57000] = 40 * 3000
+    places = {}
+    for jobs in (2, 4, 8, 16, 64):
+        pieces, order = _pieces(ks, sizes, 256, jobs)
+        held = _held(pieces, sizes)
+        at = next(j for j, p in enumerate(pieces) if 57000 in p)
+        assert [j for j in order if j != at] == [j for j in range(256) if j != at]
+        places[jobs] = place = order.index(at)
+        behind = sum(held[j] for j in order[place + 1:])
+        need = 2 * (jobs - 1) * held[at]
+        assert behind - held[order[place + 1]] < need
+        assert behind >= need or not place
+        # The export then ends when it would with the longest run first, and in the
+        # order of the files it ended later: by a tenth with 4, by 65% with 16.
+        longest = sorted(range(256), key=lambda j: -held[j])
+        end = _taken(held, jobs, order)[0]
+        assert end <= 1.001 * _taken(held, jobs, longest)[0]
+        assert jobs < 4 or _taken(held, jobs, list(range(256)))[0] > 1.09 * end
+    assert at == 202 and places == {2: 184, 4: 130, 8: 48, 16: 0, 64: 0}
+    # Forty long classes all over the files, four tenths of the code. Longest first,
+    # the first run was done when half of all the work was. It is the first one taken
+    # here for up to 16 workers, and the export ends as early.
+    sizes = [40] * 60000
+    for k in range(700, 60000, 1500):
+        sizes[k] = 40 * 1000
+    for jobs in (2, 4, 8, 16, 32, 64):
+        pieces, order = _pieces(ks, sizes, 256, jobs)
+        held = _held(pieces, sizes)
+        longest = sorted(range(256), key=lambda j: -held[j])
+        (end, first), (was, late) = (_taken(held, jobs, o) for o in (order, longest))
+        assert end <= 1.001 * was and first <= late
+        if jobs <= 16:
+            assert order[0] == 0 and first == held[0] and late > 0.48 * was
+    # The rule, for any runs: twice the code that keeps the other workers busy stands
+    # behind a run, or no run before it is shorter.
+    rng = random.Random(7)
+    for _n in range(300):
+        held = [rng.choice((0, 1, rng.randrange(1, 5000), rng.randrange(1, 200000)))
+                for _r in range(rng.choice((1, 2, 3, 7, 40, 256)))]
+        jobs = rng.choice((1, 2, 3, 4, 8, 16, 64))
+        order = _order(held, jobs)
+        assert sorted(order) == list(range(len(held)))
+        behind, before = sum(held), []
+        for j in order:
+            behind -= held[j]
+            assert (2 * (jobs - 1) * held[j] <= behind
+                    or all(held[q] >= held[j] for q in before)), (held, jobs, j)
+            before.append(j)
+        assert jobs > 1 or order == list(range(len(held)))
+
+
+def test_an_export_cuts_and_orders_its_runs_for_the_workers_it_starts(monkeypatch):
+    """The order depends on how many workers take the runs: the number that is
+    started, which is the number asked for only where there is code for as many."""
+    from jadart import workers
+    from jadart.export import _JOB_CODE, _pieces, _rendered
+    seen = []
+
+    def spread(work, pieces, jobs, order=None):
+        seen.append((pieces, jobs, order))
+        return iter([None for p in pieces for _k in p])
+
+    monkeypatch.setattr(workers, "spread", spread)
+    monkeypatch.setattr(workers, "can_fork", lambda: True)
+    ks = list(range(400))
+    sizes = [_JOB_CODE // 40] * 400
+    sizes[390] = _JOB_CODE
+    for asked, started in ((2, 2), (4, 4), (8, 8), (64, 10)):
+        del seen[:]
+        assert list(_rendered(None, ks, sizes.__getitem__, asked)) == [None] * 400
+        (pieces, jobs, order), = seen
+        assert jobs == started and (pieces, order) == _pieces(ks, sizes, 256, started)
+        assert order != list(range(len(pieces))) and sorted(order) == sorted(set(order))
+    assert order[0] == next(j for j, p in enumerate(pieces) if 390 in p)
 
 
 def test_nothing_forks_while_a_thread_runs():
@@ -1044,7 +1290,7 @@ def test_export_with_dart_is_of_tier_3_only(tmp_path, capsys):
 
 
 _EXPORT_SPREAD = r"""import os, sys
-from jadart import expr
+from jadart import callgraph, expr, held, rawslots
 from jadart.export import export
 so, out = sys.argv[1:]
 lift, here = expr.lift_function, []
@@ -1054,6 +1300,24 @@ def noting(ann, *a, **kw):
     return lift(ann, *a, **kw)
 
 expr.lift_function = noting
+# The tables of the whole program that the first body lifted builds. Each says here
+# which process built it, in a file the workers write to as well.
+built = os.open(out + ".built", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+
+def telling(holder, name):
+    build = getattr(holder, name)
+
+    def told(*a, **kw):
+        os.write(built, f"{name} {os.getpid()}\n".encode())
+        return build(*a, **kw)
+
+    setattr(holder, name, told)
+
+tables = ((callgraph, "callee_names"), (expr, "_bl_sites"), (held, "_same_text"),
+          (rawslots.SlotKinds, "_by_class"),
+          (sys.modules["jadart.program"], "_double_supertypes"))
+for holder, name in tables:
+    telling(holder, name)
 export(so, out, max_methods=1, jobs=3)
 lifted = 0
 for d, _dirs, files in os.walk(os.path.join(out, "sources")):
@@ -1062,6 +1326,12 @@ for d, _dirs, files in os.walk(os.path.join(out, "sources")):
             lifted += fh.read().count("\n")
 assert lifted > 10000, lifted
 assert here == [], len(here)
+# Every one of them was built before the workers started, by this process alone:
+# each worker built its own, and held its own copy.
+with open(out + ".built") as fh:
+    by = [line.split() for line in fh]
+assert {name for name, _pid in by} == {name for _holder, name in tables}, by
+assert {pid for _name, pid in by} == {str(os.getpid())}, by
 print("ok")
 """
 
@@ -1108,9 +1378,234 @@ def test_guard_a_parallel_export_leaves_the_lifting_to_its_workers(tmp_path):
     # the work it spreads only body by body. What is left is the spreading: a worker
     # that answers nothing hands its piece back to the parent, which lifts it alone,
     # writes the same tree and is only slower. So the parent here lifts no body.
+    #
+    # And the workers build no table of the whole program: what the first lift builds
+    # is built before they start. Each built its own, a second of its time on an
+    # 18 MB library, and kept a copy of it.
     if not _capstone_available():
         _skip("  SKIP test_guard_a_parallel_export_... (no capstone)")
     _run_forking(_EXPORT_SPREAD, CLEAN, str(tmp_path / "out"))
+
+
+_EXPORT_BOUND = r"""import os, sys
+from jadart import expr
+from jadart.export import export
+exporting = sys.modules["jadart.export"]
+so, out = sys.argv[1:]
+use, lift, cut = expr.use_target, expr.lift_function, exporting._pieces
+told = os.open(out + ".told", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+runs = []
+
+def binding(tgt):
+    # A target bound where another was: the lifter empties its memos here, of what
+    # every operand it has met reads as.
+    if tgt is not expr._T:
+        os.write(told, f"{os.getpid()} bound\n".encode())
+    return use(tgt)
+
+def lifting(ann, *a, **kw):
+    os.write(told, f"{os.getpid()} body\n".encode())
+    return lift(ann, *a, **kw)
+
+def cutting(*a):
+    got = cut(*a)
+    runs.append(len(got[0]))
+    return got
+
+expr.use_target, expr.lift_function, exporting._pieces = binding, lifting, cutting
+
+def said():
+    # by process: (bodies lifted, bindings between the first of them and the last)
+    by = {}
+    with open(out + ".told") as fh:
+        for line in fh:
+            pid, what = line.split()
+            by.setdefault(int(pid), []).append(what)
+    os.truncate(out + ".told", 0)
+    for pid, seen in by.items():
+        n = seen.count("body")
+        first = seen.index("body") if n else 0
+        last = len(seen) - seen[::-1].index("body") if n else 0
+        by[pid] = n, seen[first:last].count("bound")
+    return by
+
+def tree(d):
+    got = {}
+    for at, _dirs, files in os.walk(d):
+        for f in files:
+            with open(os.path.join(at, f), "rb") as fh:
+                got[os.path.relpath(os.path.join(at, f), d)] = fh.read()
+    return got
+
+# One process: bound once for the bodies of a file, not at each body.
+stats = export(so, out + "1", app_only=True, jobs=1)
+(bodies, bound), = said().values()
+assert bodies > 3 * len(stats["files"]) > 0, (bodies, len(stats["files"]))
+assert bound < len(stats["files"]), (bound, len(stats["files"]))
+# Workers: each binds once for a run of bodies at most, and the parent lifts none.
+export(so, out + "2", app_only=True, jobs=2)
+by = said()
+assert by.pop(os.getpid(), (0, 0))[0] == 0 and len(by) == 2, by
+assert sum(n for n, _b in by.values()) == bodies > 3 * runs[0] > 0, (by, runs)
+assert all(b <= runs[0] for _n, b in by.values()), (by, runs)
+assert tree(out + "1") == tree(out + "2")
+print("ok")
+"""
+
+
+def test_an_export_binds_the_lifters_tables_for_a_run_of_bodies(tmp_path):
+    # x86_64 is not the target the lifter starts with, so each lift bound its tables
+    # for itself and emptied, at its end, the memos of what its operands read as:
+    # nothing learned from one body served the next, 4 to 8% of the time of an export.
+    if not _capstone_available():
+        _skip("  SKIP test_an_export_binds_the_lifters_tables_... (no capstone)")
+    _run_forking(_EXPORT_BOUND, CLEAN_X64, str(tmp_path / "out"))
+
+
+_EXPORT_PARTS = r"""import os, sys
+from jadart import expr
+from jadart.export import export
+import jadart.workers as workers
+exporting = sys.modules["jadart.export"]
+so, out = sys.argv[1:]
+cut, seen = exporting._pieces, []
+
+def cutting(ks, sizes, *more):
+    seen.append(list(zip(ks, sizes)))
+    return cut(ks, sizes, *more)
+
+exporting._pieces = cutting
+told = os.open(out + ".told", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+lift = expr.lift_function
+
+def lifting(ann, *a, **kw):
+    os.write(told, f"{os.getpid()}\n".encode())
+    return lift(ann, *a, **kw)
+
+def lifted():
+    # how many bodies each process lifted since the last call
+    by = {}
+    with open(out + ".told") as fh:
+        for line in fh:
+            by[int(line)] = by.get(int(line), 0) + 1
+    os.truncate(out + ".told", 0)
+    return by
+
+def tree(name, jobs, **how):
+    top = os.path.join(out, name)
+    export(so, top, jobs=jobs, app_only=True, **how)
+    got = {}
+    for d, _dirs, files in os.walk(top):
+        for f in files:
+            with open(os.path.join(d, f), "rb") as fh:
+                got[os.path.relpath(os.path.join(d, f), top)] = fh.read()
+    return got
+
+def differ(a, b):
+    return [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)][:5]
+
+# The app's two longest classes hold 12 KB of code each, more than a class may have
+# to go to one worker whole: each goes out as two runs of its methods, and no item of
+# the work holds more than 8 KB then. With room for 16 KB none is cut.
+Part = exporting._Part
+one = tree("a", 1)
+assert not seen                                 # one process cuts nothing
+assert tree("b", 4) == one
+parts = [(k, n) for k, n in seen[-1] if isinstance(k, Part)]
+assert [(k.k.name, k.lo, k.hi) for k, _n in parts] == [
+    ("HctSolver", 0, 5), ("HctSolver", 5, 13), ("Matrix4", 0, 24), ("Matrix4", 24, 36)]
+assert max(n for _k, n in seen[-1]) == 8184 < exporting._CLASS_CODE == 8 << 10
+exporting._CLASS_CODE = 16 << 10
+assert tree("b2", 4) == one
+assert not any(isinstance(k, Part) for k, _n in seen[-1])
+assert max(n for _k, n in seen[-1]) == 12216
+
+# Cut much shorter, most classes are in parts: the text of each is its parts' in
+# order, at every tier, with the methods past max_methods left out and counted, and
+# in the spelling of --dart, which is not made line by line.
+exporting._CLASS_CODE = 300
+for name, how in (("c", {}), ("d", {"max_methods": 5}), ("e", {"tier": 1}),
+                  ("f", {"tier": 2})):
+    want = one if not how else tree(name + "1", 1, **how)
+    got = tree(name, 3, **how)
+    assert got == want, (how, differ(got, want))
+    assert sum(isinstance(k, Part) for k, _n in seen[-1]) > 50, how
+spelled = tree("g1", 1, dart=True)
+assert spelled != one and tree("g", 3, dart=True) == spelled
+
+# A part no worker gave an answer for is printed by the first process, alone.
+expr.lift_function = lifting
+real = workers.spread
+
+def losing(work, pieces, jobs, order=None):
+    for n, got in enumerate(real(work, pieces, jobs, order)):
+        yield got if n % 7 else None
+
+workers.spread = losing
+assert tree("h", 3) == one
+by = lifted()
+mine = by.pop(os.getpid())
+assert len(by) == 3 and 0 < mine < sum(by.values()) / 3, (mine, by)
+workers.spread = real
+
+# Where the speller would not be between two bodies at the end of a part, the part
+# has no answer and the class is printed whole by the first process.
+apart, asked = exporting._apart, []
+
+def never(lines, spans, pad):
+    # not for the part a class begins with
+    asked.append(apart(lines, spans, pad))
+    return asked[-1] and not lines[0].startswith("class ")
+
+exporting._apart = never
+assert tree("i", 3, dart=True) == spelled
+by = lifted()
+assert by.pop(os.getpid()) > 0 and len(by) == 3, by
+# Asked in this process too, of each first part before the class was printed whole,
+# and nothing in this library stands in the way.
+assert asked and all(asked)
+exporting._apart = apart
+
+# A body is printed at one depth in a worker and in the first process, in a part as
+# in a whole class: with this little stack some bodies print flat.
+expr.lift_function = lift
+sys.setrecursionlimit(80)
+low = tree("j1", 1)
+assert low != one and tree("j", 3) == low
+print("ok")
+"""
+
+
+def test_export_cuts_a_long_class_into_runs_of_its_methods(tmp_path):
+    # A class was one piece of an export's work whatever its size. With 16 workers
+    # the `-a` export of three apps of four ended when the worker with the slowest
+    # class did, 0.2 to 0.5 s after a sixteenth of the work would have been done.
+    if not _capstone_available():
+        _skip("  SKIP test_export_cuts_a_long_class_... (no capstone)")
+    _run_forking(_EXPORT_PARTS, CLEAN, str(tmp_path / "out"))
+
+
+def test_a_part_of_a_class_is_spelled_alone_only_between_two_bodies():
+    """`--dart` spells the lines of a class in one walk, which is in a body from a
+    header to the brace under it. A part of a class is spelled by itself where that
+    walk is between two bodies at each end of it: where every body export printed is
+    one for the walk, and nothing else is."""
+    from jadart.export import _apart
+    head = "  f(a0) {  // 0x1000, 8 bytes"
+    lines = ["class A {", "  x;   // @0x8", "", "  g();  // no code (inlined)",
+             head, "    return a0;", "  }", "  h();  // no code (inlined)"]
+    assert _apart(lines, [(5, 6)], "  ")
+    assert _apart(lines[:4], [], "  ")
+    # a line of the body that reads as its end
+    assert not _apart(lines[:5] + ["  }"] + lines[5:], [(5, 7)], "  ")
+    # a header the walk does not take for one, or takes at another depth
+    assert not _apart(lines[:4] + ["  f(a0) {"] + lines[5:], [(5, 6)], "  ")
+    assert not _apart(lines[:4] + [" " + head] + lines[5:], [(5, 6)], "  ")
+    # a name that reads as a header, where export printed no body
+    assert not _apart(lines + ["  k() {  // 0x2000, 4 bytes();  // no code"], [(5, 6)],
+                      "  ")
+    assert not _apart(["  k() {  // 0x2000, 4 bytes;   // @0x10"] + lines[4:],
+                      [(2, 3)], "  ")
 
 
 def test_export_prints_a_method_behind_a_patch_class_inside_its_class(tmp_path):
