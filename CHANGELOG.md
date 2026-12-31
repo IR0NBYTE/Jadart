@@ -35,6 +35,11 @@ recovered, so compare two exports only when the same version made both.
   piece of work, and the export waited for the process that had the longest one. An
   app's own 958 KB of code with one class of 244 KB take 2.8 s on 16 CPUs and 2.3 s on
   32 where they took 3.0, by the times of their runs replayed (#778).
+- `functions`, `xrefs function` and `xrefs --graph` build the call graph of a large
+  app in less time, the same graph. Naming the functions a call through the dispatch
+  table can reach took a third of it, a look at every class for every selector called:
+  0.57 s where it took 1.43 s on an app of 9.6 MB, and `functions -n 5` there takes
+  4.0 s where it took 4.9 (#780).
 - Tier 3 lifts a whole binary with about 5% less CPU time, and the text is the same byte
   for byte. The rows after a call are decoded as they are read, a word printed before is
   not handed to capstone again, a register or an operand is looked up where it was

@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass, field, replace
+from itertools import compress
 from typing import NamedTuple
 
 from .branches import arch_name, indirect_call, row_kinds
@@ -158,7 +160,6 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
     `ctx` is what _selector_ctx returned for the same `reach`, for a caller that has
     already read the table once.
     """
-    from collections import Counter
     from .dispatch import ORIGIN_ELEMENT_ARM64
     if not offsets:
         return {}
@@ -167,39 +168,84 @@ def selector_targets(image, fr, offsets, extra_names: dict = None,
     if ctx is None:
         return {}
     entries, slot_name, cids, cidset, rows = ctx
-    npc, nrows = len(image.pcs), len(entries)
+    pcs = image.pcs
+    npc, nrows = len(pcs), len(entries)
+    offsets = list(offsets)
+
+    def vote(ci):
+        """What the function a cell holds votes with: its method name, None for no
+        function or no name. The vote compares method names, so the class qualifier of
+        a matched `Class.method` comes off."""
+        if ci is None or not 0 < ci <= npc:
+            return None
+        nm = slot_name.get(ci - 1) or ""        # slot = code_index - 1
+        if not nm and extra_names:
+            nm = extra_names.get(pcs[ci - 1], "").rsplit(".", 1)[-1]
+        return nm or None
+
+    # The whole graph votes at every offset its sites use, over every class id, and
+    # read cell by cell that was a third of its time. So the vote of every cell is
+    # read once, and an offset's candidates are cut out of that list: a slice for each
+    # stretch of class ids, less the numbers in it that are no class's. Not for a few
+    # offsets, where reading every cell of the table costs more than the votes.
+    whole = len(offsets) * len(cids) >= nrows + npc
+    votes = stretches = None
     out = {}
     for off in offsets:
         sel = off + ORIGIN_ELEMENT_ARM64        # call-site immediate back to row space
         if rows is not None and not any(k - sel in cidset for k in rows):
             continue
-        cand = []
-        for c in cids:
-            k = c + sel
-            if 0 <= k < nrows:
-                ci = entries[k]
-                if ci is not None and 0 < ci <= npc:
-                    slot = ci - 1               # slot = code_index - 1
-                    pc = image.pcs[slot]
-                    # The vote compares method names, so the class qualifier of a matched
-                    # `Class.method` comes off.
-                    nm = slot_name.get(slot) or ""
-                    if not nm and extra_names:
-                        nm = extra_names.get(pc, "").rsplit(".", 1)[-1]
-                    cand.append((pc, nm))
-        named = Counter(nm for _pc, nm in cand if nm)
+        if whole and votes is None:
+            by_index = {ci: vote(ci) for ci in range(1, npc + 1)}
+            votes = list(map(by_index.get, entries))
+            stretches, first = [], 0
+            for i in range(1, len(cids) + 1):
+                if i == len(cids) or cids[i] - cids[i - 1] > _STRETCH:
+                    held = bytearray(cids[i - 1] + 1 - cids[first])
+                    for cid in cids[first:i]:
+                        held[cid - cids[first]] = 1
+                    stretches.append((cids[first], bytes(held)))
+                    first = i
+        # The class ids whose cell at this offset is in the table, lowest first, and
+        # what those cells vote, in the same order.
+        low, high = bisect_left(cids, -sel), bisect_left(cids, nrows - sel)
+        if votes is None:
+            window = [vote(entries[cid + sel]) for cid in cids[low:high]]
+        else:
+            window = []
+            for first, held in stretches:
+                lo, hi = first + sel, first + sel + len(held)
+                if hi > 0 and lo < nrows:
+                    skip = max(-lo, 0)
+                    cells = votes[lo + skip:hi]
+                    window += compress(cells, held[skip:skip + len(cells)])
+        named = Counter(window)
+        named.pop(None, None)
         if not named:
             continue                            # nothing to vote with: leave unresolved
-        top = named.most_common(2)
-        # Same rule as dispatch.build_selector_map: a tie has no winner. most_common would
-        # settle it by insertion order.
-        if len(top) > 1 and top[1][1] == top[0][1]:
+        # Same rule as dispatch.build_selector_map: a tie has no winner.
+        counts = list(named.values())
+        most = max(counts)
+        if counts.count(most) > 1:
             continue
-        winner, _n = top[0]
-        hits = {pc for pc, nm in cand if nm == winner}
+        winner = list(named)[counts.index(most)]
+        hits, at = set(), -1
+        while True:
+            try:
+                at = window.index(winner, at + 1)
+            except ValueError:
+                break
+            hits.add(pcs[entries[cids[low + at] + sel] - 1])
         if hits:
             out[off] = hits
     return out
+
+
+#: How far apart two class ids may be and still be read in one slice of the table
+#: (selector_targets). A slice of this many cells costs about what reading one cell by
+#: itself does, so no table is read slower than cell by cell, and what marks the class
+#: ids in a stretch is at most this many bytes for each.
+_STRETCH = 16
 
 
 def _selector_ctx(image, fr, reach: set = None):

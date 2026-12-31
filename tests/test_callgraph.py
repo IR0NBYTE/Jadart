@@ -790,6 +790,83 @@ def test_one_name_builds_only_its_part_of_the_call_graph():
             assert len(fn["called_by"]) == whole.callers, fn
 
 
+def _vote_cell_by_cell(image, ctx, offsets, extra_names=None):
+    """selector_targets as it is defined: every class id's cell at each offset, the
+    most common method name among them, no winner on a tie."""
+    from collections import Counter
+    from jadart.dispatch import ORIGIN_ELEMENT_ARM64
+    entries, slot_name, cids, _cidset, _rows = ctx
+    out = {}
+    for off in offsets:
+        cand = []
+        for cid in cids:
+            k = cid + off + ORIGIN_ELEMENT_ARM64
+            ci = entries[k] if 0 <= k < len(entries) else None
+            if ci is not None and 0 < ci <= len(image.pcs):
+                pc = image.pcs[ci - 1]
+                nm = slot_name.get(ci - 1) or ""
+                if not nm and extra_names:
+                    nm = extra_names.get(pc, "").rsplit(".", 1)[-1]
+                cand.append((pc, nm))
+        named = Counter(nm for _pc, nm in cand if nm).most_common(2)
+        if named and (len(named) == 1 or named[0][1] != named[1][1]):
+            out[off] = {pc for pc, nm in cand if nm == named[0][0]}
+    return out
+
+
+def test_the_selector_vote_reads_a_cell_of_the_table_once(monkeypatch):
+    # The call graph votes at every offset its sites use, and each vote runs over every
+    # class id: read cell by cell that was a third of the graph's time (1.4 s of 4.4 on
+    # an app of 9.6 MB). The vote of a cell is now read once for all the offsets, and an
+    # offset's candidates are slices of that list. The answers are those of the vote as
+    # it is defined, for many offsets and for a few, with names from signatures, with
+    # `reach`, and however the class ids are cut into stretches.
+    from jadart import callgraph
+    from jadart.disasm import load_instructions
+
+    class Counted(dict):
+        asked = 0
+
+        def get(self, key, default=None):
+            Counted.asked += 1
+            return dict.get(self, key, default)
+
+    for lib in (CLEAN, OBF):
+        image, fr, _hdr = load_instructions(lib)
+        ctx = callgraph._selector_ctx(image, fr)
+        entries, slot_name, cids, cidset, rows = ctx
+        assert rows is None and len(cids) > 2000 and len(entries) > 20000
+        extra = {pc: f"Some.m{pc % 5}" for pc in image.pcs[::3]}
+        # Offsets on both sides of the table's ends, where a slice is cut short.
+        many = list(range(-cids[-1] - 40, -cids[-1] + 40)) + list(range(-300, 1500, 3)) \
+            + list(range(len(entries) - cids[0] - 40, len(entries) - cids[0] + 40))
+        want = _vote_cell_by_cell(image, ctx, many)
+        assert len(want) > 150, len(want)
+        for stretch in (16, 0, 1 << 30):
+            monkeypatch.setattr(callgraph, "_STRETCH", stretch, raising=False)
+            got = callgraph.selector_targets(image, fr, many)
+            assert got == want and list(got) == list(want), stretch
+        monkeypatch.undo()
+        few = many[150:153]
+        assert callgraph.selector_targets(image, fr, few) == {
+            off: want[off] for off in few if off in want}
+        assert callgraph.selector_targets(image, fr, iter(many)) == want
+        assert callgraph.selector_targets(image, fr, many, extra) == \
+            _vote_cell_by_cell(image, ctx, many, extra)
+        # Three functions that are their selector's only one: few rows hold them.
+        reach = set().union(*[pcs for pcs in want.values() if len(pcs) == 1][:3])
+        narrowed = callgraph.selector_targets(image, fr, many, reach=reach)
+        assert narrowed and (lib == OBF or len(narrowed) < len(want))
+        assert all(want[off] == pcs for off, pcs in narrowed.items())
+        assert {off for off, pcs in want.items() if pcs & reach} <= set(narrowed)
+        # And the count: a name is asked for once for each function, not once for each
+        # class id at each offset.
+        Counted.asked = 0
+        counted = (entries, Counted(slot_name), cids, cidset, rows)
+        assert callgraph.selector_targets(image, fr, many, ctx=counted) == want
+        assert 0 < Counted.asked <= len(image.pcs), (Counted.asked, len(many) * len(cids))
+
+
 def test_xrefs_names_each_reference_the_way_functions_does():
     """`xrefs` printed a reference as an address and a size, `0x23b720  168 bytes`, and
     left the reader to look each one up. Every reference now carries the name `functions`

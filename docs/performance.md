@@ -130,10 +130,16 @@ quiet machine, the fastest of 6 runs:
 |---|---|---|---|
 | `lift` of one 232 byte function | 4.68 | 4.75 | 0.92 |
 | `decompile` of one class | 5.83 | 5.88 | 1.93 |
-| `functions -n 5` | 9.12 | 9.36 | 0.42 |
+| `functions -n 5` | 7.06 | 7.11 | 0.46 |
 | `strings -g` | 1.23 | 1.24 | 0.46 |
 | `classes -f` | 1.14 | 1.21 | 0.23 |
 | `xrefs string` | 1.94 | 2.09 | 0.88 |
+
+The row of `functions` was taken again, the lowest of 2 runs, when the call graph came
+to be built in less time: release 1.6.0 took 9.00, 9.25 and 0.49 s beside it. A call
+through the dispatch table is given the functions it can reach by a vote over the
+classes, for each selector that is called, and the vote read the table cell by cell.
+It reads each cell once now: 0.60 s of this app's graph where it took 1.59.
 
 The first command ends when its answer is out: a process that outlives it writes the
 tables, in about 3 s here. What is left of a later command is the interpreter
