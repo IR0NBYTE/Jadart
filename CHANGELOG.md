@@ -11,6 +11,15 @@ minor release. Support for a new Dart release is a minor release.
 Tier 3 text is not part of the interface. It changes in most releases as more of it is
 recovered, so compare two exports only when the same version made both.
 
+## Unreleased
+
+### Changed
+
+- Tier 3 lifts a whole binary with about 5% less CPU time, and the text is the same byte
+  for byte. The rows after a call are decoded as they are read, a word printed before is
+  not handed to capstone again, a register or an operand is looked up where it was
+  worked out for each pass, and a callee on x86_64 is translated once (#776).
+
 ## 1.6.0 - 2026-12-30
 
 ### What a script has to change

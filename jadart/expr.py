@@ -199,6 +199,17 @@ class _FpN(_Memo):
 _fp_n = _FpN(_FP_VIEW_RE.match).__getitem__
 
 
+def _one_view_uncached(reg: str) -> bool:
+    n = _fp_n(reg)
+    return n is None or reg == "d" + n
+
+
+#: `_one_view(reg)`: whether `reg` is spelled the one way that has no other view to
+#: forget with it (`State._other_views`): no FP/SIMD register, or its dN.
+_ONE_VIEW = _Capped(_one_view_uncached)
+_one_view = _ONE_VIEW.__getitem__
+
+
 #: A vector spelling of an FP/SIMD register in an operand, for liveness (#114).
 _VREG_RE = re.compile(r"\b[vqhb](3[01]|[12]\d|\d)\b")
 
@@ -753,17 +764,8 @@ def _regs(tokens) -> frozenset:
 _BAD_POST = object()
 
 
-def _addr(ops) -> tuple | None:
-    """(memory operand, post-index delta) for a load/store operand list, or None when it
-    has no memory operand.
-
-    The delta is 0 when no operand follows the brackets, and `_BAD_POST` when one does
-    that this cannot read, which the caller must treat as unmodelled.
-
-    The memory operand is not always the last one: `ldr x2, [x4], #8` reads [x4] and then
-    advances x4 by 8, and the displacement is a separate operand after the closing
-    bracket.
-    """
+def _addr_uncached(ops) -> tuple | None:
+    """`_addr`, for operands it has not been asked about."""
     i = None
     for k in range(len(ops) - 1, -1, -1):
         if "[" in ops[k]:
@@ -780,6 +782,31 @@ def _addr(ops) -> tuple | None:
         if post is None:
             post = _BAD_POST
     return m, post
+
+
+#: `_addr(ops)` is (memory operand, post-index delta) for the operands of a load or a
+#: store, the tuple `_split_ops` made of them, or None when it has no memory operand.
+#:
+#: The delta is 0 when no operand follows the brackets, and `_BAD_POST` when one does
+#: that this cannot read, which the caller must treat as unmodelled.
+#:
+#: The memory operand is not always the last one: `ldr x2, [x4], #8` reads [x4] and then
+#: advances x4 by 8, and the displacement is a separate operand after the closing
+#: bracket.
+#:
+#: Kept by the operands, because every pass that follows the frame or the heap asks it
+#: of the same rows again, three times for each instruction lifted. The answer is made
+#: of the operand strings alone and of `_mem`'s, and is a tuple nothing can change, so
+#: the one kept is the one a new reading would give. It is one target's, as `_mem`'s
+#: is: `use_target` empties both together. Bounded as `_SPLIT_CACHE` is, whose tuples
+#: are the keys.
+_ADDR_CACHE = _Capped(_addr_uncached)
+_addr = _ADDR_CACHE.__getitem__
+
+#: The memos of what a row's text says that hold one target's answers, beside the ones
+#: `use_target` names itself: it empties each of these where the target changes and puts
+#: back what it held on the way out.
+_ROW_FACTS: list = [_ADDR_CACHE]
 
 
 def _mem_uncached(operand: str):
@@ -2405,6 +2432,65 @@ class State:
         if self.stale and reg in self.stale and not self._loop_left(reg):
             self.stale.discard(reg)
 
+    def forget_each(self, regs):
+        """`forget` each of `regs` in turn, as a call does every register it destroys.
+
+        A call forgets every volatile register the state has heard of, again at each
+        call: thirty of them in a long function, most of them holding their bare name
+        already. Each still gets a value of its own, a new object, because a loop tells
+        the value its head forgot from one a call left since by which object it is
+        (`Lifter._unset`), and what is known of a value is kept by the object too
+        (`Lifter._low32`).
+
+        So this is `forget`, statement for statement and in the same order, with what
+        a statement costs where it does nothing taken out: a value of two fields is
+        made as `V.__init__` makes it, a map with nothing in it is not searched, and
+        `_other_views` is called only where it has something to change, which for dN
+        is a mark in `fpview` or another spelling held in `views`."""
+        held, elem, poolbase, lost = self.reg, self.elem, self.poolbase, self.lost
+        new, put = object.__new__, _SETATTR
+        if not (self.pair or self.lost_slot or self.stale or self.fpview
+                or self.views) and all(map(_one_view, regs)):
+            # Seven calls in ten: no pair, no lost slot, no loop's mark and no view of
+            # an FP register is held, and each register is spelled the one way that
+            # has no other view. Then the loop below calls nothing for any of them,
+            # and what is left of it writes four maps that nothing reads meanwhile,
+            # so each can be done on its own.
+            for reg in regs:
+                v = new(V)
+                put(v, "text", reg)
+                put(v, "prec", P_ATOM)
+                held[reg] = v
+            if elem:
+                for reg in regs:
+                    elem.pop(reg, None)
+            if poolbase:
+                for reg in regs:
+                    poolbase.pop(reg, None)
+            if lost:
+                lost.difference_update(regs)
+            return
+        for reg in regs:
+            v = new(V)
+            put(v, "text", reg)
+            put(v, "prec", P_ATOM)
+            held[reg] = v
+            if elem:
+                elem.pop(reg, None)
+            if poolbase:
+                poolbase.pop(reg, None)
+            if self.pair:
+                self._unpair(reg)
+            n = _fp_n(reg)
+            if n is not None and (self.fpview or reg != "d" + n or self.views.get(n)):
+                self._other_views(reg)
+            if self.lost_slot:
+                self._stale_lost(reg)
+            if lost:
+                lost.discard(reg)
+            if self.stale and reg in self.stale and not self._loop_left(reg):
+                self.stale.discard(reg)
+
     def _stale_lost(self, reg: str):
         """Drop the slots holding `reg` as a lost value, now `reg` is reassigned and its
         bare name names something else (#140)."""
@@ -2759,7 +2845,7 @@ def _lr_write(mn: str, op: str, lr: str):
     any row that names LR at all counts as a write, which is the safe side (#280)."""
     if mn in _CALLS:
         return True
-    if lr in _def_use(mn, op)[0]:
+    if lr in _DEFUSE_CACHE[mn][op][0]:
         return False
     if not _T.a64 and any(canon(w) == lr for w in _WORD_RE.findall(op)):
         return False
@@ -2940,7 +3026,7 @@ def _sp_effect(mn: str, op: str):
     if mn in _X64_RAW:
         return _SP_GONE if sp in defs else _FP_OTHER
     ops = [o.strip() for o in _split_ops(op)]
-    got = _addr(ops) if "[" in op else None
+    got = _addr(_split_ops(op)) if "[" in op else None
     if "[" in op:
         if sp in defs:
             if got is None or got[1] is _BAD_POST or got[0][2] is not None:
@@ -3476,7 +3562,7 @@ def _addr_facts(blocks, preds, entries, raw=None) -> tuple:
         if mn == "nop" and raw is not None and a in raw:
             (mn, op), note = raw[a], ""           # a blanked row, as the CPU runs it
         row = _af_row(mn, op, note)
-        if fp is not None and mn not in _CALLS and fp in _def_use(mn, op)[0]:
+        if fp is not None and mn not in _CALLS and fp in _DEFUSE_CACHE[mn][op][0]:
             fp_written.add(a)
             if row is None:
                 return (a, "fp")
@@ -3922,6 +4008,14 @@ def _joined(a: V, b: V):
     return None
 
 
+def _same_joins(v: V) -> bool:
+    """Whether `_joined(v, v)` is `v` itself: what `_merge` and `_phi` rest on where
+    they keep a value both paths hold as one object without asking. It is, for every
+    value: a value equals itself, is what it came in with on both paths or on neither,
+    and has one `calc` and one `at`. Called by the tests alone."""
+    return _joined(v, v) is v
+
+
 def _keep_parts(dst: State, a: State, b: State):
     """After `_merge`, mark the slots off SP that either arm holds as bytes no slot
     names (`_UPPER`) as such after the join too, where the join kept only what both
@@ -3975,7 +4069,14 @@ def _merge(dst: State, a: State, b: State):
     for was, x, y in ((dst.reg, a.reg, b.reg), (dst.slot, a.slot, b.slot)):
         both = {}
         for k, v in x.items():
-            if k in y and (j := _joined(v, y[k])) is not None:
+            if y.get(k, y) is v:
+                # The one object on both paths: neither arm wrote the register, which is
+                # most of them at most joins. `_joined` gives such a value back as it
+                # is, and the test below then keeps it, so it is kept here without
+                # either (`_same_joins`). A key `y` lacks reads as `y` itself, which no
+                # map holds, so that nothing held on one path alone can pass for it.
+                both[k] = v
+            elif k in y and (j := _joined(v, y[k])) is not None:
                 # Alike but not the one object: the second path computed it again, perhaps
                 # from a register it lost. The join must not pass for the value from
                 # before, or an `if` around this one takes it for moved away and back
@@ -4988,7 +5089,7 @@ class _DefUse(tuple):
         self = tuple.__new__(cls, pair)
         self.masks = (_reg_mask(pair[0]), _reg_mask(pair[1]))
         regs = sorted(pair[0] - (_SPECIAL - {_lr()}))
-        self.named = tuple((r, _reg_mask((r,))) for r in regs), _reg_mask(regs)
+        self.named = tuple((r, _bit(r)) for r in regs), _reg_mask(regs)
         self.frame = not pair[0].isdisjoint(_frame_regs())
         return self
 
@@ -5114,9 +5215,23 @@ _NO_DEF_RE = re.compile(r"(stl(l)?u?r[bh]?|st(add|clr|eor|set|smax|smin|umax|umi
 #: cheaper than on a set of strings.
 _REG_BIT: dict = {}
 _BIT_REG: list = []
-#: A register as a caller spells it -> its bit, so that a spelling is folded once. One
-#: target's answers, like `_CANON_CACHE`'s: `use_target` empties it.
-_SPELLED_BIT: dict = {}
+
+
+class _Bits(dict):
+    """A register as a caller spells it -> its bit, so that a spelling is folded once.
+    One target's answers, like `_CANON_CACHE`'s: `use_target` empties it. A spelling not
+    seen yet is asked of `_reg_bit`, which files it here."""
+    __slots__ = ()
+
+    def __missing__(self, reg):
+        return _reg_bit(reg)
+
+
+_SPELLED_BIT = _Bits()
+#: `_bit(reg)` is `_reg_mask` of `reg` alone, as a lookup: the walk asks whether one
+#: register is live more often than it lifts an instruction. The answer is the one
+#: `_reg_mask` gives because both read this table and both ask `_reg_bit` on a miss.
+_bit = _SPELLED_BIT.__getitem__
 
 
 def _reg_mask(regs) -> int:
@@ -6458,7 +6573,7 @@ def _sp_step(state, here, mn: str, op: str):
                 return moved(d, slack, saved, imm)
             exact = d is not None and not slack
             return (-imm, 0) + moved(d, slack, saved, d + imm if exact else None)[2:]
-    defs = set(_def_use(mn, op)[0])
+    defs = set(_DEFUSE_CACHE[mn][op][0])
     got = _addr(ops) if any(o.lstrip().startswith("[") for o in ops) else None
     if got is None or got[1] is _BAD_POST:
         if fp in defs:
@@ -6549,7 +6664,7 @@ def _frame_pass(blocks, entry, raw):
         row = steps[b] = []
         for t in blk.insns:
             mn, op = insn(t)
-            ends = _ends_path(t[1], t[3])
+            ends = t[1] in _MAY_END and _ends_path(t[1], t[3])
             if ends or not _sp_neutral(mn, op):
                 row.append((t, mn, op, ends))
     cut = _cut_edges(blocks, raw)
@@ -7101,12 +7216,19 @@ def _ends_path(mn: str, note: str) -> bool:
     return False
 
 
+#: The mnemonics `_ends_path` says yes to, for some note: for any other it answers False
+#: whatever the note is, as its two tests read. Every pass that asks it asks it of each
+#: row of a function, so each looks the mnemonic up here first and calls for the few
+#: rows that are a trap or a `bl`.
+_MAY_END = TRAPS | {"bl"}
+
+
 def _path_ends(rows) -> frozenset:
     """The addresses in `rows` that no path runs past, for `build_cfg`'s `ends`.
 
     build_cfg knows a trap by its mnemonic. A `bl` to a stub that throws shows only in
     the callee's name, so the lift has to hand the addresses over (_ends_path, #234)."""
-    return frozenset(t[0] for t in rows if _ends_path(t[1], t[3]))
+    return frozenset(t[0] for t in rows if t[1] in _MAY_END and _ends_path(t[1], t[3]))
 
 
 def _frame_accesses(insns, stop=False, meets=frozenset(), moves=frozenset()):
@@ -7122,7 +7244,7 @@ def _frame_accesses(insns, stop=False, meets=frozenset(), moves=frozenset()):
     see it (_frame_moves), which count as moving it by an amount not known."""
     fresh = {}                             # {register: the slot it was reloaded from}
     for i, (_a, mn, op, note) in enumerate(insns):
-        if stop and _ends_path(mn, note):
+        if stop and mn in _MAY_END and _ends_path(mn, note):
             return
         got = _frame_access(mn, op, _a not in meets)
         if _a in moves:
@@ -7971,7 +8093,7 @@ class Lifter:
                 return self._pair is not False and self._pairs()
             if mn in _CALLS:
                 if mn == "bl" and "_iso_stub_" in note and not (
-                        _stub_kills(note, -1) & _reg_mask((reg,))):
+                        _stub_kills(note, -1) & _bit(reg)):
                     continue                # a stub that gives x1 back
                 return reg in _def_use(mn, op)[1]       # `blr x1` reads it first
             if reg[1:] not in op:
@@ -7981,7 +8103,7 @@ class Lifter:
                 return True
             if reg in de:
                 return False
-        mask = _reg_mask((reg,))
+        mask = _bit(reg)
         return bool(self._block_out & mask and self._fpu_read_ahead(mask))
 
     def _fp_back(self, target) -> bool:
@@ -8016,9 +8138,8 @@ class Lifter:
         gone = _call_forgets("blr", "")
         if kept:
             gone -= kept
-        for r in sorted([r for r in touched if r in gone
-                         or (_fp_n(r) is not None and f"d{_fp_n(r)}" in gone)]):
-            st.forget(r)
+        st.forget_each(sorted([r for r in touched if r in gone
+                               or (_fp_n(r) is not None and f"d{_fp_n(r)}" in gone)]))
         # The call defines each register it destroyed that is read again, so each gets a
         # fresh name for a value nobody knows. `forget` alone leaves the register's own
         # bare name, which the printed body never assigns, so it would read as the value
@@ -8080,12 +8201,11 @@ class Lifter:
         if fpu:
             read = self._fpu_read_ahead(_reg_mask(fpu))
             gone = frozenset(r for r in gone
-                             if r not in fpu or read & _reg_mask((r,)))
+                             if r not in fpu or read & _bit(r))
         touched = {*st.reg, *st.elem, *st.poolbase, *st.pair, *st.pair.values(),
                    *self.alias}
-        for r in sorted([r for r in touched if r in gone
-                         or (_fp_n(r) is not None and f"d{_fp_n(r)}" in gone)]):
-            st.forget(r)
+        st.forget_each(sorted([r for r in touched if r in gone
+                               or (_fp_n(r) is not None and f"d{_fp_n(r)}" in gone)]))
         for r in sorted(live & gone):
             name, _decl = self._mint(st)
             self.hoisted.add(name)
@@ -8246,7 +8366,7 @@ class Lifter:
         for key, v in sorted(st.reg.items()):
             if key in dying or not self._reads_mem(v.text):
                 continue
-            if not (self._live_after & _reg_mask((key,))):
+            if not (self._live_after & _bit(key)):
                 continue
             tmp, decl = self._mint(st, v.text)
             out.append(decl)
@@ -8296,7 +8416,7 @@ class Lifter:
             return False
         out = []
         for key, v in sorted(st.reg.items()):
-            if self._live_after & _reg_mask((key,)) and reads(v.text):
+            if self._live_after & _bit(key) and reads(v.text):
                 tmp, decl = self._mint(st, v.text)
                 out.append(decl)
                 st.reg[key] = self._name_of(tmp, v)
@@ -8353,13 +8473,13 @@ class Lifter:
             live = live & ~m | self._row_live[k] & m
             a = self._insns[k][0]
             if (_T.ret_int in regs and a in self._given_back
-                    and live & _reg_mask((_T.ret_int,))):
+                    and live & _bit(_T.ret_int)):
                 given[a] = self._given_back[a]
         out = []
         for held in (st.reg, given, st.slot):
             for key, v in sorted(held.items()):
                 if (not self._stub_moves(v.text)
-                        or held is st.reg and not live & _reg_mask((key,))
+                        or held is st.reg and not live & _bit(key)
                         or held is st.slot and not (
                             key.startswith(fp) and self._slot_live_after(key))):
                     continue
@@ -8408,13 +8528,13 @@ class Lifter:
                 # An async function's return prints the result register as a `ret`
                 # does, and the jump itself reads nothing (#462).
                 if mn == "b" and "_iso_stub_" in note and _async_return(mn, note):
-                    out[i] = _reg_mask((_T.ret_int,))
+                    out[i] = _bit(_T.ret_int)
                 continue
             name = note.split("-> ", 1)[1].strip() if "-> " in note else None
             if mn == "bl" and name and "_iso_stub_" in name:
                 # A throw prints what it throws and an await what it waits for.
                 if _classify_stub(name)[0] in ("throw", "await"):
-                    out[i] = _reg_mask((_T.ret_int,))
+                    out[i] = _bit(_T.ret_int)
                 continue
             if sites is None:
                 sites = _call_sites(insns, self.frame_cross)
@@ -9039,7 +9159,7 @@ class Lifter:
                                 de = kept
                         m = us | more.get(k, 0) | (m & ~de)
                 for k, dst in zip(keys, ops):
-                    if after[i] & _reg_mask((canon(dst),)):
+                    if after[i] & _bit(canon(dst)):
                         ev.append(("load", a, bit[k]))
                 if delta:
                     ev.append(("kill", a, 0))
@@ -9213,7 +9333,7 @@ class Lifter:
         for a call through a register too. A callee the resolver says returns x0 is
         left alone, and so is a stub. A `ret` counts as a read only where it is known
         to hand d0 back, as in `_d0_read`."""
-        if self._live_after & _reg_mask((_T.ret_int,)):
+        if self._live_after & _bit(_T.ret_int):
             return False
         at, mn, op, _note = self._insns[self._at][:4]
         if self._d0_read(at) or self._reads_next(_T.ret_fp):
@@ -9239,16 +9359,16 @@ class Lifter:
         got = self._returned()
         # A function that hands back two values reads x1 at its `ret` too, whatever `got`
         # says, or the write of the second value is dead (#502).
-        two = (_reg_mask((_T.ret_second,))
+        two = (_bit(_T.ret_second)
                if self._pair is not False and self._pairs() else 0)
         if not got:
             # d0 is never written, or nothing decides it and a `ret` on d0 prints the
             # bare register, which reads no value: x0 is the one it prints a value of.
-            return _reg_mask((_T.ret_int,)) | two
+            return _bit(_T.ret_int) | two
         reg = got.get(addr)
         if reg == _T.ret_fp:
-            return _reg_mask((reg,))
-        return (_reg_mask((reg,)) if reg else us) | two
+            return _bit(reg)
+        return (_bit(reg) if reg else us) | two
 
     def _printed_liveness(self) -> tuple:
         """({block: _call_reads}, live in, live out): each block's live registers as
@@ -9782,8 +9902,9 @@ class Lifter:
     def _ended_blocks(self) -> set:
         """The blocks holding a trap or a throw, which no path runs to the end of."""
         if self._ended is None:
-            self._ended = {b for b, blk in self.blocks.items()
-                           if any(_ends_path(t[1], t[3]) for t in blk.insns)}
+            may = _MAY_END
+            self._ended = {b for b, blk in self.blocks.items() if any(
+                t[1] in may and _ends_path(t[1], t[3]) for t in blk.insns)}
         return self._ended
 
     def _trip_body(self, header) -> frozenset:
@@ -10024,7 +10145,12 @@ class Lifter:
         reg = canon(reg)
         if reg in self.alias and reg not in st.reg:
             return V(self.alias[reg], P_ATOM)
-        v = st.get(reg)
+        # What `State.get` answers for a register the state holds, its first two steps,
+        # without the call: reading an operand is the commonest thing a row does.
+        key = canon(reg)
+        v = st.reg.get(key) if key != "xzr" else None
+        if v is None:
+            v = st.get(reg)
         if reg == self._fp_leaf:
             # Where an FFI or a leaf call's frame has moved FP, an address off `FP` is
             # given off where the frame started, as an access through it is. `_frame_plan`
@@ -10345,11 +10471,11 @@ class Lifter:
         if reg is None:
             reg = _T.ret_int
             at = self._insns[self._at][0]
-            if not self._live_after & _reg_mask((reg,)) and (
+            if not self._live_after & _bit(reg) and (
                     self._d0_read(at) or self._reads_next(_T.ret_fp)
                     or self._d0_left == at):
                 reg = _T.ret_fp
-        if self._live_after & _reg_mask((reg,)):
+        if self._live_after & _bit(reg):
             name, decl = self._mint(st, expr)
             self.results.add(name)
             if alloc is not None:
@@ -10394,7 +10520,7 @@ class Lifter:
             self._flags = (mn, op, vals, regs)
         elif mn in _FLAG_KILL:
             self._flags = None
-        elif self._flags is not None and _def_use(mn, op)[0] & self._flags[3]:
+        elif self._flags is not None and _DEFUSE_CACHE[mn][op][0] & self._flags[3]:
             self._flags = None      # an operand of the live comparison was overwritten
         return out
 
@@ -11336,7 +11462,7 @@ class Lifter:
             got = _role_sum(v, role) if shift is not None and r not in uses else None
             if got is not None:
                 st.reg[r] = _off_role(got[0], got[1] - shift, got[2], got[3])
-            elif live is not None and (r in uses or live & _reg_mask((r,))):
+            elif live is not None and (r in uses or live & _bit(r)):
                 tmp, decl = self._mint(st, v.text)
                 self.raw_names.add(tmp)     # one only the moving row read goes unread
                 out.append(decl)
@@ -11403,7 +11529,7 @@ class Lifter:
         out = []
         for r in map(canon, _split_ops(op)[:2]):
             v = st.reg.get(r)
-            if (v is None or r == self._sp_reg or not self._live_after & _reg_mask((r,))
+            if (v is None or r == self._sp_reg or not self._live_after & _bit(r)
                     or not _names_role(v, self._sp_reg)):
                 continue
             tmp, decl = self._mint(st, v.text)
@@ -11459,7 +11585,7 @@ class Lifter:
         st.set(base, _line_says(base))
         self._printed_regs.add(base)
         self._shown_rows[self._here] = (self._shown_rows.get(self._here, 0)
-                                        | _reg_mask((base,)))
+                                        | _bit(base))
         return out
 
     def _mint(self, st: State, text=None, pad: str = "") -> tuple:
@@ -11567,7 +11693,7 @@ class Lifter:
             for key, v in sorted(holder.items()):
                 if key == name or name not in v.text or not pat.search(v.text):
                     continue
-                if live is not None and holder is st.reg and not live & _reg_mask((key,)):
+                if live is not None and holder is st.reg and not live & _bit(key):
                     continue
                 if holder is st.slot and self._from_above(key, v):
                     del st.slot[key]
@@ -11628,7 +11754,7 @@ class Lifter:
         for key, v in sorted(held) if len(held) > 1 else held:
             if key == name or not pat.search(v.text):
                 continue
-            if _REG_RE.fullmatch(v.text) or not live & _reg_mask((key,)):
+            if _REG_RE.fullmatch(v.text) or not live & _bit(key):
                 continue                      # a bare-register copy, or a dead register
             if any(st.get(q).text != q for q in sorted(_slot_regs(v.text))):
                 continue                      # already names a reassigned register: stale
@@ -11833,7 +11959,7 @@ class Lifter:
         for key, v in sorted(st.reg.items()):
             if v.prec == P_ATOM and v.text == key:
                 continue                      # already opaque: nothing to preserve
-            if not (self._live_after & _reg_mask((key,))):
+            if not (self._live_after & _bit(key)):
                 continue
             if not reads(v.text):
                 continue
@@ -13043,7 +13169,7 @@ class Lifter:
         shown = "..."
         if not _REG_RE.fullmatch(future.text) and self._exact(st, [future]):
             shown = _wrap(future, P_UNARY)
-        if self._live_after & _reg_mask((_T.ret_int,)):
+        if self._live_after & _bit(_T.ret_int):
             name, decl = self._mint(st, f"await {shown}")
             st.set(_T.ret_int, V(name, P_ATOM))
             return [decl]
@@ -13146,7 +13272,7 @@ class Lifter:
             # in a register some rows back, says nothing about the call.
             if written is None:
                 written = _cpu_written(self._insns, self._at)
-            if not written & _reg_mask((r,)):
+            if not written & _bit(r):
                 continue
             if v.text[:1] != '"' and len(v.text) > HELD_NOTE_CHARS:
                 continue
@@ -13377,7 +13503,7 @@ class Lifter:
         wrote = inn[b]
         for (_a, mn, op, note) in self.blocks[b].insns[:k]:
             wrote |= _stub_kills(note, _def_use_masks(mn, op)[0])
-        return None if wrote & _reg_mask((reg,)) else self._leaf(reg, st)
+        return None if wrote & _bit(reg) else self._leaf(reg, st)
 
     def _x_pending(self, addr) -> frozenset:
         """The ARG_REGS some way into the call at `addr` wrote and nothing read since,
@@ -13735,7 +13861,12 @@ class Lifter:
         if mn == "dmb" and addr == self._quiet_dmb:
             return []                               # publishes a new object (#360)
 
-        flagged = self._note_flags(st, mn, op, ops, addr in self._flag_reads)
+        # With no comparison in hand, `_note_flags` has nothing to do for a row that
+        # neither sets the flags nor ends what is known of them, which is most rows: it
+        # hands back its empty list. So it is called for the others alone.
+        flagged = None
+        if self._flags is not None or mn in _FLAG_SRC or mn in _FLAG_KILL:
+            flagged = self._note_flags(st, mn, op, ops, addr in self._flag_reads)
         # The flags are noted above and the value comes from the plain twin
         # (`_FLAG_VALUE`, #239). `mn` itself is kept for the width rule below, which is
         # the machine's and knows both spellings.
@@ -13799,7 +13930,7 @@ class Lifter:
         here = addr
 
         # A machine narrower than a Dart `int` splits one value across two registers.
-        if _T.pairs:
+        if _T.word < 8:                 # `Target.pairs`, asked of every row
             paired = self._pair_step(st, mn, ops, g)
             if paired is not None:
                 return paired
@@ -14644,7 +14775,7 @@ class Lifter:
                         # Nothing has asked yet whether a frame address is in a
                         # register, and `_mixed_cells` asks where it comes to matter.
                         self._cell_late.append((here, mn, op, v.text, wk))
-                    elif self._escaped and self._live_after & _reg_mask((r,)):
+                    elif self._escaped and self._live_after & _bit(r):
                         self._read_cell(here, v.text, wk,
                                         self._through_frame(here, mn, op, True))
                     if (wk == 4 and _T.word == 8 and ("FP" in v.text or "SP" in v.text)
@@ -15427,7 +15558,7 @@ class Lifter:
                         want = (addr, side, k) in self.keep
                     elif side == "reg":
                         want = (k in ARG_REGS or k == _T.ret_int
-                                or live & _reg_mask((k,)))
+                                or live & _bit(k))
                     else:
                         want = k in self._slot_loads()
                     if want and self.keep is None and len(self.pins) >= _MAX_PINS:
@@ -16608,7 +16739,7 @@ class Lifter:
         got = self._silent_out
         if got is None:
             got = self._silent_out = self._silent_pass(shown)
-        bit = _reg_mask((r,))
+        bit = _bit(r)
         return any(got.get(b, bit) & bit for b in srcs)
 
     def _silent_pass(self, shown) -> dict:
@@ -16821,7 +16952,7 @@ class Lifter:
                         if s not in queued:
                             queued.add(s)
                             work.append(s)
-        bit = _reg_mask((r,))
+        bit = _bit(r)
         return not srcs or any(reach.get(b, bit) & bit for b in srcs)
 
     def _lift_block(self, addr, st: State, again=False):
@@ -17630,7 +17761,9 @@ class Lifter:
                 va = a.stale_view(r, False) or va
             if rb is None and b.fpview:
                 vb = b.stale_view(r, False) or vb
-            if _joined(va, vb) is not None or not (live & _reg_mask((r,))):
+            # One object on both paths is joined to itself (`_same_joins`).
+            if va is vb or _joined(va, vb) is not None or not (
+                    live & _bit(r)):
                 continue
             # The value on entry to the `if`. `a` and `b` are copies of `st` taken before
             # either arm walked, and this reads `st` itself so the declaration cannot
@@ -18605,7 +18738,7 @@ class Lifter:
         if read:
             for key in sorted(st.reg):
                 v = st.reg[key]
-                if v.text == key or not live & read & _reg_mask((key,)):
+                if v.text == key or not live & read & _bit(key):
                     continue                  # its own name, or nothing reads it again
                 if not self._reads_mem(v.text):
                     continue
@@ -18970,7 +19103,7 @@ class Lifter:
         read = _or_all(ways) if ways else -1
         for r in sorted(written | carried):
             st.forget(r)
-            if r in own and read & _reg_mask((r,)):
+            if r in own and read & _bit(r):
                 st.opaque.add(r)
             if r[0] == "d" and (n := _fp_n(r)) is not None:
                 # `written` spells a V register as dN whatever the loop wrote it as, so
@@ -19689,7 +19822,7 @@ class Lifter:
                 for (_a, mn, op, _n) in blk.insns:
                     if mn in _STORES or mn in _LOADS or mn in _CMP or not op:
                         continue
-                    de, us = _def_use(mn, op)
+                    de, us = _DEFUSE_CACHE[mn][op]
                     if us & frame and de - frame:
                         self._escaped = True
                         return True
@@ -19764,7 +19897,7 @@ class Lifter:
         de, us = _DEFUSE_CACHE[mn][op].masks
         ops = _split_ops(op)
         if any(o.lstrip().startswith("[") for o in ops):
-            return m & ~(de & ~_reg_mask((_writeback_base(ops),)) & ~frame)
+            return m & ~(de & ~_bit(_writeback_base(ops)) & ~frame)
         if us & (m | frame):
             return m | de & ~frame
         return m & ~de
@@ -19954,8 +20087,9 @@ class Lifter:
         got = self._defs.get(b)
         if got is None:
             got = self._defs[b] = frozenset().union(
-                *(_stub_defs(n, _def_use(mn, o)[0]) if mn == "bl" and "_iso_stub_" in n
-                  else _def_use(mn, o)[0] for (_a, mn, o, n) in self.blocks[b].insns),
+                *(_stub_defs(n, _DEFUSE_CACHE[mn][o][0])
+                  if mn == "bl" and "_iso_stub_" in n else _DEFUSE_CACHE[mn][o][0]
+                  for (_a, mn, o, n) in self.blocks[b].insns),
                 *(self._moved_regs(a) for (a, _m, _o, _n) in self.blocks[b].insns
                   if a in self.frame_moves),
                 *(self.cut_writes[a] for (a, _m, _o, _n) in self.blocks[b].insns
@@ -20237,7 +20371,7 @@ def _switch_site(insns, i, starts, places=None):
     j, k = head
     if any(r in starts for r in range(j, i + 1)):
         return None
-    sp = _reg_mask((sp_reg,))
+    sp = _bit(sp_reg)
     slots, delta, blank = set(), 0, False
     words = set(range(0, (k + 1) * 8, 8))
     vector = False                      # the last store to that word is seen, and first
@@ -20328,7 +20462,7 @@ def _cpu_written(insns, i) -> int:
 
 
 def _site_masks() -> tuple:
-    return (_reg_mask(("x4",)), [_reg_mask((r,)) for r in ARG_REGS],
+    return (_reg_mask(("x4",)), [_bit(r) for r in ARG_REGS],
             _reg_mask(FPU_ARG_REGS), _reg_mask(ARG_REGS + FPU_ARG_REGS))
 
 
@@ -20571,7 +20705,7 @@ def _wrote_how(mn: str, op: str, consts) -> str:
 
 
 #: Each of FPU_ARG_REGS as a mask (`_fpu_written`).
-_FPU_MASKS = [_reg_mask((r,)) for r in FPU_ARG_REGS]
+_FPU_MASKS = [_bit(r) for r in FPU_ARG_REGS]
 _ALL_FPU = _reg_mask(tuple(f"d{n}" for n in range(32)))
 
 
@@ -20641,7 +20775,7 @@ def _fpu_args_read(blocks, entry, with_ret: bool = True) -> tuple:
                     continue
                 de, us = (), ("d0",)
             else:
-                de, us = _def_use(mn, op)
+                de, us = _DEFUSE_CACHE[mn][op]
             ops = _split_ops(op)
             if mn == "eor" and len(ops) == 3 and ops[1] == ops[2]:
                 us = ()
@@ -20727,7 +20861,7 @@ def _handed_on(ann: list, reads, stub: bool = False) -> tuple:
                 pushed = True
                 if stub:
                     continue
-            de, us = _def_use(mn, op)
+            de, us = _DEFUSE_CACHE[mn][op]
             x1 = x1 or ARG_REGS[0] in de
             wrote |= every & set(de)
             m = _mem(ops[-1]) if mn == "ldr" and len(ops) == 2 else None
@@ -20908,6 +21042,20 @@ def make_arity_resolver(image):
     def target():
         return image_target(image)
 
+    #: The range whose rows were made last, by its place in `ranges`, its instructions
+    #: and those rows. `forwards` asks for the rows of the function `read` has just
+    #: been asked about, and on x86_64 each asking translated the function again.
+    #: Nobody writes to the rows: `strip_boilerplate` copies what it changes.
+    last: list = [None, None, None]
+
+    def rows_at(i):
+        """(the instructions of range `i`, their rows with no notes, or None where
+        there is no instruction)."""
+        if last[0] != i:
+            dis = disassemble_range(image, ranges[i])
+            last[:] = i, dis, (bare(dis) if dis else None)
+        return last[1], last[2]
+
     def read(pc):
         if pc in cache:
             return cache[pc]
@@ -20916,10 +21064,10 @@ def make_arity_resolver(image):
         if 0 <= i < len(ranges):
             cr = ranges[i]
             if cr.pc_offset <= pc < cr.pc_offset + cr.size:
-                dis = disassemble_range(image, cr)
+                dis, rows = rows_at(i)
                 if dis:
                     with target():
-                        val = _entry_read(bare(dis), cut=bool(truncated_by(cr, dis)),
+                        val = _entry_read(rows, cut=bool(truncated_by(cr, dis)),
                                           wide=conv != "stack")
         cache[pc] = val
         return val
@@ -20946,8 +21094,7 @@ def make_arity_resolver(image):
         i = bisect.bisect_right(starts, pc) - 1
         if not 0 <= i < len(ranges) or pc >= ranges[i].pc_offset + ranges[i].size:
             return None
-        dis = disassemble_range(image, ranges[i])
-        return bare(dis) if dis else None
+        return rows_at(i)[1]
 
     def calls_read(pc, depth):
         """What a call to `pc` reads, for `forwards`. For a Dart function, its entry
@@ -21044,6 +21191,77 @@ _MAX_SITES = 256
 _SECOND_ROWS = 64
 
 
+#: How many of the rows after a call capstone is asked for at a time. The first touch of
+#: a result is in the next instruction or two, so most of a window of `_AFTER_CALL`
+#: was decoded to be left unread, for every call in the binary.
+_AFTER_FIRST = 4
+
+
+def _a64_rows_as_read(image, pc, n):
+    """The `n` arm64 rows from `pc`, as `disassemble_range` gives them for the window,
+    each made when a reader comes to it: from the word where capstone printed it
+    before (`disasm.kept_row`), else decoded with the `_AFTER_FIRST` from it.
+
+    An arm64 instruction is one word, and its row is made of that word and its place
+    alone: capstone is handed each word by itself past one it rejects, and
+    `disassemble_range` puts a row together from its own word. So the rows of the
+    parts of a window are the rows of the window."""
+    from .disasm import CodeRange, disassemble_range, kept_row
+    text, end = image.text, pc + n * 4
+    while pc < end:
+        got = kept_row(text, pc)
+        if got is None:
+            m = min(_AFTER_FIRST, (end - pc) // 4)
+            yield from disassemble_range(image, CodeRange(pc, m * 4, -1), max_insns=m)
+            pc += m * 4
+        else:
+            yield (pc, *got)
+            pc += 4
+
+
+def _a64_caller_rows(image, lo, hi):
+    """`_reads_second`'s `row_at` over the arm64 code from `lo` to `hi`: its rows by
+    address, read `_AFTER_CALL` at a time from where the walk comes to, `_SECOND_ROWS`
+    in all.
+
+    `read` is the addresses read so far, and counts toward `_SECOND_ROWS` as before:
+    the ones of a window that the text holds a whole word at, which are the ones a
+    window gave a row for. A range may claim more code than a damaged file has.
+    A row is made when the walk asks for it, because it mostly ends in the first two:
+    from its word where capstone printed that before, else decoded with the next
+    `_AFTER_FIRST` at most. It is the same row either way (`_a64_rows_as_read`)."""
+    from .disasm import CodeRange, disassemble_range, kept_row
+    text, rows, read = image.text, {}, set()
+
+    def row_at(pc):
+        if pc not in rows:
+            if pc not in read:
+                if pc is None or not lo <= pc < hi or len(read) >= _SECOND_ROWS:
+                    return None
+                n = min(_AFTER_CALL, (hi - pc) // 4)
+                if n < 1:
+                    # Less than a word is left of a range that ends off the grid. Read
+                    # as it always was: the decoder is not asked for a part of this.
+                    for (a, mn, op) in disassemble_range(
+                            image, CodeRange(pc, n * 4, -1), max_insns=n):
+                        rows.setdefault(a, (mn, op))
+                    read.update(rows)
+                    return rows.get(pc)
+                read.update(range(pc, min(pc + n * 4, len(text) - 3), 4))
+            got = kept_row(text, pc)
+            if got is not None:
+                rows[pc] = got
+                return got
+            n = 1
+            while n < _AFTER_FIRST and pc + n * 4 in read and pc + n * 4 not in rows:
+                n += 1
+            for (a, mn, op) in disassemble_range(
+                    image, CodeRange(pc, n * 4, -1), max_insns=n):
+                rows[a] = (mn, op)
+        return rows.get(pc)
+    return row_at
+
+
 def _read_after_call(rows):
     """"x0" or "d0", whichever the code after a call reads first, or None when it reads
     neither before writing both, branching, calling again or returning.
@@ -21104,7 +21322,7 @@ def _reads_second(row_at, pc, keeps=None, hands_on=None):
                     break
                 pc += 4
                 continue
-            defs, uses = _def_use(mn, op)
+            defs, uses = _DEFUSE_CACHE[mn][op]
             if reg in uses:
                 return True             # `blr x1` too: it reads it before it calls
             if reg in defs or mn == "br" or mn in TRAPS or mn == UNDECODABLE:
@@ -21191,7 +21409,7 @@ def make_return_resolver(image, fr=None):
     Images other than arm64 and x86_64 get None for every `pc`; on x86_64 the rows of a
     caller are the ones the lifter reads (x64lift.Callers, #589)."""
     from array import array
-    from .disasm import (A64Words, A64_BL, CodeRange, MAX_INSNS, disassemble_range,
+    from .disasm import (A64Words, A64_BL, MAX_INSNS, disassemble_range,
                          function_name_by_pc)
     import bisect
     arch = getattr(image, "arch", None)
@@ -21228,8 +21446,7 @@ def make_return_resolver(image, fr=None):
         if x64:
             return callers.after(site, caller, _AFTER_CALL)
         n = min(_AFTER_CALL, (end_of(caller) - site - 4) // 4)
-        return disassemble_range(image, CodeRange(site + 4, n * 4, -1),
-                                 max_insns=n) if n > 0 else ()
+        return _a64_rows_as_read(image, site + 4, n) if n > 0 else ()
 
     def of(pc):
         k = covering(pc)
@@ -21404,20 +21621,8 @@ def make_return_resolver(image, fr=None):
         return can[k]
 
     def rows_of(caller):
-        """`_reads_second`'s `row_at` over range `caller`: its rows by address, read
-        `_AFTER_CALL` at a time from where the walk comes to, `_SECOND_ROWS` in all."""
-        lo, hi, rows = starts[caller], end_of(caller), {}
-
-        def row_at(pc):
-            if pc not in rows:
-                if pc is None or not lo <= pc < hi or len(rows) >= _SECOND_ROWS:
-                    return None
-                n = min(_AFTER_CALL, (hi - pc) // 4)
-                for (a, mn, op) in disassemble_range(
-                        image, CodeRange(pc, n * 4, -1), max_insns=n):
-                    rows.setdefault(a, (mn, op))
-            return rows.get(pc)
-        return row_at
+        """`_reads_second`'s `row_at` over range `caller` (`_a64_caller_rows`)."""
+        return _a64_caller_rows(image, starts[caller], end_of(caller))
 
     def keeps_second(op):
         """Whether the `bl` with operands `op` calls a VM stub that gives x1 back, as
@@ -21428,7 +21633,7 @@ def make_return_resolver(image, fr=None):
         k = covering(t) if t is not None else None
         name = named().get(starts[k]) if k is not None else None
         return bool(name) and not (
-            _stub_kills("-> " + name, -1) & _reg_mask((_T.ret_second,)))
+            _stub_kills("-> " + name, -1) & _bit(_T.ret_second))
 
     def read_after(k):
         """(whether a direct `bl` to range `k` is followed by a read of x1, the
@@ -21953,22 +22158,27 @@ def _hoist_lines(lines: list, names) -> list | None:
         out.append(ln)
     return None if left else out
 _TMP_RE = re.compile(r"\bt\d+\b")
-#: Line -> `_temps_in`'s answer. Emptied at _LINE_TEMPS_MAX lines: only the body in hand
-#: asks for a line again.
-_LINE_TEMPS: dict = {}
 _LINE_TEMPS_MAX = 4096
 
 
-def _temps_in(ln: str) -> tuple:
-    """The temporaries line `ln` spells, one entry a use. Remembered, because the
-    passes over a printed body each ask it of every line and most lines do not change
-    between passes (#596)."""
-    got = _LINE_TEMPS.get(ln)
-    if got is None:
-        if len(_LINE_TEMPS) >= _LINE_TEMPS_MAX:
-            _LINE_TEMPS.clear()
-        got = _LINE_TEMPS[ln] = tuple(_TMP_RE.findall(ln))
-    return got
+class _LineTemps(_Memo):
+    """Line -> `_temps_in`'s answer. Emptied at _LINE_TEMPS_MAX lines: only the body in
+    hand asks for a line again."""
+    __slots__ = ()
+
+    def __missing__(self, ln):
+        if len(self) >= _LINE_TEMPS_MAX:
+            self.clear()
+        out = self[ln] = tuple(_TMP_RE.findall(ln))
+        return out
+
+
+#: `_temps_in(ln)` is the temporaries line `ln` spells, one entry a use. Remembered,
+#: because the passes over a printed body each ask it of every line and most lines do
+#: not change between passes (#596). A line asked again is a lookup with no call: there
+#: are three askings for each instruction lifted, and nine in ten are of a line seen.
+_LINE_TEMPS = _LineTemps(None)
+_temps_in = _LINE_TEMPS.__getitem__
 
 
 def _temp_counts(lines: list) -> dict:
@@ -23117,7 +23327,7 @@ def use_target(tgt: Target):
     fpu = FPU_ARG_REGS, _FPU_MASKS, _SITE_MASKS, _TTS_KEEPS, _EVERY_ARG, _MAKES_ROOM
     prev = (_T, ROLE, _SPECIAL, _UNTAGGED, ARG_REGS, _CALL_CLOBBERS, _RET_USES,
             dict(_CANON_CACHE), dict(_MEM_CACHE), dict(_DEFUSE_CACHE),
-            dict(_AF_ROW_CACHE))
+            dict(_AF_ROW_CACHE), [dict(c) for c in _ROW_FACTS])
     _T = tgt
     ROLE, _SPECIAL, _UNTAGGED = tgt.roles, set(tgt.special), tgt.untagged
     ARG_REGS = tgt.arg_regs
@@ -23132,13 +23342,15 @@ def use_target(tgt: Target):
                                 | {f"d{i}" for i in range(8)}))
     _CANON_CACHE.clear()
     _MEM_CACHE.clear()
+    for facts in _ROW_FACTS:
+        facts.clear()
     _DEFUSE_CACHE.clear()
     _DEFUSE_INTERN.clear()              # `named` leaves out this target's own registers
     _AF_ROW_CACHE.clear()
     _SPELLED_BIT.clear()
     _STUB_KILL.clear()
     FPU_ARG_REGS, _TTS_KEEPS = tgt.fpu_args, tgt.tts_keeps
-    _FPU_MASKS = [_reg_mask((r,)) for r in FPU_ARG_REGS]
+    _FPU_MASKS = [_bit(r) for r in FPU_ARG_REGS]
     _SITE_MASKS = _site_masks()
     _EVERY_ARG = frozenset(ARG_REGS + FPU_ARG_REGS)
     _MAKES_ROOM = _EVERY_ARG | {tgt.ret_int, tgt.ret_fp} | tgt.scratch
@@ -23147,11 +23359,14 @@ def use_target(tgt: Target):
     finally:
         FPU_ARG_REGS, _FPU_MASKS, _SITE_MASKS, _TTS_KEEPS, _EVERY_ARG, _MAKES_ROOM = fpu
         (_T, ROLE, _SPECIAL, _UNTAGGED, ARG_REGS, _CALL_CLOBBERS,
-         _RET_USES, cache, mem, defuse, af_rows) = prev
+         _RET_USES, cache, mem, defuse, af_rows, row_facts) = prev
         _CANON_CACHE.clear()
         _CANON_CACHE.update(cache)
         _MEM_CACHE.clear()
         _MEM_CACHE.update(mem)
+        for facts, was in zip(_ROW_FACTS, row_facts):
+            facts.clear()
+            facts.update(was)
         _DEFUSE_CACHE.clear()
         _DEFUSE_CACHE.update(defuse)
         _DEFUSE_INTERN.clear()
@@ -24597,7 +24812,7 @@ def _lift_function(ann, pool_map, receiver, arity, indent, depth, selectors,
     if lifter.bare_in:
         lifter.shown_rows, lifter._quiet_out = lifter._shown_rows, None
         bare |= {r for b, r in lifter.bare_in
-                 if lifter._quiet_at(b) & _reg_mask((r,))}
+                 if lifter._quiet_at(b) & _bit(r)}
     if bare:
         bare &= {canon(r) for ln in lines for r in _REG_RE.findall(ln)}
     moved = None

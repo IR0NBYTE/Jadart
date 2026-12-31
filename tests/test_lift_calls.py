@@ -1207,7 +1207,10 @@ def test_a_width_conversion_is_neither_a_call_nor_a_read_of_memory():
 #: before came to be looked up without a call (#596). 33,202 until four passes that ask
 #: every row what it reads and writes came to read that cache themselves. 31,819 until
 #: each block came to ask whether a register it reads bare was written on the way to it.
-_CALLS_346 = 32051
+#: 32,051 until the passes over every row came to look up a row's address, what it
+#: writes and whether one register is live, a row with no flags in hand to skip the
+#: flags, and a call to forget its registers in one pass (tests/test_lift_work.py).
+_CALLS_346 = 26915
 
 
 def _handler_table(*handlers, listed=True, start=0x1000):
