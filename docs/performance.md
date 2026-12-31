@@ -107,4 +107,9 @@ no line of the lifter was over 1.5% of the time. 337 of the 8,194 functions are 
 more than once, because what a join or a loop needs is known only from the walk before,
 and all but 4 of those extra walks change the output.
 
+After 1.6.0 the same lift takes 5% less: 49.5 s where 1.6.0 takes 52.4 s, the two run in
+turns on one machine. A pass keeps what it works out about a row, a callee or the rows
+after a call for the next one that asks. That took 17% of the Python calls out of a lift.
+Most of them were cheap ones, which is why the time fell by less.
+
 x86_64 shares the lifter with arm64 and costs an arm64 lift under 1%.

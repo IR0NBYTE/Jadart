@@ -538,33 +538,96 @@ def _printed_target(t: int) -> str:
     return str(t) if t < 10 else hex(t)
 
 
-def _known_rows(code: bytes, addr: int, limit: int):
-    """The rows of the arm64 words in `code`, at most `limit`, built from what capstone
-    printed for each word before, or None where one of them has not been seen."""
+def _word_rows(code: bytes, addr: int, limit: int) -> tuple:
+    """(the arm64 words in `code`, at most `limit`; (mnemonic, operands) of each, from
+    what capstone printed for the word before; the places of the words not seen, whose
+    row is None)."""
     n = min(len(code) // _WORD, limit)
     words = struct.unpack_from(f"<{n}I", code)
     rows = [*map(_A64_TEXT.get, words)]
+    new = []
     for i, got in enumerate(rows):
         if got is None:
             w = words[i]
             cls = _A64_CLASS[w >> 24]
-            if cls not in _A64_JUMPS:
-                return None
-            got = _A64_BRANCH.get(_branch_key(w, cls))
+            # `_branch_key`, then `word_target` and `_printed_target` of the word,
+            # written out for the three shapes of `_A64_JUMPS`: a range is put
+            # together once for each caller that reads it, and every branch in it
+            # made four calls. `off` is the offset field, sign extended, in words.
+            if cls == JUMP or cls == CALL:
+                got = _A64_BRANCH.get(w & 0xFC000000)
+                off = ((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000
+            elif cls == CJUMP and w & 0x02000000:               # TBZ / TBNZ
+                got = _A64_BRANCH.get(w & 0xFFF8001F)
+                off = ((w >> 5 & 0x3FFF) ^ 0x2000) - 0x2000
+            elif cls == CJUMP or cls == B54:                    # CBZ / CBNZ, B.cond
+                got = _A64_BRANCH.get(w & 0xFF00001F)
+                off = ((w >> 5 & 0x7FFFF) ^ 0x40000) - 0x40000
             if got is None:
-                return None
-            t = word_target("arm64", w, addr + i * _WORD, cls)
-            rows[i] = got[0], got[1] + _printed_target(t)
+                new.append(i)
+                continue
+            t = (addr + i * _WORD + (off << 2)) & _U64
+            rows[i] = got[0], got[1] + (str(t) if t < 10 else hex(t))
+    return words, rows, new
+
+
+def _placed(rows: list, addr: int) -> list:
+    """(address, mnemonic, operands) for the (mnemonic, operands) of the words from
+    `addr`."""
     return [(a, mn, op) for a, (mn, op)
-            in zip(range(addr, addr + n * _WORD, _WORD), rows)]
+            in zip(range(addr, addr + len(rows) * _WORD, _WORD), rows)]
 
 
-def _keep_words(md, code: bytes, rows: list) -> None:
-    """Keep what capstone printed for each arm64 word of `code`, for `_known_rows`.
-    `rows` is capstone's answer for `code`. A word whose row would not come back as it
-    was printed is not kept."""
+def _known_rows(code: bytes, addr: int, limit: int):
+    """The rows of the arm64 words in `code`, at most `limit`, built from what capstone
+    printed for each word before, or None where one of them has not been seen."""
+    _words, rows, new = _word_rows(code, addr, limit)
+    return None if new else _placed(rows, addr)
+
+
+def kept_row(text: bytes, pc: int):
+    """(mnemonic, operands) of the arm64 word at `pc` of `text`, where capstone printed
+    that word before and it names no address of its own (`_A64_TEXT`): the row
+    `disassemble_range` gives there, less its address. None for any other word, a
+    branch among them, and where less than a word is left."""
+    word = text[pc:pc + _WORD]
+    return _A64_TEXT.get(int.from_bytes(word, "little")) if len(word) == _WORD else None
+
+
+def _print_new(md, code: bytes, addr: int, words, rows: list, new: list) -> bool:
+    """Fill `rows` at the places `new` with what capstone prints for those words, each
+    run of them where it stands, and keep them (`_keep_words`).
+
+    A range is read many times and mostly holds words seen before: one in ten of the
+    words of a range with a new word in it was new, and capstone printed them all.
+    What it prints for a word does not depend on the words beside it, which is what
+    keeping a word rests on, so the words alone print as they do in the range.
+
+    False, with `rows` not to be used and nothing kept, where capstone rejects one of
+    them: the range is then read whole, as a range with such a word always was."""
+    k, fresh = 0, []
+    while k < len(new):
+        lo = hi = new[k]
+        while k + 1 < len(new) and new[k + 1] == hi + 1:
+            k, hi = k + 1, hi + 1
+        k += 1
+        got = [(a, mn, op) for (a, _sz, mn, op) in md.disasm_lite(
+            code[lo * _WORD:(hi + 1) * _WORD], addr + lo * _WORD, hi + 1 - lo)]
+        if len(got) != hi + 1 - lo:
+            return False
+        fresh += got
+    for i, (_a, mn, op) in zip(new, fresh):
+        rows[i] = mn, op
+    _keep_words(md, fresh, [words[i] for i in new])
+    return True
+
+
+def _keep_words(md, rows: list, words) -> None:
+    """Keep what capstone printed for each of the arm64 `words`, for `_known_rows`.
+    `rows` is capstone's answer for them, each where it stands. A word whose row would
+    not come back as it was printed is not kept."""
     new = {}
-    for (a, mn, op), w in zip(rows, struct.unpack_from(f"<{len(rows)}I", code)):
+    for (a, mn, op), w in zip(rows, words):
         cls = _A64_CLASS[w >> 24]
         if cls == NONE:
             if w not in _A64_TEXT and len(new) < _A64_TEXT_MAX:
@@ -606,12 +669,16 @@ def disassemble_range(image: InstrImage, cr: CodeRange, max_insns: int = MAX_INS
             # capstone rejects, `buf` is all that is left of the range, and reading that
             # at each of many such words is quadratic.
             whole = arch_name == "arm64" and addr == cr.pc_offset and limit > 0
-            got = _known_rows(buf, addr, limit) if whole else None
+            got = None
+            if whole:
+                words, rows, new = _word_rows(buf, addr, limit)
+                if not new or _print_new(md, buf, addr, words, rows, new):
+                    got = _placed(rows, addr)
             if got is None:
                 got = [(a, mn, op) for (a, _sz, mn, op)
                        in md.disasm_lite(buf, addr, limit)]
                 if whole:
-                    _keep_words(md, buf, got)
+                    _keep_words(md, got, struct.unpack_from(f"<{len(got)}I", buf))
         else:
             got = [(i.address, i.mnemonic, i.op_str) for i in md.disasm(buf, addr)][:limit]
         return got, len(got) * _WORD

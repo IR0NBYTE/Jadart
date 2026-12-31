@@ -250,8 +250,10 @@ _STOPS = TRAPS | _LEAVES | {"retn", "jmp"}
 _RSP = 1 << 20
 
 
+@functools.lru_cache(4096)
 def _reads_flags(mn: str):
-    """The condition a row reads, or None."""
+    """The condition a row reads, or None. Kept by mnemonic: every pass asks it of
+    every row, and the answer is made of the mnemonic alone."""
     if mn in _X64_COUNT:
         return None                 # `_i_count` handles what `loope` reads
     if mn[0] == "j" and mn != "jmp":
@@ -367,6 +369,12 @@ class _Tr:
         self.n = len(ann)
         self.stop = getattr(ann, "end", None) or (ann[-1][0] + 4 if ann else 0)
         self.ops = [_split(r[2]) for r in ann]
+        #: Where each row jumps to, an address or None, and its place among the rows, or
+        #: None: asked of a row by each pass, and made of the row alone, which nothing
+        #: changes once it is here.
+        self.goes = [_number(ops[0]) if _jumps(r[1]) and len(ops) == 1 else None
+                     for r, ops in zip(ann, self.ops)]
+        self.lands = [self.index.get(t) for t in self.goes]
         self.entries = [i for i in (0, self.index.get(mono)) if i is not None]
         self.leaders = set(self.entries)
         for i, r in enumerate(ann):
@@ -387,13 +395,10 @@ class _Tr:
     # -- the graph ---------------------------------------------------------------
 
     def _target(self, i):
-        mn, ops = self.ann[i][1], self.ops[i]
-        if not _jumps(mn) or len(ops) != 1:
-            return None
-        return _number(ops[0])
+        return self.goes[i]
 
     def _jump_to(self, i):
-        return self.index.get(self._target(i))
+        return self.lands[i]
 
     def _next(self, i):
         """The rows that may run after row `i`."""
