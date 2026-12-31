@@ -66,9 +66,17 @@ function called, once in a process, so each worker reads it for the functions it
 bodies call. Together 4 workers take a tenth more CPU time than one process, 16 a fifth
 more and 64 four tenths more, on the fixture and on the 18 MB app alike.
 
-The runs of code get shorter and are handed out longest first, so no worker is left with
-a long one at the end. At 64 workers there are four runs each, and on the two smaller
-binaries the longest of them decides when the export ends.
+The runs of code get shorter, and they are handed out in the order of the files, so a
+file is written as soon as its runs are done. A run that is long for its place, one
+that ends with a long class, is taken earlier: as early as it takes for the code behind
+it to keep the other workers busy twice as long as it takes itself. So no worker is left
+with a long run at the end. Handed out longest first, every run with a long class went
+before the first run of the first file: the exports ended no sooner, within 0.03 s over
+43 of them replayed, and with 4 workers the first file of the fixture was written when
+a third of the export's time had passed, where it is after a tenth, the first process
+holding the answers for up to four tenths of the code until then. At 64 workers there
+are four runs each, the order is longest first, and on the two smaller binaries the
+longest run decides when the export ends.
 
 With `-a` the app's own libraries are all that is lifted, and little code starts few
 workers. Seconds from start to end by the same method, which for the first row gives
@@ -81,13 +89,24 @@ workers. Seconds from start to end by the same method, which for the first row g
 | `-a` of an app of 14,613 functions | 470 KB | 16.0 | 5.8 | 3.9 | 2.9 | 2.8 |
 | the deferred fixture, whole | 388 KB | 10.6 | 3.0 | 1.7 | 1.6 | 1.6 |
 
-A worker is started for each 16 KB of code because these four get no shorter with
+A worker is started for each 16 KB of code because these four got no shorter with
 more. With less than 16 KB for each worker, down to 8, they took as long as with 16 or
 17, to a fiftieth, and two of them took a tenth longer with 23. The longest run of code
-is one class, which is not cut, and with more workers the others wait for the one that
-has it. Up to 1.6.0 a worker was started for each 64 KB: none for the first row, which
-took its 3.1 s on any machine, and four for the second, 3.6 s where 16 CPUs now take
-2.1.
+was one class then, and with more workers the others waited for the one that had it.
+Up to 1.6.0 a worker was started for each 64 KB: none for the first row, which took
+its 3.1 s on any machine, and four for the second, 3.6 s where 16 CPUs now take 2.1.
+
+A class with more than 8 KB of code goes out as runs of its methods, each run with at
+most 8 KB and no method cut, and the first process puts the text of the class together.
+It went to one worker whole, and the export waited for that worker. The 958 KB of one
+app's own code, a quarter of them in one class, took 1.55 s after the first fork with
+16 workers and 1.58 s with 32, the time of that class: in runs they take 1.32 and
+0.78 s, and the export 2.8 and 2.3 s where it took 3.0. With runs of 16 KB four such
+exports would end 0.1 to 0.3 s later with 32 workers, by the time each method took,
+and with 4 KB no sooner than with 8: a method is not cut, and the longest takes 0.3 to
+1.0 s. The rows of the table are the same. With the workers their code starts, a
+worker's share takes as long as their longest class did, and the longest piece of the
+deferred fixture is one function.
 
 A worker costs little to start: its fork takes 1 to 5 ms, and the 3,000 to 17,000 pages
 it comes to write to take 10 to 40 ms to copy. What it costs is its memory and the work
@@ -180,3 +199,11 @@ after a call for the next one that asks. That took 17% of the Python calls out o
 Most of them were cheap ones, which is why the time fell by less.
 
 x86_64 shares the lifter with arm64 and costs an arm64 lift under 1%.
+
+The lifter starts with the tables of one machine, arm64 as Dart 2.19 and later compile
+it, and binds another's for a lift: x86_64, or the arm64 of Dart 2.18. What it has
+learned an operand reads as is true of one machine, so it is forgotten where the tables
+change, and for such a library that was at the end of every body. `export` and
+`decompile` bind the tables once for the bodies of a file or of a class. The export of
+the x86_64 fixture then takes 82.7 s of CPU time where it took 86.0, the two run in
+turns on one machine, and that of a Dart 2.18 arm64 library 11.6 s where it took 12.6.

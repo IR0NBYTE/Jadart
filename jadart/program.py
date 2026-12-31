@@ -11,6 +11,7 @@ entered. The lifter and the signature lines both take their parameter names from
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 
 from .keep import kept
@@ -749,7 +750,8 @@ def decompile_class(path, class_name: str, max_methods: int = None,
                          cut_end, monomorphic_entry)
     from .signatures import names_with_signatures
     from .cfg import render_function
-    from .expr import lift_function, make_arity_resolver, make_return_resolver
+    from .expr import (image_target, lift_function, make_arity_resolver,
+                       make_return_resolver)
     from .dispatch import recover_selectors
     from .fields import lift_tables
     from .vmstubs import thread_jumps
@@ -809,47 +811,53 @@ def decompile_class(path, class_name: str, max_methods: int = None,
     layout, allocs, casts = (lift_tables(image, fr, False) if lvl >= 3
                              else (None, None, None))
     thread = thread_jumps(image)
-    for nm, ref, kt in sorted(method_refs)[:max_methods]:
-        disp = nm.split(":", 1)[1] if nm.startswith(("get:", "set:")) else nm.rstrip(".")
-        dis = disassemble_function(image, ref)
-        if not dis:
-            lines.append(f"  {disp}();  // " + (_elsewhere(image, fr, ref) or
-                         "no code (inlined / abstract / no range)"))
-            continue
-        cr = image.code_ranges[ref]
-        cut = truncated_by(cr, dis)
-        note = f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions" if cut else ""
-        # Only the tier 3 body reads its arguments by name. The other tiers print
-        # registers, so their brackets stay empty. `entry.params` is asked after the lift,
-        # which says which stack arguments the body read by name (#420).
-        body = None
-        if lvl >= 3:
-            ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
-            body = lift_function(ann, pool_map, receiver=entry.names(cr),
-                                 arity=arity, indent="  ", depth=2,
-                                 selectors=selectors,
-                                 arch=getattr(image, "arch", None),
-                                 fields=layout.for_member(ref),
-                                 allocs=allocs, casts=casts,
-                                 show=rebaser(image, fr), cut_end=cut_end(cr, dis),
-                                 returns=returns,
-                                 mono=monomorphic_entry(image, cr),
-                                 stack=entry.stack(cr), thread=thread)
-        elif lvl == 2:
-            ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
-            body = render_function(ann, exits=exits(image, dis),
-                                   cut_end=cut_end(cr, dis), indent="  ", depth=2,
-                                   show=rebaser(image))
-        else:
-            body = render_body(dis, pc_to_name, pool_map, indent="      ",
-                               kinds=row_kinds(image, dis), show=rebaser(image))
-        params = entry.params(cr, body) if entry is not None else ""
-        n = len(shared_bodies(image, fr).owners(cr.pc_offset))
-        note += f", the code of {n} functions" if n else ""
-        lines.append(f"  {disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
-                     f"{cr.size} bytes{note}")
-        lines.extend(body)
-        lines.append("  }")
+    # The lifter's tables for this image, bound over the bodies of the class and not
+    # at each one, which forgets between two of them what the operands of the first
+    # read as (export.lifting).
+    with image_target(image) if lvl >= 3 else contextlib.nullcontext():
+        for nm, ref, kt in sorted(method_refs)[:max_methods]:
+            disp = (nm.split(":", 1)[1] if nm.startswith(("get:", "set:"))
+                    else nm.rstrip("."))
+            dis = disassemble_function(image, ref)
+            if not dis:
+                lines.append(f"  {disp}();  // " + (_elsewhere(image, fr, ref) or
+                             "no code (inlined / abstract / no range)"))
+                continue
+            cr = image.code_ranges[ref]
+            cut = truncated_by(cr, dis)
+            note = (f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions"
+                    if cut else "")
+            # Only the tier 3 body reads its arguments by name. The other tiers print
+            # registers, so their brackets stay empty. `entry.params` is asked after the
+            # lift, which says which stack arguments the body read by name (#420).
+            body = None
+            if lvl >= 3:
+                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+                body = lift_function(ann, pool_map, receiver=entry.names(cr),
+                                     arity=arity, indent="  ", depth=2,
+                                     selectors=selectors,
+                                     arch=getattr(image, "arch", None),
+                                     fields=layout.for_member(ref),
+                                     allocs=allocs, casts=casts,
+                                     show=rebaser(image, fr), cut_end=cut_end(cr, dis),
+                                     returns=returns,
+                                     mono=monomorphic_entry(image, cr),
+                                     stack=entry.stack(cr), thread=thread)
+            elif lvl == 2:
+                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+                body = render_function(ann, exits=exits(image, dis),
+                                       cut_end=cut_end(cr, dis), indent="  ", depth=2,
+                                       show=rebaser(image))
+            else:
+                body = render_body(dis, pc_to_name, pool_map, indent="      ",
+                                   kinds=row_kinds(image, dis), show=rebaser(image))
+            params = entry.params(cr, body) if entry is not None else ""
+            n = len(shared_bodies(image, fr).owners(cr.pc_offset))
+            note += f", the code of {n} functions" if n else ""
+            lines.append(f"  {disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
+                         f"{cr.size} bytes{note}")
+            lines.extend(body)
+            lines.append("  }")
     left = len(method_refs) - len(method_refs[:max_methods])
     if left:
         lines.append(f"  // {left} more methods left out: max_methods is {max_methods}")
