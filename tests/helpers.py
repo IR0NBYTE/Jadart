@@ -1744,6 +1744,7 @@ def _dart_tokens_left(lines) -> list:
                 if k not in ("ws", "str")]
         text = " ".join(toks)
         if ("@" in toks or " u< " in f" {text} " or "( ... )" in text or ", ... )" in text
+                or re.search(r"[\w$)] ~ ", text)       # a mark, and no operator
                 or "goto" in toks and "goto (" not in text
                 or code.strip() and code.rstrip()[-1] not in ";{}"):
             bad.append(ln)

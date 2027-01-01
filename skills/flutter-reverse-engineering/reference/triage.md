@@ -27,6 +27,12 @@ A universal Mach-O is read through its arm64 slice (or x86_64 where there is no 
 Pick the ABI deliberately: if an APK ships several, jadart reads one `libapp.so`; they are
 the same program compiled for different machines.
 
+## `notes`: was somebody here before you
+
+`jadart notes app.apk` lists the names and comments a reader gave this very library, and
+exits 1 when there are none. If there are some, start from them: each is a claim, with
+what shows it in the comment. How to write your own is in [SKILL.md](../SKILL.md).
+
 ## `info`: can it be read, and what is it
 
 ```

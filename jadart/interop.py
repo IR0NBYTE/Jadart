@@ -58,6 +58,10 @@ class CodeSymbol:
     #: several (disasm.shared_bodies). `owner`, `library`, `kind` and `static` then say
     #: only what all of them agree on.
     shared_by: tuple = ()
+    #: The name a reader gave the function, with its mark, and what they wrote of it
+    #: (notes.py). `name` stays what the binary says.
+    given: str = ""
+    note: str = ""
 
     @property
     def entry_va(self) -> int | None:
@@ -99,6 +103,10 @@ class CodeSymbol:
             cut["qualified"] = len(self.name) + (len(self.owner) + 1 if self.owner else 0)
         if self.shared_by:
             out["shared_by"] = [n[:NAME_CUT] for n in self.shared_by]
+        if self.given:
+            out["given"] = self.given
+        if self.note:
+            out["note"] = self.note
         if cut:
             out["cut"] = cut
         return out
@@ -304,11 +312,21 @@ def _shown_name(sym: CodeSymbol) -> str:
     return _shown(q)
 
 
+def called(sym: CodeSymbol) -> str:
+    """What a listing or a message calls `sym`: the name a reader gave it, with the
+    binary's behind it, or the binary's alone. "" where there is neither."""
+    own = _shown_name(sym)
+    return f"{sym.given} ({own})" if sym.given and own else sym.given or own
+
+
 def safe_name(sym: CodeSymbol, prefix: str) -> str:
     """`prefix` + the name reduced to [A-Za-z0-9_] + the virtual address.
 
     The address makes it unique. The prefix keeps it off IDA's dummy prefixes (sub_,
-    loc_) and off a leading digit."""
+    loc_) and off a leading digit. A name a reader gave has the prefix `given`, since
+    the mark it ends in is no character of such a name."""
+    if sym.given:
+        return f"given{prefix[-1]}{_UNSAFE.sub('', sym.given)}_{sym.va:x}"
     core = _UNSAFE.sub("_", sym.qualified or sym.name).strip("_")[:180] or "anon"
     return f"{prefix}{core}_{sym.va:x}"
 
@@ -317,13 +335,18 @@ def entry_label(sym: CodeSymbol, prefix: str, sep: str = "_") -> str:
     """The label for the entry inside a range with a monomorphic entry. An anonymous
     range gets its address in the label too, since a tool would refuse the second of
     two equal labels."""
-    if sym.name:
+    if sym.name or sym.given:
         return f"{safe_name(sym, prefix)}{sep}entry"
     return f"{prefix}anon_{sym.va:x}{sep}entry"
 
 
 def _comment(sym: CodeSymbol) -> str:
-    parts = [f"Dart: {_shown_name(sym)}"]
+    parts = [f"given by a reader: {sym.given}"] if sym.given else []
+    if sym.note:
+        parts += [f"^ {visible(ln, backslash=False)}" for ln in sym.note.split("\n")]
+    if not sym.name:
+        return "\n".join(parts)
+    parts.append(f"Dart: {_shown_name(sym)}")
     if sym.library:
         parts.append(f"library: {_shown(sym.library)}")
     if sym.shared_by:
@@ -395,7 +418,7 @@ def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
     as a base64 comment."""
     info = binary_info(image, hdr, label)
     flag = ("sym." if image.container == "macho" else "obj.") + image.anchor_symbol
-    named = [s for s in syms if s.name]
+    named = [s for s in syms if s.name or s.given]
     lines = [f"# {h}" for h in _header("radare2", info, len(syms), len(named), version)]
     # radare2 has to open the shared object itself, never the apk, ipa or directory it
     # came from: `r2 -i script app.apk` would analyse the zip. A label that is not a
@@ -438,20 +461,21 @@ def render_r2(image, hdr, syms: list, label: str, version: str) -> str:
         where = f"{flag}+0x{s.pc_offset:x}"
         lines += [f"e anal.from={where}",
                   f"e anal.to={where}+{s.size}"]
-        if s.name:
+        if s.name or s.given:
             nm = safe_name(s, "dart.")
             lines.append(f"f {nm} {s.size} @ {where}")
             lines.append(f"af {nm} @ {where}")
-            text = base64.b64encode(_comment(s).encode("utf-8")).decode("ascii")
-            lines.append(f"CCu base64:{text} @ {where}")
         else:
             lines.append(f"af @ {where}")
+        if s.name or s.given or s.note:
+            text = base64.b64encode(_comment(s).encode("utf-8")).decode("ascii")
+            lines.append(f"CCu base64:{text} @ {where}")
         if s.entry_offset:
             entry = f"{flag}+0x{s.pc_offset + s.entry_offset:x}"
             lines.append(f"f {entry_label(s, 'dart.', '.')} 1 @ {entry}")
             if s.entry_offset < s.size:
                 lines += _r2_whole_range(where, entry, s.size - s.entry_offset)
-                if s.name:
+                if s.name or s.given:
                     # af left the flag as long as the function it made.
                     lines.append(f"f {safe_name(s, 'dart.')} {s.size} @ {where}")
     lines.append("e anal.limits=false")
@@ -578,8 +602,8 @@ def ghidra_name(sym: CodeSymbol) -> str:
     Without the address the Symbol Tree could not tell apart the many ranges that share
     a name, and a crafted name could be made identical to a real one. The plate comment
     has the name without it."""
-    return f"{_shown_name(sym)}_{sym.va:x}" if sym.name else \
-        f"anon_{sym.va:x}"
+    name = sym.given or _shown_name(sym)
+    return f"{name}_{sym.va:x}" if name else f"anon_{sym.va:x}"
 
 
 def ghidra_entry(sym: CodeSymbol) -> str:
@@ -588,11 +612,11 @@ def ghidra_entry(sym: CodeSymbol) -> str:
 
 def render_ghidra(image, hdr, syms: list, label: str, version: str) -> str:
     info = binary_info(image, hdr, label)
-    named = sum(1 for s in syms if s.name)
+    named = sum(1 for s in syms if s.name or s.given)
     data = {"anchor": image.anchor_symbol, "checks": _checks(image, syms),
             "syms": [{"off": s.pc_offset, "size": s.size,
-                      "name": ghidra_name(s) if s.name else "",
-                      "cmt": _comment(s) if s.name else "", "entry": s.entry_offset or 0,
+                      "name": ghidra_name(s) if s.name or s.given else "",
+                      "cmt": _comment(s), "entry": s.entry_offset or 0,
                       "entry_name": ghidra_entry(s) if s.entry_offset else ""}
                      for s in syms]}
     header = " ".join(_header("Ghidra", info, len(syms), named, version))
@@ -696,7 +720,7 @@ def main():
                 idc.set_func_cmt(ea, s["cmt"], 1)
             else:
                 idc.set_cmt(ea, s["cmt"], 1)
-        if s.get("entry"):
+{noted}        if s.get("entry"):
             ida_name.set_name(ea + s["entry"], s["entry_name"], SN_FLAGS)
     print("jadart: anchor 0x%x, functions=%d not_exact=%d named=%d failed=%d"
           % (base, funcs, inexact, named, failed))
@@ -709,17 +733,30 @@ if "--exit" in getattr(idc, "ARGV", []):
 '''
 
 
+#: The branch of main() for a function that has a reader's comment and no name. It is in
+#: the script only where there is one, so that every other script stays as it was.
+_IDA_NOTED = '''\
+        elif s["cmt"]:
+            if ida_funcs.get_func(ea) is not None:
+                idc.set_func_cmt(ea, s["cmt"], 1)
+            else:
+                idc.set_cmt(ea, s["cmt"], 1)
+'''
+
+
 def render_ida(image, hdr, syms: list, label: str, version: str) -> str:
     info = binary_info(image, hdr, label)
-    named = sum(1 for s in syms if s.name)
+    named = sum(1 for s in syms if s.name or s.given)
     data = {"anchor": image.anchor_symbol, "checks": _checks(image, syms),
             "syms": [{"off": s.pc_offset, "size": s.size,
-                      "name": safe_name(s, "dart_") if s.name else "",
-                      "cmt": _comment(s) if s.name else "", "entry": s.entry_offset or 0,
+                      "name": safe_name(s, "dart_") if s.name or s.given else "",
+                      "cmt": _comment(s), "entry": s.entry_offset or 0,
                       "entry_name": entry_label(s, "dart_") if s.entry_offset else ""}
                      for s in syms]}
     header = " ".join(_header("IDA", info, len(syms), named, version))
-    return _IDA.replace("{blob}", _blob(data)).replace("{header}", header)
+    noted = any(s.note and not (s.name or s.given) for s in syms)
+    return _IDA.replace("{noted}", _IDA_NOTED if noted else "").replace(
+        "{blob}", _blob(data)).replace("{header}", header)
 
 
 RENDERERS = {"ida": render_ida, "ghidra": render_ghidra, "r2": render_r2}

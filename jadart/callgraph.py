@@ -565,28 +565,12 @@ def selector_sites(image, imm: int) -> tuple:
 def _sites_at(image, imms: set) -> tuple:
     """selector_sites of each of `imms`, in one pass: ({immediate: {pc: [call sites]}},
     [pcs of the ranges that would not decode])."""
-    from .dispatch import ORIGIN_ELEMENT
-    arch_name = require_decoder(image)
-    if arch_name not in ORIGIN_ELEMENT:
-        raise UnsupportedArch(f"the virtual calls of {arch_name} are not read, so no "
-                              "line prints a selector of this binary")
-    ranges = image.all_ranges
-    if arch_name == "arm64":
-        words, near = A64Words(image.text), []
-        for cr in ranges:
-            if cr.pc_offset % 4:
-                near.append(cr)
-                continue
-            rw = _read_words(words, image, cr, frozenset(), True, cr.size or 512)
-            if rw.need_virtual and not imms.isdisjoint(_dispatch_values(
-                    words, cr.pc_offset, rw.last_blr)):
-                near.append(cr)
-    else:
-        may = {cr.pc_offset for imm in imms for cr in _x64_table_calls(
-            image, ranges, imm)}
-        near = [cr for cr in ranges if cr.pc_offset in may]
+    near = _near_table_calls(image, frozenset(imms))
+    may = {cr.pc_offset for ranges in near.values() for cr in ranges}
     out, bad = {}, []
-    for cr in near:
+    for cr in image.all_ranges:
+        if cr.pc_offset not in may:
+            continue
         try:
             dis = disassemble_range(image, cr, cr.size or 512)
         except (MissingDisassembler, UnsupportedArch):
@@ -639,6 +623,52 @@ def callers_by_immediate(image, fr) -> dict:
             for imm in table_calls(image, cr).values():
                 out.setdefault(imm, set()).add(cr.pc_offset)
     return out
+
+
+def selectors_called(image, imms) -> set:
+    """Those of the immediates `imms` that a call through the dispatch table goes by:
+    selector_sites for many of them, in one pass over the code. A range that will not
+    decode shows no call."""
+    near = _near_table_calls(image, frozenset(imms))
+    out, read = set(), {}
+    for imm, ranges in near.items():
+        for cr in ranges:
+            got = read.get(cr.pc_offset)
+            if got is None:
+                try:
+                    got = set(table_calls(image, cr).values())
+                except (MissingDisassembler, UnsupportedArch):
+                    raise
+                except Exception:
+                    got = set()
+                read[cr.pc_offset] = got
+            if imm in got:
+                out.add(imm)
+                break
+    return out
+
+
+def _near_table_calls(image, imms: frozenset) -> dict:
+    """{immediate: the ranges that can have a call through the dispatch table at it}, for
+    each of `imms`, by the bytes of the code alone."""
+    from .dispatch import ORIGIN_ELEMENT
+    arch_name = require_decoder(image)
+    if arch_name not in ORIGIN_ELEMENT:
+        raise UnsupportedArch(f"the virtual calls of {arch_name} are not read, so no "
+                              "line prints a selector of this binary")
+    ranges = image.all_ranges
+    if arch_name != "arm64":
+        return {imm: _x64_table_calls(image, ranges, imm) for imm in imms}
+    words, near = A64Words(image.text), {imm: [] for imm in imms}
+    for cr in ranges:
+        may = imms
+        if not cr.pc_offset % 4:
+            rw = _read_words(words, image, cr, frozenset(), True, cr.size or 512)
+            may = (imms & _dispatch_values(words, cr.pc_offset, rw.last_blr)
+                   if rw.need_virtual else ())
+        for imm in may:
+            near[imm].append(cr)
+    return near
 
 
 def _x64_table_calls(image, ranges, imm: int) -> list:
@@ -1235,7 +1265,8 @@ class Use(NamedTuple):
     through: tuple = ()
 
 
-def users(image, fr, patterns, depth: int = 0, matched: dict = None) -> tuple:
+def users(image, fr, patterns, depth: int = 0, matched: dict = None,
+          given: dict = None) -> tuple:
     """({pc: [[Use, ...] for each pattern]} of the functions that use every one of
     `patterns`, [how many use each]), for `functions --uses`.
 
@@ -1243,13 +1274,16 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None) -> tuple:
     calls a function whose name has it, or loads a reference to such a function (a
     closure it hands on). Case is not told apart, as with `functions -f`. With `depth`,
     a function uses what the functions it calls or refers to use, up to that many steps
-    away, and its uses are the nearest ones.
+    away, and its uses are the nearest ones. `given` is what a reader named, pc -> name
+    (notes.py): a function is found by that as well, and the use still says the name the
+    binary has, or the address.
 
     What a call through the dispatch table or a register may reach is not followed: that
     would give a function the uses of every override of a selector it calls. So a function
     can use a thing and be missing here, and one that is here holds the instruction."""
-    from .disasm import build_pool_map, pool_xrefs
+    from .disasm import build_pool_map, pool_xrefs, sub_label
     from .fill import printable, quoted
+    given = given or {}
     idx = _graph(image, fr, None, None)
     pool = build_pool_map(fr, getattr(image, "arch", None), image)
     labels = {off: pool.held.text(off, pool.get(off)) or ""
@@ -1275,8 +1309,10 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None) -> tuple:
             for cr in ranges:
                 found.setdefault(cr.pc_offset, []).append(
                     Use("loads", hits[off], off))
-        for t, nm in sorted(names.items()):
-            if nm and has(nm):
+        for t in sorted({*names, *given}):
+            nm = names.get(t)
+            if nm and has(nm) or t in given and has(given[t]):
+                nm = nm or sub_label(image, t)
                 for kind, by in (("calls", calls), ("refers to", refers)):
                     for c in by.get(t, ()):
                         found.setdefault(c, []).append(Use(kind, nm, t))

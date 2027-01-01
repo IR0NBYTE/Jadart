@@ -66,6 +66,28 @@ $ jadart diff $C $G --only unchanged -f benchCheckSecret -j
 unchanged` is proof; `--only position` is the weaker "same instructions resting on a
 class/field by number", good within one source, not across app versions.
 
+## Take what you worked out to the next build: `notes --port`
+
+Names and comments you gave one build (`jadart rename`, `jadart note`) belong to its
+bytes. `jadart notes OLD --port NEW` carries over the ones `diff` proves and lists the
+rest:
+
+```
+$ jadart rename $C benchCheckSecret checkSecret
+// 0x1eedb4 is checkSecret^ now; the binary calls it benchCheckSecret
+$ jadart rename $C benchRunAll runAll
+// 0x1ee830 is runAll^ now; the binary calls it benchRunAll
+$ jadart notes $C --port $G
+// 1 entry carried over, 0 there before, 1 left; ...
+function  0x1ee830       runAll^: unchanged only by position (class id); look at 0x158b2c
+```
+
+A function goes over when it is `unchanged`, and so do the comments on its instructions.
+What is left is work for you: read the function at the address given beside the old one
+(`jadart lift` on each), and give the name only when what your note says still holds. A
+name is a claim about the build it is given to. A comment with a number in it gets a line
+that says which build the number is of: do not look that address up in the new one.
+
 ## Flags that keep the output readable
 
 - `-a`, `--app` lists only functions outside `dart:` and `package:flutter`; a new Flutter

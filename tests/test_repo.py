@@ -394,6 +394,9 @@ def test_every_example_of_a_skill_prints_what_it_shows():
     with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
             "JADART_CACHE_DIR": tmp}):
         for md, cmd, shown in _skill_examples():
+            # A name one file gives (`jadart rename`) is there for the rest of that file.
+            os.environ["JADART_NOTES"] = os.path.join(tmp, md, "")
+            os.makedirs(os.environ["JADART_NOTES"], exist_ok=True)
             argv = shlex.split(cmd.split(" | ")[0])
             if not cs and argv[0] not in ("info", "libraries", "classes", "strings"):
                 continue                # what it prints rests on the instructions

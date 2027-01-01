@@ -35,7 +35,7 @@ _COMMANDS = ("info", "libraries", "classes", "disasm", "lift", "decompile",
              "selectors", "strings", "constants", "verify", "export", "xrefs",
              "signatures",
              "functions", "ffi", "symbols", "hook", "serve", "diff", "behavior",
-             "mcp", "context")
+             "mcp", "context", "rename", "note", "notes")
 
 #: The commands whose answer can be long, and which `--budget` and `--lines` cut.
 _CUTTABLE = ("libraries", "classes", "disasm", "lift", "decompile", "selectors",
@@ -84,9 +84,9 @@ def emit(obj, code: int = EXIT_OK) -> int:
 
     A document that is an object carries the notice of a refused vm snapshot in its
     `notes`, beside whatever the command put there (`_vm_note`)."""
-    note = _vm_note()
-    if note and isinstance(obj, dict):
-        obj = {**obj, "notes": [*obj.get("notes", ()), note]}
+    said = [n for n in (_vm_note(), _notes_note()) if n]
+    if said and isinstance(obj, dict):
+        obj = {**obj, "notes": [*obj.get("notes", ()), *said]}
     _write_json(obj)
     return code
 
@@ -121,6 +121,8 @@ def _json_error(exc, code: int) -> int:
 
 _JSON = [False]          # set once from argv, so _fail need not be passed it
 _SOURCE = [None]         # the Source the running command reads, set by _run
+_NOTES = [None]          # what its notes file holds (notes.Notes), set by _run
+_GIVEN = [None]          # the same checked against it (notes.Given), set by _load
 _PROCESS = [False]       # whether main answers for a process of its own, and ends it
 
 
@@ -168,6 +170,7 @@ def cmd_info(args) -> int:
     hidden = obfuscated(src) if epoch is not None else None
     steps = (next_steps(src, flutter, epoch, getattr(last, "arch", None))
              if hidden else [])
+    given = _NOTES[0]                   # so that a new session finds what is known
 
     if getattr(args, "json", False):
         return emit({"ok": True, "file": str(args.libapp),
@@ -177,6 +180,8 @@ def cmd_info(args) -> int:
                          "reason")},
                      "obfuscated": hidden,
                      "next": steps,
+                     **({"reader_notes": {"file": given.path, "entries": len(given)}}
+                        if given else {}),
                      "address_rule": ("va = anchor.va + pc_offset; file_offset = "
                                       "anchor.file_offset + pc_offset")
                                      if anchor else None,
@@ -225,6 +230,10 @@ def cmd_info(args) -> int:
         print(heading("[names]"))
         for line in steps:
             print(f"  {line}")
+    if given:
+        print(heading("[notes]"))
+        print(f"  {_count(len(given), 'entry', 'entries')} a reader gave this binary: "
+              "`jadart notes` lists them")
     if anchor:
         print(heading("[addresses]"))
         print(f"  anchor          {anchor['symbol']}")
@@ -257,10 +266,13 @@ def cmd_classes(args) -> int:
                 from .disasm import bare_name
                 whole |= {bare_name(n) for n in whole}
                 args.filter = next((s for s in asked if s in whole), args.filter)
+        elif _NOTES[0] is not None:             # they are checked against the binary
+            prog = build_program(*_load(args)[1:])
         else:
             prog = recover_program(args.libapp)
     except JadartError as e:
         return _fail(e)
+    given = _GIVEN[0]
 
     if args.library:
         # A copy with fewer classes, not the program with some removed: a session hands
@@ -277,8 +289,11 @@ def cmd_classes(args) -> int:
                      **({"notes": [note.lstrip("; ")]} if note else {}),
                      "classes": [{"name": k.name, "superclass": k.super_name,
                                   "library": k.library,
-                                  "members": [{"name": m.name, "kind": m.kind}
-                                              for m in k.members]} for k in keep]})
+                                  **(given.class_record(k.ref) if given else {}),
+                                  "members": [
+                                      {"name": m.name, "kind": m.kind, **(
+                                          given.record_of(m.ref) if given else {})}
+                                      for m in k.members]} for k in keep]})
     print(comment(f"// jadart Tier 0 skeleton  "
                   f"(epoch {prog.epoch_name}, dart {prog.dart})"))
     if note:
@@ -286,7 +301,7 @@ def cmd_classes(args) -> int:
     print(comment(f"// {len(ucs)} named classes, {nmembers} members, "
                   f"{len(prog.strings)} strings recovered") + "\n")
     print(emit_tier0(prog, name_filter=args.filter,
-                     libraries=getattr(args, "verbose", False)))
+                     libraries=getattr(args, "verbose", False), given=given))
     return EXIT_OK
 
 
@@ -321,7 +336,8 @@ def cmd_export(args) -> int:
                        sigs=getattr(args, "sigs", None), jobs=args.jobs,
                        dart=getattr(args, "dart", False),
                        replace=getattr(args, "replace", False), index=args.index,
-                       sigs_any_release=getattr(args, "sigs_any_release", False))
+                       sigs_any_release=getattr(args, "sigs_any_release", False),
+                       notes=_NOTES[0])
     except JadartError as e:
         if not quiet:
             print()
@@ -372,6 +388,8 @@ def cmd_export(args) -> int:
     if args.index:
         print(f"  {out}/index.txt    {stats['indexed']} functions, one a line: where "
               f"each is, who calls it, its strings")
+    if _NOTES[0] is not None:
+        print(f"  {out}/reader_notes.txt  the {len(_NOTES[0])} entries a reader gave")
     print(f"  {out}/summary.txt  what was recovered, and what was not")
     return EXIT_OK
 
@@ -502,13 +520,13 @@ def _many_matches(args, image, fr, ranges, most=MANY_MATCHES, budget=0):
         doc = {"ok": False, "symbol": args.symbol, "count": len(rows),
                "functions": [], "error": why,
                "matches": [{"va": va_of(image, pc), "pc_offset": pc, "name": q,
-                            "library": lib} for pc, q, lib in rows]}
+                            **_gave(pc), "library": lib} for pc, q, lib in rows]}
         if budget:
             from .budget import head_of_list
             head_of_list(doc, "matches", budget)
         return emit(doc, EXIT_MISS)
     shown = rows[:40]
-    lines = [f"  {addr_label(image, pc):<10}  {q}  {visible(lib)}"
+    lines = [f"  {addr_label(image, pc):<10}  {_called(pc, q)}  {visible(lib)}"
              for pc, q, lib in shown]
     if len(rows) > len(shown):
         lines.append(f"  ... {len(rows) - len(shown)} more; "
@@ -531,7 +549,7 @@ def _no_such_address(image, text: str) -> str:
     from .disasm import bare_hex
     n = bare_hex(text)
     if n is None or image.anchor_va is None:
-        return ""
+        return _given_to(text)
     lo = image.anchor_va
     return (f"; as an address, 0x{n:x} is not in the code, which runs from 0x{lo:x} to "
             f"0x{lo + len(image.text):x}")
@@ -543,6 +561,8 @@ def _say_how_read(image, text: str, ranges) -> None:
     digits in hex are where a function starts."""
     from .disasm import bare_hex, va_of, _parse_addr
     t = text.strip()
+    if _GIVEN[0] is not None and _GIVEN[0].ranges(t) == ranges:
+        return                          # a name a reader gave, `facade`, not a number
     if bare_hex(t) is not None and len(ranges) == 1 and ranges[0][0] != t:
         error(f"no function is named {t!r}: read as the number 0x{bare_hex(t):x}")
     elif t.isdigit() and len(ranges) == 1 and image.anchor_va is not None:
@@ -557,7 +577,7 @@ def _say_how_read(image, text: str, ranges) -> None:
 
 def cmd_lift(args) -> int:
     """Tier 3 for a single function, including top-level ones that belong to no class."""
-    from .disasm import (load_instructions, named_ranges, disassemble_range, annotate,
+    from .disasm import (load_instructions, disassemble_range, annotate,
                          build_pool_map, addr_label, va_of, monomorphic_entry)
     from .branches import row_kinds
     from .disasm import rebaser, every_insn, body_reads, shared_note
@@ -572,7 +592,7 @@ def cmd_lift(args) -> int:
         require_tier(image, 3)
     except JadartError as e:
         return _fail(e)
-    ranges = named_ranges(image, fr, args.symbol)
+    ranges = _ranges(image, fr, args.symbol)
     if not ranges:
         if getattr(args, "json", False):
             return emit({"ok": False, "symbol": args.symbol, "count": 0,
@@ -600,6 +620,7 @@ def cmd_lift(args) -> int:
     selectors = recover_selectors(image, fr, hdr)
     layout, allocs, casts = lift_tables(image, fr, True)
     thread = thread_jumps(image)
+    given = _GIVEN[0]
     out = []
     starts, at = None, 1 + bool(signote)        # the next line's number in the text
     for nm, cr in ranges:
@@ -607,6 +628,9 @@ def cmd_lift(args) -> int:
         dis = disassemble_range(image, cr, every_insn(cr))
         if not dis:
             continue
+        show = rebaser(image, fr)
+        if given is not None:
+            show = given.printer(show, pc_to_name)
         body = lift_function(annotate(dis, pc_to_name, pool_map,
                                       kinds=row_kinds(image, dis)), pool_map,
                              receiver=entry.names(cr),
@@ -614,33 +638,40 @@ def cmd_lift(args) -> int:
                              arch=getattr(image, "arch", None),
                              fields=layout.for_function(cr.owner_ref),
                              allocs=allocs, casts=casts,
-                             show=rebaser(image, fr), cut_end=None,
+                             show=show, cut_end=None,
                              returns=returns, mono=monomorphic_entry(image, cr),
                              stack=entry.stack(cr), thread=thread)
         # The names the body reads its arguments by, so that every `a1` in it is declared.
         params = entry.params(cr, body)
+        shown, said, own = body, (), nm
+        if given is not None:           # over the finished text (notes.py)
+            shown = given.lines(body, given.receiver(layout, cr.owner_ref))
+            nm, said = given.head(cr.pc_offset, nm), given.under(cr.pc_offset, nm)
         text = None
         if getattr(args, "dart", False):
             # As `export --dart` prints it: the function under its header, respelled.
             from .dartspell import PREAMBLE, parameters, spell
             text = spell([f"{nm}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
-                          f"{cr.size} bytes", *body, "}"])
+                          f"{cr.size} bytes", *shown, "}"])
         shared = shared_note(image, fr, cr.pc_offset)
         under = [comment(f"// {shared}")] if shared else []
+        noted = [comment(ln) for ln in said]
         if text:
-            head = under + text[:1] if out else [*PREAMBLE, "", *under, text[0]]
+            head = [*(() if out else (*PREAMBLE, "")), *under, *noted, text[0]]
             rows, tail = text[1:-1], [text[-1], ""]
         else:
             head = [comment(f"// {nm}({params})  {addr_label(image, cr.pc_offset)}  "
                             f"({cr.size} bytes)")]
             if under or cr.pc_offset in whose:
                 head += under or [whose[cr.pc_offset]]
-            rows, tail = body, [""]
+            head += noted
+            rows, tail = shown, [""]
         if getattr(args, "json", False):
             if starts is None:
                 starts = frozenset(c.pc_offset for c in image.all_ranges)
-            out.append({"name": nm, "pc_offset": cr.pc_offset,
+            out.append({"name": own, "pc_offset": cr.pc_offset,
                         "va": va_of(image, cr.pc_offset), "size": cr.size,
+                        **_gave(cr.pc_offset, whole=True),
                         **_shared_by(image, fr, cr),
                         "instructions": len(dis),
                         "params": parameters(params) if text else params,
@@ -648,7 +679,8 @@ def cmd_lift(args) -> int:
                         **({"line": at + len(head)} if _is_cut(args) else {}),
                         "body": [ln.strip() for ln in rows],
                         **({"dart": True} if text else {}),
-                        **body_reads(body, image, starts)})
+                        **(given.reads if given else dict)(
+                            body_reads(body, image, starts))})
             at += len(head) + len(rows) + len(tail)
             continue
         out.append(nm)
@@ -664,11 +696,11 @@ def cmd_context(args) -> int:
     it, what it calls, its closures and fields (context.py)."""
     from .budget import shell_word
     from .context import answer, document, gather, meant
-    from .disasm import named_ranges, require_tier
+    from .disasm import require_tier
     try:
         image, fr, hdr = _load(args)
         require_tier(image, 3)
-        ranges = named_ranges(image, fr, args.symbol)
+        ranges = _ranges(image, fr, args.symbol)
         if not ranges:
             why = f"no function named {args.symbol!r} recovered" + _no_such_address(
                 image, args.symbol)
@@ -682,21 +714,27 @@ def cmd_context(args) -> int:
         if many is not None:
             return many
         name, cr = ranges[0]
-        parts = gather(image, fr, hdr, cr, name, getattr(args, "sigs", None))
+        parts = gather(image, fr, hdr, cr, name, getattr(args, "sigs", None), _GIVEN[0])
     except JadartError as e:
         return _fail(e)
-    file = shell_word(getattr(args.libapp, "origin", args.libapp))
+    # The commands in the answer count lines, a reader's among them, so what the command
+    # line says of those is part of each.
+    file, short = shell_word(getattr(args.libapp, "origin", args.libapp)), "FILE"
+    if getattr(args, "no_notes", False):
+        file, short = file + " --no-notes", "FILE --no-notes"
+    elif getattr(args, "notes", None):
+        file, short = f"{file} --notes {shell_word(args.notes)}", "FILE --notes NOTES"
     if getattr(args, "json", False):
-        return emit(document(parts, args.budget, file))
+        return emit(document(parts, args.budget, file, short=short))
     print("\n".join(comment(ln) if ln.startswith("//") else ln
-                    for ln in answer(parts, args.budget, file)["lines"]))
+                    for ln in answer(parts, args.budget, file, short=short)["lines"]))
     return EXIT_OK
 
 
 def cmd_disasm(args) -> int:
     """Tier 1: annotated machine code for every code range under one name."""
     from .branches import row_kinds
-    from .disasm import (load_instructions, disassemble_range, named_ranges,
+    from .disasm import (load_instructions, disassemble_range,
                          annotate, build_pool_map, addr_label, rebase_operand, va_of,
                          target_va, every_insn, shared_note)
     from .signatures import names_with_signatures
@@ -710,7 +748,7 @@ def cmd_disasm(args) -> int:
     if as_json and getattr(args, "dot", False):
         return _xrefs_usage(args, "--dot and -j are two spellings of one graph: "
                                   "pass one of them")
-    ranges = named_ranges(image, fr, args.symbol)
+    ranges = _ranges(image, fr, args.symbol)
     if not ranges:
         if as_json:
             return emit({"ok": False, "symbol": args.symbol, "count": 0, "functions": [],
@@ -732,6 +770,9 @@ def cmd_disasm(args) -> int:
     pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
     if graph:
         return _disasm_graph(args, image, ranges, pc_to_name, pool_map)
+    given = _GIVEN[0]
+    if given is not None and not as_json:
+        pc_to_name = given.listed(pc_to_name)       # here a name is only printed
     printed, out = 0, []
     for nm, cr in ranges:
         dis = disassemble_range(image, cr, every_insn(cr))
@@ -742,6 +783,7 @@ def cmd_disasm(args) -> int:
         if as_json:
             out.append({"name": nm, "pc_offset": cr.pc_offset,
                         "va": va_of(image, cr.pc_offset), "size": cr.size,
+                        **_gave(cr.pc_offset, whole=True),
                         **_shared_by(image, fr, cr),
                         # `addr` is the pc_offset every other field is keyed on, and `va`
                         # is the same instruction's virtual address. `operands` is what
@@ -754,14 +796,21 @@ def cmd_disasm(args) -> int:
                                           "note": note.strip().lstrip("; ").strip()}
                                          for a, mn, op, note in ann]})
             continue
-        print(dim("// ") + bold(nm)
+        print(dim("// ") + bold(nm if given is None else given.head(cr.pc_offset, nm))
               + dim(f"  @ {addr_label(image, cr.pc_offset)}  ({cr.size} bytes)"))
         shared = shared_note(image, fr, cr.pc_offset)
         if shared:
             print(comment(f"// {shared}"))
         elif cr.pc_offset in whose:
             print(whose[cr.pc_offset])
+        beside = {}
+        if given is not None:
+            for ln in given.under(cr.pc_offset, nm, lines=False):
+                print(comment(ln))
+            beside = given.beside(cr.pc_offset)
         for addr, mn, op, note in ann:
+            for ln in beside.get(addr, ()):
+                print("  " + comment(ln))
             print("  " + dim(addr_label(image, addr))
                   + f"  {mn:<7} {rebase_operand(image, addr, op)}" + dim(note))
         print()
@@ -803,7 +852,8 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
         fns = []
         for nm, cr, g, err in out:
             doc = {"name": nm, "pc_offset": cr.pc_offset,
-                   "va": va_of(image, cr.pc_offset), "size": cr.size}
+                   "va": va_of(image, cr.pc_offset), "size": cr.size,
+                   **_gave(cr.pc_offset)}
             if g is None:
                 doc.update(blocks=None, edges=None,
                            error=err or "no instructions make a block")
@@ -823,6 +873,7 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
         error(f"{args.symbol} has no resolvable code range")
         return EXIT_MISS
     for nm, cr, g, err in out:
+        nm = _called(cr.pc_offset, nm)
         if g is None:
             why = err or "no instructions make a block"
             if as_dot:
@@ -851,7 +902,7 @@ def _disasm_graph(args, image, ranges, pc_to_name, pool_map) -> int:
 def _xrefs_graph(args) -> int:
     """`xrefs FILE function NAME --graph`: the call graph around NAME, or with --whole
     every function's, as an edge list, `-j` or DOT (graph.call_graph)."""
-    from .disasm import load_instructions, named_ranges, addr_label, va_of
+    from .disasm import load_instructions, addr_label, va_of
     from .graph import call_graph, call_graph_dot, MAX_DEPTH, NODE_LIMIT
     as_json, as_dot = getattr(args, "json", False), getattr(args, "dot", False)
     whole = getattr(args, "whole", False)
@@ -889,7 +940,7 @@ def _xrefs_graph(args) -> int:
     if not whole:
         try:
             roots = sorted({cr.pc_offset for _nm, cr in
-                            named_ranges(image, fr, args.pattern)})
+                            _ranges(image, fr, args.pattern)})
         except JadartError:
             roots = []
         if not roots:
@@ -902,6 +953,8 @@ def _xrefs_graph(args) -> int:
     except JadartError as e:
         return _fail(e)
     virt = sum(e["kind"] == "virtual" for e in g["edges"])
+    for n in g["nodes"]:
+        n["label"] = _called(n["pc_offset"], n["label"])
     if as_json:
         return emit({"ok": True, "pattern": args.pattern, "kind": "function",
                      "graph": "whole" if whole else "around",
@@ -912,6 +965,7 @@ def _xrefs_graph(args) -> int:
                      "virtual_edges": virt, "cut": g["cut"], "notes": g["notes"],
                      "nodes": [{"va": n["va"], "pc_offset": n["pc_offset"],
                                 "name": n["name"], "class": n["class"],
+                                **_gave(n["pc_offset"]),
                                 "depth": n["depth"]} for n in g["nodes"]],
                      "edges": [{"from": va_of(image, e["from"]),
                                 "to": va_of(image, e["to"]), "kind": e["kind"]}
@@ -948,7 +1002,7 @@ def cmd_decompile(args) -> int:
                               sigs=getattr(args, "sigs", None),
                               sigs_any_release=getattr(args, "sigs_any_release",
                                                        False),
-                              library=args.library)
+                              library=args.library, notes=_NOTES[0])
     except JadartError as e:
         return _fail(e)
     except SeveralClasses as e:
@@ -979,7 +1033,8 @@ def cmd_decompile(args) -> int:
                         else {"error": "no class of that name recovered" + where})},
                     EXIT_OK if out is not None else EXIT_MISS)
     if out is None:
-        error(f"no class named {args.klass!r} recovered" + where)
+        error(f"no class named {args.klass!r} recovered" + where
+              + _given_to(args.klass))
         return EXIT_MISS
     print(out)
     cut = _cut_bodies(out)
@@ -993,9 +1048,11 @@ def cmd_decompile(args) -> int:
 
 def _cut_bodies(text: str) -> list:
     """The addresses of the bodies a class listing cut, read from the line over each
-    (program.decompile_class). A name cannot spell that line's end."""
+    (program.decompile_class). A name cannot spell that line's end, and a comment, which
+    a reader's note could make look like it, is passed over."""
     import re
-    return re.findall(r"\{  // ((?:isolate\+)?0x[0-9a-f]+), \d+ bytes, TRUNCATED: "
+    return re.findall(r"^ *(?!//| ).*\{  // ((?:isolate\+)?0x[0-9a-f]+), \d+ bytes, "
+                      r"TRUNCATED: "
                       r"\d+ of \d+ instructions(?:, the code of \d+ functions)?$", text, re.M)
 
 
@@ -1007,7 +1064,8 @@ def _functions_using(args, image, fr) -> tuple:
     if getattr(args, "sigs", None):
         from .signatures import library_for, match
         matched = match(image, fr, library_for(fr, args.sigs))
-    used, count = users(image, fr, args.uses, args.depth or 0, matched)
+    used, count = users(image, fr, args.uses, args.depth or 0, matched,
+                        _GIVEN[0].names if _GIVEN[0] is not None else None)
     if used:
         return used, ""
     if len(args.uses) == 1:
@@ -1033,7 +1091,8 @@ def _use_lines(uses, label) -> list:
     out = []
     for found in uses:
         u = found[0]
-        what = u.what if u.kind == "loads" else visible(u.what)     # a label is visible
+        what = (u.what if u.kind == "loads" else            # a label is visible
+                _called(u.at, visible(u.what)))
         what = what if len(what) <= 80 else what[:77] + "..."
         way = f"through {', '.join(map(label, u.through))}: " if u.through else ""
         where = f"  pool_0x{u.at:x}" if u.kind == "loads" else ""
@@ -1050,11 +1109,13 @@ def cmd_functions(args) -> int:
     # The filters that need no call graph pick the rows first, and the graph is built for
     # those rows alone, so asking for one name does not build the whole graph (#353).
     def wanted(f):
-        return ((not args.filter or args.filter.lower() in f.label.lower())
+        name = _called(f.pc_offset, f.label)
+        nameless = f.origin == "anonymous" and name == f.label
+        return ((not args.filter or args.filter.lower() in name.lower())
                 and (not args.library
                      or args.library.lower() in (f.library or "").lower())
-                and (not args.named or f.origin != "anonymous")
-                and (not args.anonymous or f.origin == "anonymous")
+                and (not args.named or not nameless)
+                and (not args.anonymous or nameless)
                 and (used is None or f.pc_offset in used))
     used = None
     if args.depth is not None and (args.depth < 0 or not args.uses):
@@ -1083,7 +1144,7 @@ def cmd_functions(args) -> int:
         rows = [f for f in rows if f.virtual_callers]
     keys = {"addr": lambda f: f.pc_offset, "size": lambda f: -f.size,
             "callers": lambda f: -(f.callers + f.virtual_callers),
-            "name": lambda f: f.label.lower()}
+            "name": lambda f: _called(f.pc_offset, f.label).lower()}
     if used is not None and not rows:
         return _no_use(args, f"{len(used)} functions use it, and none of them passes "
                        "the other filters")
@@ -1100,7 +1161,8 @@ def cmd_functions(args) -> int:
                      "notes": notes,
                      "functions": [{"pc_offset": f.pc_offset,
                                     "va": va_of(image, f.pc_offset), "size": f.size,
-                                    "name": f.name, "label": f.label, "origin": f.origin,
+                                    "name": f.name, "label": f.label,
+                                    **_gave(f.pc_offset, whole=True), "origin": f.origin,
                                     "library": f.library, "callers": f.callers,
                                     "callees": f.callees, "indirect": f.indirect,
                                     "virtual_callers": f.virtual_callers,
@@ -1112,6 +1174,7 @@ def cmd_functions(args) -> int:
                                           "pool_offset" if u.kind == "loads" else "va":
                                               u.at if u.kind == "loads"
                                               else va_of(image, u.at),
+                                          **(_gave(u.at) if u.kind != "loads" else {}),
                                           "through": [va_of(image, pc)
                                                       for pc in u.through]}
                                          for u in one] for one in used[f.pc_offset]]}
@@ -1132,7 +1195,7 @@ def cmd_functions(args) -> int:
     if used is not None:
         print(comment("// what a call through the dispatch table or a register may reach "
                       "is not followed, so others may use it"))
-        label = {f.pc_offset: f.label for f in table}.get
+        label = {f.pc_offset: _called(f.pc_offset, f.label) for f in table}.get
     if graph_error:
         # The list is real and the edge columns are not. A 0 for every function would read
         # as "nothing calls this" when no call graph could be built.
@@ -1147,13 +1210,14 @@ def cmd_functions(args) -> int:
     for f in shown:
         lib = dim(f"   {f.library}") if f.library and args.verbose else ""
         if graph_error:
-            print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7}  {f.label}{lib}")
+            print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7}  "
+                  f"{_called(f.pc_offset, f.label)}{lib}")
             continue
         # `vin` counts sites that could reach this through the dispatch table. It is a
         # possibility, so it is never added to the direct `in` column.
         vin = str(f.virtual_callers) if f.virtual_callers else dim("-")
         print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7} {f.callees:>6} "
-              f"{f.callers:>5} {vin:>5}  {f.label}{lib}")
+              f"{f.callers:>5} {vin:>5}  {_called(f.pc_offset, f.label)}{lib}")
         if used is not None:
             print("\n".join(map(dim, _use_lines(used[f.pc_offset], label))))
     if args.limit > 0 and len(rows) > args.limit:
@@ -1211,6 +1275,15 @@ def cmd_diff(args) -> int:
         if d.proof_spent:
             notes.append(f"the bound on comparing pool objects ({D._PROOF_TOTAL} of "
                          f"them) was reached: the functions left are listed undecided")
+    given = _given_to_builds(args, (old, new))
+
+    def called(side, i):
+        """What the report calls function `i`, by the name a reader gave it if any."""
+        name = side.label(i)
+        return given[side].label(side.starts[i], name) if side in given else name
+
+    def gave(side, i):
+        return given[side].record(side.starts[i]) if side in given else {}
     want = (args.filter or "").lower()
     rank = {r: k for k, r in enumerate(D.REASONS)}
 
@@ -1226,8 +1299,8 @@ def cmd_diff(args) -> int:
 
     def named(i, j):
         """No filter, or it is in either side's name."""
-        return (not want or (i >= 0 and want in old.label(i).lower())
-                or (j >= 0 and want in new.label(j).lower()))
+        return (not want or (i >= 0 and want in called(old, i).lower())
+                or (j >= 0 and want in called(new, j).lower()))
 
     def keep(i, j):
         """Whether the pair is listed: by -f, and with --app by either side's
@@ -1284,8 +1357,8 @@ def cmd_diff(args) -> int:
         if table["first"] is not None:
             k, x, y = table["first"]
             tabled += (f"  (first entry {k}: "
-                       f"{'nothing' if x is None else old.label(x)} -> "
-                       f"{'nothing' if y is None else new.label(y)})")
+                       f"{'nothing' if x is None else called(old, x)} -> "
+                       f"{'nothing' if y is None else called(new, y)})")
     if table["same"] != table["compared"] or not table["compared"]:
         tabled += (". A call through the table is compared by the offset it carries, "
                    "not by what the table holds there: an unchanged function can "
@@ -1315,7 +1388,7 @@ def cmd_diff(args) -> int:
             bodies.append((i, j, lines, more))
 
     def one(side, i):
-        return {"name": side.label(i), **side.row(i)}
+        return {"name": side.label(i), **side.row(i), **gave(side, i)}
 
     if as_json:
         doc = {"ok": True,
@@ -1426,7 +1499,7 @@ def cmd_diff(args) -> int:
         print(heading(f"{'old':<14} {'new':<14} {'size':>7} {'new size':>8}  "
                       f"{'why':<16} {'by':<8}  name"))
         for i, j, why in cut(rows):
-            a, b = old.label(i), new.label(j)
+            a, b = called(old, i), called(new, j)
             print(f"{addr_label(old.image, old.starts[i]):<14} "
                   f"{addr_label(new.image, new.starts[j]):<14} "
                   f"{old.ends[i] - old.starts[i]:>7} {new.ends[j] - new.starts[j]:>8}  "
@@ -1438,7 +1511,7 @@ def cmd_diff(args) -> int:
         print(heading(f"{'old':<14} {'new':<14} {'size':>7}  {'by':<8}  name"))
         for i in cut(same):
             j = d.pair_old[i]
-            a, b = old.label(i), new.label(j)
+            a, b = called(old, i), called(new, j)
             print(f"{addr_label(old.image, old.starts[i]):<14} "
                   f"{addr_label(new.image, new.starts[j]):<14} "
                   f"{old.ends[i] - old.starts[i]:>7}  {D.BY[d.by[i]]:<8}  {a}"
@@ -1451,7 +1524,7 @@ def cmd_diff(args) -> int:
         print(heading(f"{'old':<14} {'new':<14} {'size':>7}  {'rests on':<24} "
                       f"{'by':<8}  name"))
         for i, j, why in cut(placed):
-            a, b = old.label(i), new.label(j)
+            a, b = called(old, i), called(new, j)
             print(f"{addr_label(old.image, old.starts[i]):<14} "
                   f"{addr_label(new.image, new.starts[j]):<14} "
                   f"{old.ends[i] - old.starts[i]:>7}  {','.join(why):<24} "
@@ -1464,7 +1537,7 @@ def cmd_diff(args) -> int:
         print(heading(f"{'address':<14} {'size':>7}  name"))
         for i in cut(rows):
             print(f"{addr_label(side.image, side.starts[i]):<14} "
-                  f"{side.ends[i] - side.starts[i]:>7}  {side.label(i)}")
+                  f"{side.ends[i] - side.starts[i]:>7}  {called(side, i)}")
         more(rows)
     if groups:
         print(heading(f"look-alike {len(groups)}"))
@@ -1472,7 +1545,7 @@ def cmd_diff(args) -> int:
                   "not paired, not counted unchanged"))
         print(heading(f"{'old':>4} {'new':>4} {'size':>7}  names"))
         for a, b in cut(groups):
-            names = sorted({old.label(i) for i in a} | {new.label(j) for j in b})
+            names = sorted({called(old, i) for i in a} | {called(new, j) for j in b})
             print(f"{len(a):>4} {len(b):>4} {old.ends[a[0]] - old.starts[a[0]]:>7}  "
                   + ", ".join(names[:3]) + (dim(f" and {len(names) - 3} more")
                                              if len(names) > 3 else ""))
@@ -1480,7 +1553,7 @@ def cmd_diff(args) -> int:
     for i, j, lines, cutoff in bodies:
         print()
         if not lines:
-            print(comment(f"// {old.label(i)}: the two bodies read the same at tier 3; "
+            print(comment(f"// {called(old, i)}: the two bodies read the same at tier 3; "
                           f"the difference is in what an operand points at"))
         for ln in lines:
             print(ln)
@@ -1511,6 +1584,8 @@ def cmd_symbols(args) -> int:
             notes.append(more[2:])
         syms = interop.code_symbols(image, fr, hdr, sigs=getattr(args, "sigs", None),
                                     notes=notes)
+        if _GIVEN[0] is not None:
+            _GIVEN[0].symbols(syms)
     except JadartError as e:
         return _fail(e)
     if fmt in interop.RENDERERS:
@@ -1539,9 +1614,9 @@ def cmd_symbols(args) -> int:
         want = args.filter.lower()
         rows = [s for s in rows if want in s.qualified.lower()
                 or want in interop.visible(s.qualified).lower()
-                or want in interop._shown_name(s).lower()]
+                or want in interop.called(s).lower()]
     if args.named:
-        rows = [s for s in rows if s.name]
+        rows = [s for s in rows if s.name or s.given]
     shown = rows if args.limit <= 0 else rows[:args.limit]
     if fmt == "json":
         doc = interop.symbols_document(image, hdr, shown, label, __version__)
@@ -1581,7 +1656,7 @@ def cmd_symbols(args) -> int:
     for s in shown:
         entry = ("?" if s.entry_offset is None else
                  f"+0x{s.entry_offset:x}" if s.entry_offset else "")
-        name = interop._shown_name(s) if s.name else dim("(anonymous)")
+        name = interop.called(s) or dim("(anonymous)")
         lib = (f"   {interop._shown(s.library)}"
                if getattr(args, "verbose", False) and s.library else "")
         print(f"0x{s.va:<10x} 0x{s.file_offset:<8x} {s.size:>7} {entry:>6}  {name}{lib}")
@@ -1599,6 +1674,8 @@ def cmd_hook(args) -> int:
         image, fr, hdr = _load(args)
         hooks.check_target(image, hdr)
         syms = interop.code_symbols(image, fr, hdr, sigs=getattr(args, "sigs", None))
+        if _GIVEN[0] is not None:
+            _GIVEN[0].symbols(syms)
         notes = []
         chosen, problems = hooks.select(syms, args.targets, args.all, notes)
         if problems:
@@ -1617,8 +1694,9 @@ def cmd_hook(args) -> int:
         return _fail(e)
     if getattr(args, "json", False):
         return emit({"ok": True, "binary": interop.binary_info(image, hdr, label),
-                     "hooks": [{k: h[k] for k in ("name", "va", "entry_va", "size", "kind",
-                                                  "convention", "static", "library")}
+                     "hooks": [{k: h[k] for k in ("name", "given", "va", "entry_va",
+                                                  "size", "kind", "convention", "static",
+                                                  "library") if k in h}
                                for h in planned],
                      "script": script, **({"notes": notes} if notes else {})})
     for note in notes:
@@ -1725,12 +1803,15 @@ def _selector_query(args) -> int:
         names = recover_selectors(image, fr, hdr)
         if not imms:
             imms = sorted({i for s in spellings(fr, asked) for i in named_in(names, s)})
+        if not imms:                    # a name a reader gave one, `validate^`
+            imms = spelled_in(_spelled(asked, ("sel",)))
         sites = {imm: _selector_sites(image, imm) for imm in imms}
         also = ""
         if not spelled_in(asked) and not any(h and h[0] for h, _why in sites.values()):
             also = _named_elsewhere(image, fr, names, asked)
         if not imms:
-            return miss(f"no selector named {asked!r} was recovered{also}")
+            return miss(f"no selector named {asked!r} was recovered"
+                        f"{also or _given_to(asked)}")
         found = landings(image, fr, hdr, imms)
         if found is None:
             return miss("this snapshot has no dispatch table")
@@ -1772,6 +1853,7 @@ def _selector_query(args) -> int:
         elsewhere = sum(len(a) for a, _b in one.rest.values())
         entry = {
             "selector": name or spelled(one.imm), "name": name,
+            **_gave_word(spelled(one.imm)),
             "selector_offset": one.offset, "call_site_imm": one.imm,
             "functions": [
                 {"selector": n, "name": fns[r][0], "class": fns[r][1],
@@ -1824,9 +1906,10 @@ def _selector_query(args) -> int:
     for n, e in enumerate(out):
         if n:
             print()
-        print(comment(f"// {visible(e['selector'])}: selector_offset="
+        print(comment(f"// {_named_word(e, visible(e['selector']))}: selector_offset="
                       f"{e['selector_offset']}, call-site imm={e['call_site_imm']}"
                       + ("" if e["name"] else ", no name recovered")))
+        _print_note(e)
         if under is None:
             _print_landings(image, e)
         else:
@@ -1910,6 +1993,7 @@ def _xrefs_to_selector(args, image, fr, hdr, needle) -> int:
     through it. What they land on is `selectors`' to say."""
     from .disasm import va_of
     from .dispatch import origin_element, spelled, spelled_in
+    asked = args.pattern or args.kind_or_pattern
     imms = spelled_in(needle)
     if len(imms) != 1:
         return _xrefs_usage(args, f"{needle!r} names more than one selector")
@@ -1919,7 +2003,7 @@ def _xrefs_to_selector(args, image, fr, hdr, needle) -> int:
         return _fail(JadartError(why))
     found, bad = hits
     if not found:
-        return _xrefs_miss(args, needle, "function", f"nothing matching {needle!r}: no "
+        return _xrefs_miss(args, asked, "function", f"nothing matching {asked!r}: no "
                            "call of this binary goes through that selector")
     who = _ref_namer(image, fr)
     size = {cr.pc_offset: cr.size for cr in image.all_ranges}
@@ -1927,14 +2011,17 @@ def _xrefs_to_selector(args, image, fr, hdr, needle) -> int:
              **who(pc), "sites": [va_of(image, a) for a in at]}
             for pc, at in sorted(found.items())]
     total = sum(len(r["sites"]) for r in refs)
+    word = _gave_word(spelled(imm))
     if getattr(args, "json", False):
-        return emit({"ok": True, "pattern": needle, "kind": "selector",
+        return emit({"ok": True, "pattern": asked, "kind": "selector", **word,
                      "count": len(refs), "call_sites": total, "call_site_imm": imm,
                      "selector_offset": imm + origin_element(image), "called_by": refs,
                      "undecodable": len(bad)})
-    print(comment(f"// {spelled(imm)}: {_count(total, 'virtual call')} in "
+    print(comment(f"// {_named_word(word, spelled(imm))}: "
+                  f"{_count(total, 'virtual call')} in "
                   f"{_count(len(refs), 'function')}; `jadart selectors FILE "
                   f"{spelled(imm)}` lists what they can land on"))
+    _print_note(word)
     for r in refs:
         n = len(r["sites"])
         print(_ref_line(image, r) + (dim(f"  {n} calls") if n > 1 else ""))
@@ -2076,10 +2163,12 @@ def cmd_strings(args) -> int:
 
 def _ref_namer(image, fr, matched=None):
     """A function that names a referencing range the way `functions` does: its name and
-    the class that owns it, each "" where the snapshot has none."""
+    the class that owns it, each "" where the snapshot has none, and the name a reader
+    gave it where there is one."""
     from .callgraph import range_classes, range_names
     names, classes = range_names(image, fr, matched), range_classes(image, fr)
-    return lambda pc: {"name": names.get(pc, ("",))[0], "class": classes.get(pc, "")}
+    return lambda pc: {"name": names.get(pc, ("",))[0], "class": classes.get(pc, ""),
+                       **_gave(pc)}
 
 
 def _ref_line(image, ref) -> str:
@@ -2087,6 +2176,7 @@ def _ref_line(image, ref) -> str:
     from .disasm import addr_label
     who = ".".join(x for x in (ref.get("class"), ref.get("name")) if x) if ref.get(
         "name") else ""
+    who = _called(ref["pc_offset"], who)
     return (f"    {addr_label(image, ref['pc_offset']):<14} "
             f"{dim(str(ref['size']) + ' bytes')}" + (f"  {who}" if who else ""))
 
@@ -2101,10 +2191,10 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
     from .disasm import addr_label, va_of
     pattern = args.pattern if pattern is None else pattern
 
-    from .disasm import named_ranges, shared_names, shared_note
+    from .disasm import shared_names, shared_note
     from .callgraph import callers_of
     try:
-        ranges = named_ranges(image, fr, pattern)
+        ranges = _ranges(image, fr, pattern)
     except JadartError:
         # The pattern names nothing in this binary. Any other exception is a bug in
         # named_ranges and goes to main's internal-error path.
@@ -2128,6 +2218,7 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
         r = found[pc]
         fns.append({
             "name": targets[pc], "pc_offset": pc, "va": va_of(image, pc),
+            **_gave(pc, whole=True),
             **({"shared_by": shared_names(image, fr, pc)}
                if shared_names(image, fr, pc) else {}),
             "overloads": r["overloads"],
@@ -2144,7 +2235,8 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
                      "count": len(fns), "call_sites": total, "virtual_call_sites": virt,
                      "functions": fns})
     for f in fns:
-        print(comment(f"// {f['name']}  {addr_label(image, f['pc_offset'])}"))
+        print(comment(f"// {_called(f['pc_offset'], f['name'])}  "
+                      f"{addr_label(image, f['pc_offset'])}"))
         if shared_note(image, fr, f["pc_offset"]):
             print(comment(f"// {shared_note(image, fr, f['pc_offset'])}"))
         if f["called_by"]:
@@ -2255,6 +2347,9 @@ def cmd_ffi(args) -> int:
             dis = disassemble_range(image, cr)
             if not dis:
                 continue
+            show = rebaser(image, fr)
+            if _GIVEN[0] is not None:
+                show = _GIVEN[0].printer(show, pc_to_name)
             try:
                 body = lift_function(annotate(dis, pc_to_name, pool,
                                               kinds=row_kinds(image, dis)), pool,
@@ -2263,7 +2358,7 @@ def cmd_ffi(args) -> int:
                                      arch=getattr(image, "arch", None),
                                      fields=layout.for_function(cr.owner_ref),
                                      allocs=allocs, casts=casts,
-                                     show=rebaser(image, fr), returns=returns,
+                                     show=show, returns=returns,
                                      mono=monomorphic_entry(image, cr),
                                      stack=entry.stack(cr), thread=thread)
             except JadartError:
@@ -2271,6 +2366,8 @@ def cmd_ffi(args) -> int:
                 # without its symbols, and the command goes on. Any other exception is a
                 # defect and goes to main's internal-error path.
                 body = []
+            if _GIVEN[0] is not None:
+                body = _GIVEN[0].lines(body, _GIVEN[0].receiver(layout, cr.owner_ref))
             keep = [ln.strip() for ln in body if lit.search(ln)]
             bodies[pc] = {"name": pc_to_name.get(pc), "size": cr.size,
                           "lines": keep if getattr(args, "full", False) is False
@@ -2285,7 +2382,7 @@ def cmd_ffi(args) -> int:
             "library": libs[off][1:-1] if libs[off][:1] == '"' else libs[off],
             "referenced_by": [
                 {"pc_offset": cr.pc_offset, "va": va_of(image, cr.pc_offset),
-                 "name": bodies.get(cr.pc_offset, {}).get("name"),
+                 "name": bodies.get(cr.pc_offset, {}).get("name"), **_gave(cr.pc_offset),
                  "size": cr.size, "lines": bodies.get(cr.pc_offset, {}).get("lines", [])}
                 for cr in sorted(refs.get(off, ()), key=lambda c: c.pc_offset)],
         })
@@ -2309,7 +2406,8 @@ def cmd_ffi(args) -> int:
                       "(reached through a closure, or built at runtime)"))
         for r in e["referenced_by"]:
             nm = r["name"] or sub_label(image, r["pc_offset"])
-            print(f"  {heading(nm)}  {addr_label(image, r['pc_offset'])}  "
+            print(f"  {heading(_called(r['pc_offset'], nm))}  "
+                  f"{addr_label(image, r['pc_offset'])}  "
                   f"{dim(str(r['size']) + ' bytes')}")
             for ln in r["lines"]:
                 print(f"      {ln}")
@@ -2394,6 +2492,8 @@ def cmd_behavior(args) -> int:
     from .disasm import MissingDisassembler, UnsupportedArch
     doc = report(rows, classes, sites_of, load(), lambda pc: va_of(image, pc), sonames,
                  hosts)
+    if _GIVEN[0] is not None:
+        _GIVEN[0].into(doc)
     notes = list(notes)
     if load_error is not None:
         notes.append(f"the hosts and the shared objects are listed without the functions "
@@ -2407,7 +2507,7 @@ def cmd_behavior(args) -> int:
                      "dart": ep.dart if ep else None, **doc, "notes": notes})
 
     def label(r):
-        return r["name"] or sub_label(image, r["pc_offset"])
+        return _called(r["pc_offset"], r["name"] or sub_label(image, r["pc_offset"]))
 
     print(comment(f"// jadart behavior  (epoch {ep.name if ep else '?'}, "
                   f"dart {ep.dart if ep else '?'})"))
@@ -2546,7 +2646,7 @@ def _xrefs_exact(args, kind, legacy):
 def _xrefs_pool_matches(pool, kind, needle, exact=False, fold=False):
     if kind == "pool":
         try:
-            addr = int(needle, 0)
+            addr = int(needle.removeprefix("pool_"), 0)     # as typed, or as printed
         except (TypeError, ValueError):
             raise ValueError(f"invalid pool offset: {needle!r}")
         # Any slot answers with what it holds, labelled or not: the lifter prints an
@@ -2648,6 +2748,7 @@ def _xrefs_entries(matches, refs, image, fr=None, sigs=None, held=None):
         {
             "pool_offset": off,
             "entry": matches[off],
+            **_gave_word(f"pool_0x{off:x}"),
             **({"holds": held.slot(off)} if held is not None else {}),
             "referenced_by": [
                 {"pc_offset": cr.pc_offset, "va": va_of(image, cr.pc_offset),
@@ -2667,9 +2768,14 @@ def _static_matches(statics, needle: str) -> tuple:
     """(words, shared): the words of the static table `needle` asks about, as (byte
     offset, `Class.field` or ""), and the shared statics it names, which are in another
     table. A number is a word of the table; a name is `Class.field` or the field alone,
-    with or without the library keys (`_current` for `Zone._current@5048458`)."""
+    with or without the library keys (`_current` for `Zone._current@5048458`). A body
+    prints one with no name as `THR.field_0x68.field_0x1231`, and that is its word."""
+    printed = re.fullmatch(r"THR\.field_0x([0-9a-f]+)\.field_0x([0-9a-f]+)", needle)
+    if printed and int(printed.group(1), 16) != statics.table:
+        raise ValueError(f"{needle!r} is not in the table of the static fields, which "
+                         f"is THR.field_0x{statics.table:x}")
     try:
-        off = int(needle, 0)
+        off = int(printed.group(2), 16) - 1 if printed else int(needle, 0)
     except ValueError:
         off = None
     if off is not None:
@@ -2693,19 +2799,22 @@ def _xrefs_to_static(args, image, fr, needle) -> int:
     its id counts in the isolate group's table, which this scan does not read."""
     from .disasm import UnsupportedArch, va_of
     from .fields import recover_statics, static_xrefs
+    asked = args.pattern or args.kind_or_pattern
     statics = recover_statics(image, fr)
     if statics.table is None:
         why = statics.refused or "no Thread layout for its release"
-        return _xrefs_miss(args, needle, "field",
+        return _xrefs_miss(args, asked, "field",
                            f"the statics of this binary are not read: {why}")
     try:
         words, shared = _static_matches(statics, needle)
+        if not words and not shared:            # a name a reader gave one, `pinCache^`
+            words, shared = _static_matches(statics, _spelled(needle, ("static",)))
     except ValueError as e:
         return _xrefs_usage(args, str(e))
     if not words and not shared:
-        return _xrefs_miss(args, needle, "field",
-                           f"nothing matching {needle!r}: no static field goes by that "
-                           "name")
+        return _xrefs_miss(args, asked, "field",
+                           f"nothing matching {asked!r}: no static field goes by that "
+                           f"name{_given_to(asked)}")
     try:
         hits, unread = static_xrefs(image, statics.table)
     except UnsupportedArch as e:
@@ -2718,16 +2827,19 @@ def _xrefs_to_static(args, image, fr, needle) -> int:
                  "size": cr.size, **who(cr.pc_offset)}
                 for cr in (ranges[i] for i in sorted(idx))]
     entries = [{"field": label or None, "word": off,
+                **_gave_word(f"THR.field_0x{statics.table:x}.field_0x{off + 1:x}"),
                 "read_by": refs(hits.get(off, ((), ()))[0]),
                 "written_by": refs(hits.get(off, ((), ()))[1])}
                for off, label in words]
     if getattr(args, "json", False):
-        return emit({"ok": True, "pattern": needle, "kind": "field",
+        return emit({"ok": True, "pattern": asked, "kind": "field",
                      "count": len(entries), "entries": entries, "shared": shared,
                      "table": statics.table, "unattributed_loads": unread})
     for e in entries:
-        print(comment(f"// static @0x{e['word']:x}  "
-                      f"{e['field'] or '(its Field was not kept)'}"))
+        own = e["field"] or "its Field was not kept"
+        own = _named_word(e, own) if e["field"] or "given" in e else f"({own})"
+        print(comment(f"// static @0x{e['word']:x}  {own}"))
+        _print_note(e)
         for what, key in (("read by", "read_by"), ("written by", "written_by")):
             if e[key]:
                 print(comment(f"//   {what}"))
@@ -2742,6 +2854,30 @@ def _xrefs_to_static(args, image, fr, needle) -> int:
         print(comment(f"// {unread} load{'' if unread == 1 else 's'} of the table in "
                       "this binary went to no word this scan could read"))
     return EXIT_OK
+
+
+def _xrefs_reading(image, fr, kind, text) -> tuple:
+    """(KIND, PATTERN) of what `xrefs` is asked for. A static and a pool slot that have
+    no name are taken as a body prints them. A name a reader gave is taken with its mark
+    before anything of the binary, and without it where the binary has nothing of that
+    name (notes.Given.find)."""
+    from .disasm import build_pool_map
+    given, marked = _GIVEN[0], text.endswith("^")
+    if given is None or not given.has(text):
+        pass
+    elif kind == "pool":
+        text = _spelled(text, ("pool",))
+    elif kind == "function" or kind is None and (marked or not _xrefs_pool_matches(
+            build_pool_map(fr, getattr(image, "arch", None), image), None, text)[0]):
+        if not _ranges(image, fr, text):
+            text = _spelled(text, ("sel",) if kind else ("sel", "pool", "static"))
+        elif marked:
+            kind = "function"
+    if kind is None and re.fullmatch(r"THR\.field_0x[0-9a-f]+\.field_0x[0-9a-f]+", text):
+        kind = "field"
+    elif kind is None and re.fullmatch(r"pool_0x[0-9a-f]+", text):
+        kind = "pool"
+    return kind, text
 
 
 def cmd_xrefs(args) -> int:
@@ -2801,6 +2937,10 @@ def cmd_xrefs(args) -> int:
     except JadartError as e:
         return _fail(e)
 
+    asked = needle
+    kind, needle = _xrefs_reading(image, fr, kind, needle)
+    legacy = kind is None
+
     if kind == "field":
         return _xrefs_to_static(args, image, fr, needle)
 
@@ -2813,10 +2953,10 @@ def cmd_xrefs(args) -> int:
         rc = _xrefs_to_function(args, image, fr, needle)
         return rc if rc is not None else _xrefs_miss(
             args,
-            needle,
+            asked,
             "function",
-            f"nothing matching {needle!r}: "
-            "no function goes by that name or address",
+            f"nothing matching {asked!r}: "
+            f"no function goes by that name or address{_given_to(asked)}",
         )
 
     pool = build_pool_map(fr, getattr(image, "arch", None), image)
@@ -2824,7 +2964,7 @@ def cmd_xrefs(args) -> int:
     try:
         matches, addr = _xrefs_pool_matches(pool, kind, needle, exact, fold)
     except ValueError as e:
-        return _xrefs_usage(args, str(e))
+        return _xrefs_usage(args, f"{e}{_given_to(asked)}")
 
     if not matches and legacy:
         rc = _xrefs_to_function(args, image, fr, needle)
@@ -2859,9 +2999,9 @@ def cmd_xrefs(args) -> int:
                      f"is a name, or part of another object such as a constant")
         return _xrefs_miss(
             args,
-            needle,
+            asked,
             resolved_kind,
-            f"nothing matching {needle!r}: no ObjectPool entry holds it{tail}",
+            f"nothing matching {asked!r}: no ObjectPool entry holds it{tail}",
             exact=_xrefs_exact(args, resolved_kind, legacy),
             in_snapshot=held,
         )
@@ -2875,6 +3015,7 @@ def cmd_xrefs(args) -> int:
     # not.
     held = getattr(pool, "held", None) if resolved_kind == "pool" and not legacy else None
     unloaded = [{"pool_offset": off, "entry": matches[off],
+                 **_gave_word(f"pool_0x{off:x}"),
                  **({"holds": held.slot(off)} if held is not None else {})}
                 for off in sorted(matches) if not refs.get(off)]
 
@@ -2900,7 +3041,7 @@ def cmd_xrefs(args) -> int:
 
     if not entries and unloaded and not class_name:
         if getattr(args, "json", False):
-            result = {"ok": True, "pattern": needle, "kind": resolved_kind, "count": 0,
+            result = {"ok": True, "pattern": asked, "kind": resolved_kind, "count": 0,
                       "entries": []}
             if resolved_kind == "string" and not legacy:
                 result["exact"] = exact
@@ -2908,7 +3049,9 @@ def cmd_xrefs(args) -> int:
             return emit(result)
         print(comment(_xrefs_unloaded_note(len(unloaded), alone=True)))
         for u in unloaded:
-            print(comment(f"// pool_0x{u['pool_offset']:x}  {u['entry']}"))
+            word = _named_word(u, f"pool_0x{u['pool_offset']:x}")
+            print(comment(f"// {word}  {u['entry']}"))
+            _print_note(u)
         return EXIT_OK
 
     if not entries:
@@ -2938,7 +3081,7 @@ def cmd_xrefs(args) -> int:
     if getattr(args, "json", False):
         result = {
             "ok": True,
-            "pattern": needle,
+            "pattern": asked,
             "kind": resolved_kind,
             "count": len(entries),
             "entries": entries,
@@ -2952,9 +3095,9 @@ def cmd_xrefs(args) -> int:
         return emit(result)
 
     for entry in entries:
-        print(comment(
-            f"// pool_0x{entry['pool_offset']:x}  {entry['entry']}"
-        ))
+        word = _named_word(entry, f"pool_0x{entry['pool_offset']:x}")
+        print(comment(f"// {word}  {entry['entry']}"))
+        _print_note(entry)
         for ref in entry["referenced_by"]:
             print(_ref_line(image, ref))
 
@@ -2984,9 +3127,244 @@ def _xrefs_unloaded_note(n, alone):
             f"runtime can still reach {it}); -j lists {it} under \"unloaded\"")
 
 
+# ------------------------------------------------------ what a reader gives (notes.py)
+
+def _notes_file(args, src):
+    """The file that holds what a reader gave this binary (notes.py), or None. Where
+    nobody gave anything, this reads the names in one directory and nothing else: the
+    binary is hashed only when a file made for its length is there."""
+    at = getattr(args, "notes_at", None)
+    if at is not None or src is None:
+        return at or None
+    named = getattr(args, "notes", None) or os.environ.get("JADART_NOTES") or ""
+    if getattr(args, "no_notes", False) or named.strip().lower() in (
+            "0", "off", "no", "false"):
+        return None
+    if named and not os.path.isdir(named):
+        return os.path.abspath(named) if os.path.exists(named) else None
+    where = named
+    if not where:
+        base = os.environ.get("XDG_DATA_HOME") or ""
+        if not os.path.isabs(base):
+            base = os.path.join(os.path.expanduser("~"), ".local", "share")
+        where = os.path.join(base, "jadart", "notes")
+    try:
+        if not os.path.isabs(where) and not named or not any(
+                n.startswith(f"{len(src.data)}-") for n in os.listdir(where)):
+            return None
+    except OSError:
+        return None
+    from .notes import file_name
+    path = os.path.join(os.path.abspath(where), file_name(src))
+    return path if os.path.exists(path) else None
+
+
+def _read_notes(args, src) -> None:
+    """Before a command runs: read what a reader gave its binary. The commands that
+    write the file read it themselves."""
+    _NOTES[0] = _GIVEN[0] = None
+    if src is None or args.command in ("rename", "note", "notes"):
+        return
+    path = _notes_file(args, src)
+    if path:
+        from .notes import read
+        _NOTES[0] = read(path, src) or None
+
+
+def _notes_note() -> str:
+    """What a command says about entries of the notes it could not use, or ""."""
+    n = _NOTES[0].unused if _NOTES[0] is not None else 0
+    return n and (f"{n} of the notes {'is' if n == 1 else 'are'} not used: `jadart "
+                  "notes` says which and why") or ""
+
+
+def _given_to_builds(args, sides) -> dict:
+    """{side: what a reader gave it (notes.Given)} for the two builds of a comparison.
+    Each has a file of its own, so one that --notes names is of one of them."""
+    out, fits, other = {}, False, None
+    for side in sides:
+        path = _notes_file(args, side.src)
+        if path:
+            from .notes import OtherBinary, read
+            try:
+                got = read(path, side.src)
+            except OtherBinary as e:
+                other = e
+                continue
+            fits = True
+            if got:
+                out[side] = got.on(side.image, side.fr, side.hdr)
+                if got.unused:
+                    _NOTES[0] = got         # said at the end, as for every command
+    if other is not None and not fits:
+        raise other
+    return out
+
+
+def _ranges(image, fr, text) -> list:
+    """disasm.named_ranges for a name off the command line, which can be a given one."""
+    from .disasm import named_ranges
+    given = _GIVEN[0]
+    return named_ranges(image, fr, text) if given is None else given.find(text)
+
+
+def _spelled(text, kinds=("sel", "pool", "static")):
+    """`text` off the command line, or where a reader gave that name to one thing of
+    `kinds`, what the output prints for it without the name."""
+    return text if _GIVEN[0] is None else _GIVEN[0].spelled(text, kinds)
+
+
+def _given_to(text) -> str:
+    """What to add to a message that nothing goes by the name `text`: what a reader gave
+    it to, where that is of a kind the command does not take."""
+    return "" if _NOTES[0] is None else _NOTES[0].holder(text)
+
+
+def _called(pc, name="") -> str:
+    """What a row of a listing calls the function at `pc`, whose name is `name`."""
+    return name if _GIVEN[0] is None else _GIVEN[0].label(pc, name)
+
+
+def _gave(pc, whole=False) -> dict:
+    """The fields of a `-j` record that hold what a reader gave the function at `pc`."""
+    return {} if _GIVEN[0] is None else _GIVEN[0].record(pc, whole)
+
+
+def _gave_word(word) -> dict:
+    """`_gave` for a selector, a static or a pool slot, by what the output prints for it
+    where it has no name."""
+    return {} if _GIVEN[0] is None else _GIVEN[0].record_word(word)
+
+
+def _named_word(rec, word) -> str:
+    """`word`, behind the given name in `rec`, a `_gave_word`, if there is one."""
+    return f"{rec['given']} ({word})" if "given" in rec else word
+
+
+def _print_note(rec) -> None:
+    if "note" in rec:
+        print("\n".join(map(comment, _GIVEN[0].comment(rec["note"]))))
+
+
+def _note_command(args, work) -> int:
+    """Run `work(notes module, the file, Given)` for a command that reads or writes
+    the notes, and answer what it raises: a target that names nothing is a miss,
+    anything else of the file or the binary a failure."""
+    from . import notes
+    from .disasm import load_instructions
+    try:
+        path = notes.place(args, args.libapp)
+        image, fr, hdr = load_instructions(args.libapp)
+        return work(notes, path, notes.read(path, args.libapp).on(image, fr, hdr))
+    except notes.Missing as e:
+        if _JSON[0]:
+            return _json_error(e, EXIT_MISS)
+        error(e)
+        return EXIT_MISS
+    except JadartError as e:
+        return _fail(e)
+
+
+def _note_set(args, name, note) -> int:
+    def work(notes, path, given):
+        keys = given.target(args.target, line=name is None)
+        said = given.check(keys, name)
+        made = not given.notes.exists
+        before, after = notes.set_entry(path, args.libapp, keys, name, note,
+                                        getattr(args, "add", False))
+        row = notes.after(given, keys, before, after)
+        if _JSON[0]:
+            return emit({"ok": True, "file": path, **row,
+                         **({"notes": said} if said else {})})
+        for line in notes.told(row, note is not None) + said + (
+                [f"kept in {shown_path(path)}"] if made else []):
+            print(comment(f"// {line}"))
+        return EXIT_OK
+    return _note_command(args, work)
+
+
+def cmd_rename(args) -> int:
+    """Give what a target names a name of the reader's, kept in the notes file."""
+    return _note_set(args, args.name, None)
+
+
+def cmd_note(args) -> int:
+    """Put a comment of the reader's on a target, kept in the notes file."""
+    text = sys.stdin.read() if args.text == "-" else args.text
+    return _note_set(args, None, text.strip("\n"))
+
+
+def _notes_port(args, got, left_line) -> int:
+    """Say what `notes OLD --port NEW` carried over, and what it left and why."""
+    count = {k: len(got[k]) for k in ("carried", "same", "left")}
+    code = EXIT_OK if count["carried"] or count["same"] else EXIT_MISS
+    lines = got.pop("lines")
+    if _JSON[0] and not args.export:
+        return emit({"ok": code == EXIT_OK, "old": args.libapp.label, **got}, code)
+    out = sys.stdout
+    if args.export:                   # the file is what is asked for, so the rest is said
+        out = sys.stderr
+        sys.stdout.write("\n".join(lines) + "\n")
+    said = (f"// {_count(count['carried'], 'entry', 'entries')} carried over, "
+            f"{count['same']} there before, {count['left']} left")
+    print(comment(said + (f"; {shown_path(got['file'])}" if got["file"] else "")),
+          file=out)
+    for row in got["left"]:
+        print(left_line(row), file=out)
+    return code
+
+
+def cmd_notes(args) -> int:
+    """List what a reader gave this binary, or remove, take in, write out or carry over
+    to the next build entries of it."""
+    def work(notes, path, given):
+        if args.port:
+            return _notes_port(args, notes.port(args, given), notes.left_line)
+        src, done, changed = args.libapp, None, []
+        if args.remove:
+            keys = [given.target(t, line=True) for t in args.remove]
+            done = {"removed": len(notes.remove(path, src, keys))}
+        elif args.take:
+            try:
+                text = (sys.stdin.read() if args.take == "-" else
+                        open(args.take, encoding="utf-8").read(notes.FILE_MAX))
+            except (OSError, ValueError) as e:
+                raise InputError(f"{shown_path(args.take)}: cannot be read "
+                                 f"({getattr(e, 'strerror', None) or e})") from None
+            done, changed = notes.set_many(path, src,
+                                           notes.taken_in(text, given, args.take))
+        if done is not None:
+            given = notes.read(path, src).on(given.image, given.fr, given.hdr)
+        if args.export:
+            sys.stdout.write("\n".join(given.notes.lines()) + "\n")
+            return EXIT_OK
+        rows = [r for r in notes.listing(given)
+                if not args.filter or notes.holds(r, args.filter)]
+        code = EXIT_OK if any((done or {"rows": rows}).values()) else EXIT_MISS
+        if _JSON[0]:
+            return emit({"ok": code == EXIT_OK, "file": path,
+                         "sha256": given.notes.sha, **(done or {}),
+                         **({"changes": [{"before": a, "after": b}
+                                         for a, b in changed]} if changed else {}),
+                         "count": len(rows), "entries": rows}, code)
+        if done:
+            print(comment("// " + ", ".join(f"{n} {w}" for w, n in done.items())))
+        for a, b in changed:
+            print(comment(f"//   {given.shown(a)}: {notes.put_short(a)} -> "
+                          f"{notes.put_short(b)}"))
+        print(comment(f"// {_count(len(rows), 'entry', 'entries')} in "
+                      f"{shown_path(path)}"))
+        for r in rows:
+            first, *more = notes.row_lines(r)
+            print("\n".join([first, *map(comment, more)]))
+        return code
+    return _note_command(args, work)
+
+
 #: The commands a server does not answer. `export` writes a tree to a path that is
-#: relative to the caller's directory; `serve` and `mcp` are the servers.
-_UNSERVED = ("export", "serve", "mcp")
+#: relative to the caller's directory; `serve` and `mcp` are the servers; the three that
+#: write a reader's notes name their file by the caller's own directory and environment.
+_UNSERVED = ("export", "serve", "mcp", "rename", "note", "notes")
 
 
 def _servable(args) -> bool:
@@ -3254,6 +3632,16 @@ def _common() -> argparse.ArgumentParser:
                    help="how long to wait for the server's answer before answering "
                         "here instead (default 10). JADART_SERVER_WAIT sets it for "
                         "every command")
+    p.add_argument("--notes", default=argparse.SUPPRESS, metavar="PATH",
+                   help="the file of names and comments a reader gave this binary "
+                        "(`jadart rename`, `note`), or a directory with one file for "
+                        "each binary. Default JADART_NOTES, else "
+                        "~/.local/share/jadart/notes. A given name ends in ^")
+    p.add_argument("--no-notes", action="store_true", default=argparse.SUPPRESS,
+                   help="print what the binary says alone, with no given name or "
+                        "comment. JADART_NOTES=0 does it for every command")
+    # What a client found, for the server that answers it: a file, or "" for none.
+    p.add_argument("--notes-at", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     return p
 
 
@@ -3274,6 +3662,8 @@ def _load(args):
         from .signatures import with_identifiers
         fr = with_identifiers(args.libapp, image, fr, hdr, sigs,
                               getattr(args, "sigs_any_release", False))
+    if _NOTES[0] is not None:
+        _GIVEN[0] = _NOTES[0].on(image, fr, hdr)
     return image, fr, hdr
 
 
@@ -3621,6 +4011,54 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_verify)
 
+    p = _add(sub, common, "rename",
+             "give a function, a field or a selector a name of your own")
+    p.add_argument("target", metavar="TARGET",
+                   help="what to name, as the other commands print it: an address, "
+                        "sub_0x..., a function name or Class.name, sel_0x..., "
+                        "pool_0x..., THR.field_0x....field_0x..., Class.field_0x... "
+                        "for a field of `this`, or a name given before")
+    p.add_argument("name", metavar="NAME",
+                   help="the name, one identifier. It is printed with ^ after it, "
+                        "so it is never taken for a name of the binary. \"\" takes "
+                        "the given name away")
+    p.set_defaults(func=cmd_rename)
+
+    p = _add(sub, common, "note", "put a comment of your own on a function or a line")
+    p.add_argument("target", metavar="TARGET",
+                   help="as for `rename`, an address inside a function for a comment "
+                        "on that instruction, or \"class NAME\" for one on a class")
+    p.add_argument("text", metavar="TEXT",
+                   help="the comment: what you found and what shows it. - reads "
+                        "stdin, \"\" takes the comment away")
+    p.add_argument("--add", action="store_true",
+                   help="put TEXT under the comment that is there instead of in its "
+                        "place")
+    p.set_defaults(func=cmd_note)
+
+    p = _add(sub, common, "notes",
+             "the names and comments given to this binary: list, remove, import")
+    p.add_argument("-f", "--filter", metavar="TEXT",
+                   help="list the entries with TEXT in the target, the name or the "
+                        "comment")
+    p.add_argument("--remove", nargs="+", metavar="TARGET",
+                   help="take the entries of these targets out of the file")
+    p.add_argument("--import", dest="take", metavar="FILE",
+                   help="take in many entries at once: one JSON object a line, an "
+                        "entry of a notes file or {\"target\": ..., \"name\": ..., "
+                        "\"note\": ...}. - reads stdin. Nothing is taken if a line "
+                        "is wrong")
+    p.add_argument("--export", action="store_true",
+                   help="write the file itself to stdout: a header and one entry a "
+                        "line, sorted")
+    p.add_argument("--port", metavar="NEW",
+                   help="carry the entries over to NEW, the next build of the app, "
+                        "where `jadart diff` proves that they are about the same "
+                        "thing there. The rest is listed with the reason and the "
+                        "place in NEW to look at. What NEW has stays. With --export "
+                        "NEW's file goes to stdout and nothing is written")
+    p.set_defaults(func=cmd_notes)
+
     p = _add(sub, common, "serve",
              "keep one binary loaded and answer commands sent with --server")
     p.add_argument("--socket", required=True, metavar="SOCKET",
@@ -3883,6 +4321,7 @@ def _ask_server(args, argv, src):
             error(f"server at {shown_path(path)} not used, JADART_SERVER_WAIT {e}; "
                   f"answering without it")
             return None
+    argv = ["--notes-at", _notes_file(args, src) or "", *argv]
     code, out = ask(path, argv, src, (console.enabled(), console.enabled(True)),
                     headroom(), wait, (_terminal(sys.stdout), _terminal(sys.stderr)))
     if code is None:
@@ -3971,6 +4410,7 @@ def _run(args, src=None, say_member=True) -> int:
         keep.open_disk(src.data)
     done = False
     try:
+        _read_notes(args, src)
         code = (_cut_answer(args, src.origin if src is not None else "")
                 if _is_cut(args) else args.func(args))
         done = True
@@ -4013,9 +4453,10 @@ def _run(args, src=None, say_member=True) -> int:
               "  https://github.com/IR0NBYTE/Jadart/issues", file=sys.stderr)
         return EXIT_INTERNAL
     finally:
-        note = _vm_note()
-        if note:
-            print(comment(f"// {note}"), file=sys.stderr)
+        for note in (_vm_note(), _notes_note()):
+            if note:
+                print(comment(f"// {note}"), file=sys.stderr)
+        _NOTES[0] = _GIVEN[0] = None
         # After the output, so that nothing printed waits for the files. A command that
         # failed leaves none.
         try:

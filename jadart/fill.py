@@ -148,6 +148,10 @@ NAME_CUT = 200
 _CUT = re.compile(r"(?<!\\)((?:\\\\)*)\\\.\.\. \(\d+ chars\)\Z")
 #: What visible() escapes that str.isprintable() lets through.
 _ODD = re.compile("[" + re.escape("".join(sorted(_BLANKS))) + "]")
+#: A `^` in a name that is not the operator of that name, `^`, `int.^`, `_Smi#^`,
+#: `dyn:^`. A name a reader gave ends in `^` where it is printed (notes.MARK), so none
+#: of the binary's may.
+_CARET = re.compile(r"(?<=[^.#:|&])\^|\^(?=[^.#:|&@])")
 
 
 def _hides(ch: str) -> bool:
@@ -184,21 +188,28 @@ def visible(text: str, backslash: bool = True, limit: int = 0) -> str:
     at most `limit` characters, and a backslash with `... (N chars)` follows, N its length
     as written. With `backslash`, every other backslash in the result starts a `u` or `U`
     escape or a doubled backslash, so no name can spell the marker. Only the first `limit
-    + 1` characters are read. A name is printed with NAME_CUT wherever it is named (#94).
+    + 1` characters are read. A name is printed with NAME_CUT wherever it is named (#94),
+    so what comes with a limit is a name, and a `^` in it is escaped as well where it is
+    not the operator (`_CARET`). No Dart identifier holds one.
 
     isprintable() refuses exactly categories C* and Z* but the space, so a name that
     needs no escape is returned after that test, a regex search and a look for a
     backslash."""
     if limit:
         start = text[:limit + 1]
-        head = visible(start, backslash)
+        if "^" in start and _CARET.search(start):
+            odd = {m.start() for m in _CARET.finditer(start)}
+            pieces = ["\\u005e" if i in odd else visible(ch, backslash)
+                      for i, ch in enumerate(start)]
+            head = "".join(pieces)
+        else:
+            pieces, head = None, visible(start, backslash)
         if len(head) <= limit:
             return head
         if len(head) == len(start):          # longer than the limit, and no escapes
             return head[:limit] + f"\\... ({len(text)} chars)"
         out, n = [], 0
-        for ch in text:
-            piece = visible(ch, backslash)
+        for piece in pieces or (visible(ch, backslash) for ch in start):
             if n + len(piece) > limit:
                 break
             out.append(piece)

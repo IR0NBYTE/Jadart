@@ -31,9 +31,10 @@ _WIDTH = re.compile(r"\.to(?:Signed|Unsigned)\(\d+\)")
 #: Something called: a name, an index or a type argument list with `(` right after it, or
 #: a member whose name is no word: `Offset#+(a, b)`, `t1.==(t2)`, `_Double#unary-(t3)`,
 #: `Vectors|+(a, b)` of an extension, `t1.dyn:+(t2)`, and `State.(t0)`, a constructor
-#: without a name. `if (`, `while (` and a bracketed operand have a space or an operator
-#: before it.
-_CALL = re.compile(r"[\w$@>\]]\(|[#.|:](?:unary)?[^\w\s(]*\(")
+#: without a name. A name has its mark after it, `validate^(a1)` where a reader gave it
+#: and `Offset~(a1)` where a reference build did. `if (`, `while (` and a bracketed
+#: operand have a space or an operator before it, as the `~(` and the `^ (` of a sum do.
+_CALL = re.compile(r"[\w$@>\]][\^~]?\(|[#.|:](?:unary)?[^\w\s(]*\(")
 
 #: A word that is no member of what is before it, and the words of a move or a sum: `t1`,
 #: `a2`, `x3`, `xmm0`, `rax`, `FP`, `pool_0x58`, `field_0x8`, `d0_unknown`.

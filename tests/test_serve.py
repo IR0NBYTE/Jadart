@@ -412,12 +412,14 @@ def test_a_client_answers_for_itself_when_the_server_is_no_use(monkeypatch):
             t.join(10)
             listener.close()
         # what the client sends: its own build, the digest of the bytes it read, the
-        # command line as typed after the option, the name it was given, its colours,
+        # file of its reader's names (none), the command line as typed after the option,
+        # the name it was given, its colours,
         # the APK of a split bundle the bytes came out of, whether its streams are
         # terminals, how deep it could still have gone
         assert req["build"] == serve.build_id() and len(req["build"]) == 64
         assert req["sha256"] == serve.digest(open(CLEAN, "rb").read())
-        assert req["argv"] == ["--server", path] + line and req["origin"] == CLEAN
+        assert req["argv"] == ["--notes-at", "", "--server", path] + line
+        assert req["origin"] == CLEAN
         assert type(req["room"]) is int and req["room"] > 100
         assert req["color"] == req["tty"] == [False, False] and set(req) == {
             "build", "sha256", "argv", "origin", "path", "member", "inner", "color",

@@ -79,6 +79,9 @@ address for, and read the lines with [reading-output.md](reading-output.md).
   several names, such a call may be of another function.
 - What does not fit in 8,000 characters is counted at the end, with the command for it.
   Nothing is left out without a word. Give `--budget 16000` for a large function.
+- What you have settled goes into a name and a note at once (`jadart rename`, `jadart
+  note`, [SKILL.md](../SKILL.md)). Every later answer has them where the function is
+  called, here too: `drain^(t9, ...)`.
 
 For the callers alone, `xrefs $F function NAME`. For the shape of a neighbourhood rather
 than one hop, ask for a graph instead of chaining `xrefs`:

@@ -26,6 +26,8 @@ table of the names seen:
     $$           $                                    a$b            ->  a$$b
     $word$       what `_CODES` lists for the word     ==             ->  $eq$
                  `&f`, the function of a closure      &lerp          ->  $and$lerp
+    $given$      ^, the mark after a name a reader gave    checkPin^  ->  checkPin$given$
+    $sig$        ~, the mark after a name `--sigs` inferred  padLeft~  ->  padLeft$sig$
     $x2c$        any other character, by code point
     $n$          nothing: it keeps a name of the binary apart from a word of this mode
                  (`unknown$n$`), or from a number (`$n$0abc`)
@@ -74,7 +76,13 @@ _CODES = {
     "~": "not", "!": "bang", "#": "h", " ": "sp", ".": "dot", "@": "at", "=": "set",
     ",": "comma", "?": "q",
 }
+#: The mark that ends a name which was not read out of the binary: one a reader gave
+#: (notes.MARK) and one inferred from a reference build (signatures.MARK). A mark stands
+#: after a letter at the end of a name, or of the class before `#`, and has a word of
+#: its own: the operator's (`xor`, `not`) would read as part of what the binary says.
+_MARKS = {"^": "given", "~": "sig"}
 _WORDS = {v: k for k, v in _CODES.items()}
+_WORDS.update((v, k) for k, v in _MARKS.items())
 _LONGEST = sorted(_CODES, key=len, reverse=True)
 _PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*\Z")
@@ -93,6 +101,9 @@ def encode(name: str) -> str:
             out.append("$")
         elif ch == ":":
             out.append("$_")
+        elif (ch in _MARKS and i and name[i - 1] in _PLAIN
+              and name[i + 1:i + 2] in ("", "#", ".", "@")):
+            out.append(f"${_MARKS[ch]}$")
         else:
             for key in _LONGEST:
                 if name.startswith(key, i):
@@ -154,6 +165,9 @@ _OPS = (">>>=", "<<=", ">>=", ">>>", "...", "[]=", "&&", "||", "==", "!=", "<=",
 _ESC = r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|[\\nrt])"
 _NAME_HEAD = rf"[^\W\d]|[$#]|[^\x00-\x7f]|{_ESC}"
 _NAME_CHAR = rf"(?:[\w$]|[^\x00-\x7f]|{_ESC})"
+#: The mark after a name (`_MARKS`), which is part of the name. An operator is printed
+#: with a space on both sides and a prefix `~` after one, so neither follows a letter.
+_NAME_MARK = r"(?:(?<=[A-Za-z0-9_])[\^~](?![\w$=/^~]))?"
 #: One token of the default text. A name takes its `@key`, and the `:`, `#`, `|` and `&`
 #: that join its parts with no space: `get:iterator`, `_State&TickerProviderStateMixin`,
 #: and `Class#name`, the callee that is an instance function (`_Double#unary-`).
@@ -166,8 +180,8 @@ _TOKEN = re.compile(
     r"|(?P<angle><[^\W\d][\w$]*(?: [\w$]+)*>)"
     r"|(?P<num>0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
     r"|(?P<uop>u[<>]=?(?= ))"
-    rf"|(?P<name>unary-(?=\()|(?:{_NAME_HEAD}){_NAME_CHAR}*"
-    rf"(?:@\d+|[:#|&@](?=[\w$#]){_NAME_CHAR}*"
+    rf"|(?P<name>unary-(?=\()|(?:{_NAME_HEAD}){_NAME_CHAR}*{_NAME_MARK}"
+    rf"(?:@\d+|[:#|&@](?=[\w$#]){_NAME_CHAR}*{_NAME_MARK}"
     r"|[:|#](?:\[\]=?|[-+*/%<>=~&|^]+)(?=[(@])|(?<=#unary)-(?=\()"
     r"|\\\.\.\. \(\d+ chars\))*)"
     r"|(?P<op>" + "|".join(re.escape(o) for o in _OPS) + r"|.)", re.S)

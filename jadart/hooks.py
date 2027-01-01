@@ -26,7 +26,7 @@ import re
 
 from .disasm import bare_hex
 from .errors import InputError
-from .interop import binary_info, visible, _shown, _shown_name, _checks
+from .interop import binary_info, called, visible, _shown, _shown_name, _checks
 
 #: Function kinds MaxNumberOfParametersInRegisters returns 0 for (object.cc, 3.4.0 to
 #: 3.13.0): the VM calls them through the stack whatever their signature.
@@ -90,6 +90,11 @@ def check_target(image, hdr) -> None:
 _PRIVATE_KEY = re.compile(r"@\d+")
 
 
+def _typed(target: str) -> str:
+    """A target as a message repeats it: escaped, but for the mark of a given name."""
+    return _shown(target[:-1]) + "^" if target.endswith("^") else _shown(target)
+
+
 def select(syms: list, targets: list, all_matches: bool = False, notes=None):
     """Resolve names, `Owner.name` or 0x addresses to ranges. Returns (chosen, problems).
 
@@ -115,7 +120,7 @@ def select(syms: list, targets: list, all_matches: bool = False, notes=None):
             if not hit:
                 inside = next((s for s in syms if s.va <= addr < s.va + s.size), None)
                 where = (f"; it is inside "
-                         f"{_shown_name(inside) or 'an anonymous range'} "
+                         f"{called(inside) or 'an anonymous range'} "
                          f"at 0x{inside.va:x} (+0x{addr - inside.va:x})" if inside else "")
                 problems.append(f"{said} is not the start or the entry of a code "
                                 f"range{where}")
@@ -138,6 +143,10 @@ def select(syms: list, targets: list, all_matches: bool = False, notes=None):
 
             hit = [s for s in syms if s.name and (t in spelled(s) or
                    bare in {_PRIVATE_KEY.sub("", n) for n in spelled(s)})]
+            # A name a reader gave, as notes.Given.find takes one: with its mark it is
+            # asked for first, without it only where the binary has no such name.
+            if not hit or t.endswith("^"):
+                hit = [s for s in syms if s.given and s.given in (t, t + "^")] or hit
             number = bare_hex(t) if not hit else None
             if number is not None:
                 # A pasted address often lacks its 0x. No function has this name, so
@@ -147,13 +156,13 @@ def select(syms: list, targets: list, all_matches: bool = False, notes=None):
                 if hit and notes is not None:
                     notes.append(read)
             elif not hit:
-                problems.append(f"no function named {_shown(t)}")
+                problems.append(f"no function named {_typed(t)}")
             elif len(hit) > 1 and not all_matches:
-                lines = [f"  0x{s.va:x}  {_shown_name(s)}  "
+                lines = [f"  0x{s.va:x}  {called(s)}  "
                          f"{_shown(s.library)}" for s in hit[:20]]
                 more = [f"  ... {len(hit) - 20} more"] if len(hit) > 20 else []
                 problems.append("\n".join(
-                    [f"{_shown(t)} names {len(hit)} functions; give Owner.name, an "
+                    [f"{_typed(t)} names {len(hit)} functions; give Owner.name, an "
                      f"address, or --all:"] + lines + more))
                 hit = []
         for s in hit:
@@ -181,7 +190,7 @@ def plan(image, hdr, fr, chosen: list) -> list:
     for s in chosen:
         # Escaped before it goes into a message: a newline in the name would add lines
         # that read like jadart's own output.
-        who = _shown_name(s) or hex(s.va)
+        who = called(s) or hex(s.va)
         if s.entry_offset is None:
             if s.entry_error:
                 raise InputError(f"{who} cannot be hooked: {s.entry_error}")
@@ -198,7 +207,9 @@ def plan(image, hdr, fr, chosen: list) -> list:
                 f"the entry of {who} is at 0x{at:x}, which leaves no {GUARD_BYTES} bytes "
                 f"inside the {len(image.text)}-byte instructions image to check before "
                 f"hooking")
-        out.append({"name": _shown_name(s) or f"anon_{s.va:x}", "va": s.va,
+        anon = f"anon_{s.va:x}"
+        out.append({"name": _shown_name(s) or anon, "called": called(s) or anon,
+                     **({"given": s.given} if s.given else {}), "va": s.va,
                      "entry_va": s.entry_va, "off": at, "size": s.size,
                      "bytes": image.text[at:at + GUARD_BYTES].hex(), "kind": s.kind,
                      "convention": convention(s, dart), "static": s.static,
@@ -236,8 +247,8 @@ def render_frida(image, hdr, fr, syms: list, hooks: list, label: str, version: s
                 "mask": (1 << hdr.epoch.cid_tag_bits) - 1},
         "classes": _classes(fr, hdr),
         "registers": list(ARG_REGISTERS),
-        "hooks": [{k: h[k] for k in ("name", "off", "bytes", "convention", "kind",
-                                     "static")}
+        "hooks": [{"name": h["called"],
+                   **{k: h[k] for k in ("off", "bytes", "convention", "kind", "static")}}
                   for h in hooks],
     }
     header = [

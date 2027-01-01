@@ -36,6 +36,10 @@ x86_64. A refusal there is about the target, not the app.
   name only where it survived **and** the class of the base is stated (`this`, an object
   the function allocated, a value just cast). Never guess a name from an offset.
 
+- `checkPin^` and a line that begins with `//^ ` are what a reader wrote down with
+  `jadart rename` or `jadart note`. The binary says neither. The name is worth what the
+  note under it shows, so read that before you lean on it, and quote it as a reader's.
+
 ## Four worked readings
 
 ### Structure recovered, names missing (the tempting case)

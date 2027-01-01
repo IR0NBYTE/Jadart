@@ -25,12 +25,17 @@ HEAD = ("# jadart index: address, file:line, lines, function, bytes, callers, ma
 _ROOM, _STRING_CUT = 240, 80
 
 _LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
+#: What begins a line that a reader wrote (notes.SAID).
+_SAID = "//^ "
 
 
 def strings_in(lines) -> tuple:
     """(the string literals in the lines of a body, once each in their order, as many as
-    a row has room for, and how many more there are)."""
-    found = dict.fromkeys(s for ln in lines if '"' in ln for s in _LITERAL.findall(ln))
+    a row has room for, and how many more there are). A word in quotes in a line that a
+    reader wrote is no string of the binary."""
+    found = dict.fromkeys(s for ln in lines if '"' in ln
+                          and not ln.lstrip().startswith(_SAID)
+                          for s in _LITERAL.findall(ln))
     found.pop('""', None)
     out, room = [], _ROOM
     for s in map(_short, found):
@@ -118,10 +123,11 @@ def _may_call(image, fr, hdr) -> dict | None:
             for pc, imms in offsets_of(image, fr, hdr).items()}
 
 
-def gather(image, fr, hdr, placed, sigs=None) -> list:
+def gather(image, fr, hdr, placed, sigs=None, given=None) -> list:
     """The index as plain dicts, one for each function of `placed`, in its order: what
     export.export printed, as (file, line, lines, function ref, name, CodeRange or None,
-    note, strings, how many more strings).
+    note, strings, how many more strings). `given` is what a reader gave the binary
+    (notes.Given): a name of theirs stands before the one the binary has.
 
     The counts are None where there is no code to count for, or no call graph."""
     from .callgraph import function_table
@@ -134,10 +140,12 @@ def gather(image, fr, hdr, placed, sigs=None) -> list:
     out = []
     for file, line, lines, ref, shown, cr, note, strings, more in placed:
         f = by_pc.get(cr.pc_offset) if cr is not None else None
+        called = name(ref) or shown + (f" ({note})" if note else "")
+        if given and cr is not None:
+            called = given.label(cr.pc_offset, called)
         out.append({
             "address": addr_label(image, cr.pc_offset) if cr is not None else None,
-            "file": file, "line": line, "lines": lines,
-            "name": name(ref) or shown + (f" ({note})" if note else ""),
+            "file": file, "line": line, "lines": lines, "name": called,
             "size": cr.size if cr is not None else 0,
             "callers": f and f.callers, "callees": f and f.callees,
             "virtual_callers": None if may is None or cr is None

@@ -194,6 +194,39 @@ def test_a_line_of_a_body_has_one_number_in_text_and_json(served):
     assert "line" not in json.loads(served.ask([*argv, "-j"])[1])["functions"][0]
 
 
+def test_the_lines_of_a_reader_are_counted_as_they_are_printed(served, tmp_path):
+    """A comment of two lines over a body moves each line under it by two, in text and in
+    `-j`, and the line that says what the binary calls a function moves them by one. The
+    command for the rest names the file they are in."""
+    notes = ["--notes", str(tmp_path / "my notes.jsonl")]
+    found = json.loads(served.ask(["lift", CLEAN, "markNeedsBuild", "-j"])[1])
+    for argv in (["rename", CLEAN, "benchRunAll", "runAll"],
+                 ["note", CLEAN, "benchRunAll", "calls all of them\none by one"],
+                 ["note", CLEAN, "0x1ee838", "the buffer"],
+                 ["rename", CLEAN, "benchWithdraw", "drain"],
+                 ["note", CLEAN, "benchWithdraw", "takes\nit"],
+                 ["note", CLEAN, "class BenchAccount", "the account\nof the test"],
+                 *(["note", CLEAN, hex(f["va"]), "said of it\ntwice"]
+                   for f in found["functions"][::2])):
+        rc, _out, err = _fresh([*argv, *notes])
+        assert rc == 0, err
+
+    class Named:
+        @staticmethod
+        def ask(argv):
+            return served.ask([*argv, *notes])
+
+    test_a_line_of_a_body_has_one_number_in_text_and_json(Named)
+    for argv in (["lift", CLEAN, "benchRunAll"], ["lift", CLEAN, "markNeedsBuild"],
+                 ["lift", CLEAN, "benchRunAll", "--dart"],
+                 ["decompile", CLEAN, "BenchAccount"],
+                 ["decompile", CLEAN, "BenchAccount", "-t", "1"]):
+        assert Named.ask(argv)[1].count("//^ ") > 2, argv
+        test_lines_are_numbered_as_the_whole_answer_prints_them(Named, argv)
+        test_the_parts_of_an_answer_join_to_the_whole(Named, argv)
+        test_the_parts_of_a_document_join_to_the_whole(Named, argv)
+
+
 def test_a_line_over_the_budget_is_named_and_not_cut(served):
     """A string can be longer than any budget: `strings -p` on an 18 MB app has a line of
     534,580 characters. It is named with its length, and one command prints it alone and

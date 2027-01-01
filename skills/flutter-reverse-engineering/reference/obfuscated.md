@@ -58,6 +58,29 @@ helper is found too (the line then says the path). Virtual calls are not followe
 listed function has the code and an unlisted one may still reach the text another way.
 Then `lift $G 0x159098` reads it.
 
+You will meet that address again and again, so give it a name as soon as you have shown
+what it does, and put what shows it beside it:
+
+```
+$ jadart rename $G 0x159098 checkSecret
+// 0x159098 is checkSecret^ now
+$ jadart note $G 0x159098 "true when a0 is the literal. Nothing else loads it (--uses)"
+// 0x159098 has the note now
+$ jadart lift $G checkSecret
+// checkSecret^(a0)  0x159098  (76 bytes)
+//^ true when a0 is the literal. Nothing else loads it (--uses)
+  return a0.==("FLUBENCH{str_literal_compare}");
+$ jadart xrefs $G function checkSecret
+// checkSecret^  0x159098
+  1 direct call site
+```
+
+Every body that calls it prints `checkSecret^(...)` from then on. The same works for a
+selector (`sel_0x4def`), a static field (`THR.field_0x78.field_0xad1`) and a pool entry
+(`pool_0xb18`) with no name of its own. What a class called `zv` is goes into a comment,
+`jadart note $G "class zv" "..."`, which stands at its head in `decompile` and `export`.
+Name what you have shown and nothing else: [SKILL.md](../SKILL.md) has the rules.
+
 Behaviour-level categories (`behavior`) are weak here, because most code has no library:
 the report says how many functions it could not place. Lead with `strings`,
 `functions --uses` and `constants` instead.

@@ -157,14 +157,26 @@ def tree(out):
     return got
 
 
-def exported(tmp, name, engine, jobs=1, progress=None):
+def exported(tmp, name, engine, jobs=1, progress=None, notes=None):
     """(the tree, the Lifts) of an export with `engine` where the engine of this
     process would be: a stand-in, the text of why there is none, or None for the
     engine built here."""
     lifts._engine = engine
     out = os.path.join(tmp, name)
-    ex.export(CLEAN, out, tier=3, app_only=True, jobs=jobs, progress=progress)
+    ex.export(CLEAN, out, tier=3, app_only=True, jobs=jobs, progress=progress,
+              notes=notes)
     return tree(out), lifts.last
+
+
+def given():
+    """Names a reader gave to every function of the clean build (notes.py)."""
+    from jadart.disasm import addr_label, load_instructions
+    from jadart.notes import Notes
+    image = load_instructions(CLEAN)[0]
+    notes = Notes("", "", 0)
+    for k, cr in enumerate(cr for cr in image.all_ranges if cr.size):
+        notes.put({"fn": addr_label(image, cr.pc_offset), "name": "mine%d" % k})
+    return notes
 
 
 def main(argv):
@@ -190,6 +202,13 @@ def main(argv):
 
             got, did = exported(tmp, "real", None)
             case("real", got == want and mostly(did), told(did))
+
+            # A call to a function with a name of the binary's and a given one is
+            # marked by the Printer the engine is handed, as it is by Python's.
+            names = given()
+            ours, _did = exported(tmp, "given_py", "off for the test", notes=names)
+            got, did = exported(tmp, "given", None, notes=names)
+            case("given", got == ours != want and mostly(did), told(did))
 
             # The command line opens the cache on disk for every command. It is
             # the asker's: the engine answers as much with it as without.
@@ -303,6 +322,16 @@ def main(argv):
                 did.given_up, sorted(did.why.items())))
         signal.signal(signal.SIGPIPE, signal.SIG_IGN)
         lifts.MOST_DEAD, lifts.MOST_GIVEN_UP = most, few
+
+        # Names a reader gave go on over what the engine answers (notes.py). A call to a
+        # function that has one and a name of the binary's too is marked by the Printer
+        # the engine is handed.
+        names = given()
+        ours, _did = exported(tmp, "given_py", "off for the test", notes=names)
+        got, did = exported(tmp, "given", StandIn(), notes=names)
+        case("given", got == ours != want and did.answered > 50 and not did.given_up
+             and not any(b"_given0_" in text for text in got.values()),
+             "answered %d" % did.answered)
 
         # One that dies every time is left alone after a few, and Python lifts it all.
         got, did = exported(tmp, "dead", StandIn(die=lambda k: True))

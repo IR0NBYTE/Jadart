@@ -50,6 +50,22 @@ recovered, so compare two exports only when the same version made both.
 - `export --index` writes `index.txt`, one line for each function: its address, its file
   and line, its size, who calls it, what it calls, its behaviours and its strings
   (#788).
+- `rename FILE TARGET NAME` and `note FILE TARGET TEXT` give a name or a comment of your
+  own, and every command prints it from then on. A given name ends in `^`, with `--dart`
+  in `$given$`, and a line of yours begins with `//^ `. A target is a function, a field of
+  a class, a selector, a static field or a pool entry. A comment can go on an instruction
+  or a class too. A given name is taken wherever a name is asked for, and the files and
+  scripts of `symbols` have it too. Nothing else in an answer changes: with `-j` the
+  binary's name stays in its field and `given`, `note` and `line_notes` are beside it.
+  They are kept in one file for each binary, by its hash, under
+  `~/.local/share/jadart/notes`, or where `--notes PATH` or `JADART_NOTES` says.
+  `--no-notes` prints the binary alone
+  ([docs/usage.md](docs/usage.md#names-and-comments-of-your-own-rename-note-notes))
+  (#790).
+- `notes FILE` lists the names and comments of a binary, `--remove` takes some out, and
+  `--import` takes many at once. `notes OLD --port NEW` carries them to the next build of
+  an app where `diff` proves that the target is the same, and lists the rest with the
+  reason (#790).
 
 ### Changed
 
@@ -95,9 +111,14 @@ recovered, so compare two exports only when the same version made both.
 - Tier 3 lifts with about 1% less work, and the text is the same byte for byte. Naming
   the values that a write is about to destroy, and joining two paths, sorted every
   register held to use one or two of them (#786).
+- With `--dart`, a name that `--sigs` inferred is `Offset$sig$`, which parses. It was
+  `Offset~`, and `new Offset~();` is not Dart (#790).
 
 ### Fixed
 
+- `xrefs FILE field THR.field_0x78.field_0xad1` and `xrefs FILE pool pool_0xb18` take a
+  static field and a pool entry as a body spells them. They exited with 1 and with 2
+  (#790).
 - `behavior` said "no call or reference from outside Dart, Flutter and its own libraries"
   of every category where it had no call graph to look in, as on a machine without
   capstone. It says that the callers are not known, and the same of who loads a host or

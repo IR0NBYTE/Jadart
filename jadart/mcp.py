@@ -39,7 +39,7 @@ from collections import OrderedDict, deque
 from . import __version__
 from .errors import InputError
 from .fill import printable
-from .mcpfiles import App, Files
+from .mcpfiles import App, Files, noted
 from .mcptools import (COMMON, INSTRUCTIONS, MAX_PAGE, PAGE, PROMPTS, TOOLS, WARM, Refused,
                        Said, pages)
 from .mcpworker import MAX_TEXT, Worker
@@ -138,12 +138,13 @@ class _Held:
 
     def ask(self, argv: tuple, line: str, call) -> tuple:
         """(text, exit code, where stderr is in it) of a command line about this file."""
-        got = self.server.kept(self, argv)
+        key = argv, noted()           # taken before the command reads the notes
+        got = self.server.kept(self, key)
         if got is None:
             with self._turn(call):
-                got = (self.server.kept(self, argv) or self._owed(argv, line, call)
-                       or self._run(argv, line, call))
-            self.server.keep(self, argv, got)
+                got = (self.server.kept(self, key) or self._owed(key, line, call)
+                       or self._run(key, line, call))
+            self.server.keep(self, key, got)
         return got
 
     @contextlib.contextmanager
@@ -165,23 +166,23 @@ class _Held:
             if self.dropped:
                 self.end_idle()
 
-    def _owed(self, argv, line, call):
+    def _owed(self, key, line, call):
         """Take the answer of a command that was given up, so that the worker is free.
-        Returns it where `argv` asks the same."""
+        Returns it where `key` asks the same."""
         if self.owed is None:
             return None
         what, since = self.owed
         replies = self.worker.replies
         while True:
             try:
-                got = self._took(what, replies.get(timeout=TICK))
+                got = self._took(what[0], replies.get(timeout=TICK))
                 self.server.keep(self, what, got)
-                return got if what == argv else None
+                return got if what == key else None
             except queue.Empty:
                 pass
             except Refused:
                 return None           # the worker ended: a new one answers
-            if what != argv and time.monotonic() - since > GRACE:
+            if what != key and time.monotonic() - since > GRACE:
                 self.end()
                 return None
             try:
@@ -190,14 +191,15 @@ class _Held:
                 self.end()
                 raise
 
-    def _run(self, argv, line, call) -> tuple:
+    def _run(self, key, line, call) -> tuple:
+        argv = key[0]
         if self.worker and self.worker.over:
             self.end()                # it ended while nobody asked: no answer is lost
         if self.worker is None:
             self._start(call)
         self.worker.send(argv)
         replies = self.worker.replies
-        self.owed = argv, time.monotonic()
+        self.owed = key, time.monotonic()
         while True:
             try:
                 return self._took(argv, replies.get(timeout=TICK))
@@ -206,7 +208,7 @@ class _Held:
             try:
                 call.tick(line)
             except _Gone:
-                self.owed = argv, time.monotonic()
+                self.owed = key, time.monotonic()
                 raise
             except Refused:           # out of time: the worker is not to be trusted with
                 self.end()            # the next question either
@@ -325,7 +327,7 @@ class _Alone(_Held):
         with self._turn(call):
             self.app = App("", None, cwd)
             try:
-                return self._run(argv, line, call)
+                return self._run((argv, None), line, call)
             finally:
                 self.end()
 
@@ -480,7 +482,7 @@ class _Ask:
                      for app in apps]
         argv = (command, *opts, "--", *paths, *words)
         line = _typed(command, *(app.name for app in apps), *words, *opts)
-        key = (argv, *(h.stamp for h in self.helds[1:]))
+        key = (argv, noted(), *(h.stamp for h in self.helds[1:]))
         got = self.server.kept(self.held, key)
         if got is None:
             got = self.server.alone.run(cwd, argv, line, self.call)

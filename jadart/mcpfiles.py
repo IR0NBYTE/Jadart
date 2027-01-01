@@ -26,6 +26,27 @@ ENDS = (".apk", ".ipa", ".aab", ".apks", ".apkm", ".xapk")
 MAX_SEEN, MAX_LISTED = 20_000, 500
 
 
+def noted() -> tuple:
+    """What changes when a reader gives something a name or a note (notes.py): the file
+    of notes, or the files of the directory that has one for each binary. The worker reads
+    the notes for each command, and the text of a command is kept. The directory alone
+    does not show it: an editor writes in place, and a file there can be a link."""
+    from .notes import default_dir
+    where = os.environ.get("JADART_NOTES") or default_dir() or ""
+
+    def seen(path):
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            return None
+        return st.st_ino, st.st_size, st.st_mtime_ns
+    try:
+        return tuple((name, seen(os.path.join(where, name)))
+                     for name in sorted(os.listdir(where)) if name.endswith(".jsonl"))
+    except (OSError, ValueError):     # one file, or nothing yet
+        return (seen(where),)
+
+
 class App(NamedTuple):
     """A file the client may ask about: its name in answers, the path its commands are
     given, and the directory that path starts from."""

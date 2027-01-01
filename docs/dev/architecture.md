@@ -60,6 +60,7 @@ export.py                     the source tree and the files beside it
 | `signatures.py` | names for library code from reference builds |
 | `identifiers.py` | identifiers of an obfuscated build, from the same references |
 | `behavior.py`, `diff.py`, `hooks.py` | the commands of those names |
+| `notes.py` | the names and comments a reader gives: their file, and where they print |
 | `interop.py` | symbol files and scripts for other tools |
 | `serve.py`, `keep.py` | the server, and what it keeps between commands |
 | `mcp.py`, `mcptools.py` | the server for an agent, and the tools it offers |
@@ -101,7 +102,15 @@ source. arm32 has its roles defined and is not in the set.
 
 **Names carry their origin.** A name read from the snapshot or symbol table is printed
 as is. A name matched by `signatures.py` from another build ends in `~`, and a name read
-from the binary always wins over a matched one.
+from the binary always wins over a matched one. A name a reader gave ends in `^`.
+
+**What a reader gives goes on last.** No name or comment of `notes.py` enters a table that
+the analysis reads. A command looks things up, lifts and searches by what the binary
+says, and the given names go over the finished lines (`notes.Given.lines`). So text with
+names given, each turned back, is the text without them byte for byte, which
+`tests/test_notes.py` checks on whole exports. A command that prints a function, a field
+or a slot asks `Given` what a reader calls it. In `-j` the name of the binary stays in
+its field, and `given`, `note` and `line_notes` are beside it.
 
 **Signatures use what the pool resolves to.** A function is hashed twice, once with
 operands masked and once with each object pool operand replaced by what it refers to (a

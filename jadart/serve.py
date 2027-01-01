@@ -30,6 +30,11 @@ to that:
   recurse: tier 3 gives up its structure at the recursion limit, so the limit is raised
   by however much deeper the server's own frames put the command.
 
+  The same reader. What a reader named and noted is in a file (notes.py). The client
+  says which file it would read itself (`--notes-at`, cli._notes_file), and the server
+  reads that one anew for each request. So a name given shows in the next answer, and the
+  server's own directory and environment never decide whose names are printed.
+
 When any of that fails, or nothing is listening, or the reply is cut short, too long or
 late, the client says so in one line on stderr and runs the command itself.
 
