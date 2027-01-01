@@ -52,7 +52,10 @@ export.py                     the source tree and the files beside it
 | `ir.py`, `lower.py`, `ssa.py` | a value graph and SSA over the blocks |
 | `dartspell.py` | the `--dart` spelling |
 | `verify.py` | the gates of `jadart verify` |
+| `context.py`, `outline.py` | one function with what is around it, and a long body in outline |
+| `budget.py` | the part of an answer `--budget` and `--lines` ask for |
 | `export.py`, `workers.py` | the whole-binary export, and its worker processes |
+| `treeindex.py` | `index.txt`, a line for each function of an export |
 | `native/` | the optional native engine: the lifter translated to C++ ([native.md](native.md)) |
 | `signatures.py` | names for library code from reference builds |
 | `identifiers.py` | identifiers of an obfuscated build, from the same references |

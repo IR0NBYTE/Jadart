@@ -39,7 +39,7 @@ from collections import Counter, defaultdict
 from itertools import islice
 from typing import NamedTuple
 
-from .keep import kept, settled
+from .keep import in_memory, kept, settled
 from .stream import ReadStream, TruncatedSnapshot
 
 # Serialization constants (app_snapshot.cc; identical across the supported epochs).
@@ -795,28 +795,29 @@ def below_classes(fr, image, asked: list) -> list | None:
     return None
 
 
-def landings(image, fr, hdr, imms) -> list | None:
-    """A Landing for each call-site immediate of `imms`, or None where the snapshot has
-    no dispatch table.
+@in_memory
+def offsets_of(image, fr, hdr) -> dict:
+    """{pc: {a call-site immediate: how many names the functions at its offset have}},
+    for each offset a call may reach the function there through. They are the ones where
+    `landings` lists it. Selectors whose classes never meet can share an offset, so a
+    call through one with more than one name may be of another selector."""
+    reach = getattr(recover_selectors(image, fr, hdr), "reach", None)
+    if not reach:
+        tables = _landing_tables(image, fr, hdr)
+        reach = tables[1] if tables else {}
+    name = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
+    out: dict = {}
+    for imm, selectors in reach.items():
+        fits = [f for one in selectors for f in one]
+        names = len({name.get(ref, "") for ref, _pc in fits})
+        for _ref, pc in fits:
+            out.setdefault(pc, {})[imm] = names
+    return out
 
-    A call jumps to `entries[cid of the receiver + offset]` and to nothing else, so the
-    cells of the classes that can have an instance are the whole answer, and `cells` holds
-    every one. Those are the concrete classes of the snapshot, and the predefined classes
-    it holds no Class for (Null's is in the vm snapshot). The precompiler drops another
-    class only where no instance of it was ever made (Precompiler::DropClasses,
-    precompiler.cc, 3.12.2).
 
-    The cells say more than the call can do. The table is packed, a cell belongs to one
-    selector alone, and most cells at an offset belong to selectors of other offsets. So
-    each cell goes to the first of these that holds:
-
-    - `selectors`: a function `_reachable` puts at this offset, defined by the class of
-      the cell or by one above it.
-    - `rest`, first: the cell lies in the row of a function that fits one other offset
-      and no more, and no class above it defines a function listed here, whose selector
-      the cell would be. That is strong and no proof: where two functions have the same
-      code the snapshot may hold only one of them, and the cell can be the other's.
-    - `rest`, second: nothing the snapshot holds explains the cell."""
+@in_memory
+def _landing_tables(image, fr, hdr) -> tuple | None:
+    """What `landings` asks of a whole snapshot, whichever calls it is asked about."""
     entries = table_entries(image, fr)
     if not entries:
         return None
@@ -864,6 +865,36 @@ def landings(image, fr, hdr, imms) -> list | None:
                 k = c + off
                 if 0 <= k < len(entries) and entries[k] == slot + 1:
                     fits[k].add(off)
+    return entries, reach, slots, home, concrete, vm_only, roots, ups, fits
+
+
+def landings(image, fr, hdr, imms) -> list | None:
+    """A Landing for each call-site immediate of `imms`, or None where the snapshot has
+    no dispatch table.
+
+    A call jumps to `entries[cid of the receiver + offset]` and to nothing else, so the
+    cells of the classes that can have an instance are the whole answer, and `cells` holds
+    every one. Those are the concrete classes of the snapshot, and the predefined classes
+    it holds no Class for (Null's is in the vm snapshot). The precompiler drops another
+    class only where no instance of it was ever made (Precompiler::DropClasses,
+    precompiler.cc, 3.12.2).
+
+    The cells say more than the call can do. The table is packed, a cell belongs to one
+    selector alone, and most cells at an offset belong to selectors of other offsets. So
+    each cell goes to the first of these that holds:
+
+    - `selectors`: a function `_reachable` puts at this offset, defined by the class of
+      the cell or by one above it.
+    - `rest`, first: the cell lies in the row of a function that fits one other offset
+      and no more, and no class above it defines a function listed here, whose selector
+      the cell would be. That is strong and no proof: where two functions have the same
+      code the snapshot may hold only one of them, and the cell can be the other's.
+    - `rest`, second: nothing the snapshot holds explains the cell."""
+    tables = _landing_tables(image, fr, hdr)
+    if tables is None:
+        return None
+    entries, reach, slots, home, concrete, vm_only, roots, ups, fits = tables
+    origin, npc = origin_element(image), len(image.pcs)
     out = []
     for imm in imms:
         off = imm + origin

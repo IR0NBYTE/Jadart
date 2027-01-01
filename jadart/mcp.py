@@ -40,7 +40,8 @@ from . import __version__
 from .errors import InputError
 from .fill import printable
 from .mcpfiles import App, Files
-from .mcptools import (COMMON, INSTRUCTIONS, PROMPTS, TOOLS, WARM, Refused, Said, pages)
+from .mcptools import (COMMON, INSTRUCTIONS, MAX_PAGE, PAGE, PROMPTS, TOOLS, WARM, Refused,
+                       Said, pages)
 from .mcpworker import MAX_TEXT, Worker
 
 #: The revisions of the protocol that open with a handshake, oldest first, and the one
@@ -57,8 +58,6 @@ MAX_WORD = 4000
 MAX_KEPT = 1 << 26
 #: How many tool calls may be in work at once.
 MAX_CALLS = 64
-#: The length of an answer unless the client says otherwise, and the most it may ask for.
-PAGE, MAX_PAGE = 8000, 100_000
 #: Where a line of a listing is cut. The longest string in the apps tried is 534,580
 #: characters.
 WIDE = 300

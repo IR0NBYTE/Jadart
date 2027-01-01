@@ -34,7 +34,12 @@ EXIT_INTERNAL = 3    # a bug in jadart, not a problem with the input
 _COMMANDS = ("info", "libraries", "classes", "disasm", "lift", "decompile",
              "selectors", "strings", "constants", "verify", "export", "xrefs",
              "signatures",
-             "functions", "ffi", "symbols", "hook", "serve", "diff", "behavior", "mcp")
+             "functions", "ffi", "symbols", "hook", "serve", "diff", "behavior",
+             "mcp", "context")
+
+#: The commands whose answer can be long, and which `--budget` and `--lines` cut.
+_CUTTABLE = ("libraries", "classes", "disasm", "lift", "decompile", "selectors",
+             "strings", "constants", "xrefs", "functions", "ffi", "behavior")
 
 #: The bounds of `xrefs --graph`, kept here for the help text; graph.py holds them.
 _GRAPH_MAX_DEPTH, _GRAPH_NODES, _GRAPH_EDGES = 6, 200, 5
@@ -44,6 +49,7 @@ examples:
   jadart info libapp.so                    header, epoch, target, object counts
   jadart classes libapp.so -f Bench        Tier 0 skeleton, names matching Bench
   jadart disasm libapp.so benchWithdraw    annotated machine code for one symbol
+  jadart context libapp.so benchWithdraw   the function, who calls it, what it calls
   jadart decompile libapp.so BenchAccount  class header plus reconstructed bodies
   jadart decompile libapp.so Foo -t 2      same class, control-flow view
   jadart selectors libapp.so               virtual-dispatch selector names
@@ -314,7 +320,7 @@ def cmd_export(args) -> int:
                        container=getattr(args, "container", None),
                        sigs=getattr(args, "sigs", None), jobs=args.jobs,
                        dart=getattr(args, "dart", False),
-                       replace=getattr(args, "replace", False),
+                       replace=getattr(args, "replace", False), index=args.index,
                        sigs_any_release=getattr(args, "sigs_any_release", False))
     except JadartError as e:
         if not quiet:
@@ -363,6 +369,9 @@ def cmd_export(args) -> int:
     print(f"  {out}/pool.txt     resolved ObjectPool entries")
     if stats["selectors"]:
         print(f"  {out}/selectors.txt  {stats['selectors']} dispatch selectors")
+    if args.index:
+        print(f"  {out}/index.txt    {stats['indexed']} functions, one a line: where "
+              f"each is, who calls it, its strings")
     print(f"  {out}/summary.txt  what was recovered, and what was not")
     return EXIT_OK
 
@@ -474,30 +483,36 @@ def _whose_lines(image, fr, ranges) -> dict:
             for pc, q, lib in _whose(image, fr, ranges)}
 
 
-def _many_matches(args, image, fr, ranges):
-    """The exit code for a name that matches more than MANY_MATCHES functions, after
-    listing them, or None where the command should print them: there are few, or `--all`
-    was given.
+def _many_matches(args, image, fr, ranges, most=MANY_MATCHES, budget=0):
+    """The exit code for a name that matches more than `most` functions, after listing
+    them, or None where the command should print them: there are few, or `--all` was
+    given. With a `budget` a `-j` document has as many as that many characters hold, and
+    `more` counts the rest.
 
     The list goes where a miss goes, stderr or the `-j` document, and the exit code is
     the one of a miss, as `hook` answers a name that picks no single function."""
-    if len(ranges) <= MANY_MATCHES or getattr(args, "all", False):
+    if len(ranges) <= most or getattr(args, "all", False):
         return None
     from .disasm import addr_label, va_of
     from .fill import visible
     rows = _whose(image, fr, ranges)
     why = (f"{args.symbol!r} names {len(rows)} functions: give Class.name or an "
-           f"address, or --all for every one")
+           f"address" + (", or --all for every one" if hasattr(args, "all") else ""))
     if getattr(args, "json", False):
-        return emit({"ok": False, "symbol": args.symbol, "count": len(rows),
-                     "functions": [], "error": why,
-                     "matches": [{"va": va_of(image, pc), "pc_offset": pc, "name": q,
-                                  "library": lib} for pc, q, lib in rows]}, EXIT_MISS)
+        doc = {"ok": False, "symbol": args.symbol, "count": len(rows),
+               "functions": [], "error": why,
+               "matches": [{"va": va_of(image, pc), "pc_offset": pc, "name": q,
+                            "library": lib} for pc, q, lib in rows]}
+        if budget:
+            from .budget import head_of_list
+            head_of_list(doc, "matches", budget)
+        return emit(doc, EXIT_MISS)
     shown = rows[:40]
     lines = [f"  {addr_label(image, pc):<10}  {q}  {visible(lib)}"
              for pc, q, lib in shown]
     if len(rows) > len(shown):
-        lines.append(f"  ... {len(rows) - len(shown)} more; -j lists them all")
+        lines.append(f"  ... {len(rows) - len(shown)} more; "
+                     f"{'-j' if most == MANY_MATCHES else 'lift -j'} lists them all")
     error("\n".join([why + ":"] + lines))
     return EXIT_MISS
 
@@ -586,7 +601,7 @@ def cmd_lift(args) -> int:
     layout, allocs, casts = lift_tables(image, fr, True)
     thread = thread_jumps(image)
     out = []
-    starts = None
+    starts, at = None, 1 + bool(signote)        # the next line's number in the text
     for nm, cr in ranges:
         # The one function asked for, so all of it (disasm.every_insn).
         dis = disassemble_range(image, cr, every_insn(cr))
@@ -610,6 +625,17 @@ def cmd_lift(args) -> int:
             from .dartspell import PREAMBLE, parameters, spell
             text = spell([f"{nm}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
                           f"{cr.size} bytes", *body, "}"])
+        shared = shared_note(image, fr, cr.pc_offset)
+        under = [comment(f"// {shared}")] if shared else []
+        if text:
+            head = under + text[:1] if out else [*PREAMBLE, "", *under, text[0]]
+            rows, tail = text[1:-1], [text[-1], ""]
+        else:
+            head = [comment(f"// {nm}({params})  {addr_label(image, cr.pc_offset)}  "
+                            f"({cr.size} bytes)")]
+            if under or cr.pc_offset in whose:
+                head += under or [whose[cr.pc_offset]]
+            rows, tail = body, [""]
         if getattr(args, "json", False):
             if starts is None:
                 starts = frozenset(c.pc_offset for c in image.all_ranges)
@@ -618,31 +644,52 @@ def cmd_lift(args) -> int:
                         **_shared_by(image, fr, cr),
                         "instructions": len(dis),
                         "params": parameters(params) if text else params,
-                        "body": [ln.strip() for ln in (text[1:-1] if text else body)],
+                        # The number its first line has in the text, for a part of it.
+                        **({"line": at + len(head)} if _is_cut(args) else {}),
+                        "body": [ln.strip() for ln in rows],
                         **({"dart": True} if text else {}),
                         **body_reads(body, image, starts)})
+            at += len(head) + len(rows) + len(tail)
             continue
-        shared = shared_note(image, fr, cr.pc_offset)
-        if text:
-            if not out:
-                print("\n".join(PREAMBLE) + "\n")
-            out.append(nm)
-            if shared:
-                print(comment(f"// {shared}"))
-            print("\n".join(text) + "\n")
-            continue
-        print(comment(f"// {nm}({params})  {addr_label(image, cr.pc_offset)}  "
-                      f"({cr.size} bytes)"))
-        if shared:
-            print(comment(f"// {shared}"))
-        elif cr.pc_offset in whose:
-            print(whose[cr.pc_offset])
-        for ln in body:
-            print(ln)
-        print()
+        out.append(nm)
+        print("\n".join([*head, *rows, *tail]))
     if getattr(args, "json", False):
         return emit({"ok": bool(out), "symbol": args.symbol, "count": len(out),
                      "functions": out}, EXIT_OK if out else EXIT_MISS)
+    return EXIT_OK
+
+
+def cmd_context(args) -> int:
+    """One function with what a reader needs beside its body, inside a budget: who calls
+    it, what it calls, its closures and fields (context.py)."""
+    from .budget import shell_word
+    from .context import answer, document, gather, meant
+    from .disasm import named_ranges, require_tier
+    try:
+        image, fr, hdr = _load(args)
+        require_tier(image, 3)
+        ranges = named_ranges(image, fr, args.symbol)
+        if not ranges:
+            why = f"no function named {args.symbol!r} recovered" + _no_such_address(
+                image, args.symbol)
+            if getattr(args, "json", False):
+                return emit({"ok": False, "symbol": args.symbol, "error": why}, EXIT_MISS)
+            error(why)
+            return EXIT_MISS
+        _say_how_read(image, args.symbol, ranges)
+        ranges = meant(image, fr, ranges)
+        many = _many_matches(args, image, fr, ranges, most=1, budget=args.budget)
+        if many is not None:
+            return many
+        name, cr = ranges[0]
+        parts = gather(image, fr, hdr, cr, name, getattr(args, "sigs", None))
+    except JadartError as e:
+        return _fail(e)
+    file = shell_word(getattr(args.libapp, "origin", args.libapp))
+    if getattr(args, "json", False):
+        return emit(document(parts, args.budget, file))
+    print("\n".join(comment(ln) if ln.startswith("//") else ln
+                    for ln in answer(parts, args.budget, file)["lines"]))
     return EXIT_OK
 
 
@@ -3118,6 +3165,42 @@ def _minutes(text) -> float:
     return value
 
 
+def _characters(text) -> int:
+    """How long an answer may be (budget.py)."""
+    from .budget import LEAST
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        value = 0
+    if value < LEAST:
+        raise argparse.ArgumentTypeError(f"is {text!r}, not a number of characters "
+                                         f"from {LEAST}")
+    return value
+
+
+def _context_budget(text) -> int:
+    """How long an answer of `context` may be, 0 for no bound."""
+    from .context import LEAST
+    try:
+        value = int(text)
+    except ValueError:
+        value = -1
+    if value and value < LEAST:
+        raise argparse.ArgumentTypeError(f"is {text!r}, not a number of characters "
+                                         f"from {LEAST}, or 0 for no bound")
+    return value
+
+
+def _line_range(text) -> tuple:
+    """Which lines of an answer to print: (first, last), last None for the end."""
+    from .budget import parse_lines
+    try:
+        return parse_lines(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"is {text!r}, not a range of lines such as "
+                                         f"120:180, 120: or :180") from None
+
+
 class _Parser(argparse.ArgumentParser):
     """An ArgumentParser whose refusal of a command line is a JSON document when the
     line asks for JSON, as every other failure is. The parser of each command is one
@@ -3241,6 +3324,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the most processes to decompile with (default one per CPU, up "
                         "to 64 and to a quarter of the memory); the output is the same")
     p.add_argument("--dart", action="store_true", help=_DART_HELP)
+    p.add_argument("--index", action="store_true",
+                   help="write index.txt too: one line for each function with its "
+                        "address, file and line, size, callers and callees by count, "
+                        "behaviours and strings")
     _add_sigs(p)
     p.set_defaults(func=cmd_export)
 
@@ -3371,6 +3458,19 @@ def build_parser() -> argparse.ArgumentParser:
                         f"list of them")
     _add_sigs(p)
     p.set_defaults(func=cmd_lift)
+
+    p = _add(sub, common, "context",
+             "one function and what a reader needs beside it, in one answer")
+    p.add_argument("symbol", metavar="FUNCTION",
+                   help="a function name, Class.name, or an address such as 0x1eebac. A "
+                        "name that several functions have is answered with the list")
+    p.add_argument("--budget", type=_context_budget, default=8000, metavar="N",
+                   help="print at most N characters (default 8000, 0 for no bound). The "
+                        "body comes first, then who makes or calls it, its closures, "
+                        "what it calls, its fields. What does not fit is named with the "
+                        "command for it")
+    _add_sigs(p)
+    p.set_defaults(func=cmd_context)
 
     p = _add(sub, common, "disasm", "annotated machine code for one symbol")
     p.add_argument("symbol", metavar="SYMBOL",
@@ -3549,6 +3649,23 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep at most N apps loaded, each in a process of its own "
                         "(default 2)")
     p.set_defaults(func=cmd_mcp)
+
+    for name in _CUTTABLE:
+        p = sub.choices[name]
+        p.add_argument("--lines", type=_line_range, metavar="A:B",
+                       help="print only the lines A to B of the answer, counted from 1 "
+                            "as the command prints them without this (A: to the end)")
+        p.add_argument("--budget", type=_characters, metavar="N",
+                       help="print at most N characters: whole lines, and a last line "
+                            "that says how many are left and the command that goes on")
+        if name in ("lift", "decompile"):
+            p.add_argument("--outline", action="store_true",
+                           help="print what the code does without its arithmetic: the "
+                                "conditions, the calls, the strings, the returns, each "
+                                "after the number `--lines` takes, and `... N lines` "
+                                "for what is left out")
+        # What spells the command for the rest again (budget.command_line).
+        p.set_defaults(parser=p)
 
     return ap
 
@@ -3776,6 +3893,58 @@ def _ask_server(args, argv, src):
     return code
 
 
+def _is_cut(args) -> bool:
+    """Whether a part of the answer was asked for, and not the whole (_cut_answer)."""
+    return getattr(args, "parser", None) is not None and bool(
+        args.budget or args.lines or getattr(args, "outline", False))
+
+
+def _cut_answer(args, file: str) -> int:
+    """Run a command that was given `--budget`, `--lines` or `--outline`. It makes its
+    whole answer as it does without them, and the part asked for is printed (budget.py,
+    outline.py). `file` is what the command line names as the file, for the command that
+    goes on."""
+    import io
+    import json
+    from . import outline
+    from .budget import (Ask, NoSuchLines, command_line, cut_document, cut_text,
+                         has_rows)
+    asked = argparse.Namespace(**vars(args))        # a command may change its own
+    real, sys.stdout = sys.stdout, io.StringIO()
+    try:
+        code = args.func(args)
+        text = sys.stdout.getvalue()
+    finally:
+        sys.stdout = real
+    ask = Ask(*(args.lines or (1, None)), args.budget)
+    outlined = getattr(args, "outline", False)
+
+    def command(part):
+        return command_line(asked.parser, asked, file, part)
+
+    try:
+        if getattr(args, "json", False):
+            doc = json.loads(text)
+            if outlined:
+                doc = outline.outline_document(doc, ask.first, ask.last)
+            # A miss is a line or a list, `lift build -j` one of 900 functions. A
+            # document with no list to cut is given as it is.
+            _write_json(cut_document(doc, ask, command)
+                        if doc.get("ok", True) or has_rows(doc) else doc)
+        elif text:
+            rows = list(enumerate(text.split("\n")[:-1], 1))
+            if outlined:
+                rows = outline.outline_text([x for _n, x in rows], ask.first, ask.last)
+            lines, last, _page = cut_text(rows, ask, command, args.command)
+            print("\n".join([*lines, comment(last)]))
+    except NoSuchLines as e:
+        if getattr(args, "json", False):
+            return _json_error(e, EXIT_MISS)
+        error(e)
+        return EXIT_MISS
+    return code
+
+
 def _run(args, src=None, say_member=True) -> int:
     """Run one parsed command and return its exit code: `main` for a process answering
     for itself, and a server for each command line it is sent. `say_member` is off where
@@ -3802,7 +3971,8 @@ def _run(args, src=None, say_member=True) -> int:
         keep.open_disk(src.data)
     done = False
     try:
-        code = args.func(args)
+        code = (_cut_answer(args, src.origin if src is not None else "")
+                if _is_cut(args) else args.func(args))
         done = True
         return code
     except (BrokenPipeError, KeyboardInterrupt):

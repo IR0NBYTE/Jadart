@@ -32,6 +32,11 @@ def _serve_lines(lib, fn, klass, needle):
         ["xrefs", lib, "string", needle], ["-j", "xrefs", lib, "function", fn],
         ["xrefs", lib, "string", "no such string at all"], ["xrefs", lib, needle],
         ["ffi", lib], ["verify", lib], ["--color", "always", "lift", lib, fn],
+        ["behavior", lib, "--budget", "900"], ["lift", lib, fn, "--lines", "2:3"],
+        ["-j", "behavior", lib, "--budget", "2000"],
+        ["lift", lib, fn, "--lines", "9999:"], ["lift", lib, fn, "--outline"],
+        ["context", lib, fn], ["-j", "context", lib, fn, "--budget", "2000"],
+        ["context", lib, "no_such_function"],
     ]
 
 

@@ -3,9 +3,9 @@
 Most real questions are "what decides X?": what checks the licence, what builds this
 request, what runs when this button is tapped. Working backwards from something visible is
 almost always faster than reading the class tree top down. The chain is: a **string** you
-can see, the **code that loads it** (`xrefs`), its **callers** (`xrefs`/`functions`), and
-the **decision** they make (`lift`). `selectors`, `constants` and the call graph fill the
-gaps between.
+can see, the **code that loads it** (`xrefs`), and that function with its **callers** and
+the **decision** they make (`context`). `lift`, `selectors`, `constants` and the call
+graph fill the gaps between.
 
 ```
 F=tests/fixtures/clean/lib/arm64-v8a/libapp.so
@@ -39,19 +39,49 @@ printed as `pool_0x9760`. A string can match and show **no** loader: a closure o
 built at runtime can still reach it, so "no direct load" is evidence, not proof. The count
 of such unloaded matches ends the output, and `-j` lists them under `unloaded`.
 
-## Walk to the callers, then read the decision
+## Read the function and its callers together: `context`
 
 ```
-$ jadart xrefs $F function benchWithdraw
-// benchWithdraw  0x1eebac
-  1 direct call site
-    0x1ee830       428 bytes  ::.benchRunAll
+$ jadart context $F benchWithdraw
+// benchWithdraw(a1)  0x1eebac  (36 bytes)
+//   BenchAccount.benchWithdraw  package:flubench_corpus/constructs.dart
+  if (a1 > this.field_0x8) {
+    return false;
+  } else {
+    this.field_0x8 -= a1;
+    return true;
+  }
+// called by
+  0x1ee830  benchRunAll  (428 bytes, 29 lines)
+      10: var t4 = a0.field_0x8;
+      18: var t9 = new BenchAccount();
+      20: var t10 = BenchAccount#benchWithdraw(t9, (t4.toSigned(32) >> 1) ~/ 2);
+// lines that set the fields of `this` it uses
+      19: t9.field_0x8 = t4.toSigned(32) >> 1;
 ```
 
-Direct call sites and virtual call sites are listed apart; a virtual site shows how many
-implementations the selector has. Then `lift` the function that decides, and read it with
-[reading-output.md](reading-output.md). For the shape of a neighbourhood rather than one
-hop, ask for a graph instead of chaining `xrefs`:
+One answer, and three questions are settled: what it does (compares its argument with the
+field at offset 8 and subtracts it), who calls it and with what (half of `t4`), and what
+was put into that field (`t4`). Without `context` that is an `xrefs` and a `lift` of each
+function around it. It also has the bodies of the closures the function makes, a line on
+each helper it calls with the whole body of a short one, what its virtual calls can reach,
+and the strings and lists its body cuts. Start here for any function you have a name or an
+address for, and read the lines with [reading-output.md](reading-output.md).
+
+- The number before a quoted line is the one `lift` gives it, so
+  `jadart lift $F 0x1ee830 --lines 15:25` prints what is around it.
+- `5 calls` beside a caller says that more lines call than the ones quoted, and `takes it
+  as a value` that it hands the function on, to be called by somebody else.
+- **made in** stands in a closure's answer for its callers. **An object of its class is
+  made in** stands there for a method nothing calls by name, such as `build`: the
+  framework calls it, and where the object is made is where to read on.
+- **virtual calls that may land here** may, and need not. Where an offset is shared by
+  several names, such a call may be of another function.
+- What does not fit in 8,000 characters is counted at the end, with the command for it.
+  Nothing is left out without a word. Give `--budget 16000` for a large function.
+
+For the callers alone, `xrefs $F function NAME`. For the shape of a neighbourhood rather
+than one hop, ask for a graph instead of chaining `xrefs`:
 
 ```
 jadart xrefs $F function benchRunAll --graph --depth 2 -j   # nodes, edges, kinds
@@ -60,6 +90,31 @@ jadart disasm $F benchRunAll --graph -j                     # the lifter's own b
 ```
 
 An edge of kind `virtual` is a call that **may** land there, not one that does.
+
+## A long function: the outline first
+
+A `build` or a parser can be 500 lines, and half of them or more are moves, sums and
+closing braces. `--outline` keeps the conditions, the loops, the calls, the strings and
+the returns, each with its number, and says how many lines it left out between them. Find
+the part you came for, then print it whole:
+
+```
+$ jadart lift $F TextPainter.paint --outline
+  3    if (t0 != NULL) {
+  4      var t1 = _TextPainterLayoutCacheWithOffset@44105366#get:paintOffset(t0);
+  ...
+  8          if ((this.field_0xc >> 4) & 1 == 0) {
+     ... 2 lines
+ 11            if (this.field_0x10 != NULL) {
+$ jadart lift $F TextPainter.paint --lines 8:11
+        if ((this.field_0xc >> 4) & 1 == 0) {
+          var t3 = t0.field_0x8;
+          var t4 = t3.field_0x8;
+          if (this.field_0x10 != NULL) {
+```
+
+A value in a kept line can come from a line that was left out, as `t0` does here. So
+quote from the whole lines and not from the outline.
 
 ## When the call is virtual: `selectors`
 

@@ -333,6 +333,8 @@ def test_the_text_of_a_tool_is_the_text_of_the_shell(client):
             ("read_function", {"function": "0x1eebac"}, ["lift", "0x1eebac"]),
             ("read_function", {"function": "main", "view": "machine"},
              ["disasm", "main"]),
+            ("context", {"function": "benchWithdraw"},
+             ["context", "benchWithdraw", "--budget=100000"]),
             ("read_class", {"class": "TextStyle", "bodies": True, "library": "dart:ui"},
              ["decompile", "TextStyle", "--library=dart:ui"]),
             ("read_class", {"class": "BenchAccount", "bodies": True},
@@ -452,7 +454,7 @@ def test_one_command_line_reads_the_app_and_nothing_else(client):
     # LINES if it reads the one file it is given and writes nothing. A new option goes in
     # _TEXTS if it takes a text that is never a path, and below if it takes a number, or
     # names a file and is refused.
-    numbers, refused = {"server_wait"}, {"sigs", "server"}
+    numbers, refused = {"server_wait", "lines", "budget"}, {"sigs", "server"}
     (commands,) = [a.choices for a in cli.build_parser()._actions if a.dest == "command"]
     assert set(LINES) | {"export", "diff", "signatures", "serve", "mcp"} == set(commands)
     for name in LINES:
@@ -713,6 +715,20 @@ def test_a_name_that_is_not_there_is_answered_with_the_nearest(client):
     assert "package:flubench_corpus/" in first and first.count(".build ") == 1, text
     text, wrong = client.call("read_function", function="qqqqqqqq")
     assert wrong and "no name comes near it" in text
+
+
+def test_context_is_one_page_and_names_what_it_has_no_room_for(client):
+    _needs_capstone()
+    for room in ({}, {"max_chars": 1000}):
+        text, wrong = client.call("context", function="benchRunAll", **room)
+        first, _nl, body = text.partition("\n")
+        assert not wrong and "more with cursor" not in first, text
+        assert len(body) <= room.get("max_chars", 8000)
+    assert "// not shown, and the command for it" in body
+    for name, near in (("BenchAccount.benchWithdrew", "BenchAccount.benchWithdraw"),
+                       ("build", "FluBenchApp.build")):
+        text, wrong = client.call("context", function=name)
+        assert wrong and "the nearest names:" in text and near in text, text
 
 
 def test_a_word_of_the_client_is_never_an_option(client):
