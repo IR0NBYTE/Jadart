@@ -39,6 +39,8 @@ base64   base64 codecs, which also turn stored bytes into keys at runtime
 
 Read it this way:
 
+- On a real app the answer can be 470,000 characters. Give it `--budget 8000`: the last
+  line names the categories further on and has the command that goes on.
 - The category has library code present (`dart:io  8 functions`) but, for most categories
   here, **no caller from the app**. That line matters: the framework carries HTTP and TLS
   code whether or not the app uses it, so "present" is not "used". The `app` /

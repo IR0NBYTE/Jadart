@@ -33,7 +33,7 @@ from typing import NamedTuple
 
 from .branches import arch_name, indirect_call, row_kinds
 from .errors import JadartError
-from .keep import in_session, kept, settled
+from .keep import in_memory, in_session, kept, settled
 
 from .disasm import (CodeRange, MissingDisassembler, UnsupportedArch, disassemble_range,
                      va_of, pool_byte_offset, _mem_base_disp, _add_imm_from_pp,
@@ -558,8 +558,14 @@ def selector_sites(image, imm: int) -> tuple:
     call of x86_64. The words of a range say whether `imm` can be in it at all, and only
     the ranges that pass are decoded and asked (expr.detect_dispatch). They are few, so
     each is read to its end, past MAX_INSNS."""
+    found, bad = _sites_at(image, {imm})
+    return found.get(imm, {}), bad
+
+
+def _sites_at(image, imms: set) -> tuple:
+    """selector_sites of each of `imms`, in one pass: ({immediate: {pc: [call sites]}},
+    [pcs of the ranges that would not decode])."""
     from .dispatch import ORIGIN_ELEMENT
-    from .expr import _callee_rows, detect_dispatch, image_target
     arch_name = require_decoder(image)
     if arch_name not in ORIGIN_ELEMENT:
         raise UnsupportedArch(f"the virtual calls of {arch_name} are not read, so no "
@@ -572,26 +578,67 @@ def selector_sites(image, imm: int) -> tuple:
                 near.append(cr)
                 continue
             rw = _read_words(words, image, cr, frozenset(), True, cr.size or 512)
-            if rw.need_virtual and imm in _dispatch_values(words, cr.pc_offset,
-                                                           rw.last_blr):
+            if rw.need_virtual and not imms.isdisjoint(_dispatch_values(
+                    words, cr.pc_offset, rw.last_blr)):
                 near.append(cr)
     else:
-        near = _x64_table_calls(image, ranges, imm)
+        may = {cr.pc_offset for imm in imms for cr in _x64_table_calls(
+            image, ranges, imm)}
+        near = [cr for cr in ranges if cr.pc_offset in may]
     out, bad = {}, []
-    with image_target(image):
-        for cr in near:
-            try:
-                dis = disassemble_range(image, cr, cr.size or 512)
-            except (MissingDisassembler, UnsupportedArch):
-                raise
-            except Exception:
-                bad.append(cr.pc_offset)    # one range must not hide the others' calls
-                continue
-            got = [at for at, (_recv, off) in
-                   detect_dispatch(_callee_rows(image, dis, None)).items() if off == imm]
-            if got:
-                out[cr.pc_offset] = sorted(got)
+    for cr in near:
+        try:
+            dis = disassemble_range(image, cr, cr.size or 512)
+        except (MissingDisassembler, UnsupportedArch):
+            raise
+        except Exception:
+            bad.append(cr.pc_offset)        # one range must not hide the others' calls
+            continue
+        for at, imm in sorted(_table_calls(image, dis).items()):
+            if imm in imms:
+                out.setdefault(imm, {}).setdefault(cr.pc_offset, []).append(at)
     return out, bad
+
+
+def _table_calls(image, dis) -> dict:
+    """{a call site through the dispatch table in the decoded rows `dis`: its
+    immediate}, on x86_64 too."""
+    from .expr import _callee_rows, detect_dispatch, image_target
+    with image_target(image):
+        return {at: imm for at, (_recv, imm) in detect_dispatch(
+            _callee_rows(image, dis, None)).items() if imm is not None}
+
+
+def table_calls(image, cr) -> dict:
+    """_table_calls of a whole code range."""
+    return _table_calls(image, disassemble_range(image, cr, cr.size or 512))
+
+
+def callers_through(image, fr, imms) -> dict:
+    """{immediate: the pcs of the functions with a call through the dispatch table at
+    it}, for those of `imms` that have one. It is what selector_sites says. A session
+    has the whole graph of an arm64 image, and with it the calls of every immediate."""
+    if not imms:
+        return {}
+    if in_session() and require_decoder(image) == "arm64":
+        every = callers_by_immediate(image, fr)
+        return {imm: every[imm] for imm in imms if imm in every}
+    return {imm: set(at) for imm, at in _sites_at(image, set(imms))[0].items()}
+
+
+@in_memory
+def callers_by_immediate(image, fr) -> dict:
+    """{immediate: the pcs of the functions with a call at it}, for an arm64 image. The
+    graph reads MAX_INSNS of a function, so the longer ones are read here."""
+    out: dict = {}
+    for pc, sites in build_index(image, fr, extra_names=None).sites.items():
+        for _at, imm in sites:
+            out.setdefault(imm, set()).add(pc)
+    for cr in image.all_ranges:
+        if cr.size > 4 * MAX_INSNS:
+            for imm in table_calls(image, cr).values():
+                out.setdefault(imm, set()).add(cr.pc_offset)
+    return out
 
 
 def _x64_table_calls(image, ranges, imm: int) -> list:

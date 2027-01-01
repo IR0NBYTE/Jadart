@@ -25,9 +25,10 @@ repository ships (`tests/fixtures/`), so you can repeat any of them.
 
 `jadart mcp app.apk` gives the same answers as tools of the Model Context Protocol. It is
 the better way in when you have no shell, or many questions about one app, which stays
-loaded. There `lift` is the tool `read_function`, `decompile` is `read_class` with
-`bodies`, `selectors` is `dispatch`, and any other command below goes to the tool `jadart`
-without its file.
+loaded. There `context`, `xrefs` and `behavior` are tools of the same name, `lift` is
+`read_function`, `decompile` is `read_class` with `bodies`, `selectors` is `dispatch`, and
+any other command below goes to the tool `jadart` without its file. An answer there has
+`max_chars` for its length, in place of `--budget`.
 
 ## Scope
 
@@ -122,17 +123,21 @@ Knowing this stops you hunting for things that cannot exist.
 jadart info app.apk        # is it Flutter/Dart AOT; which Dart/Flutter release; target
 jadart verify app.apk      # byte-exact gates: did the parse really work
 jadart libraries -a app.apk    # the app's own packages, framework hidden
-jadart behavior app.apk    # network, crypto, files, channels... and who calls them
+jadart behavior app.apk --budget 8000    # network, crypto, files... and who calls them
 jadart strings app.apk -g <a label or domain you expect>
+jadart context app.apk <a function any of these named>
 ```
 
 `info` tells you whether jadart can read the build at all and whether it is obfuscated (it
 then prints the exact commands to recover names). If `verify` reports its gates passing,
 everything downstream rests on a parse checked against the format; if it refuses, believe
 it. `libraries -a` and `behavior` turn a 100 MB binary into a short map of what the app is
-made of and what it reaches for. From there, pick a thread and pull it. Do not start with
-`export`: on a real app it is well over a hundred thousand lines and buries the answer
-along with your context budget. [triage.md](reference/triage.md) has the full first pass,
+made of and what it reaches for. From there, pick a thread and pull it: `context` gives a
+function with its callers, its closures, what it calls and its fields in one answer. Do
+not start with `export`: on a real app it is well over a hundred thousand lines and buries
+the answer along with your context budget. `behavior` can be 470,000 characters too, which
+is why it has a budget above: the last line of its answer names the parts further on, and
+the command that goes on. [triage.md](reference/triage.md) has the full first pass,
 including how to find `libapp.so` inside an APK/IPA/AAB/XAPK and how to read a deferred
 app.
 
@@ -149,7 +154,10 @@ Pick the command; load the reference file when the task is more than one command
 | Did the parse work? | `jadart verify <path>` | [triage.md](reference/triage.md) |
 | What packages and classes is it built from? | `jadart libraries -a`, `jadart classes -f <x>` | [triage.md](reference/triage.md) |
 | What does the app reach for (network, crypto...)? | `jadart behavior <path>` | [security-review.md](reference/security-review.md) |
-| What does one function or class do? | `jadart lift <path> <sym>`, `jadart decompile <path> <Class>` | [reading-output.md](reference/reading-output.md) |
+| What does this function do, who calls it and with what? | `jadart context <path> <sym>` | [investigation.md](reference/investigation.md) |
+| The body alone, or a whole class | `jadart lift <path> <sym>`, `jadart decompile <path> <Class>` | [reading-output.md](reference/reading-output.md) |
+| Where in this long function is the part that matters? | `jadart lift <path> <sym> --outline`, then `--lines A:B` | [investigation.md](reference/investigation.md) |
+| The answer is too long to read | `--budget N` on the command; its last line goes on | [scripting.md](reference/scripting.md) |
 | How do I read this tier-3 line honestly? | (reading, not a command) | [reading-output.md](reference/reading-output.md) |
 | Who touches this string, pool slot, function, static? | `jadart xrefs <path> <kind> <what>` | [investigation.md](reference/investigation.md) |
 | From a visible string/URL/channel to the deciding code | `jadart strings`, `jadart xrefs`, `jadart selectors` | [investigation.md](reference/investigation.md) |
@@ -162,7 +170,7 @@ Pick the command; load the reference file when the task is more than one command
 | Hand addresses to IDA/Ghidra/radare2 | `jadart symbols --format ...` | [dynamic.md](reference/dynamic.md) |
 | Script it, or run many commands fast | `-j`, `jadart serve`, the on-disk cache | [scripting.md](reference/scripting.md) |
 | Rebuild readable Dart for one function | `jadart lift --dart`, mark each gap | [reading-output.md](reference/reading-output.md) |
-| The whole tree on disk | `jadart export <path> -o <dir>` | [scripting.md](reference/scripting.md) |
+| The whole tree on disk, and a list of its functions to grep | `jadart export <path> -o <dir> --index` | [scripting.md](reference/scripting.md) |
 
 `jadart` takes an APK, IPA, AAB, XAPK/APKM/APKS, a directory, or a bare `libapp.so` /
 `App.framework/App`. You do not need to unzip anything first. Every address it prints is a
@@ -185,8 +193,11 @@ of these derive from `JadartError`, so a batch script can catch that one class.
 ## Flags, JSON and exit codes
 
 Add `-j` to any command for JSON (one compact line through a pipe; the error is JSON too,
-so you never parse stderr). `--server SOCKET` and `--no-cache` are global;
-[scripting.md](reference/scripting.md) covers the cache and `jadart serve`.
+so you never parse stderr). On the commands that list things or print code, `--budget N`
+prints at most N characters, whole lines, and a last line with the command for the rest;
+`--lines A:B` prints those lines. `context` has a budget of 8,000 unless you give another.
+`--server SOCKET` and `--no-cache` are global;
+[scripting.md](reference/scripting.md) covers all of these.
 
 Exit code is `0` on success, `1` when nothing in the binary matched what you asked for or
 an acceptance gate failed, `2` when the input will not parse or the command line is wrong,

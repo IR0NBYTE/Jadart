@@ -68,7 +68,7 @@ def test_the_tables_one_command_wrote_serve_every_other(cache, monkeypatch, tmp_
     import shutil
     lines = [["classes", CLEAN, "-f", "BenchAccount"], ["strings", CLEAN, "-g", "bench"],
              ["functions", CLEAN, "-f", "benchWithdraw"],
-             ["lift", CLEAN, "benchWithdraw"],
+             ["lift", CLEAN, "benchWithdraw"], ["context", CLEAN, "benchRunAll"],
              ["decompile", CLEAN, "BenchAccount"], ["selectors", CLEAN],
              ["xrefs", CLEAN, "function", "benchWithdraw"],
              ["xrefs", CLEAN, "string", "bench"],

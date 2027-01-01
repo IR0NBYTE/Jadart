@@ -166,8 +166,8 @@ the first." The source is `items.isEmpty ? fallback : items.first`. Do not name 
 ## Closures, records, async in brief
 
 - **Closure**: `return new Closure(sub_0x1eec70, t0);`: the captured variables go into a
-  `Context` and the body is a separate function (`sub_0x...`). To read the closure, `lift`
-  that address.
+  `Context` and the body is a separate function (`sub_0x...`). `context` prints it under
+  the function that makes it, and `lift` of that address prints it alone.
 - **Record**: `return (a0 << 1, a1);`: a record of two values; `a0 << 1` is the first,
   shown Smi-tagged. A returned record is read back at the call as `t.$1`, `t.$2`.
 - **Async**: a body opens with `InitAsync(...)` and shows `await ...`; the string

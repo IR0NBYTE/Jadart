@@ -89,6 +89,7 @@ recovered.
 | `classes`, `libraries` | the class tree, and the libraries the app was built from |
 | `functions` | every function, with its address, size and callers, or those that use a text |
 | `lift`, `decompile` | one function, or one class, as pseudo-Dart |
+| `context` | one function with its callers, its closures and what it calls, in one answer |
 | `disasm` | one function as annotated machine code |
 | `strings`, `constants` | the string pool and the constant lists |
 | `selectors` | the names recovered for virtual calls, and what one can land on |
@@ -103,7 +104,8 @@ recovered.
 | `serve` | keeps one binary loaded so later commands answer quickly |
 | `mcp` | the same answers for an agent, over the Model Context Protocol |
 
-`-j` prints JSON from any command. Exit code is `0` on success, `1` when nothing in the
+`-j` prints JSON from any command, and `--budget N` cuts a long answer to N characters
+with the command for the rest. Exit code is `0` on success, `1` when nothing in the
 binary matched what you asked for or an acceptance gate failed, `2` when the input will
 not parse or the command line is wrong, `3` when jadart itself has a bug, which is never
 your file's fault, and `130` when interrupted. [docs/usage.md](docs/usage.md) describes

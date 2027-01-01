@@ -1,13 +1,41 @@
 # Scripting, JSON, the cache, and the server
 
 A large app exports to a hundred-thousand-plus lines, and every command parses the binary
-again. The levers that keep a scripted or repeated analysis fast and machine-readable are
-`-j`, the on-disk cache, and `jadart serve`. The rule throughout: query for what you need;
-never bring a whole export into context.
+again. The levers that keep a scripted or repeated analysis small, fast and
+machine-readable are `--budget`, `-j`, the on-disk cache, and `jadart serve`. The rule
+throughout: query for what you need; never bring a whole export into context.
 
 ```
 F=tests/fixtures/clean/lib/arm64-v8a/libapp.so
 ```
+
+## An answer that fits: `--budget` and `--lines`
+
+On an 18 MB app `behavior` prints 470,000 characters and `classes -f` with a short word
+89,000. `behavior`, `classes`, `libraries`, `functions`, `xrefs`, `strings`, `constants`,
+`selectors`, `ffi`, `lift`, `decompile` and `disasm` take `--budget N`: at most N
+characters, in whole lines, and a last line that says what is left and how to go on:
+
+```
+$ jadart behavior $F --budget 1000
+network   sockets, HTTP and WebSocket clients and servers
+// lines 1-... of 77, ... left (... base64 16, files 22, ... and ... more): jadart behavior ... --lines ... --budget 1000
+$ jadart behavior $F --lines 16:20
+```
+
+- Run the command of the last line for the next part. The parts joined are the uncut
+  answer, byte for byte, so nothing is lost by asking in parts.
+- The names in the last line are the headings further on with their line numbers. To read
+  about files alone, start there: `--lines 22: --budget 1000`.
+- `--lines A:B` takes the numbers that `context`, `--outline` and `grep -n` print.
+- Trust the last line only. A string in the binary can spell one of these, and it is then
+  in the middle of the answer.
+- With `-j` the document has `page`: `first`, `last`, `total`, `left`, and `next`, the
+  command. `page.cut` names each list that is not whole. Loop until `page.left` is 0.
+- A budget saves reading, not time: the command works out its whole answer.
+
+Set one on `behavior`, `classes`, `strings`, `functions` and `xrefs` whenever you do not
+know how long the answer is. `context` has one of 8,000 without asking.
 
 ## JSON: `-j`
 
@@ -110,17 +138,39 @@ code        1830488 of 1833648 bytes in the instruction table printed (99.8%)
 goes to `sources/_ranges/`), plus `strings.txt`, `constants.txt`, `pool.txt`,
 `selectors.txt` and `summary.txt`; from an APK/IPA it also decodes `assets/` and writes
 `container.txt`. Read `summary.txt` first, which says how much was recovered, then open
-the one library file you need rather than pulling the tree into context. `-a` writes only
-the app's own libraries, `-t N` picks the tier, `--dart` respells so the files parse as
-Dart ([reading-output.md](reading-output.md)), `--replace` overwrites an earlier export.
-An obfuscated build drops most function records, so most of its code lands in
-`sources/_ranges/`.
+the one library file you need rather than pulling the tree into context.
+
+With `--index` it also writes `index.txt`, one line for each function of the tree. That is
+the file to grep first, since each line says where the function is, who calls it and what
+it does:
+
+```
+$ jadart export $F -a -o out/ -q --index
+$ grep benchDecodeFlag out/index.txt
+0x1ee9f0	sources/flubench_corpus/constructs.dart:27	27	benchDecodeFlag	272	1	0	5	encoding	"int"
+```
+
+Between tabs: address, `file:line` in the tree, lines there, function, bytes, direct
+callers, functions that may call it through the dispatch table, callees, behaviours,
+strings. Line 27 and 27 lines make `sed -n 27,53p out/<file>` the whole body. Ask a column
+with `awk -F'\t' '$9 ~ /network/' out/index.txt`, and sort by one with
+`sort -t"$(printf '\t')" -k5,5n`. The line is made for `grep`, so long strings are cut and
+`+3` counts the ones left out: search `strings -g` before you say that a text is not
+there.
+
+`-a` writes only the app's own libraries, `-t N` picks the tier, `--dart` respells so the
+files parse as Dart ([reading-output.md](reading-output.md)), `--replace` overwrites an
+earlier export. An obfuscated build drops most function records, so most of its code lands
+in `sources/_ranges/`.
 
 ## Cost discipline
 
-Prefer `lift <symbol>` over `decompile <Class>` over `export`. Always filter `strings -g`
-and `classes -f`. Read `constants` lengths and offsets before pulling a table. On a 26 MB
-app a single `lift`/`disasm`/`xrefs string` is 0.8-1.6 s cold, `functions` and `xrefs
+To explain a function, run `context <symbol>` once. For ten functions of published apps,
+`lift` and `xrefs` took 3 to 14 calls each to say the same. Use `lift <symbol>` when you
+need the body alone. Prefer both over `decompile <Class>`, and that over `export`. Always
+filter `strings -g` and `classes -f`, and give a `--budget` to a listing you have not
+seen. Read `constants` lengths and offsets before pulling a table. On a 26 MB app a
+single `lift`/`disasm`/`xrefs string` is 0.8-1.6 s cold, `functions` and `xrefs
 function` a few seconds (they build the call graph); the cache and the server cut the
 repeats to ~0.1 s. Your context is the scarcer budget: a big app's export is 100 MB, so
 search first and read narrowly.

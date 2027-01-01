@@ -35,6 +35,21 @@ recovered, so compare two exports only when the same version made both.
 - `libraries --packages` prints a line for each package, the app's own first.
   `classes -v` and `symbols -v` print the library of each row. `xrefs string TEXT -i`
   does not tell upper from lower case (#782).
+- `context FILE FUNCTION` gives in one answer what it takes to explain a function: its
+  body, the lines that call it, the closures it makes, the helpers it calls, the lines
+  that set its fields, what its virtual calls may reach, and the strings and lists the
+  body shows cut. It took an `xrefs` and a `lift` for each of them. An answer has at most
+  8,000 characters, or what `--budget N` says, and counts what it has no room for with the
+  command that prints it (#788).
+- `--budget N` and `--lines A:B` print a part of a long answer in whole lines, and a last
+  line with the command that goes on. They are options of `lift`, `decompile`, `disasm`,
+  `functions`, `xrefs`, `strings`, `constants`, `classes`, `libraries`, `selectors`, `ffi`
+  and `behavior`. With `-j` the document says so in `page` (#788).
+- `lift --outline` and `decompile --outline` leave out the lines of a body that only move
+  or compute, and number the others (#788).
+- `export --index` writes `index.txt`, one line for each function: its address, its file
+  and line, its size, who calls it, what it calls, its behaviours and its strings
+  (#788).
 
 ### Changed
 

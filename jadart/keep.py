@@ -71,6 +71,18 @@ class Session:
             key.append((name, part))
         return tuple(key)
 
+    def once(self, fn, args, kw):
+        """fn(*args, **kw), called at most once for each question that can be kept."""
+        key = self._key(fn, args, kw)
+        if key is None:
+            return fn(*args, **kw)
+        if key in self.memo:
+            return self.memo[key]
+        out = fn(*args, **kw)
+        self.memo[key] = out
+        self._adopt(out)
+        return out
+
     def _adopt(self, out) -> None:
         for o in out if type(out) is tuple else (out,):
             if not isinstance(o, _BY_VALUE):
@@ -148,13 +160,14 @@ def kept(fn):
             d.memo[key] = out
             d.adopt(key, out)
             return out
-        key = s._key(fn, args, kw)
-        if key is None:
-            return fn(*args, **kw)
-        if key in s.memo:
-            return s.memo[key]
-        out = fn(*args, **kw)
-        s.memo[key] = out
-        s._adopt(out)
-        return out
+        return s.once(fn, args, kw)
+    return call
+
+
+def in_memory(fn):
+    """As `kept`, for a table that is built sooner than it is read back from disk: a
+    session holds it, and the cache does not."""
+    @functools.wraps(fn)
+    def call(*args, **kw):
+        return fn(*args, **kw) if _live is None else _live.once(fn, args, kw)
     return call

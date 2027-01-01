@@ -47,12 +47,15 @@ app's behaviour depends on it. The count under `match the filter` is your workli
 Up to a few hundred functions, write the app's own code to disk and search it there:
 
 ```
-jadart export $F -a -o out/ -q      # the app and its packages, no framework
+jadart export $F -a -o out/ -q --index     # the app and its packages, no framework
 ```
 
-`out/sources/<package>/` mirrors the source tree. Grep it, open one file at a time, and
-do not load it whole. `out/sources/_ranges/` holds code no library lists, closures among
-it. Past that size, stay with `lift` and the server ([scripting.md](scripting.md)).
+`out/index.txt` has a line for each function, with its file, its callers, its behaviours
+and its strings ([scripting.md](scripting.md)): it is the worklist, and what to grep
+first. `out/sources/<package>/` mirrors the source tree. Grep it, open one file at a time,
+and do not load it whole. `out/sources/_ranges/` holds code no library lists, closures
+among it. Past that size, stay with `context` and the server
+([scripting.md](scripting.md)).
 
 ## 2. Walk in from the edges
 
@@ -62,15 +65,19 @@ An app is reached from few places. Start at each of them and stop at the framewo
   nodes and edges. What runs before `runApp` is the set-up: storage, crash reports, keys.
 - **Screens**: `functions $F -f build -l package:<app>` lists every `build` method. A
   `build` is large, called by nobody directly and full of closures. The closures are the
-  buttons: `new Closure(sub_0x1eee7c, t0)` is what a tap runs, so lift `0x1eee7c`.
-- **The outside**: `behavior $F` names who in the app touches the network, files, crypto
-  and channels. Each caller it prints is a place to start.
+  buttons: `new Closure(sub_0x1eee7c, t0)` is what a tap runs. `context` prints the body
+  of each under the function that makes it.
+- **The outside**: `behavior $F --budget 8000` names who in the app touches the network,
+  files, crypto and channels. Each caller it prints is a place to start.
 - **What a person sees**: any text on a screen, any error message. `strings -g`, then
   `xrefs string` ([investigation.md](investigation.md)).
 
 ## 3. Follow one path to its end
 
-Take one user action and follow it down before you widen. On the test app:
+Take one user action and follow it down before you widen. `context` on each function of
+the path gives its callers, closures and helpers beside it
+([investigation.md](investigation.md)). On the test app, with the two commands it stands
+for:
 
 ```
 $ jadart xrefs $F function benchFetchToken

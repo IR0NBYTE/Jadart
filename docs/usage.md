@@ -57,6 +57,7 @@ out/
   strings.txt     identifiers and string literals
   pool.txt        object pool entries that resolve to a name
   selectors.txt   virtual call offsets and their names
+  index.txt       one line for each function, with --index
   summary.txt     what was recovered and what was not
 ```
 
@@ -66,6 +67,8 @@ out/
   no more than fit in a quarter of the memory. In a container it is the CPU time and the
   memory the container is given that count. Fewer are started where there is little
   code: one for each 16 KB of it. The files are the same whatever the number.
+- `--index` adds [index.txt](#one-line-for-each-function---index). The other files are
+  the same with it and without it.
 - A folder that already holds an export is refused. `--replace` removes the earlier
   export first, and only the names listed above.
 - An export that was stopped, by Ctrl-C or a full disk, leaves a `summary.txt` that says
@@ -89,6 +92,33 @@ each. Two Flutter formats are decoded, because a copy would leave them unreadabl
 `NOTICES.Z` (gzip; the licences of every package the app links, with the package names
 in `assets/dependencies.txt`) and `AssetManifest.bin` (the index of the declared
 assets).
+
+### One line for each function: `--index`
+
+A tree of 100 MB is searched, not read. A search in it answers with lines of bodies, and
+it takes more searches to see which function each is in and who calls that. With
+`--index` an export also writes `index.txt`, where each function is one line that says
+so:
+
+```
+$ jadart export libapp.so -o out/ --index
+$ grep benchDecodeFlag out/index.txt
+0x1ee9f0	sources/flubench_corpus/constructs.dart:27	27	benchDecodeFlag	272	1	0	5	encoding	"int"
+```
+
+The columns are between tabs: the address, the file and the line where the function
+starts, how many lines it has there, its name, its bytes, how many functions call it
+directly, how many may call it through the dispatch table, how many it calls, what
+`behavior` lists it under, and its strings. `-` stands for none, `?` for what was not
+counted (the dispatch table column of an x86_64 build), and `no code` for a function
+without a body. A line has at most 240 characters of strings, and `+3` says that three
+more are in the body.
+
+```
+awk -F'\t' '$9 ~ /network/' out/index.txt    # the functions `behavior` has under network
+grep '"https:' out/index.txt                 # the functions with such a string
+sed -n 27,53p out/sources/flubench_corpus/constructs.dart    # one of them, whole
+```
 
 ### Text that parses as Dart
 
@@ -230,6 +260,101 @@ from the text:
   of a callee that is code in this binary.
 - `strings`: one entry per string literal the body prints, with the pool offset that
   `xrefs FILE pool` takes.
+
+### What is around it: `context`
+
+To explain a function takes more than its body: the closures it makes, the lines that
+call it, the helpers it calls, the lines that fill its fields. `context` gives them in
+one answer, where `lift` and `xrefs` take a command for each:
+
+```
+$ jadart context libapp.so benchWithdraw
+// benchWithdraw(a1)  0x1eebac  (36 bytes)
+//   BenchAccount.benchWithdraw  package:flubench_corpus/constructs.dart
+  if (a1 > this.field_0x8) {
+    return false;
+  } else {
+    this.field_0x8 -= a1;
+    return true;
+  }
+
+// called by
+  0x1ee830  benchRunAll  (428 bytes, 29 lines)
+      10: var t4 = a0.field_0x8;
+      18: var t9 = new BenchAccount();
+      20: var t10 = BenchAccount#benchWithdraw(t9, (t4.toSigned(32) >> 1) ~/ 2);
+
+// lines that set the fields of `this` it uses
+  0x1ee830  benchRunAll  (428 bytes, 29 lines)
+      10: var t4 = a0.field_0x8;
+      18: var t9 = new BenchAccount();
+      19: t9.field_0x8 = t4.toSigned(32) >> 1;
+```
+
+The number before a line is the one `lift` gives it, so
+`jadart lift libapp.so 0x1ee830 --lines 15:25` prints what is around line 20. The parts,
+where there is something to say:
+
+- **The body**, as `lift` prints it, under its class, its library and what `behavior`
+  lists it under.
+- **made in**: for a closure, the function that makes it, with the line.
+- **called by**: each direct caller with the line that calls, and for the nearest three
+  the lines that fill the arguments. Where nothing calls it by name, as with the `build`
+  of a widget, it is the functions that make an object of its class instead.
+- **closures it makes**: each with the line that makes it, and its body.
+- **calls in its own package**: a line for each, with its size, its arguments, what it
+  returns, its strings and behaviours, and the whole body of a short one.
+- **lines that set the fields of `this` it uses**, in any function.
+- **calls through the dispatch table**: the functions that each may reach.
+- **loads, whole**: a string or a list that the body shows cut, and a constant that it
+  shows as `pool_0x1234`.
+- **virtual calls that may land here**: the selector, and the functions that call it.
+  Selectors can share an offset of the table. A call through a shared one may be of
+  another function, and the line says how many names share it.
+
+An answer has at most 8,000 characters. `--budget N` sets another bound, and `--budget 0`
+none. What tells most comes first, and no line is cut. What does not fit is counted at
+the end, with the command that prints it:
+
+```
+// not shown, and the command for it
+//   26 lines of the body: jadart lift libapp.so 0x1ee3e4 --lines 19: --outline
+//   1 of `closures it makes`: jadart lift FILE ADDRESS  (0x1ee6e0 _run@310063981)
+```
+
+Most functions of an app fit whole. A body that does not fit is given as its
+[outline](#a-long-function---outline). Where something that is left out has no address
+there, the last line is the command that prints all of it.
+
+A name of several functions is answered with the list of them, and exit code 1. `-j` has
+the parts as fields, `counts` with how many there are of each, and `left` for what is not
+there.
+
+### A long function: `--outline`
+
+`lift --outline` prints what a function does without its arithmetic: the conditions, the
+loops, the calls with their arguments, the strings and the returns. Each line has the
+number that `--lines` takes, and `... 2 lines` stands where lines were left out:
+
+```
+$ jadart lift libapp.so TextPainter.paint --outline
+  1  // paint(a1, a2)  0x19dfb8  (572 bytes)
+     ... 1 line
+  3    if (t0 != NULL) {
+  4      var t1 = _TextPainterLayoutCacheWithOffset@44105366#get:paintOffset(t0);
+  5      if (!(isInfinite(t1.field_0x8)) && !(isNaN(t1.field_0x8))) {
+  6        var t2 = _TextPainterLayoutCacheWithOffset@44105366#get:paintOffset(t0);
+  7        if (!(isInfinite(t2.field_0x10)) && !(isNaN(t2.field_0x10))) {
+  8          if ((this.field_0xc >> 4) & 1 == 0) {
+     ... 2 lines
+ 11            if (this.field_0x10 != NULL) {
+...
+$ jadart lift libapp.so TextPainter.paint --lines 8:12
+```
+
+What is left out is a closing brace, a declaration, and an assignment that only moves or
+computes: no call, no string, no name, no choice. On real apps that is a little under
+half of the lines. `decompile` takes `--outline` too.
 
 ## Cross references and the call graph
 
@@ -577,6 +702,43 @@ obfuscated build is most of it.
 clean and an obfuscated build of one source, `--only position` and `--only unchanged`
 show where each named function went. arm64 only.
 
+## An answer that fits: `--budget` and `--lines`
+
+Some answers are long. On an 18 MB app `behavior` prints 470,000 characters, and one
+function can be 1,600 lines. `lift`, `decompile`, `disasm`, `functions`, `xrefs`,
+`strings`, `constants`, `classes`, `libraries`, `selectors`, `ffi` and `behavior` take
+two options for a reader who has no room for that:
+
+- `--budget N` prints at most N characters, 300 or more.
+- `--lines A:B` prints only those lines of the answer. `A:` goes to the end, and `A`
+  alone is one line.
+
+```
+$ jadart behavior libapp.so --budget 1000
+// jadart behavior  (epoch objectheader-3.12, dart 3.12.2)
+// library code by category, and who calls it from outside Dart and Flutter
+...
+// lines 1-15 of 77, 62 left (base64 16, files 22, storage 26, clipboard 29, webview 32, platform channels 35, native code 39, and 11 more): jadart behavior libapp.so --lines 16: --budget 1000
+```
+
+- Only whole lines are printed. The last line is Jadart's: which lines these are, how
+  many are left, where the next headings are, and the command that goes on.
+- The parts of an answer joined, without those last lines, are the uncut answer, byte
+  for byte.
+- A line has the number it has in the uncut answer. They are the numbers that `context`,
+  `--outline` and `grep -n` give.
+- A line longer than the budget is not cut. The last line says how long it is, and has
+  the command that prints it.
+- The last line is there when nothing is left too, and says so. A string in a binary can
+  look like such a line, and it is then not the last one.
+- With `-j` the entries of the lists count as lines. `page` has `first`, `last`, `total`,
+  `left` and `next`, which is the command, and `page.cut` names each list that is not
+  whole. An entry that fits no answer, such as a function with 500 callers, is cut
+  inside its own lists.
+
+The command makes its whole answer and prints a part of it, so a budget saves reading and
+no time. A [server](#many-commands-on-one-binary-serve) saves the time.
+
 ## The second command on a binary: the cache
 
 A command's time is mostly tables that depend on the binary alone: the snapshot walk, the
@@ -699,6 +861,7 @@ form, with full paths, since they may start it in any directory:
 |---|---|
 | `overview` | what the app is, whether the parse was checked, its packages |
 | `search` | where a word occurs: in names, in strings with the code that loads them |
+| `context` | one function and what is around it, as [`context`](#what-is-around-it-context) |
 | `read_function`, `read_class` | one function; a class in outline or with its bodies |
 | `xrefs` | who uses a function, a string, a constant, a static field; the call graph |
 | `dispatch` | what a virtual call can land on |

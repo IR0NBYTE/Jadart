@@ -18,6 +18,7 @@ go beside it:
       pool.txt                    ObjectPool entries that resolve to a name
       constants.txt               the elements behind each const[N] label
       selectors.txt               virtual-dispatch selector offsets -> names
+      index.txt                   a line for each function, with --index (treeindex.py)
       summary.txt                 what was recovered, and what was not
 
 Of the container's other files only the Flutter asset bundle is written out, because its
@@ -222,7 +223,8 @@ def unique_each(rels, reserved=()) -> list:
 #: container.py's assets). The writers only add files, so an earlier export has to be
 #: removed first or the two trees would mix (#595).
 EXPORT_NAMES = ("sources", "assets", "assets.txt", "container.txt", "strings.txt",
-                "pool.txt", "constants.txt", "selectors.txt", "summary.txt")
+                "pool.txt", "constants.txt", "selectors.txt", "index.txt",
+                "summary.txt")
 
 
 #: The third line of the summary.txt of an export that has not finished, or never did.
@@ -231,10 +233,14 @@ UNFINISHED = ("unfinished  this export was stopped before it was whole; run it a
 
 
 def _previous_export(outdir: str) -> list:
-    """The names of EXPORT_NAMES that `outdir` already holds, in that order."""
+    """The names of EXPORT_NAMES that `outdir` already holds, in that order. Of an
+    index.txt only one that `--index` wrote counts, since an earlier release wrote none
+    and a user's own would be removed for it."""
     if not os.path.isdir(outdir):
         return []
-    return [n for n in EXPORT_NAMES if os.path.lexists(os.path.join(outdir, n))]
+    from .treeindex import is_index
+    return [n for n in EXPORT_NAMES if os.path.lexists(os.path.join(outdir, n))
+            and (n != "index.txt" or is_index(os.path.join(outdir, n)))]
 
 
 def _shown(path) -> str:
@@ -488,8 +494,12 @@ def _joined(parts: list) -> tuple:
     if held is not None:
         held = {w: {what: sum(p[3][w][what] for p in parts) for what in n}
                 for w, n in held.items()}
+    places, at = [], 0                  # the lines of a part are after those before it
+    for p in parts:
+        places += [(at + line, *rest) for line, *rest in p[5]]
+        at += p[0].count("\n") + 1 if p[5] else 0
     return ("\n".join(p[0] for p in parts), sum(p[1] for p in parts),
-            sum(p[2] for p in parts), held, sum(p[4] for p in parts))
+            sum(p[2] for p in parts), held, sum(p[4] for p in parts), places)
 
 
 def _pieces(ks: list, sizes: list, most: int, jobs: int) -> tuple:
@@ -578,7 +588,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
            max_methods: int = None, progress=None, label: str = None,
            container: str = None, sigs: str = None, jobs: int = 1,
            dart: bool = False, replace: bool = False,
-           sigs_any_release: bool = False) -> dict:
+           sigs_any_release: bool = False, index: bool = False) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
 
     Every code range of the binary is printed once. A function its class does not list,
@@ -593,6 +603,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     `dart` prints tier 3 in the spelling the Dart parser takes (dartspell): the same text,
     token for token, and `dartspell.unspell` gives the default tree back.
+
+    `index` writes index.txt beside the tree, which is the same with it and without it
+    (treeindex.py).
 
     `container` is the apk/ipa the snapshot came out of, when there was one. Its Flutter
     assets are unpacked and the rest is inventoried (container.py).
@@ -619,6 +632,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     if dart:
         from .dartspell import KEPT, PREAMBLE, spell
+    if index:
+        from . import treeindex
     old = _check_outdir(outdir, replace)
     image, fr, hdr = load_instructions(path)
     from .disasm import require_tier
@@ -678,8 +693,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     def render(k, lo=0, hi=None) -> tuple:
         """(text, bodies in it, bytes of code they print, what of it is kept as text,
-        bodies cut at MAX_INSNS) for a class or a _Code. The fourth is _kept's count
-        with `dart`, else None.
+        bodies cut at MAX_INSNS, where its rows are) for a class or a _Code. The fourth
+        is _kept's count with `dart`, else None. The last has (line in the text, lines,
+        strings, more strings) for each row with `index`, else nothing.
 
         `lo` and `hi` are the rows of a class to print, for one that goes out in parts
         (`_Part`). The first part begins with the head of the class and the last ends
@@ -701,6 +717,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             pad, depth, most = "  ", 2, MAX_INSNS
         bodies = printed = cuts = 0
         spans = []                       # where each body's lines are in `out`
+        places = []
         for disp, ref, cr, _note in rows:
             # The engine reads the code and lifts it in one go (native/glue.py: body).
             # Where it does not answer, Python does both as it always did.
@@ -710,6 +727,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 if not dis:
                     out.append(f"{pad}{disp}();  // " + (_elsewhere(image, fr, ref) or
                                "no code (inlined, abstract, or no range)"))
+                    if index:
+                        places.append((len(out), 1, [], 0))
                     continue
                 seen, cut = len(dis), truncated_by(cr, dis, most)
                 end = getattr(dis, "end", None)     # the rows of x86_64 are of any length
@@ -756,6 +775,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                        show=rebaser(image)))
             spans.append((at, len(out)))
             out.append(pad + "}")
+            if index:                   # `at` is also the number of the header's line
+                places.append((at, len(out) - at + 1, *treeindex.strings_in(out[at:])))
         if not lone and last:
             left = len(methods.get(k.ref, [])) - listed
             if left:
@@ -772,7 +793,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             else:
                 out = spell(out)        # line for line, so `spans` still holds
             held = _kept(out, spans)
-        return "\n".join(out), bodies, printed, held, cuts
+        return "\n".join(out), bodies, printed, held, cuts, places
 
     def class_rows(k) -> list:
         out = []
@@ -1049,12 +1070,14 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
              "renamed": {r: w for r, w in written.items() if r != w}}
     if dart:
         stats["kept"] = {w: {"lines": 0, "bodies": 0} for w in KEPT}
+    placed_at = []                              # what treeindex.gather takes
     with contextlib.closing(ready), contextlib.closing(native):
         for i, (rel, entries, heads, ks) in enumerate(todo):
             dest = os.path.join(src, rel)
             _makedirs(outdir, os.path.dirname(dest) or src)
             body = [f"// jadart tier {tier}, epoch {prog.epoch_name}, dart {prog.dart}",
                     *heads, *(PREAMBLE if dart else ()), ""]
+            above = counted = 0                 # lines in the first `counted` of `body`
             with lifting():             # a file at a time: `progress` is the caller's
                 for k in ks:
                     parts = apart.get(id(k))
@@ -1069,8 +1092,16 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                 if got[j] is None:
                                     got[j] = render(*p)
                         got = _joined(got) if all(got) else render(k)
-                    text, bodies, printed, held, cuts = got
+                    text, bodies, printed, held, cuts, places = got
                     stats["cut_bodies"] += cuts
+                    if index:
+                        above = sum(t.count("\n") + 1 for t in body[counted:]) + above
+                        counted = len(body)
+                        file = "sources/" + rel.replace(os.sep, "/")
+                        placed_at += [
+                            (file, above + line, lines, c.ref, c.name, c.cr, c.note, *s)
+                            for c, (line, lines, *s) in zip(
+                                [k] if isinstance(k, _Code) else class_rows(k), places)]
                     body += (text, "")
                     for w, n in (held or {}).items():
                         for what in ("lines", "bodies"):
@@ -1114,6 +1145,12 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             for imm, name in sorted(selectors.items(), key=lambda kv: kv[1]):
                 fh.write(f"{name}\tselector_offset={imm + origin_element(image)}\t"
                          f"call_site_imm={imm}\n")
+
+    if index:
+        lines = treeindex.text(treeindex.gather(image, fr, hdr, placed_at, sigs))
+        with _writing(outdir, os.path.join(outdir, "index.txt")) as fh:
+            fh.write("\n".join(lines) + "\n")
+        stats["indexed"] = len(lines) - 1
 
     stats["ranges_left_out"], stats["bytes_left_out"] = unknown
     # Rounded down, so that 100.0 is all of it.
@@ -1195,6 +1232,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                  f"in the instruction table printed ({stats['percent']}%)\n")
         fh.write(f"strings     {stats['strings']}\n")
         fh.write(f"selectors   {stats['selectors']}\n")
+        if index:
+            fh.write(f"index       {stats['indexed']} functions, a line for each, in "
+                     f"index.txt\n")
         if signote:
             fh.write(f"signatures  {signote}\n")
 

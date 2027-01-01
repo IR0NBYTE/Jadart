@@ -298,6 +298,21 @@ class Holdings:
         fns = [r for r in obj[2] if fname.get(r)]
         return f"const Closure{{function: &{fname[fns[0]]}}}" if len(fns) == 1 else None
 
+    def type_text(self, ref: int):
+        """The Type at `ref` as Dart writes it, or None where the snapshot does not state
+        all of it."""
+        return self._type_text(ref, 0)
+
+    def type_args(self, ref: int):
+        """The refs of what the Type at `ref` has between its brackets, or None where it
+        has nothing there or the snapshot does not state it."""
+        obj, cid = self._cluster(ref), self.fr.types.get(ref)
+        if obj is None or obj[0] != "TypeCid":
+            return None
+        vectors = [e for e in map(self._elements, obj[2]) if e is not None]
+        return self._own_args(self._tab()["by_cid"].get(cid), cid, vectors[0]
+                              ) if len(vectors) == 1 else None
+
     def _type_text(self, ref: int, depth: int):
         """A Type as Dart writes it: `int`, `String?`, `Map<String, int>`.
 
