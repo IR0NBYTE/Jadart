@@ -466,6 +466,7 @@ def test_one_command_line_reads_the_app_and_nothing_else(client):
 
 
 def test_a_name_given_in_a_shell_shows_in_the_next_answer(tmp_path, monkeypatch):
+    _needs_capstone()
     monkeypatch.setenv("JADART_NOTES", str(tmp_path) + os.sep)
     client = _Client(CLEAN)
     try:
@@ -518,8 +519,8 @@ def test_a_worker_finds_the_notes_from_where_the_server_was_started(
     assert _fresh(["rename", CLEAN, "0x1eebac", "takeOut"])[0] == 0
     client = _Client("--root", root)
     try:
-        said, wrong = client.call("read_function", file=name, function="0x1eebac")
-        assert not wrong and "takeOut^" in said
+        said, wrong = client.call("search", file=name, text="benchWithdraw")
+        assert not wrong and "takeOut^ (BenchAccount.benchWithdraw)" in said
     finally:
         client.close()
 
