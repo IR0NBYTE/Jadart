@@ -264,8 +264,10 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=(),
     """The behaviour report as one JSON-ready document.
 
     `rows` are function_table's Funcs, `classes` maps a pc to its owning class name
-    (range_classes), `sites_of` takes a set of pcs to call_sites' answer, and `va_of`
-    maps a pc to its virtual address or None. `sonames` lists the shared-object names
+    (range_classes), `sites_of` takes a set of pcs to call_sites' answer, or to None
+    where there is no call graph, and `va_of` maps a pc to its virtual address or None.
+    Without a graph the calls of a category and the counts of its callers are None: an
+    empty list and a 0 say that nothing calls it. `sonames` lists the shared-object names
     in the pool with the functions that load them, which `native code` reports beside
     dart:ffi, and `hosts` the hosts the snapshot states (stated_hosts), which `network`
     reports."""
@@ -312,7 +314,7 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=(),
             present.append(row)
             if not f.name:
                 unnamed += 1
-            s = sites.get(pc) or {}
+            s = (sites or {}).get(pc) or {}
             callers = []
             for kind in ("direct", "virtual", "reference"):
                 for c, at in s.get(kind, ()):
@@ -334,6 +336,8 @@ def report(rows, classes: dict, sites_of, data: dict, va_of, sonames=(),
                 callers.sort(key=lambda c: (c["group"] != "app", c["library"],
                                             c["pc_offset"], c["site_pc_offset"] or 0))
                 calls.append({"callee": row, "callers": callers})
+        if sites is None:
+            calls = unplaced = unplaced_named = None
         item = {"id": cat["id"], "title": cat["title"], "about": cat["about"],
                 "present": present, "calls": calls, "unnamed": unnamed,
                 # Callers whose code the snapshot links to no library, so they cannot be

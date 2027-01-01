@@ -11,8 +11,8 @@ import jadart
 from jadart.snapshot import parse_blob
 
 from helpers import (
-    CLEAN, OBF, _ahead_486, _capstone_available, _lift_json, _merged_elf, _merged_macho,
-    _needs_capstone, _skip,
+    CLEAN, OBF, _ahead_486, _capstone_available, _fresh, _lift_json, _merged_elf,
+    _merged_macho, _needs_capstone, _skip,
 )
 
 
@@ -34,6 +34,39 @@ def test_classes_carry_their_library():
     assert "BenchAccount" in names
     assert [k for k in prog.classes if k.name == "BenchAccount"][0].library.startswith(
         "package:flubench_corpus")
+
+
+def test_a_listing_says_whose_each_line_is():
+    rc, out, _err = _fresh(["libraries", CLEAN, "--packages"])
+    rows = out.split("\n")
+    assert rc == 0 and rows[0].startswith("// 323 libraries in 26 packages")
+    assert rows[1] == "// package:flubench_corpus/ declares main, so it is the app's own"
+    assert rows[4].split() == ["6", "2", "package:flubench_corpus/"]
+    assert rows[5].split() == ["1430", "281", "package:flutter/"]
+    doc = json.loads(_fresh(["-j", "libraries", CLEAN, "--packages", "-a"])[1])
+    assert doc["count"] == 4 and doc["packages"][0] == {
+        "package": "package:flubench_corpus/", "libraries": 2, "classes": 6, "app": True}
+    assert not any(p["app"] for p in doc["packages"][1:])
+    # none of the libraries kept declares main: it says so, and marks none
+    out = _fresh(["libraries", CLEAN, "--packages", "-g", "dart:"])[1]
+    assert "none is known as the app's own" in out
+    # the library column of `symbols` and `classes`
+    plain, wide = (_fresh(["symbols", CLEAN, "-f", "benchWithdraw", *v])[1].rstrip("\n")
+                   for v in ([], ["-v"]))
+    assert wide == plain + "   package:flubench_corpus/constructs.dart"
+    plain, wide = (_fresh(["classes", CLEAN, "-f", "BenchAccount", *v])[1]
+                   for v in ([], ["-v"]))
+    assert wide == plain.replace("BenchAccount {", "BenchAccount {  // package:"
+                                                   "flubench_corpus/constructs.dart")
+    # `xrefs string` in any case
+    assert _fresh(["xrefs", CLEAN, "string", "flubench{ASYNC"])[0] == 1
+    rc, out, _err = _fresh(["xrefs", CLEAN, "string", "flubench{ASYNC", "-i"])
+    assert rc == 0 and '"FLUBENCH{async_marker}:"' in out and "benchFetchToken" in out
+    for bad in (["function", "main", "-i"], ["string", "x", "-i", "--exact"]):
+        rc, _out, err = _fresh(["xrefs", CLEAN, *bad])
+        assert rc == 2 and "--ignore-case is only valid" in err
+    # an obfuscated build renames the library and keeps `main`
+    assert "// rid declares main" in _fresh(["libraries", OBF, "--packages"])[1]
 
 
 def test_lift_and_disasm_by_address_name_the_range_as_functions_does():

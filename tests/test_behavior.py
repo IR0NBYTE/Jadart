@@ -4,7 +4,8 @@ import re
 
 import jadart
 
-from helpers import CLEAN, OBF, _capstone_available, _needs_capstone, _skip, _x64_fixture
+from helpers import (CLEAN, CLEAN_X64, OBF, _capstone_available, _needs_capstone, _skip,
+                     _x64_fixture)
 
 
 def test_ffi_trampoline_data_is_not_an_ffi_instance():
@@ -615,6 +616,74 @@ def test_ffi_refuses_a_target_the_lifter_does_not_model(monkeypatch):
         rc = cli.main(["ffi", CLEAN])
     assert rc != 0 and "this snapshot is arm" in err.getvalue(), err.getvalue()
     assert "no literal" not in out.getvalue(), out.getvalue()
+
+
+def _behavior(*argv):
+    """What `jadart behavior` prints for these arguments, which has to succeed."""
+    import contextlib
+    import io
+    from jadart import cli
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        rc = cli.main(["behavior", *argv])
+    assert rc == 0, rc
+    return buf.getvalue()
+
+
+def test_behavior_without_a_call_graph_does_not_say_that_nothing_calls():
+    # With no capstone there is no call graph. Every category said "no call or reference
+    # from outside Dart, Flutter and its own libraries" all the same, the one the app
+    # calls too, and `calls` was an empty list: nobody had looked (#784).
+    import json
+    from unittest import mock
+    from jadart.disasm import MissingDisassembler
+    with mock.patch("jadart.callgraph.call_sites",
+                    side_effect=MissingDisassembler("no capstone")):
+        text, doc = _behavior(CLEAN), json.loads(_behavior(CLEAN, "-j"))
+    assert "no call or reference" not in text, text
+    unknown = "  who calls them is not known here: there is no call graph\n"
+    present = [c for c in doc["categories"] if c["present"]]
+    assert len(present) == 6 and text.count(unknown) == 6, text
+    assert "// no call graph, so no callers are listed: " in text
+    for c in doc["categories"]:
+        assert c["calls"] is None, c["id"]
+        assert c["callers_without_library"] is None, c["id"]
+        assert c["callers_without_library_named"] is None, c["id"]
+
+
+def test_behavior_without_code_to_read_lists_hosts_and_objects_and_not_their_users():
+    # Who loads a string is read off the instructions too. Where they cannot be read, a
+    # host said "no function loads this slot by itself", and a shared object in the pool
+    # ended the command. The fixtures state no host and name no library, so one is put in
+    # for the host, and two strings of the app stand in for the libraries.
+    import json
+    from unittest import mock
+    from jadart import cli
+    from jadart.disasm import UnsupportedArch
+
+    def one_host(_fr, _held, offset_of):
+        return [{"host": "api.example.com", "strings": [
+            {"value": "https://api.example.com/v1",
+             "held_by": [{"pool_offset": offset_of(5), "constant": None}]}]}]
+
+    for path in (CLEAN, CLEAN_X64):
+        with mock.patch("jadart.disasm.pool_xrefs",
+                        side_effect=UnsupportedArch("no decoder here")), \
+                mock.patch("jadart.behavior.stated_hosts", one_host), \
+                mock.patch.object(cli, "_soname_re",
+                                  lambda: re.compile(r'^"FLUBENCH')):
+            text, doc = _behavior(path), json.loads(_behavior(path, "-j"))
+        cats = {c["id"]: c for c in doc["categories"]}
+        objects = cats["native"]["shared_objects"]
+        assert objects and all(o["referenced_by"] is None for o in objects), objects[:2]
+        (host,) = cats["network"]["hosts"]
+        assert host["strings"][0]["held_by"][0]["referenced_by"] is None, host
+        assert "no function loads this slot" not in text, text
+        assert text.count("which functions load this slot is not known here\n") == 1
+        assert text.count("which functions load the name is not known here\n") == \
+            len(objects)
+        assert "// the hosts and the shared objects are listed without the functions " \
+            "that load" in text
 
 
 def test_behavior_gives_the_address_of_a_call_on_x86_64():

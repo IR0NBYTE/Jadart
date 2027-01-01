@@ -53,8 +53,8 @@ the user is a bug.
 ## Code
 
 - `jadart/` uses the standard library only, with capstone as the one optional
-  dependency. Nothing in it uses the network or starts a process. Scripts in `tools/`
-  may fetch over HTTP.
+  dependency. Nothing in it uses the network or runs a program other than itself.
+  Scripts in `tools/` may fetch over HTTP.
 - Cite the source for anything taken from the Dart VM: file and line in `dart-lang/sdk`,
   such as `app_snapshot.cc:9391`. Keep citations when you move code.
 - A comment says why the code is the way it is. If the code is clear, write none.

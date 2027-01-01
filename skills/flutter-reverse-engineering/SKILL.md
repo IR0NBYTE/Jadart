@@ -23,6 +23,12 @@ If `jadart` is not on PATH, say so and stop rather than guessing at an install: 
 package is worse than no tool. The examples throughout run as written on the test app the
 repository ships (`tests/fixtures/`), so you can repeat any of them.
 
+`jadart mcp app.apk` gives the same answers as tools of the Model Context Protocol. It is
+the better way in when you have no shell, or many questions about one app, which stays
+loaded. There `lift` is the tool `read_function`, `decompile` is `read_class` with
+`bodies`, `selectors` is `dispatch`, and any other command below goes to the tool `jadart`
+without its file.
+
 ## Scope
 
 Use this on software you own or are authorised to examine, for analysis and reporting:

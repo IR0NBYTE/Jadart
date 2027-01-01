@@ -6,8 +6,8 @@ input is treated as hostile.
 ## What a crafted input must not do
 
 - Execute code, or make Jadart load a file the user did not name.
-- Write outside the directory given to `export -o`, the file given to `signatures -o` or
-  the socket given to `serve --socket`.
+- Write outside the directory given to `export -o` or `mcp --out`, the file given to
+  `signatures -o` or the socket given to `serve --socket`.
 - Use memory or disk without bound.
 - Parse without an error and give a structurally wrong result.
 
@@ -20,6 +20,9 @@ input is treated as hostile.
 - `export` removes `.` and `..` from every library URL before using it as a path. A path
   is limited to 16 directories, 120 bytes a component and about 400 bytes in all, and
   no file is written over another, also on a file system that ignores case.
+- `mcp` opens the files on its command line and those under `--root`, as told by where a
+  path leads once its links are followed. It writes new files under `--out`, and none
+  without it.
 - An ELF or Mach-O whose tables come to more bytes than the file holds exits 2.
 - A stripped binary with more than two snapshot magics exits 2 before any is parsed.
 - A features string longer than 4096 bytes exits 2.

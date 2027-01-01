@@ -34,7 +34,7 @@ EXIT_INTERNAL = 3    # a bug in jadart, not a problem with the input
 _COMMANDS = ("info", "libraries", "classes", "disasm", "lift", "decompile",
              "selectors", "strings", "constants", "verify", "export", "xrefs",
              "signatures",
-             "functions", "ffi", "symbols", "hook", "serve", "diff", "behavior")
+             "functions", "ffi", "symbols", "hook", "serve", "diff", "behavior", "mcp")
 
 #: The bounds of `xrefs --graph`, kept here for the help text; graph.py holds them.
 _GRAPH_MAX_DEPTH, _GRAPH_NODES, _GRAPH_EDGES = 6, 200, 5
@@ -279,7 +279,8 @@ def cmd_classes(args) -> int:
         print(comment("// " + note.lstrip("; ")))
     print(comment(f"// {len(ucs)} named classes, {nmembers} members, "
                   f"{len(prog.strings)} strings recovered") + "\n")
-    print(emit_tier0(prog, name_filter=args.filter))
+    print(emit_tier0(prog, name_filter=args.filter,
+                     libraries=getattr(args, "verbose", False)))
     return EXIT_OK
 
 
@@ -366,6 +367,25 @@ def cmd_export(args) -> int:
     return EXIT_OK
 
 
+def _packages(rows, main: str) -> list:
+    """The libraries `rows` ((url, classes)) by package, the app's own first and then the
+    ones with the most classes. A library outside a package stands for itself. `main` is
+    the library that declares the app's `main` (Program.app_library)."""
+    def package(url):
+        head, slash, _path = url.partition("/")
+        return head + slash if slash and url.startswith("package:") else url
+    out: dict = {}
+    for url, ks in rows:
+        p = out.setdefault(package(url), {"package": package(url), "libraries": 0,
+                                          "classes": 0, "app": False})
+        p["libraries"] += 1
+        p["classes"] += len(ks)
+    if package(main) in out:
+        out[package(main)]["app"] = True
+    return sorted(out.values(),
+                  key=lambda p: (not p["app"], -p["classes"], p["package"]))
+
+
 def cmd_libraries(args) -> int:
     """Which libraries the snapshot was built from, and how many classes each declares.
 
@@ -387,7 +407,12 @@ def cmd_libraries(args) -> int:
         # a url is printed escaped (#74), so a pattern matches as typed or escaped alike
         from .fill import visible
         rows = [(u, k) for u, k in rows if args.grep in u or visible(args.grep) in u]
+    packages = _packages(rows, prog.app_library()) if args.packages else None
     if getattr(args, "json", False):
+        if packages is not None:
+            return emit({"ok": True, "epoch": prog.epoch_name, "dart": prog.dart,
+                         "count": len(packages), "packages": packages},
+                        EXIT_OK if rows else EXIT_MISS)
         return emit({"ok": True, "epoch": prog.epoch_name, "dart": prog.dart,
                      "libraries": [{"url": u, "classes": len(ks),
                                     "names": sorted(k.name for k in ks if k.name)}
@@ -395,6 +420,17 @@ def cmd_libraries(args) -> int:
     if not rows:
         print("jadart: no libraries matched", file=sys.stderr)
         return EXIT_MISS
+    if packages is not None:
+        own = [p["package"] for p in packages if p["app"]]
+        print(comment(f"// {len(rows)} libraries in {len(packages)} packages  "
+                      f"(epoch {prog.epoch_name}, dart {prog.dart})"))
+        print(comment(f"// {own[0]} declares main, so it is the app's own\n" if own else
+                      "// no package of these declares main, so none is known as the "
+                      "app's own\n"))
+        print(heading(f"{'classes':>7} {'libraries':>9}  package"))
+        for p in packages:
+            print(f"{p['classes']:>7} {p['libraries']:>9}  {p['package']}")
+        return EXIT_OK
     print(comment(f"// {len(rows)} libraries  (epoch {prog.epoch_name}, dart {prog.dart})\n"))
     for url, ks in rows:
         print(f"{len(ks):5d}  {url}")
@@ -1499,7 +1535,9 @@ def cmd_symbols(args) -> int:
         entry = ("?" if s.entry_offset is None else
                  f"+0x{s.entry_offset:x}" if s.entry_offset else "")
         name = interop._shown_name(s) if s.name else dim("(anonymous)")
-        print(f"0x{s.va:<10x} 0x{s.file_offset:<8x} {s.size:>7} {entry:>6}  {name}")
+        lib = (f"   {interop._shown(s.library)}"
+               if getattr(args, "verbose", False) and s.library else "")
+        print(f"0x{s.va:<10x} 0x{s.file_offset:<8x} {s.size:>7} {entry:>6}  {name}{lib}")
     if args.limit > 0 and len(rows) > args.limit:
         print(dim(f"... {len(rows) - args.limit} more (raise with -n, or -n 0 for all)"))
     return EXIT_OK
@@ -2257,59 +2295,62 @@ def cmd_behavior(args) -> int:
     arch = getattr(image, "arch", None)
     pool = build_pool_map(fr, arch, image)
     sos = {off: lab for off, lab in pool.items() if _soname_re().search(lab)}
-    refs = pool_xrefs(image, sos) if sos else {}
-    sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
-                "pool_offset": off,
-                "referenced_by": [{"name": qualified(classes.get(cr.pc_offset, ""),
-                                                     names.get(cr.pc_offset, ("",))[0]),
-                                   "library": libs.get(cr.pc_offset, ""),
-                                   "pc_offset": cr.pc_offset,
-                                   "va": va_of(image, cr.pc_offset)}
-                                  for cr in sorted(refs.get(off, ()),
-                                                   key=lambda c: c.pc_offset)]}
-                  for off in sorted(sos)]
 
-    def loaders(off_refs):
+    # Code may be impossible to read here: capstone is an optional extra, and not every
+    # architecture has a decoder. Who loads or calls what is then None, which is printed
+    # as not known. An empty list says that nothing does.
+    load_error = None
+
+    def loads_of(slots):
+        nonlocal load_error
+        try:
+            return pool_xrefs(image, slots) if slots else {}
+        except JadartError as e:
+            load_error = e
+            return None
+
+    def loaders(refs, off):
+        if refs is None:
+            return None
         return [{"name": qualified(classes.get(cr.pc_offset, ""),
                                    names.get(cr.pc_offset, ("",))[0]),
                  "library": libs.get(cr.pc_offset, ""), "pc_offset": cr.pc_offset,
                  "va": va_of(image, cr.pc_offset)}
-                for cr in sorted(off_refs, key=lambda c: c.pc_offset)]
+                for cr in sorted(refs.get(off, ()), key=lambda c: c.pc_offset)]
+
+    refs = loads_of(sos)
+    sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
+                "pool_offset": off, "referenced_by": loaders(refs, off)}
+               for off in sorted(sos)]
 
     # The hosts the snapshot states, with the functions that load each string, or the
     # constant it is in.
     hosts = stated_hosts(fr, pool.held, lambda i: pool_byte_offset(i, arch))
     slots = {h["pool_offset"] for row in hosts for st in row["strings"]
              for h in st["held_by"]}
-    try:
-        loads = pool_xrefs(image, slots) if slots else {}
-    except JadartError as e:
-        # No code is read on this target, so the hosts are listed without their users.
-        loads, host_error = {}, e
-    else:
-        host_error = None
+    loads = loads_of(slots)
     for row in hosts:
         for st in row["strings"]:
             for h in st["held_by"]:
-                h["referenced_by"] = loaders(loads.get(h["pool_offset"], ()))
+                h["referenced_by"] = loaders(loads, h["pool_offset"])
 
     def sites_of(pcs):
         nonlocal graph_error
         if graph_error is not None:
-            return {}
+            return None
         try:
             return call_sites(image, fr, pcs)
         except (MissingDisassembler, UnsupportedArch) as e:
             graph_error = e
-            return {}
+            return None
 
     from .disasm import MissingDisassembler, UnsupportedArch
     doc = report(rows, classes, sites_of, load(), lambda pc: va_of(image, pc), sonames,
                  hosts)
     notes = list(notes)
-    if host_error is not None and hosts:
-        notes.append(f"the hosts are listed without the functions that load them: "
-                     f"{host_error}")
+    if load_error is not None:
+        notes.append(f"the hosts and the shared objects are listed without the functions "
+                     f"that load them: {load_error}")
     if graph_error is not None:
         notes.append(f"no call graph, so no callers are listed: {graph_error}")
     notes += doc.pop("notes")
@@ -2354,11 +2395,13 @@ def cmd_behavior(args) -> int:
                     print(f"      {addr_label(image, r['pc_offset']):<9} {label(r)}")
         for so in sos_here:
             print(f"  {so['library']}" + dim(f"   pool_0x{so['pool_offset']:x}"))
-            for r in so["referenced_by"]:
+            for r in so["referenced_by"] or ():
                 print(f"      {addr_label(image, r['pc_offset']):<9} {label(r)}"
                       + (dim(f"  {r['library']}") if r["library"] else ""))
+            if so["referenced_by"] is None:
+                print(dim("      which functions load the name is not known here"))
         groups = {"app": "app", "package": "other packages", "unknown": "callers"}
-        for call in c["calls"]:
+        for call in c["calls"] or ():
             r = call["callee"]
             print(f"  {heading(label(r))}  {addr_label(image, r['pc_offset'])}")
             last = None
@@ -2373,7 +2416,9 @@ def cmd_behavior(args) -> int:
                         "reference": f"loads a reference at {at}"}[k["kind"]]
                 print(f"      {addr_label(image, k['pc_offset']):<9} {label(k)}  "
                       + dim(f"{k['library']}  {what}"))
-        if not c["calls"]:
+        if c["calls"] is None:
+            print(dim("  who calls them is not known here: there is no call graph"))
+        elif not c["calls"]:
             print(dim("  no call or reference from outside Dart, Flutter and its own "
                       "libraries"))
         if hosts_here:
@@ -2393,10 +2438,13 @@ def cmd_behavior(args) -> int:
                     if h["constant"] is not None:
                         where = f"inside {h['constant']}  {where}"
                     print(f"      {shown}" + dim(where))
-                    for r in h["referenced_by"]:
+                    for r in h["referenced_by"] or ():
                         print(f"        {addr_label(image, r['pc_offset']):<9} {label(r)}"
                               + (dim(f"  {r['library']}") if r["library"] else ""))
-                    if not h["referenced_by"]:
+                    if h["referenced_by"] is None:
+                        print(dim("        which functions load this slot is not known "
+                                  "here"))
+                    elif not h["referenced_by"]:
                         print(dim("        no function loads this slot by itself"))
         if c["callers_without_library"]:
             n, named = c["callers_without_library"], c["callers_without_library_named"]
@@ -2448,7 +2496,7 @@ def _xrefs_exact(args, kind, legacy):
     return getattr(args, "exact", False) if kind == "string" and not legacy else None
 
 
-def _xrefs_pool_matches(pool, kind, needle, exact=False):
+def _xrefs_pool_matches(pool, kind, needle, exact=False, fold=False):
     if kind == "pool":
         try:
             addr = int(needle, 0)
@@ -2473,6 +2521,10 @@ def _xrefs_pool_matches(pool, kind, needle, exact=False):
                 },
                 None,
             )
+        if fold:
+            spellings = {n.lower() for n in spellings}
+            return ({off: lab for off, lab in pool.items()
+                     if any(n in lab.lower() for n in spellings)}, None)
         return (
             {off: lab for off, lab in pool.items() if any(n in lab for n in spellings)},
             None,
@@ -2652,6 +2704,7 @@ def cmd_xrefs(args) -> int:
 
     kinds = ("string", "pool", "function", "field")
     exact = getattr(args, "exact", False)
+    fold = getattr(args, "ignore_case", False)
     class_name = getattr(args, "class_name", None)
 
     if (getattr(args, "graph", False) or getattr(args, "dot", False)
@@ -2687,6 +2740,10 @@ def cmd_xrefs(args) -> int:
             return _xrefs_usage(
                 args, "--exact is only valid with xrefs kind string"
             )
+        if fold and (exact or kind != "string"):
+            return _xrefs_usage(
+                args, "--ignore-case is only valid with xrefs kind string, without "
+                      "--exact")
         if class_name and kind in ("function", "field"):
             return _xrefs_usage(
                 args, f"--class is not supported for {kind} xrefs"
@@ -2718,7 +2775,7 @@ def cmd_xrefs(args) -> int:
     pool = build_pool_map(fr, getattr(image, "arch", None), image)
 
     try:
-        matches, addr = _xrefs_pool_matches(pool, kind, needle, exact)
+        matches, addr = _xrefs_pool_matches(pool, kind, needle, exact, fold)
     except ValueError as e:
         return _xrefs_usage(args, str(e))
 
@@ -2740,6 +2797,7 @@ def cmd_xrefs(args) -> int:
             # `strings` lists every string of the snapshot, the pool holds only the
             # ones code loads by itself. Say which of the two the miss is.
             is_hit = ((lambda v: v == needle) if exact
+                      else (lambda v: needle.lower() in v.lower()) if fold
                       else (lambda v: needle in v))
             try:
                 # The list `strings` prints, read the way it reads it.
@@ -2880,8 +2938,8 @@ def _xrefs_unloaded_note(n, alone):
 
 
 #: The commands a server does not answer. `export` writes a tree to a path that is
-#: relative to the caller's directory; `serve` is the server.
-_UNSERVED = ("export", "serve")
+#: relative to the caller's directory; `serve` and `mcp` are the servers.
+_UNSERVED = ("export", "serve", "mcp")
 
 
 def _servable(args) -> bool:
@@ -2900,7 +2958,6 @@ def _answer(parser, argv, src, color, room):
     run the command. Tier 3 prints a body flat when its recursion runs out, and the
     server stands a few frames deeper, so the recursion limit moves by the difference
     and the output is the same."""
-    from .serve import headroom
     _JSON[0] = False                  # a line refused here is the client's to refuse
     try:
         asked = parser.parse_args(argv)
@@ -2908,6 +2965,13 @@ def _answer(parser, argv, src, color, room):
         return None                   # the client parsed it first, so not its line
     if not _servable(asked):
         return None
+    return _run_with(asked, src, color, room)
+
+
+def _run_with(asked, src, color, room, say_member=True):
+    """`_run` in a server, with the colours of the process that asked and as many calls
+    left as it had (`_answer`)."""
+    from .serve import headroom
     console.force(*color)
     _JSON[0] = bool(getattr(asked, "json", False))
     limit = sys.getrecursionlimit()
@@ -2915,7 +2979,7 @@ def _answer(parser, argv, src, color, room):
         # One more than the difference: `_run` is called from here, and from `main`
         # in the client, where `_ask_server` measured one call below `main`.
         sys.setrecursionlimit(limit + room - headroom() + 1)
-        return _run(asked, src)
+        return _run(asked, src, say_member)
     finally:
         sys.setrecursionlimit(limit)
 
@@ -2928,6 +2992,16 @@ def cmd_serve(args) -> int:
         return serve(args.libapp, args.socket, args.idle,
                      lambda argv, src, color, room: _answer(parser, argv, src,
                                                             color, room))
+    except JadartError as e:
+        return _fail(e)
+
+
+def cmd_mcp(args) -> int:
+    """Answer a client of the Model Context Protocol on stdin and stdout until it
+    leaves."""
+    from .mcp import serve
+    try:
+        return serve(args.files, args.root, args.out, args.timeout, args.max_open)
     except JadartError as e:
         return _fail(e)
 
@@ -3174,12 +3248,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-g", "--grep", metavar="STR", help="keep only matching urls")
     p.add_argument("-a", "--app", action="store_true",
                    help="hide dart: and package:flutter libraries")
+    p.add_argument("--packages", action="store_true",
+                   help="one line for each package instead of each library, the app's "
+                        "own first: the one whose library declares main")
     p.set_defaults(func=cmd_libraries)
 
     p = _add(sub, common, "classes", "Tier 0 class and member skeleton")
     p.add_argument("-f", "--filter", metavar="STR", help="keep only matching names")
     p.add_argument("-l", "--library", metavar="URL",
                    help="keep only classes declared in a matching library")
+    p.add_argument("-v", "--verbose", action="store_true", help="show the owning library")
     _add_sigs(p)
     p.set_defaults(func=cmd_classes)
 
@@ -3269,6 +3347,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "reference builds recovered, each with its witnesses")
     p.add_argument("-n", "--limit", type=int, default=200, metavar="N",
                    help="show at most N (default 200; 0 for all)")
+    p.add_argument("-v", "--verbose", action="store_true", help="show the owning library")
     _add_sigs(p)
     p.set_defaults(func=cmd_symbols)
 
@@ -3385,6 +3464,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="for string, match the pool entry exactly",
     )
+    p.add_argument("-i", "--ignore-case", action="store_true",
+                   help="for string, do not tell upper from lower case")
     p.add_argument(
         "--class",
         dest="class_name",
@@ -3449,6 +3530,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--idle", type=_minutes, default=30.0, metavar="MINUTES",
                    help="stop after this long with no request (default 30, 0 never)")
     p.set_defaults(func=cmd_serve)
+
+    what = "answer an agent's questions over the Model Context Protocol (stdin, stdout)"
+    p = sub.add_parser("mcp", parents=[common], help=what, description=what)
+    p.add_argument("files", nargs="*", metavar="<libapp.so>",
+                   help="the apps to answer about: an APK, an IPA, a directory, "
+                        "libapp.so or the iOS App binary. No other app is opened, "
+                        "but for those under --root")
+    p.add_argument("--root", metavar="DIR",
+                   help="answer about any app under DIR as well, named by its path in it")
+    p.add_argument("--out", metavar="DIR",
+                   help="let the client write there: an export of an app, or the output "
+                        "of a command, always under a new name. Without it nothing is "
+                        "written")
+    p.add_argument("--timeout", type=_seconds, default=300.0, metavar="SECONDS",
+                   help="give up on a question after this long (default 300)")
+    p.add_argument("--max-open", type=_jobs, default=2, metavar="N",
+                   help="keep at most N apps loaded, each in a process of its own "
+                        "(default 2)")
+    p.set_defaults(func=cmd_mcp)
 
     return ap
 
@@ -3676,9 +3776,10 @@ def _ask_server(args, argv, src):
     return code
 
 
-def _run(args, src=None) -> int:
+def _run(args, src=None, say_member=True) -> int:
     """Run one parsed command and return its exit code: `main` for a process answering
-    for itself, and `jadart serve` for each command line it is sent."""
+    for itself, and a server for each command line it is sent. `say_member` is off where
+    the reader has been told which member of the container is read."""
     if src is not None:
         if src.member:
             from .fill import visible
@@ -3686,9 +3787,10 @@ def _run(args, src=None) -> int:
             inner = f"{shown(src.inner)} in " if src.inner else ""
             # The path in the archive: an APK can hold one library per ABI, and which
             # one was read decides every address printed.
-            print(comment(f"// {shown(src.member)} from {inner}"
-                          f"{visible(os.path.basename(src.origin), backslash=False)}"),
-                  file=sys.stderr)
+            if say_member:
+                print(comment(f"// {shown(src.member)} from {inner}"
+                              f"{visible(os.path.basename(src.origin), backslash=False)}"),
+                      file=sys.stderr)
             # Keep the container itself: `export` unpacks the assets and the Android side
             # out of it, and the Source carries only the member it read.
             args.container = src.origin
