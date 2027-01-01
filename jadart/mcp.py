@@ -43,6 +43,7 @@ from .mcpfiles import App, Files, noted
 from .mcptools import (COMMON, INSTRUCTIONS, MAX_PAGE, PAGE, PROMPTS, TOOLS, WARM, Refused,
                        Said, pages)
 from .mcpworker import MAX_TEXT, Worker
+from .pattern import alternatives
 
 #: The revisions of the protocol that open with a handshake, oldest first, and the one
 #: where each request says which revision it is in.
@@ -352,8 +353,15 @@ def page(said: Said, a: dict, narrow: bool = False) -> tuple:
     what = "line" if len(lines) == 1 else "lines"
     find, among = a.get("grep"), ""
     if find:
-        among = f" with {printable(find)[:80]!r} in, of {len(lines):,}"
-        lines = [f"{n}: {x}" for n, x in enumerate(lines, 1) if find.lower() in x.lower()]
+        every = len(lines)
+        for texts in ([find], alternatives(find)):
+            kept = [f"{n}: {x}" for n, x in enumerate(lines, 1)
+                    if any(t.lower() in x.lower() for t in texts)]
+            if kept or not texts:
+                break
+        named = " or ".join(repr(printable(t)[:80]) for t in texts or [find])
+        among = f" with {named[:400]} in, of {every:,}"
+        lines = kept
         what = "line" if len(lines) == 1 else "lines"
     if narrow:
         lines = [x if len(x) <= WIDE else

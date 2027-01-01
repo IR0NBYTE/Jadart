@@ -20,9 +20,11 @@ grep 'FLUBENCH': 2 hits
   FLUBENCH{str_literal_compare}
 ```
 
-`-g` matches as typed, not as a regex. `--exact` on `xrefs` later matches the whole pool
-entry. `-p` prints one string per line for piping, with any line-breaking or
-text-reordering character escaped. Without `-g` you get an overview of the string pool,
+`-g` takes the text as typed. Where no string has it, it is read as a regular expression
+and the answer says so: `-i -g 'login|token'`. Without `-i` case counts, and a search that
+finds nothing says how much there is in another case. `--exact` on `xrefs` later matches
+the whole pool entry. `-p` prints one string per line for piping, with any line-breaking
+or text-reordering character escaped. Without `-g` you get an overview of the string pool,
 which on a real app is tens of thousands of lines, so always filter.
 
 ## Find the code that loads it

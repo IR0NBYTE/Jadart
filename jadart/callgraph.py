@@ -1266,7 +1266,7 @@ class Use(NamedTuple):
 
 
 def users(image, fr, patterns, depth: int = 0, matched: dict = None,
-          given: dict = None) -> tuple:
+          given: dict = None, read: list = None) -> tuple:
     """({pc: [[Use, ...] for each pattern]} of the functions that use every one of
     `patterns`, [how many use each]), for `functions --uses`.
 
@@ -1276,13 +1276,15 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None,
     a function uses what the functions it calls or refers to use, up to that many steps
     away, and its uses are the nearest ones. `given` is what a reader named, pc -> name
     (notes.py): a function is found by that as well, and the use still says the name the
-    binary has, or the address.
+    binary has, or the address. A pattern nothing used has in it as typed is read as a
+    regular expression (pattern.py), and then goes into `read`.
 
     What a call through the dispatch table or a register may reach is not followed: that
     would give a function the uses of every override of a selector it calls. So a function
     can use a thing and be missing here, and one that is here holds the instruction."""
     from .disasm import build_pool_map, pool_xrefs, sub_label
     from .fill import printable, quoted
+    from .pattern import expression
     given = given or {}
     idx = _graph(image, fr, None, None)
     pool = build_pool_map(fr, getattr(image, "arch", None), image)
@@ -1295,12 +1297,9 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None,
     calls = {t: [c for c in cs if (c, t) not in idx.pool]
              for t, cs in idx.callers.items()}
     refers = {t: sorted({c for c, _at in at}) for t, at in idx.pool_refs.items()}
-    out, count = None, []
-    for pattern in patterns:
-        want = {p.lower() for p in (pattern, printable(pattern), quoted(pattern)[1:-1])}
 
-        def has(text):
-            return any(w in text.lower() for w in want)
+    def using(has) -> dict:
+        """pc -> the uses of what `has` holds for the text of."""
         found: dict = {}
         # A slot that holds a Function is read below, by the function's own name.
         hits = {off: lab for off, lab in labels.items()
@@ -1316,6 +1315,17 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None,
                 for kind, by in (("calls", calls), ("refers to", refers)):
                     for c in by.get(t, ()):
                         found.setdefault(c, []).append(Use(kind, nm, t))
+        return found
+
+    out, count = None, []
+    for pattern in patterns:
+        want = {p.lower() for p in (pattern, printable(pattern), quoted(pattern)[1:-1])}
+        found = using(lambda text: any(w in text.lower() for w in want))
+        rx = expression(pattern, fold=True) if not found else None
+        if rx is not None:
+            found = using(rx.search)
+            if found and read is not None:
+                read.append(pattern)
         near = sorted(found)
         for _ in range(depth):
             reached: dict = {}

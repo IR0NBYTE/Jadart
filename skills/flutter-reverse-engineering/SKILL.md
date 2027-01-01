@@ -125,7 +125,7 @@ jadart info app.apk        # is it Flutter/Dart AOT; which Dart/Flutter release;
 jadart verify app.apk      # byte-exact gates: did the parse really work
 jadart libraries -a app.apk    # the app's own packages, framework hidden
 jadart behavior app.apk --budget 8000    # network, crypto, files... and who calls them
-jadart strings app.apk -g <a label or domain you expect>
+jadart strings app.apk -i -g "login|token|<a label you expect>"
 jadart context app.apk <a function any of these named>
 ```
 

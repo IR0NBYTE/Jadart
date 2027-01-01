@@ -24,6 +24,7 @@ from . import console
 from .errors import InputError, JadartError
 from .console import bold, comment, dim, error, heading
 from .fill import shown_path
+from .pattern import READ_AS, expression, having, in_another_case
 from .snapshot import parse_libapp, walk_isolate
 
 EXIT_OK = 0
@@ -245,8 +246,27 @@ def cmd_info(args) -> int:
     return EXIT_OK
 
 
+def _read_as(pattern: bool) -> dict:
+    """What a `-j` document says of a filter that was read as a regular expression."""
+    return {"read_as": READ_AS} if pattern else {}
+
+
+def _matched(n: int, pattern: bool) -> str:
+    """How many rows a filter left, and how it was read where not as the text it is."""
+    return f"{n} match the filter" + (
+        f", read as a {READ_AS}: nothing has it in it as typed" if pattern else "")
+
+
+def _instead(cased: int, *others) -> str:
+    """What is said of a filter that left nothing: how many rows have it in another case,
+    and `others`, (how many, what they are, the option that finds them)."""
+    said = [(cased, "in another case", "-i"), *others]
+    return "".join(f"; {n} {what} ({option})" for n, what, option in said if n)
+
+
 def cmd_classes(args) -> int:
     """Tier 0: the recovered class and member skeleton."""
+    from .budget import shell_word
     from .program import build_program, recover_program, emit_tier0
     note = None
     try:
@@ -278,14 +298,24 @@ def cmd_classes(args) -> int:
         # A copy with fewer classes, not the program with some removed: a session hands
         # the same program to the next command (#352).
         from dataclasses import replace
-        keep = {k.name for k in prog.classes if args.library in k.library}
-        prog = replace(prog, classes=[k for k in prog.classes if k.name in keep])
+        prog = replace(prog, classes=[k for k in prog.classes
+                                      if args.library in k.library])
     ucs = prog.user_classes()
     nmembers = sum(len(k.members) for k in ucs)
+    fold = args.ignore_case
+
+    def names(k) -> list:
+        """What -f looks in: the name of a class and those of its members. The document
+        of `-j` is asked for classes by their own name."""
+        if getattr(args, "json", False):
+            return [k.name or ""]
+        return [k.name, *(m.name for m in k.members), *(
+            given.record_of(m.ref).get("given", "") for m in k.members if given)]
+    shown, pattern = (having(ucs, args.filter, names, fold) if args.filter
+                      else (ucs, False))
     if getattr(args, "json", False):
-        keep = [k for k in ucs if not args.filter or args.filter in (k.name or "")]
         return emit({"ok": True, "epoch": prog.epoch_name, "dart": prog.dart,
-                     "count": len(keep),
+                     "count": len(shown), **_read_as(pattern),
                      **({"notes": [note.lstrip("; ")]} if note else {}),
                      "classes": [{"name": k.name, "superclass": k.super_name,
                                   "library": k.library,
@@ -293,15 +323,25 @@ def cmd_classes(args) -> int:
                                   "members": [
                                       {"name": m.name, "kind": m.kind, **(
                                           given.record_of(m.ref) if given else {})}
-                                      for m in k.members]} for k in keep]})
+                                      for m in k.members]} for k in shown]})
     print(comment(f"// jadart Tier 0 skeleton  "
                   f"(epoch {prog.epoch_name}, dart {prog.dart})"))
     if note:
         print(comment("// " + note.lstrip("; ")))
     print(comment(f"// {len(ucs)} named classes, {nmembers} members, "
-                  f"{len(prog.strings)} strings recovered") + "\n")
-    print(emit_tier0(prog, name_filter=args.filter,
-                     libraries=getattr(args, "verbose", False), given=given))
+                  f"{len(prog.strings)} strings recovered"))
+    if args.filter and (pattern or not shown):
+        # An empty list reads as "the app has none": say where there may be one.
+        said = "" if shown else _instead(
+            0 if fold else in_another_case(ucs, args.filter, names),
+            (sum(args.filter in k.library for k in ucs),
+             "in a library with it in its url", f"-l {shell_word(args.filter)}"))
+        print(comment("// " + _matched(len(shown), pattern) + said))
+    print()
+    if args.filter:
+        from dataclasses import replace
+        prog = replace(prog, classes=shown)
+    print(emit_tier0(prog, libraries=getattr(args, "verbose", False), given=given))
     return EXIT_OK
 
 
@@ -427,26 +467,35 @@ def cmd_libraries(args) -> int:
         return _fail(e)
     libs = prog.libraries()
     rows = sorted(libs.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    pattern = False
     if args.app:
         from .export import is_framework
         rows = [(u, k) for u, k in rows if not is_framework(u)]
     if args.grep:
         # a url is printed escaped (#74), so a pattern matches as typed or escaped alike
         from .fill import visible
-        rows = [(u, k) for u, k in rows if args.grep in u or visible(args.grep) in u]
+        rows, pattern = having(rows, args.grep, lambda row: (row[0], visible(row[0])),
+                               args.ignore_case)
     packages = _packages(rows, prog.app_library()) if args.packages else None
     if getattr(args, "json", False):
         if packages is not None:
             return emit({"ok": True, "epoch": prog.epoch_name, "dart": prog.dart,
-                         "count": len(packages), "packages": packages},
+                         "count": len(packages), **_read_as(pattern),
+                         "packages": packages},
                         EXIT_OK if rows else EXIT_MISS)
         return emit({"ok": True, "epoch": prog.epoch_name, "dart": prog.dart,
+                     **_read_as(pattern),
                      "libraries": [{"url": u, "classes": len(ks),
                                     "names": sorted(k.name for k in ks if k.name)}
                                    for u, ks in rows]}, EXIT_OK if rows else EXIT_MISS)
     if not rows:
-        print("jadart: no libraries matched", file=sys.stderr)
+        cased = 0 if args.ignore_case or not args.grep else in_another_case(
+            libs, args.grep, lambda url: (url,))
+        print("jadart: no libraries matched" + _instead(cased), file=sys.stderr)
         return EXIT_MISS
+    if pattern:
+        print(comment(f"// {args.grep!r} read as a {READ_AS}: no url has it in it as "
+                      "typed"))
     if packages is not None:
         own = [p["package"] for p in packages if p["app"]]
         print(comment(f"// {len(rows)} libraries in {len(packages)} packages  "
@@ -994,15 +1043,28 @@ def _xrefs_graph(args) -> int:
 
 
 def cmd_decompile(args) -> int:
-    """One class: its Tier 0 header with each method body at the chosen tier."""
-    from .program import decompile_class, SeveralClasses
+    """One class: its Tier 0 header with each method body at the chosen tier. Or a
+    source file, by its url or the end of its path: each class it declares."""
+    from .program import SeveralClasses, decompile_class, decompile_library, \
+        libraries_named
+    how = {"structured": args.tier >= 2, "tier": args.tier,
+           "sigs": getattr(args, "sigs", None),
+           "sigs_any_release": getattr(args, "sigs_any_release", False),
+           "notes": _NOTES[0]}
     try:
-        out = decompile_class(args.libapp, args.klass,
-                              structured=args.tier >= 2, tier=args.tier,
-                              sigs=getattr(args, "sigs", None),
-                              sigs_any_release=getattr(args, "sigs_any_release",
-                                                       False),
-                              library=args.library, notes=_NOTES[0])
+        out = decompile_class(args.libapp, args.klass, library=args.library, **how)
+        if out is None and not args.library:
+            urls = libraries_named(args.libapp, args.klass)
+            if len(urls) > 1:
+                why = f"{args.klass!r} ends the path of {len(urls)} source files: " \
+                      + ", ".join(urls)
+                if getattr(args, "json", False):
+                    return emit({"ok": False, "class": args.klass, "tier": args.tier,
+                                 "lines": [], "error": why, "matches": urls}, EXIT_MISS)
+                error(why)
+                return EXIT_MISS
+            if urls:
+                out = decompile_library(args.libapp, urls[0], **how)
     except JadartError as e:
         return _fail(e)
     except SeveralClasses as e:
@@ -1034,6 +1096,7 @@ def cmd_decompile(args) -> int:
                     EXIT_OK if out is not None else EXIT_MISS)
     if out is None:
         error(f"no class named {args.klass!r} recovered" + where
+              + (", and no source file" if args.klass.endswith(".dart") else "")
               + _given_to(args.klass))
         return EXIT_MISS
     print(out)
@@ -1057,17 +1120,18 @@ def _cut_bodies(text: str) -> list:
 
 
 def _functions_using(args, image, fr) -> tuple:
-    """({pc: its uses} of `functions --uses` (callgraph.users), "") or (None, what to say
-    when no function uses all of it)."""
+    """({pc: its uses} of `functions --uses` (callgraph.users), the texts that were read
+    as regular expressions), or (None, what to say where no function uses all of it)."""
     from .callgraph import users
     matched = None
     if getattr(args, "sigs", None):
         from .signatures import library_for, match
         matched = match(image, fr, library_for(fr, args.sigs))
+    read: list = []
     used, count = users(image, fr, args.uses, args.depth or 0, matched,
-                        _GIVEN[0].names if _GIVEN[0] is not None else None)
+                        _GIVEN[0].names if _GIVEN[0] is not None else None, read)
     if used:
-        return used, ""
+        return used, read
     if len(args.uses) == 1:
         return None, (f"no function loads a string or a constant with {args.uses[0]!r} "
                       "in it, or calls a function so named")
@@ -1103,6 +1167,7 @@ def _use_lines(uses, label) -> list:
 
 def cmd_functions(args) -> int:
     """List every code range in the image, with its size, its name and its call counts."""
+    from .budget import shell_word
     from .disasm import load_instructions, addr_label, va_of, shared_names
     from .callgraph import function_table, ORIGINS
 
@@ -1111,13 +1176,14 @@ def cmd_functions(args) -> int:
     def wanted(f):
         name = _called(f.pc_offset, f.label)
         nameless = f.origin == "anonymous" and name == f.label
-        return ((not args.filter or args.filter.lower() in name.lower())
+        return ((not args.filter or (pattern.search(name) if pattern else
+                                     args.filter.lower() in name.lower()))
                 and (not args.library
                      or args.library.lower() in (f.library or "").lower())
                 and (not args.named or not nameless)
                 and (not args.anonymous or nameless)
                 and (used is None or f.pc_offset in used))
-    used = None
+    used = pattern = None
     if args.depth is not None and (args.depth < 0 or not args.uses):
         return _xrefs_usage(args, "--depth is a number of calls, 0 or more, and needs "
                             "--uses TEXT")
@@ -1128,16 +1194,20 @@ def cmd_functions(args) -> int:
     try:
         image, fr, hdr = _load(args)
         if args.uses:
-            used, why = _functions_using(args, image, fr)
+            used, read = _functions_using(args, image, fr)
             if used is None:
-                return _no_use(args, why)
+                return _no_use(args, read)
         table, graph_error, notes = function_table(image, fr, hdr,
                                             sigs=getattr(args, "sigs", None),
                                             only=wanted if narrowed else None)
+        rows = [f for f in table if wanted(f)] if narrowed else table
+        pattern = expression(args.filter or "", fold=True) if not rows else None
+        if pattern:
+            table, graph_error, notes = function_table(
+                image, fr, hdr, sigs=getattr(args, "sigs", None), only=wanted)
+            rows = [f for f in table if wanted(f)]
     except JadartError as e:
         return _fail(e)
-
-    rows = [f for f in table if wanted(f)] if narrowed else table
     if args.called:
         rows = [f for f in rows if f.callers]
     if args.virtual:
@@ -1156,6 +1226,7 @@ def cmd_functions(args) -> int:
 
     if getattr(args, "json", False):
         return emit({"ok": True, "total": len(table), "matched": len(rows),
+                     **_read_as(bool(pattern and rows or used is not None and read)),
                      "call_graph": None if graph_error else "built",
                      "call_graph_error": str(graph_error) if graph_error else None,
                      "notes": notes,
@@ -1191,8 +1262,14 @@ def cmd_functions(args) -> int:
         print(comment(f"// address = 0x{image.anchor_va:x} "
                       f"({image.anchor_symbol}) + pc_offset"))
     if len(rows) != len(table):
-        print(comment(f"// {len(rows)} match the filter"))
+        said = "" if rows or not args.filter else _instead(0, (
+            sum(args.filter.lower() in (f.library or "").lower() for f in table),
+            "in a library with it in its url", f"-l {shell_word(args.filter)}"))
+        print(comment(f"// {_matched(len(rows), bool(pattern and rows))}{said}"))
     if used is not None:
+        for text in read:
+            print(comment(f"// {text!r} read as a {READ_AS}: nothing used has it in it "
+                          "as typed"))
         print(comment("// what a call through the dispatch table or a register may reach "
                       "is not followed, so others may use it"))
         label = {f.pc_offset: _called(f.pc_offset, f.label) for f in table}.get
@@ -1607,20 +1684,19 @@ def cmd_symbols(args) -> int:
         sys.stdout.write(script)
         return EXIT_OK
 
-    rows = syms
+    rows, pattern = syms, False
     if args.filter:
         # Matched as written or as printed: a name is escaped where it is shown (#74), and
         # cut when it is long (#94).
-        want = args.filter.lower()
-        rows = [s for s in rows if want in s.qualified.lower()
-                or want in interop.visible(s.qualified).lower()
-                or want in interop.called(s).lower()]
+        rows, pattern = having(rows, args.filter, lambda s: (
+            s.qualified, interop.visible(s.qualified), interop.called(s)), fold=True)
     if args.named:
         rows = [s for s in rows if s.name or s.given]
     shown = rows if args.limit <= 0 else rows[:args.limit]
     if fmt == "json":
         doc = interop.symbols_document(image, hdr, shown, label, __version__)
-        doc.update({"total": len(syms), "matched": len(rows), "notes": notes,
+        doc.update({"total": len(syms), "matched": len(rows), **_read_as(pattern),
+                    "notes": notes,
                     "identifiers": identifiers.listing(fr),
                     "identifiers_skipped":
                         getattr(getattr(fr, "recovered", None), "skipped", "") or None})
@@ -1649,7 +1725,7 @@ def cmd_symbols(args) -> int:
     print(comment(f"// va = 0x{a['va']:x} ({a['symbol']}) + pc_offset; "
                   f"file offset = 0x{a['file_offset']:x} + pc_offset"))
     if len(rows) != len(syms):
-        print(comment(f"// {len(rows)} match the filter"))
+        print(comment(f"// {_matched(len(rows), pattern)}"))
     for note in notes:
         print(comment(f"// {note}"))
     print(heading(f"{'va':<12} {'file_off':<10} {'size':>7} {'entry':>6}  name"))
@@ -1791,6 +1867,10 @@ def _selector_query(args) -> int:
         error(message)
         return EXIT_MISS
     imms = spelled_in(asked)
+    if re.fullmatch(r"m?0x[0-9a-fA-F]+", asked):
+        # The number of a printed `sel_m0xf64` alone. It may be either sign's, and only
+        # what a call of this binary goes through is listed.
+        imms = spelled_in(f"sel_{asked} sel_m{asked}")
     if not imms and re.search(r"(?<!\w)sel_", asked) or not asked.strip():
         return _xrefs_usage(args, f"{asked!r} spells no selector; one with no name is "
                             "printed as sel_0x4def or sel_m0xe6c")
@@ -2117,22 +2197,34 @@ def cmd_strings(args) -> int:
 
     h, strings = r["header"], r["strings"]
 
-    def wanted(s):
-        # As typed, or as printed: a string is escaped where it is shown (#78), and a
-        # quote in it too where it is shown as a literal (#83).
-        return not args.grep or args.grep in s or args.grep in printable(s) or (
-            '"' in s and args.grep in quoted(s)[1:-1])
+    def texts(s):
+        """`s` as it is and as it is printed: a string is escaped where it is shown
+        (#78), and a quote in it too where it is shown as a literal (#83)."""
+        yield s
+        yield printable(s)
+        if '"' in s:
+            yield quoted(s)[1:-1]
+    hits, pattern = (having(strings, args.grep, texts, args.ignore_case) if args.grep
+                     else (strings, False))
     # A search that finds nothing is a miss, as with every other command and with grep.
-    found = EXIT_OK if not args.grep or any(wanted(s) for s in strings) else EXIT_MISS
+    found = EXIT_OK if hits or not args.grep else EXIT_MISS
+    # Case is told apart, so what is there in another case is not found, and said.
+    cased = (0 if found == EXIT_OK or args.ignore_case else
+             in_another_case(set(strings), args.grep, texts))
     if getattr(args, "json", False):
-        vals = [v for v in sorted(set(strings)) if wanted(v)]
+        vals = sorted(set(hits))
         return emit({"ok": True, "epoch": h.epoch.name if h.epoch else None,
-                     "count": len(vals), "strings": vals}, found)
+                     "count": len(vals), **_read_as(pattern),
+                     **({"in_another_case": cased} if cased else {}),
+                     "strings": vals}, found)
+    said = (f"{cased} in another case (-i)" if cased else
+            f"read as a {READ_AS}: no string has it in it as typed" if pattern else "")
     if args.plain:
         # One string per line and nothing else, for grep, sort and wc.
-        for s in sorted(set(strings)):
-            if wanted(s):
-                print(printable(s))
+        for s in sorted(set(hits)):
+            print(printable(s))
+        if said:
+            print(f"jadart: {args.grep!r}: {said}", file=sys.stderr)
         return found
     print(f"epoch {h.epoch.name} (dart {h.epoch.dart}); {h.num_clusters} clusters, "
           f"{h.num_objects} objects; {len(strings)} interned strings recovered")
@@ -2150,9 +2242,9 @@ def cmd_strings(args) -> int:
         for s in idents[:40]:
             print(f"  {printable(s)}")
     if args.grep:
-        hits = sorted(s for s in strings if wanted(s))
-        print("\n" + heading(f"grep '{args.grep}': {len(hits)} hits"))
-        for s in hits[:40]:
+        print("\n" + heading(f"grep '{args.grep}': {len(hits)} hits")
+              + (f", {said}" if said else ""))
+        for s in sorted(hits)[:40]:
             print(f"  {printable(s)}")
         if len(hits) > 40:
             # The count above is of all of them, so say that the list is not.
@@ -2882,6 +2974,7 @@ def _xrefs_reading(image, fr, kind, text) -> tuple:
 
 def cmd_xrefs(args) -> int:
     """Which functions load a string/pool entry, call a function, or read a static."""
+    from .budget import shell_word
     from .disasm import (load_instructions, build_pool_map, pool_xrefs, addr_label,
                          va_of)
 
@@ -2914,10 +3007,14 @@ def cmd_xrefs(args) -> int:
             )
     else:
         if kind not in kinds:
+            word = shell_word(needle)
+            file = ("" if not needle.endswith(".dart") else
+                    f". What a source file declares: `decompile FILE {word}`, and with "
+                    f"its callers `functions FILE -l {word}`")
             return _xrefs_usage(
                 args,
                 f"invalid xrefs kind {kind!r}; choose string, pool, function, "
-                "or field",
+                f"or field{file}",
             )
         if exact and kind != "string":
             return _xrefs_usage(
@@ -2975,6 +3072,14 @@ def cmd_xrefs(args) -> int:
     resolved_kind = (
         kind if kind is not None else "pool" if addr is not None else "string"
     )
+    pattern = None
+    if not matches and resolved_kind == "string" and not exact:
+        # Not there as typed: `login|auth` (pattern.py). `^` and `$` are about the string
+        # and not about the quotes a label prints it in.
+        pattern = expression(needle, fold)
+        if pattern is not None:
+            matches = {off: lab for off, lab in pool.items() if pattern.search(
+                lab[1:-1] if lab[:1] == lab[-1:] == '"' else lab)}
 
     if not matches:
         # Only the form with no KIND goes on to look for a function.
@@ -2983,9 +3088,8 @@ def cmd_xrefs(args) -> int:
         if resolved_kind == "string":
             # `strings` lists every string of the snapshot, the pool holds only the
             # ones code loads by itself. Say which of the two the miss is.
-            is_hit = ((lambda v: v == needle) if exact
-                      else (lambda v: needle.lower() in v.lower()) if fold
-                      else (lambda v: needle in v))
+            is_hit = ((lambda v: v == needle) if exact else (
+                lambda v: bool(having([v], needle, lambda s: (s,), fold)[0])))
             try:
                 # The list `strings` prints, read the way it reads it.
                 listed = walk_isolate(args.libapp, full=True)["strings"]
@@ -2997,6 +3101,10 @@ def cmd_xrefs(args) -> int:
                      f"the snapshot that match{'es' if held == 1 else ''}, but none "
                      f"is a pool entry, so no code loads one by itself: such a string "
                      f"is a name, or part of another object such as a constant")
+        cased = (0 if exact or fold or resolved_kind != "string" else
+                 in_another_case(pool.values(), needle, lambda lab: (lab,)))
+        if cased:
+            tail += f". In another case {cased} {'does' if cased == 1 else 'do'} (-i)"
         return _xrefs_miss(
             args,
             asked,
@@ -3082,6 +3190,7 @@ def cmd_xrefs(args) -> int:
         result = {
             "ok": True,
             "pattern": asked,
+            **_read_as(pattern is not None),
             "kind": resolved_kind,
             "count": len(entries),
             "entries": entries,
@@ -3094,6 +3203,8 @@ def cmd_xrefs(args) -> int:
             result["unloaded"] = unloaded
         return emit(result)
 
+    if pattern is not None:
+        print(comment(f"// read as a {READ_AS}: no entry has {asked!r} in it as typed"))
     for entry in entries:
         word = _named_word(entry, f"pool_0x{entry['pool_offset']:x}")
         print(comment(f"// {word}  {entry['entry']}"))
@@ -3592,6 +3703,19 @@ class _Parser(argparse.ArgumentParser):
         self.exit(EXIT_USAGE)
 
 
+def _flag_first(argv: list) -> list:
+    """`-g -i login` as `-i -g login`. grep takes its flags in any order, so they are
+    typed that way, and -g would be refused for having no text behind it."""
+    out = list(argv)
+    for k in range(len(out) - 2):
+        if out[k] == "--":
+            break
+        if (out[k] in ("-g", "--grep", "-f", "--filter")
+                and out[k + 1] in ("-i", "--ignore-case")):
+            out[k], out[k + 1] = out[k + 1], out[k]
+    return out
+
+
 def _asks_json(argv) -> bool:
     """Whether a command line that has not been parsed yet carries `-j` or `--json` as
     a word of its own, before any `--`."""
@@ -3667,6 +3791,14 @@ def _load(args):
     return image, fr, hdr
 
 
+def _add_fold(p, always: bool = False) -> None:
+    """The option of grep that is typed without asking whether there is one. `always` is
+    for a command that never tells case apart, and takes it all the same."""
+    p.add_argument("-i", "--ignore-case", action="store_true",
+                   help="do not tell upper from lower case" + (
+                       ", which this command never does" if always else ""))
+
+
 def _add_sigs(p) -> None:
     """The --sigs option, for the commands that render function names."""
     p.add_argument("--sigs", metavar="FILE",
@@ -3723,6 +3855,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = _add(sub, common, "libraries", "libraries the snapshot was built from")
     p.add_argument("-g", "--grep", metavar="STR", help="keep only matching urls")
+    _add_fold(p)
     p.add_argument("-a", "--app", action="store_true",
                    help="hide dart: and package:flutter libraries")
     p.add_argument("--packages", action="store_true",
@@ -3732,6 +3865,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = _add(sub, common, "classes", "Tier 0 class and member skeleton")
     p.add_argument("-f", "--filter", metavar="STR", help="keep only matching names")
+    _add_fold(p)
     p.add_argument("-l", "--library", metavar="URL",
                    help="keep only classes declared in a matching library")
     p.add_argument("-v", "--verbose", action="store_true", help="show the owning library")
@@ -3740,6 +3874,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = _add(sub, common, "functions", "every function in the image, with call counts")
     p.add_argument("-f", "--filter", metavar="STR", help="keep only matching names")
+    _add_fold(p, always=True)
     p.add_argument("-l", "--library", metavar="URL",
                    help="keep only functions owned by a matching library")
     p.add_argument("-s", "--sort", choices=("addr", "size", "callers", "name"),
@@ -3818,6 +3953,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "ghidra, r2) or the JSON document. A script covers every range "
                         "and ignores -f, --named and -n")
     p.add_argument("-f", "--filter", metavar="STR", help="keep only matching names")
+    _add_fold(p, always=True)
     p.add_argument("--named", action="store_true", help="only ranges with a name")
     p.add_argument("--identifiers", action="store_true",
                    help="with --sigs on an obfuscated build: list the identifiers the "
@@ -3882,7 +4018,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = _add(sub, common, "decompile", "class header plus reconstructed method bodies")
     p.add_argument("klass", metavar="CLASS",
                    help="name of a recovered class. A private name may leave out "
-                        "its @key")
+                        "its @key. Or a source file by its url or the end of its path, "
+                        "login.dart, for every class of it")
     p.add_argument("-t", "--tier", type=int, choices=(1, 2, 3), default=3,
                    help="3=expressions (default), 2=control flow, 1=instructions")
     p.add_argument("-l", "--library", metavar="URL",
@@ -3927,7 +4064,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = _add(sub, common, "strings", "the recovered identifier and string pool")
     p.add_argument("-g", "--grep", metavar="PATTERN",
-                   help="keep only strings containing PATTERN")
+                   help="keep only strings containing PATTERN. Where none does, it is "
+                        "read as a regular expression: login|sign.?in")
+    _add_fold(p)
     p.add_argument("-p", "--plain", action="store_true",
                    help="one string per line and nothing else, for piping. A character "
                         "that would break the line, or hide or reorder text, is written "
@@ -4260,6 +4399,7 @@ def _parse_and_answer(argv: list) -> int:
             return _unknown_command(argv)
         argv = _translate_legacy(argv)
 
+    argv = _flag_first(argv)
     args = parser.parse_args(argv)
     console.configure(getattr(args, "color", "auto"))
     _JSON[0] = bool(getattr(args, "json", False))

@@ -54,6 +54,7 @@ export.py                     the source tree and the files beside it
 | `verify.py` | the gates of `jadart verify` |
 | `context.py`, `outline.py` | one function with what is around it, and a long body in outline |
 | `budget.py` | the part of an answer `--budget` and `--lines` ask for |
+| `pattern.py` | how a search reads its text: as it is, else as a regular expression |
 | `export.py`, `workers.py` | the whole-binary export, and its worker processes |
 | `treeindex.py` | `index.txt`, a line for each function of an export |
 | `native/` | the optional native engine: the lifter translated to C++ ([native.md](native.md)) |

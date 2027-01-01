@@ -66,9 +66,20 @@ recovered, so compare two exports only when the same version made both.
   `--import` takes many at once. `notes OLD --port NEW` carries them to the next build of
   an app where `diff` proves that the target is the same, and lists the rest with the
   reason (#790).
+- `decompile FILE login.dart` prints the classes and top-level functions of a source
+  file, which is given by its url or by the end of its path (#792).
+- `strings`, `classes` and `libraries` take `-i`, in any order with `-g` or `-f`. A
+  search that finds nothing says how much there is in another case, and `classes` and
+  `functions` how much there is in a library with the text in its url (#792).
 
 ### Changed
 
+- A search for `login|auth` finds what either word finds. A text is looked for as typed,
+  as before. Where nothing has it, `strings -g`, `classes -f`, `libraries -g`,
+  `functions -f` and `--uses`, `symbols -f` and `xrefs string` now read it as a regular
+  expression and say so, with `-j` in `read_as`. They said that there is nothing. The
+  tool `search` of `jadart mcp`, and `grep` of each of its tools, take `a|b` (#792).
+- `selectors FILE 0xe6c` takes the number of a printed `sel_m0xe6c` alone (#792).
 - `export` starts a process for each CPU up to 64. It stopped at eight, and half of a
   machine of 16 stood idle: an 18 MB app that took about 44 s there takes about 26,
   by the times of its runs of code replayed (`docs/performance.md`). Memory bounds the
@@ -116,6 +127,9 @@ recovered, so compare two exports only when the same version made both.
 
 ### Fixed
 
+- `classes -l URL` lists the classes of the libraries that match and no others. It
+  listed each class that has the name of one of them too, and as every library has a
+  `::`, an app's own came with the top-level functions of all the rest (#792).
 - `xrefs FILE field THR.field_0x78.field_0xad1` and `xrefs FILE pool pool_0xb18` take a
   static field and a pool entry as a body spells them. They exited with 1 and with 2
   (#790).

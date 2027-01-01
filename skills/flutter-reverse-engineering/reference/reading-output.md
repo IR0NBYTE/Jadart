@@ -35,7 +35,9 @@ x86_64. A refusal there is about the target, not the app.
 - `field_0x8` is the field at byte offset 8; its name was not recovered. A field prints by
   name only where it survived **and** the class of the base is stated (`this`, an object
   the function allocated, a value just cast). Never guess a name from an offset.
-
+- `(x >> 4) & 1 == 0` asks a bool whether it is `true`, and `!= 0` whether it is `false`:
+  that bit is what tells the two apart. It is printed as `x` and `!x` only where `x` is
+  proven to be a bool. Where it is not, see what `x` is: of an integer it is one bit.
 - `checkPin^` and a line that begins with `//^ ` are what a reader wrote down with
   `jadart rename` or `jadart note`. The binary says neither. The name is worth what the
   note under it shows, so read that before you lean on it, and quote it as a reader's.
