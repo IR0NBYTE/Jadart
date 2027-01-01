@@ -76,6 +76,15 @@ class Program:
                 out.setdefault(k.library, []).append(k)
         return out
 
+    def app_library(self) -> str:
+        """The url of the library that declares the top-level `main`, or "" where there
+        is not exactly one. A Dart program starts there, so its package is the app's own.
+        The class tree states it, so it costs no function table (behavior.app_package
+        takes it from that one)."""
+        libs = {k.library for k in self.classes if k.name == "::" and k.library
+                and any(m.name == "main" for m in k.members)}
+        return libs.pop() if len(libs) == 1 else ""
+
     def user_classes(self) -> list:
         """The classes with a real name and a class id past the predefined ones.
 
@@ -878,9 +887,11 @@ def _elsewhere(image, fr, ref) -> str:
         "with other functions)")
 
 
-def emit_tier0(prog: Program, name_filter: str | None = None) -> str:
+def emit_tier0(prog: Program, name_filter: str | None = None,
+               libraries: bool = False) -> str:
     """The Tier 0 skeleton of `prog`: classes with superclass, fields and methods.
-    `name_filter` keeps the classes whose name, or a member's name, contains it."""
+    `name_filter` keeps the classes whose name, or a member's name, contains it.
+    `libraries` puts the library a class was declared in behind its first line."""
     def keep(k: Klass) -> bool:
         if name_filter is None:
             return True
@@ -894,7 +905,8 @@ def emit_tier0(prog: Program, name_filter: str | None = None) -> str:
         head = f"class {k.name}"
         if k.super_name and k.super_name != "Object":
             head += f" extends {k.super_name}"
-        out.append(head + " {")
+        where = f"  // {k.library}" if libraries and k.library else ""
+        out.append(head + " {" + where)
         seen = set()
         for m in sorted(k.members, key=lambda m: (order.get(m.kind, 9), m.name)):
             # strip Dart's internal name decorations (get:/set: prefixes, ctor trailing dot)

@@ -101,6 +101,7 @@ recovered.
 | `signatures` | a library of names from reference builds, for obfuscated apps |
 | `verify` | the checks that the snapshot was parsed correctly |
 | `serve` | keeps one binary loaded so later commands answer quickly |
+| `mcp` | the same answers for an agent, over the Model Context Protocol |
 
 `-j` prints JSON from any command. Exit code is `0` on success, `1` when nothing in the
 binary matched what you asked for or an acceptance gate failed, `2` when the input will

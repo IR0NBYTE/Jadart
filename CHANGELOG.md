@@ -13,6 +13,19 @@ recovered, so compare two exports only when the same version made both.
 
 ## Unreleased
 
+### Added
+
+- `jadart mcp app.apk` answers an agent's questions over the Model Context Protocol: for
+  an agent without a shell, or one with many questions about one app, which stays loaded.
+  Its tools find a word, read a function or a class, follow who uses it, say what a
+  virtual call can reach and what the app does, and take any other command line that
+  reads the app. An answer is the text the command prints; a long one comes in pages and
+  says so in its first line. It opens the apps on its command line and those under
+  `--root DIR`, and writes nothing unless `--out DIR` is given (#782).
+- `libraries --packages` prints a line for each package, the app's own first.
+  `classes -v` and `symbols -v` print the library of each row. `xrefs string TEXT -i`
+  does not tell upper from lower case (#782).
+
 ### Changed
 
 - `export` starts a process for each CPU up to 64. It stopped at eight, and half of a

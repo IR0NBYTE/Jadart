@@ -134,11 +134,14 @@ class BenchAccount {
 }
 ```
 
-- `classes -f STR` filters by name and `-l URL` by library. A field whose name survived
-  is listed with its offset, `distance;   // @0x58 unboxed`, and a static with its word
-  of the static field table, `_current@5048458;   // static @0x6a0`.
+- `classes -f STR` filters by name and `-l URL` by library, and `-v` prints the library
+  of each class. A field whose name survived is listed with its offset, `distance;   //
+  @0x58 unboxed`, and a static with its word of the static field table,
+  `_current@5048458;   // static @0x6a0`.
 - `libraries` lists the libraries the app was built from. `--app` leaves the framework
-  out, which is the quickest way to see what the app itself contains.
+  out, which is the quickest way to see what the app itself contains. `--packages`
+  prints one line for each package, the app's own first: it is the one that declares
+  `main`.
 - `strings -g PATTERN` lists the identifiers and literals that contain PATTERN, as
   typed and not as a regular expression. `-p` prints them bare. Without `-g` it
   prints an overview of the pool. A pattern no string contains is exit code 1.
@@ -233,6 +236,7 @@ from the text:
 ```
 jadart xrefs libapp.so string sourdough            # code that loads a matching string
 jadart xrefs libapp.so string sourdough --exact
+jadart xrefs libapp.so string sourdough -i         # in upper or lower case
 jadart xrefs libapp.so pool 0xb618                 # code that loads a pool entry
 jadart xrefs libapp.so function Licence.check      # call sites of a function
 jadart xrefs libapp.so function 0x1a2b40
@@ -414,6 +418,7 @@ said. With `-j` the list is `hosts` in the `network` category.
 
 ```bash
 jadart symbols app.apk                       # a table: va, file offset, size, entry, name
+jadart symbols app.apk -v                    # and the library of each
 jadart symbols app.apk --format r2 > a.r2    # a radare2 script
 jadart symbols app.apk --format ghidra > a.py
 jadart symbols app.apk --format ida > a.py
@@ -639,6 +644,64 @@ jadart --server ~/.jadart/app.sock lift app.apk Vault.unlock
 - It needs unix sockets, so it does not run on Windows.
 
 [performance.md](performance.md) has the timings with and without a server.
+
+## For an agent: `mcp`
+
+`jadart mcp` answers questions about an app over the Model Context Protocol: for an agent
+without a shell, or one that has many questions about the same app. The agent's client
+starts it and talks to it over stdin and stdout. Most clients take the command in this
+form, with full paths, since they may start it in any directory:
+
+```json
+{
+  "mcpServers": {
+    "jadart": {"command": "jadart", "args": ["mcp", "/path/to/app.apk"]}
+  }
+}
+```
+
+| tool | what it answers |
+|---|---|
+| `overview` | what the app is, whether the parse was checked, its packages |
+| `search` | where a word occurs: in names, in strings with the code that loads them |
+| `read_function`, `read_class` | one function; a class in outline or with its bodies |
+| `xrefs` | who uses a function, a string, a constant, a static field; the call graph |
+| `dispatch` | what a virtual call can land on |
+| `behavior` | network, crypto, storage and so on: an index, or one category |
+| `jadart` | any other command line that reads the app and prints |
+| `diff` | what changed between two builds, where it was given several files |
+| `export`, `save` | the tree of files, or one answer in a file, where it may write |
+
+An answer is the text the command prints, under a line that names the command and says
+how many lines there are. The pages of the skill are there as resources, and there are
+three prompts: a first look at an app, the way from a text to the code that decides about
+it, and a security review.
+
+- **Long answers.** An answer ends after 8,000 characters, or `max_chars`. Its first and
+  last lines then give a cursor, and the same call with that cursor goes on from there.
+  `grep` keeps the lines with a text in them.
+- **What it opens.** The files on its command line, and as every command does the engine
+  library beside one. With `--root DIR` it also opens any app under that directory. A
+  path that leads out of it, by `..` or by a link, is refused.
+- **What it writes.** Nothing. With `--out DIR` the tools `export` and `save` write there,
+  and only under a name that is not taken.
+- **What it keeps.** Each app in use is loaded in a process of its own, two at a time
+  (`--max-open N`): about 460 MB of memory for a `libapp.so` of 18 MB. After the first
+  answer that process prepares, whenever the client is quiet, what most questions need.
+  An app that changes on disk is read again, and the next answer says so. All of them end
+  with the client.
+- **How long it takes.** A question is given up after 300 seconds (`--timeout SECONDS`).
+- **Revisions of the protocol.** 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 and
+  2026-07-28.
+
+It can be tried without a client:
+
+```bash
+jadart mcp app.apk <<'EOF'
+{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "overview"}}
+EOF
+```
 
 ## JSON and exit codes
 
