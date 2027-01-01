@@ -666,11 +666,15 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     allocs = recover_allocations(image, fr, layout) if tier >= 3 else None
     casts = recover_casts(image, fr, layout) if tier >= 3 else None
     thread = thread_jumps(image)
-    # It reads and keeps nothing, so one serves every body, and the engine has it too: a
-    # call to a function with a given name is marked there as here (notes.Given.printer).
-    show = rebaser(image, fr if tier >= 3 else None)
-    if given and tier >= 3:
-        show = given.printer(show, pc_to_name)
+
+    def printer():
+        """How a body writes a code address. The names of callees behind it are read at
+        the first question, which is a body's: what stops that is said where the body
+        stands, after the files before it. With given names a call to a function that has
+        one is marked, here and in the engine (notes.Given.printer)."""
+        show = rebaser(image, fr if tier >= 3 else None)
+        return given.printer(show, pc_to_name) if given and tier >= 3 else show
+
     # The native engine, where one is built for this machine, lifts the bodies of tier 3
     # from these same tables. What it does not answer, Python lifts (native/lifts.py),
     # and all of them where the engine is not to be had, whatever the reason.
@@ -679,7 +683,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         try:
             from .native import lifts as _lifts
             native = _lifts.start(image, fr, pc_to_name, pool_map, arity, entry, returns,
-                                  selectors, layout, allocs, casts, thread, show, jobs)
+                                  selectors, layout, allocs, casts, thread, printer(),
+                                  jobs)
         except Exception:
             pass
         if progress is not None and native.refused and sys.stderr is not None:
@@ -765,7 +770,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                          fields=(layout.for_function(ref) if lone
                                                  else layout.for_member(ref)),
                                          allocs=allocs, casts=casts,
-                                         show=show,
+                                         show=printer(),
                                          cut_end=cut_end(cr, dis, most),
                                          returns=returns,
                                          mono=monomorphic_entry(image, cr),
@@ -776,10 +781,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                 ann = annotate(dis, named_so, pool_map, kinds=row_kinds(image, dis))
                 body = render_function(ann, exits=exits(image, dis),
                                        cut_end=cut_end(cr, dis, most), indent="  ",
-                                       depth=depth, show=show)
+                                       depth=depth, show=printer())
             elif body is None:
                 body = render_body(dis, named_so, pool_map, indent=pad + "    ",
-                                   kinds=row_kinds(image, dis), show=show)
+                                   kinds=row_kinds(image, dis), show=printer())
             if given:
                 body = (given.under(cr.pc_offset, disp, pad + "  ")
                         + given.lines(body, given.receiver(layout, ref, not lone)))
