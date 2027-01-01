@@ -15,6 +15,16 @@ recovered, so compare two exports only when the same version made both.
 
 ### Added
 
+- `python -m jadart.native.build` builds an optional engine that `export` lifts with
+  from then on: the lifter's own modules, translated to C++ and compiled. The files are
+  the same byte for byte. On 4 CPUs an app of 18 MB takes 36 s where it takes 79 and one
+  of 5.1 MB 9 s where it takes 22. An x86_64 library gains a fifth of the time. It takes
+  more memory, up to 512 MB beside each process of the export and no more than a quarter
+  of the machine's for all of them. It needs Linux, a C++ compiler and two to three
+  minutes. An install stays pure Python and builds nothing by itself, and without the
+  engine `export` does what it did. After an update it has to be built again: one built
+  from another source is not used, and a line on stderr says so. `JADART_NATIVE=0` turns
+  it off ([docs/usage.md](docs/usage.md#a-faster-export-the-native-engine)) (#785).
 - `jadart mcp app.apk` answers an agent's questions over the Model Context Protocol: for
   an agent without a shell, or one with many questions about one app, which stays loaded.
   Its tools find a word, read a function or a class, follow who uses it, say what a
@@ -67,6 +77,9 @@ recovered, so compare two exports only when the same version made both.
   class. Bound at each body, the lifter forgot between two of them what an operand
   reads as. An arm64 library of Dart 2.19 or later is lifted with the tables the
   lifter starts with, as before (#778).
+- Tier 3 lifts with about 1% less work, and the text is the same byte for byte. Naming
+  the values that a write is about to destroy, and joining two paths, sorted every
+  register held to use one or two of them (#786).
 
 ### Fixed
 

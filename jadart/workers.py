@@ -86,6 +86,12 @@ def _allowed(have: int) -> int:
     return have
 
 
+def memory() -> int:
+    """The bytes of memory there are: the machine's, or the container's where that is
+    less. Where the system does not say, an OSError, ValueError or AttributeError."""
+    return _allowed(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+
+
 def automatic() -> int:
     """How many workers to start when nobody said: one per CPU up to MAX_JOBS, and no
     more than fit in a quarter of the machine's memory if each holds what this process
@@ -100,7 +106,7 @@ def automatic() -> int:
         held = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if sys.platform != "darwin":            # in KB but for macOS
             held <<= 10
-        have = _allowed(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+        have = memory()
     except (ImportError, ValueError, OSError, AttributeError):
         return jobs
     return max(1, min(jobs, have // 4 // max(held, 1)))

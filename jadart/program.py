@@ -286,9 +286,9 @@ class EntryNames:
 
     def ready(self) -> None:
         """Build the tables of the whole program that the first questions build: which
-        Functions run the code of each range, the kind of each, and the classes a
-        double may be declared as. For a caller about to fork, whose children would
-        each build their own (export)."""
+        Functions run the code of each range, the kind of each, the classes a double
+        may be declared as, and the names a callee's code is read with. For a caller
+        about to fork, whose children would each build their own (export)."""
         if getattr(self, "_on", 0) is None:
             self._run_as(0)
         if self._fr is not None:
@@ -296,6 +296,9 @@ class EntryNames:
                 self._could = _double_supertypes(self._fr, self._epoch.cid_table)
             if self._kinds is None:
                 self._kinds = {r: kt & 0x1F for r, _n, _o, kt in self._fr.functions}
+        if getattr(self, "_names", 0) is None and self._image.arch.compressed:
+            from .disasm import function_name_by_pc
+            self._names = function_name_by_pc(self._image, self._fr)
 
     def _takes_int(self, pc, at):
         """"smi" or "int" where the code a call to `pc` lands on proves that it takes a

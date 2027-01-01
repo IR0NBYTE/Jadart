@@ -619,6 +619,40 @@ are those of a command with no cache, byte for byte.
 - **`jadart serve`.** A server keeps its tables in memory and neither reads nor writes
   the cache, and a command answered by a server does not either.
 
+## A faster `export`: the native engine
+
+    python3 -m jadart.native.build
+
+builds an optional library that lifts the bodies of an `export` in place of Python. It is
+made from the same source, the lifter translated to C++, and the files are the same byte
+for byte. An app of 9.6 MB takes 18 s on 4 CPUs where it takes 42 without
+([performance.md](performance.md#export-with-the-native-engine)). Nothing needs it: an
+install is pure Python until the command is run, and stays so where it cannot be.
+
+- **What it takes.** Linux, a C++20 compiler (it was tried with `g++` 13 and `clang++`
+  18), 1.5 GB of memory and two to three minutes, once for an install. The library is
+  14 MB and lands in the package. Run the command outside a checkout of Jadart, or it
+  builds for the checkout; it says so.
+- **What uses it.** `export`, from the next run on, with no option. The other commands
+  lift a few functions and do not ask it.
+- **After an update of Jadart** run it again. The library fits the exact source it was
+  built from. One that does not is not used: `export` says so in one line on stderr and
+  lifts in Python.
+- **Memory.** Each process that `export` lifts in has a second one beside it, which takes
+  up to 512 MB before a new one takes its place, and less where together they would come
+  to more than a quarter of the machine's memory. With 4 processes an export of a small
+  app came to 2.1 GB where it took 0.3 without.
+- **Turning it off.** `JADART_NATIVE=0` in the environment.
+- **Where it helps less, or not yet.** An x86_64 library gains a fifth of the time. An
+  export of little code, a small app's own with `-a`, takes 0.1 to 0.2 s longer, since the
+  library is loaded and handed its tables first. On macOS and Windows, and under PyPy, the
+  command says that it cannot build and changes nothing. On Linux on arm64 the library
+  compiles and nobody has run it: from a checkout,
+  `JADART_NATIVE_TESTS=1 python -m pytest tests/test_native_cases.py` holds it to Python
+  there.
+
+[dev/native.md](dev/native.md) says how it works and what keeps its text Python's.
+
 ## Many commands on one binary: `serve`
 
 A command reads the binary from the start, which on a large app is most of its time. The

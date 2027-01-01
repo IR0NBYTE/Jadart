@@ -119,6 +119,44 @@ process held, with 4 workers, and 78% with 2. The tables a lift builds when it f
 needs them are built before the workers start: left to the workers, each took a second
 of the 18 MB app to build its own and 25 MB to hold them.
 
+## `export` with the native engine
+
+On Linux `python3 -m jadart.native.build` builds a library that lifts in place of Python
+([usage.md](usage.md#a-faster-export-the-native-engine)). The files are the same byte for
+byte. Seconds from start to end, and seconds of CPU time in all processes, of an `export`
+with 4 processes on 4 CPUs of x86_64, with the cache on disk filled, with the engine and
+without in turns, the lowest of at least 3:
+
+| | without | with | CPU without | CPU with |
+|---|---|---|---|---|
+| clean fixture, 1.8 MB of code | 14.1 | 5.8 | 54.5 | 17.4 |
+| app, a `libapp.so` of 5.1 MB | 22.2 | 8.9 | 85.5 | 27.5 |
+| app, 9.6 MB | 42.0 | 17.6 | 155.6 | 56.4 |
+| app, 18 MB | 79.0 | 36.4 | 277.6 | 105.9 |
+| clean fixture for x86_64, 2.1 MB of code | 29.8 | 23.7 | 104.8 | 78.8 |
+
+A function takes a third of its time in the engine, one after another in one process. An
+export gains less than that. The first process reads the snapshot, builds the tables and
+writes the files in Python as before, and it hands the tables to the engine, about 3 s
+for the app of 18 MB. And the engine frees nothing while it runs, so its process gives
+way to a new one after 512 MB, which has to read again what the functions that its
+bodies call take and return.
+
+With `-a` the gain hangs on how much code is the app's own. 1.7 MB of it in the app of
+9.6 MB take 7.3 s where they take 13.9 without. 233 KB in the app of 5.1 MB take 2.3
+where they take 2.4. 71 KB in the clean fixture take 1.4 where they take 1.2: loading
+the library and handing it the tables costs more than it saves.
+
+x86_64 gains less than arm64. A lift there takes three to four times the memory, so a
+process of the engine gives way sooner, and a sixth of its time is capstone's, which does
+the same work for Python.
+
+Each process that lifts has an engine's process beside it. On the clean fixture 4 of
+each came to 2.1 GB together where Python alone took 0.3 GB. They get no more than a
+quarter of the machine's memory between them, or 64 MB each: a new process then takes
+over sooner, and the same export took a quarter more CPU time with 256 MB each, half as
+much again with 128 and nearly twice as much with 64.
+
 ## The second command on a binary
 
 The tables a command builds are kept on disk for the next one

@@ -1,0 +1,822 @@
+{
+ "builtin_ids": {
+  "abs": 0,
+  "all": 1,
+  "any": 2,
+  "bin": 3,
+  "bool": 4,
+  "bytearray": 5,
+  "bytes": 6,
+  "callable": 7,
+  "chr": 8,
+  "copy.copy": 51,
+  "dict": 9,
+  "divmod": 10,
+  "enumerate": 11,
+  "filter": 12,
+  "float": 13,
+  "format": 14,
+  "frozenset": 15,
+  "getattr": 16,
+  "hasattr": 17,
+  "hash": 18,
+  "heapq.heapify": 52,
+  "heapq.heappop": 53,
+  "heapq.heappush": 54,
+  "hex": 19,
+  "id": 20,
+  "int": 21,
+  "intern": 22,
+  "isinstance": 23,
+  "issubclass": 24,
+  "iter": 25,
+  "len": 26,
+  "list": 27,
+  "map": 28,
+  "max": 29,
+  "max_kd": 30,
+  "min": 31,
+  "min_kd": 32,
+  "next": 33,
+  "object": 34,
+  "oct": 35,
+  "ord": 36,
+  "pow": 37,
+  "range": 38,
+  "re.compile": 55,
+  "re.escape": 56,
+  "repr": 39,
+  "reversed": 40,
+  "round": 41,
+  "set": 42,
+  "setattr": 43,
+  "sorted": 44,
+  "str": 45,
+  "sum": 46,
+  "sys.intern": 57,
+  "tuple": 47,
+  "type": 48,
+  "vars": 49,
+  "zip": 50
+ },
+ "functions": {
+  "abs": [
+   1
+  ],
+  "all": [
+   1
+  ],
+  "any": [
+   1
+  ],
+  "bin": [
+   1
+  ],
+  "bool": [
+   1
+  ],
+  "bytearray": [
+   1
+  ],
+  "bytes": [
+   1
+  ],
+  "callable": [
+   1
+  ],
+  "chr": [
+   1
+  ],
+  "dict": [
+   1
+  ],
+  "divmod": [
+   2
+  ],
+  "enumerate": [
+   2
+  ],
+  "filter": [
+   2
+  ],
+  "float": [
+   1
+  ],
+  "format": [
+   1,
+   2
+  ],
+  "frozenset": [
+   1
+  ],
+  "getattr": [
+   2,
+   3
+  ],
+  "hasattr": [
+   2
+  ],
+  "hash": [
+   1
+  ],
+  "hex": [
+   1
+  ],
+  "id": [
+   1
+  ],
+  "int": [
+   1,
+   2
+  ],
+  "intern": [
+   1
+  ],
+  "isinstance": [
+   2
+  ],
+  "issubclass": [
+   2
+  ],
+  "iter": [
+   1
+  ],
+  "len": [
+   1
+  ],
+  "list": [
+   1
+  ],
+  "map": [
+   2,
+   3
+  ],
+  "max": [
+   1,
+   2,
+   3
+  ],
+  "max_kd": [
+   3
+  ],
+  "min": [
+   1,
+   2,
+   3
+  ],
+  "min_kd": [
+   3
+  ],
+  "next": [
+   1,
+   2
+  ],
+  "object": [
+   0
+  ],
+  "oct": [
+   1
+  ],
+  "ord": [
+   1
+  ],
+  "pow": [
+   2
+  ],
+  "range": [
+   1,
+   2,
+   3
+  ],
+  "repr": [
+   1
+  ],
+  "reversed": [
+   1
+  ],
+  "round": [
+   1,
+   2
+  ],
+  "set": [
+   1
+  ],
+  "setattr": [
+   3
+  ],
+  "sorted": [
+   3
+  ],
+  "str": [
+   1
+  ],
+  "sum": [
+   1,
+   2
+  ],
+  "tuple": [
+   1
+  ],
+  "type": [
+   1
+  ],
+  "vars": [
+   1
+  ],
+  "zip": [
+   1,
+   2,
+   3
+  ]
+ },
+ "methods": {
+  "__contains__": [
+   1
+  ],
+  "__delitem__": [
+   1
+  ],
+  "__enter__": [
+   0
+  ],
+  "__eq__": [
+   1
+  ],
+  "__exit__": [
+   3
+  ],
+  "__getitem__": [
+   1
+  ],
+  "__hash__": [
+   0
+  ],
+  "__iter__": [
+   0
+  ],
+  "__len__": [
+   0
+  ],
+  "__next__": [
+   0
+  ],
+  "__repr__": [
+   0
+  ],
+  "__setitem__": [
+   2
+  ],
+  "__str__": [
+   0
+  ],
+  "_asdict": [
+   0
+  ],
+  "_replace": [
+   0
+  ],
+  "add": [
+   1
+  ],
+  "append": [
+   1
+  ],
+  "appendleft": [
+   1
+  ],
+  "bit_count": [
+   0
+  ],
+  "bit_length": [
+   0
+  ],
+  "cache_clear": [
+   0
+  ],
+  "capitalize": [
+   0
+  ],
+  "clear": [
+   0
+  ],
+  "close": [
+   0
+  ],
+  "copy": [
+   0
+  ],
+  "count": [
+   1
+  ],
+  "decode": [
+   0,
+   1,
+   2
+  ],
+  "difference": [
+   1,
+   2
+  ],
+  "difference_update": [
+   1
+  ],
+  "disasm_lite": [
+   2,
+   3
+  ],
+  "discard": [
+   1
+  ],
+  "encode": [
+   0,
+   1,
+   2
+  ],
+  "end": [
+   0,
+   1
+  ],
+  "endswith": [
+   1,
+   2,
+   3
+  ],
+  "extend": [
+   1
+  ],
+  "find": [
+   1,
+   2,
+   3
+  ],
+  "findall": [
+   1,
+   2,
+   3
+  ],
+  "finditer": [
+   1,
+   2,
+   3
+  ],
+  "format": [
+   1,
+   2,
+   3
+  ],
+  "fullmatch": [
+   1,
+   2,
+   3
+  ],
+  "get": [
+   1,
+   2
+  ],
+  "group": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "groups": [
+   0,
+   1
+  ],
+  "hex": [
+   0
+  ],
+  "index": [
+   1,
+   2,
+   3
+  ],
+  "insert": [
+   2
+  ],
+  "intersection": [
+   1,
+   2
+  ],
+  "intersection_update": [
+   1
+  ],
+  "isalnum": [
+   0
+  ],
+  "isalpha": [
+   0
+  ],
+  "isascii": [
+   0
+  ],
+  "isdecimal": [
+   0
+  ],
+  "isdigit": [
+   0
+  ],
+  "isdisjoint": [
+   1
+  ],
+  "isidentifier": [
+   0
+  ],
+  "islower": [
+   0
+  ],
+  "isprintable": [
+   0
+  ],
+  "isspace": [
+   0
+  ],
+  "issubset": [
+   1
+  ],
+  "issuperset": [
+   1
+  ],
+  "isupper": [
+   0
+  ],
+  "items": [
+   0
+  ],
+  "join": [
+   1
+  ],
+  "keys": [
+   0
+  ],
+  "ljust": [
+   1,
+   2
+  ],
+  "lower": [
+   0
+  ],
+  "lstrip": [
+   0,
+   1
+  ],
+  "match": [
+   1,
+   2,
+   3
+  ],
+  "most_common": [
+   0,
+   1
+  ],
+  "pack": [
+   1,
+   2,
+   3,
+   4
+  ],
+  "partition": [
+   1
+  ],
+  "pop": [
+   0,
+   1,
+   2
+  ],
+  "popitem": [
+   0
+  ],
+  "popleft": [
+   0
+  ],
+  "remove": [
+   1
+  ],
+  "removeprefix": [
+   1
+  ],
+  "removesuffix": [
+   1
+  ],
+  "replace": [
+   2,
+   3
+  ],
+  "reverse": [
+   0
+  ],
+  "rfind": [
+   1,
+   2,
+   3
+  ],
+  "rindex": [
+   1
+  ],
+  "rjust": [
+   1,
+   2
+  ],
+  "rpartition": [
+   1
+  ],
+  "rsplit": [
+   0,
+   1,
+   2
+  ],
+  "rstrip": [
+   0,
+   1
+  ],
+  "search": [
+   1,
+   2,
+   3
+  ],
+  "setdefault": [
+   1,
+   2
+  ],
+  "sort": [
+   0,
+   1,
+   2
+  ],
+  "span": [
+   0,
+   1
+  ],
+  "split": [
+   0,
+   1,
+   2
+  ],
+  "splitlines": [
+   0
+  ],
+  "start": [
+   0,
+   1
+  ],
+  "startswith": [
+   1,
+   2,
+   3
+  ],
+  "strip": [
+   0,
+   1
+  ],
+  "sub": [
+   2,
+   3
+  ],
+  "subn": [
+   2,
+   3
+  ],
+  "symmetric_difference": [
+   1
+  ],
+  "symmetric_difference_update": [
+   1
+  ],
+  "title": [
+   0
+  ],
+  "to_bytes": [
+   2,
+   3
+  ],
+  "tobytes": [
+   0
+  ],
+  "tolist": [
+   0
+  ],
+  "translate": [
+   1
+  ],
+  "union": [
+   0,
+   1,
+   2
+  ],
+  "unpack": [
+   1
+  ],
+  "unpack_from": [
+   1,
+   2
+  ],
+  "update": [
+   0,
+   1
+  ],
+  "upper": [
+   0
+  ],
+  "values": [
+   0
+  ],
+  "zfill": [
+   1
+  ]
+ },
+ "names": [
+  "get",
+  "items",
+  "keys",
+  "values",
+  "pop",
+  "update",
+  "setdefault",
+  "clear",
+  "copy",
+  "fromkeys",
+  "popitem",
+  "append",
+  "extend",
+  "insert",
+  "remove",
+  "index",
+  "count",
+  "sort",
+  "reverse",
+  "add",
+  "discard",
+  "union",
+  "intersection",
+  "difference",
+  "isdisjoint",
+  "issubset",
+  "issuperset",
+  "symmetric_difference",
+  "intersection_update",
+  "difference_update",
+  "symmetric_difference_update",
+  "strip",
+  "lstrip",
+  "rstrip",
+  "split",
+  "rsplit",
+  "join",
+  "startswith",
+  "endswith",
+  "find",
+  "rfind",
+  "rindex",
+  "replace",
+  "lower",
+  "upper",
+  "partition",
+  "rpartition",
+  "isdigit",
+  "isalpha",
+  "isalnum",
+  "isidentifier",
+  "isspace",
+  "isupper",
+  "islower",
+  "isdecimal",
+  "isascii",
+  "removeprefix",
+  "removesuffix",
+  "translate",
+  "format",
+  "encode",
+  "decode",
+  "zfill",
+  "ljust",
+  "rjust",
+  "splitlines",
+  "title",
+  "capitalize",
+  "casefold",
+  "center",
+  "expandtabs",
+  "swapcase",
+  "hex",
+  "bit_length",
+  "to_bytes",
+  "from_bytes",
+  "bit_count",
+  "match",
+  "search",
+  "fullmatch",
+  "findall",
+  "finditer",
+  "sub",
+  "subn",
+  "group",
+  "groups",
+  "start",
+  "end",
+  "span",
+  "groupdict",
+  "popleft",
+  "appendleft",
+  "extendleft",
+  "rotate",
+  "close",
+  "send",
+  "throw",
+  "unpack",
+  "unpack_from",
+  "pack",
+  "pack_into",
+  "iter_unpack",
+  "size",
+  "tobytes",
+  "tolist",
+  "frombytes",
+  "byteswap",
+  "typecode",
+  "itemsize",
+  "cast",
+  "release",
+  "most_common",
+  "elements",
+  "subtract",
+  "total",
+  "cache_clear",
+  "cache_info",
+  "func",
+  "args",
+  "keywords",
+  "pattern",
+  "string",
+  "re",
+  "pos",
+  "endpos",
+  "lastindex",
+  "lastgroup",
+  "flags",
+  "stop",
+  "step",
+  "real",
+  "imag",
+  "numerator",
+  "denominator",
+  "__getitem__",
+  "__setitem__",
+  "__delitem__",
+  "__contains__",
+  "__missing__",
+  "__init__",
+  "__new__",
+  "__eq__",
+  "__ne__",
+  "__hash__",
+  "__len__",
+  "__iter__",
+  "__next__",
+  "__repr__",
+  "__str__",
+  "__call__",
+  "__enter__",
+  "__exit__",
+  "__bool__",
+  "__lt__",
+  "__le__",
+  "__gt__",
+  "__ge__",
+  "__getattr__",
+  "__setattr__",
+  "__post_init__",
+  "__class__",
+  "__name__",
+  "__qualname__",
+  "__module__",
+  "__dict__",
+  "__doc__",
+  "__slots__",
+  "__wrapped__",
+  "__self__",
+  "__func__",
+  "__getstate__",
+  "__add__",
+  "__or__",
+  "__and__",
+  "__sub__",
+  "__reversed__",
+  "__format__",
+  "__ior__",
+  "_replace",
+  "_asdict",
+  "_fields",
+  "_make",
+  "with_traceback",
+  "maxlen",
+  "default_factory",
+  "value",
+  "name",
+  "__jd_extra__",
+  "disasm_lite",
+  "disasm",
+  "csh",
+  "__dataclass_fields__",
+  "isprintable"
+ ]
+}

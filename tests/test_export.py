@@ -243,9 +243,12 @@ def _run_forking(code, *args):
         _skip("  SKIP no fork on this platform")
     import subprocess
     top = os.path.join(os.path.dirname(__file__), "..")
+    # These programs count the forks and watch which process lifts. The native
+    # engine's processes are forks too, and it lifts: it stands back here, and
+    # tests/test_native.py holds workers and engine together.
     out = subprocess.run([sys.executable, "-W", "error", "-c", code, *args],
-                         env=dict(os.environ, PYTHONPATH=top), capture_output=True,
-                         text=True, timeout=600)
+                         env=dict(os.environ, PYTHONPATH=top, JADART_NATIVE="0"),
+                         capture_output=True, text=True, timeout=600)
     assert out.returncode == 0 and out.stdout == "ok\n", out.stderr[-2000:]
 
 

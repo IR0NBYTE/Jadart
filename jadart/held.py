@@ -77,6 +77,19 @@ def _same_text(fr, arch):
     return settled({ref for refs in by.values() if len(refs) > 1 for ref in refs})
 
 
+class _Laid(dict):
+    """A class's ref -> its fields by offset, each class's found when it is first asked
+    for. A table and not a function, so that it can be handed on (`Holdings.handed`)."""
+
+    def __init__(self, layout):
+        super().__init__()
+        self.layout = layout
+
+    def __missing__(self, cls):
+        got = self[cls] = self.layout.for_class(cls) if self.layout is not None else {}
+        return got
+
+
 class Holdings:
     """What each pool slot and each object it names holds, for one FillResult.
 
@@ -106,10 +119,16 @@ class Holdings:
         self._same_text = None
 
     def __getstate__(self):
-        # A copy (cache.py writes one) starts with nothing worked out: the tables hold
-        # functions, and what was asked so far depends on the command.
-        return {**vars(self), "_memo": {}, "_texts": {}, "_tables": None,
-                "_groups": None, "_same_text": None, "_kinds": None}
+        # A copy (cache.py writes one) starts with nothing worked out: what was asked
+        # so far depends on the command.
+        return {**self.handed(), "_tables": None, "_groups": None, "_same_text": None,
+                "_kinds": None}
+
+    def handed(self) -> dict:
+        """What a copy within one run of the program starts with, the native engine's
+        (native/wire.py): the tables of `ready`, which each of its processes would else
+        build again, and nothing of what was asked of single objects."""
+        return {**vars(self), "_memo": {}, "_texts": {}}
 
     def ready(self) -> None:
         """Build the tables of the whole pool that a first question would build: of the
@@ -498,7 +517,7 @@ class Holdings:
         text = self._inst_text(ref, 0)
         if text is not None:
             out["value"] = text
-        names = t["fields"](cls)
+        names = t["fields"][cls]
         listed, more = [], 0
         for off, raw, v in self._slots(bitmap, fields):
             if len(listed) == _JSON_FIELDS:
@@ -568,7 +587,7 @@ class Holdings:
         head = f"const {cname}"
         if depth >= _DEPTH:
             return head + "{...}"
-        names = t["fields"](cls)
+        names = t["fields"][cls]
         parts, total = [], len(head) + 2
         for off, raw, v in self._slots(bitmap, fields):
             name = names.get(off) or f"field_0x{off:x}"
@@ -650,14 +669,6 @@ class Holdings:
         if arch is not None and getattr(fr, "field_meta", None):
             from .fields import recover_fields
             layout = recover_fields(fr, arch)
-        cache = {}
-
-        def fields_of(cls):
-            got = cache.get(cls)
-            if got is None:
-                got = cache[cls] = layout.for_class(cls) if layout is not None else {}
-            return got
-
         enum = None
         for ref, nm in cname.items():
             # A product snapshot keeps dart:core's name and drops its url.
@@ -670,7 +681,7 @@ class Holdings:
                     if _PRIVATE_NAME.match(fi.name) and not fi.unboxed]
             enum_off = offs[0] if len(offs) == 1 else None
         self._tables = {
-            "by_cid": by_cid, "cname": cname, "sup": sup, "fields": fields_of,
+            "by_cid": by_cid, "cname": cname, "sup": sup, "fields": _Laid(layout),
             "fname": {ref: names.get(nr, "") for ref, nr, _o, _k in fr.functions},
             "enum": enum if enum_off is not None else None, "enum_off": enum_off,
             "hw": arch.instance_header_words if arch is not None else 2,

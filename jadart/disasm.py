@@ -262,9 +262,18 @@ class InstrImage:
 
     def __getstate__(self):
         # What cache.py writes of an image. An answer a function keeps on the image
-        # it was asked about (`_callees` of rebaser, `_shared` of shared_bodies) is
-        # not part of it: the next command works it out as this one did.
+        # it was asked about (`_callees` of rebaser, `_shared` of shared_bodies,
+        # `_names` of function_name_by_pc) is not part of it: the next command works
+        # it out as this one did.
         return {k: v for k, v in vars(self).items() if not k.startswith("_")}
+
+    def handed(self) -> dict:
+        """What a copy within one run of the program starts with, the native engine's
+        (native/wire.py): those three answers too, which are tables of the whole program
+        and hold in another process. One a later change keeps here is not handed on
+        before it is named."""
+        return {k: v for k, v in vars(self).items()
+                if not k.startswith("_") or k in ("_callees", "_shared", "_names")}
 
 
 def check_image_size(text: bytes, pcs: list, arch, symbol: str) -> None:
@@ -1318,6 +1327,22 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False,
     Names from the binary are escaped and cut (fill.visible, #74, #94) unless `raw` is
     set. Only interop sets it: its JSON keeps names as written, and it escapes and cuts
     each one where it prints it."""
+    # An export asks from five places, and each of its processes from three: a pass over
+    # every function each time, so the answer stays with the image it is of.
+    had = getattr(image, "_names", None)
+    if had is None or had[0] is not fr:
+        had = (fr, {})
+        try:
+            image._names = had
+        except AttributeError:          # an image a test made by hand
+            pass
+    if (raw, owned) not in had[1]:
+        had[1][raw, owned] = _names_by_pc(image, fr, raw, owned)
+    return had[1][raw, owned]
+
+
+def _names_by_pc(image: InstrImage, fr, raw: bool, owned: bool) -> Names:
+    """function_name_by_pc, worked out."""
     from .fill import NAME_CUT, visible
     S = fr.strings if raw else fr.names
     fname = {}

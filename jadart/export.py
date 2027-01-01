@@ -452,6 +452,18 @@ def _kept(lines, spans) -> dict:
     return out
 
 
+class _NoEngine:
+    """What `export` asks of the native engine, where there is none: no body."""
+
+    refused = None
+
+    def body(self, cr, ref, lone, most, depth):
+        return None
+
+    def close(self):
+        pass
+
+
 def _apart(lines, spans, pad) -> bool:
     """Whether dartspell.spell reads `lines`, some rows of a class with their bodies at
     `spans`, as export printed them: a body from its header to the brace `pad` deep
@@ -631,6 +643,27 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     allocs = recover_allocations(image, fr, layout) if tier >= 3 else None
     casts = recover_casts(image, fr, layout) if tier >= 3 else None
     thread = thread_jumps(image)
+    # The native engine, where one is built for this machine, lifts the bodies of tier 3
+    # from these same tables. What it does not answer, Python lifts (native/lifts.py),
+    # and all of them where the engine is not to be had, whatever the reason.
+    native = _NoEngine()
+    if tier >= 3:
+        try:
+            from .native import lifts as _lifts
+            native = _lifts.start(image, fr, pc_to_name, pool_map, arity, entry, returns,
+                                  selectors, layout, allocs, casts, thread, jobs)
+        except Exception:
+            pass
+        if progress is not None and native.refused and sys.stderr is not None:
+            # An engine was built here and is not used: whoever built it is told why,
+            # once. Not a word under -q or where there is no engine, and the tree is
+            # the same either way.
+            from .console import paint
+            try:
+                print(paint("// native engine not used: " + native.refused, "dim",
+                            stream_err=True), file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass                    # nobody reads it: the export goes on
 
     # By the class, also for a function whose owner is a PatchClass of it: it is a
     # method of that class, as `classes` and `decompile` list it (callgraph.owner_class).
@@ -669,37 +702,44 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         bodies = printed = cuts = 0
         spans = []                       # where each body's lines are in `out`
         for disp, ref, cr, _note in rows:
-            dis = disassemble_range(image, cr, most) if cr is not None else None
-            if not dis:
-                out.append(f"{pad}{disp}();  // " + (_elsewhere(image, fr, ref) or
-                           "no code (inlined, abstract, or no range)"))
-                continue
-            cut = truncated_by(cr, dis, most)
-            end = getattr(dis, "end", None)     # the rows of x86_64 are of any length
+            # The engine reads the code and lifts it in one go (native/glue.py: body).
+            # Where it does not answer, Python does both as it always did.
+            got = native.body(cr, ref, lone, most, depth) if cr is not None else None
+            if got is None:
+                dis = disassemble_range(image, cr, most) if cr is not None else None
+                if not dis:
+                    out.append(f"{pad}{disp}();  // " + (_elsewhere(image, fr, ref) or
+                               "no code (inlined, abstract, or no range)"))
+                    continue
+                seen, cut = len(dis), truncated_by(cr, dis, most)
+                end = getattr(dis, "end", None)     # the rows of x86_64 are of any length
+            else:
+                seen, cut, end, params, body = got
             bodies += 1
             cuts += bool(cut)
-            printed += min(cr.size, 4 * len(dis) if end is None else end - cr.pc_offset)
-            note = f", TRUNCATED: {len(dis)} of {len(dis) + cut} instructions" if cut else ""
+            printed += min(cr.size, 4 * seen if end is None else end - cr.pc_offset)
+            note = f", TRUNCATED: {seen} of {seen + cut} instructions" if cut else ""
             if not lone and cr.pc_offset in shared:
                 note += f", the code of {len(shared[cr.pc_offset])} functions"
-            body = None
-            if tier >= 3:
-                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
-                body = lift_function(ann, pool_map,
-                                     receiver=entry.names(cr),
-                                     arity=arity, indent="  ", depth=depth,
-                                     selectors=selectors,
-                                     arch=getattr(image, "arch", None),
-                                     fields=(layout.for_function(ref) if lone
-                                             else layout.for_member(ref)),
-                                     allocs=allocs, casts=casts,
-                                     show=rebaser(image, fr),
-                                     cut_end=cut_end(cr, dis, most),
-                                     returns=returns,
-                                     mono=monomorphic_entry(image, cr),
-                                     stack=entry.stack(cr), thread=thread)
-            # As program.decompile_class: the tier 3 body's own names, else empty.
-            params = entry.params(cr, body) if entry is not None else ""
+            if got is None:
+                body = None
+                if tier >= 3:
+                    ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+                    body = lift_function(ann, pool_map,
+                                         receiver=entry.names(cr),
+                                         arity=arity, indent="  ", depth=depth,
+                                         selectors=selectors,
+                                         arch=getattr(image, "arch", None),
+                                         fields=(layout.for_function(ref) if lone
+                                                 else layout.for_member(ref)),
+                                         allocs=allocs, casts=casts,
+                                         show=rebaser(image, fr),
+                                         cut_end=cut_end(cr, dis, most),
+                                         returns=returns,
+                                         mono=monomorphic_entry(image, cr),
+                                         stack=entry.stack(cr), thread=thread)
+                # As program.decompile_class: the tier 3 body's own names, else empty.
+                params = entry.params(cr, body) if entry is not None else ""
             out.append(f"{pad}{disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
                        f"{cr.size} bytes{note}")
             at = len(out)
@@ -1009,7 +1049,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
              "renamed": {r: w for r, w in written.items() if r != w}}
     if dart:
         stats["kept"] = {w: {"lines": 0, "bodies": 0} for w in KEPT}
-    with contextlib.closing(ready):
+    with contextlib.closing(ready), contextlib.closing(native):
         for i, (rel, entries, heads, ks) in enumerate(todo):
             dest = os.path.join(src, rel)
             _makedirs(outdir, os.path.dirname(dest) or src)

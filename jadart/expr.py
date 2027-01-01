@@ -4090,18 +4090,29 @@ def _merge(dst: State, a: State, b: State):
     # to hand out temporary names. A set of strings iterates in an order that depends on
     # Python's per-process hash seed, so unsorted, two runs over one binary could swap the
     # names `t10` and `t11`. The same holds for every write into `reg`.
+    #
+    # Only a register the arms do not agree on is written, and the write is of its own
+    # key, so which those are is settled before the first of them: they are picked out
+    # of the two maps as they stand, in a loop as `Lifter._pin` does, and they alone
+    # are sorted, each once.
     dropped = set()
-    for r in sorted(a.reg.keys() | b.reg.keys()):
+    rest = []
+    for r in a.reg:
         if r not in agreed:
-            # Put back on one arm and not touched on the other: the same value (#425).
-            v = _CAME_IN.get(ROLE.get(r, r))
-            if (v is not None and a.reg.get(r, v) is v and b.reg.get(r, v) is v
-                    and (r in a.reg or not a.fpview or a.stale_view(r, False) is None)
-                    and (r in b.reg or not b.fpview or b.stale_view(r, False) is None)):
-                agreed[r] = v
-                continue
-            agreed[r] = V(r, P_ATOM)
-            dropped.add(r)
+            rest.append(r)
+    for r in b.reg:
+        if r not in agreed and r not in a.reg:
+            rest.append(r)
+    for r in sorted(rest) if len(rest) > 1 else rest:
+        # Put back on one arm and not touched on the other: the same value (#425).
+        v = _CAME_IN.get(ROLE.get(r, r))
+        if (v is not None and a.reg.get(r, v) is v and b.reg.get(r, v) is v
+                and (r in a.reg or not a.fpview or a.stale_view(r, False) is None)
+                and (r in b.reg or not b.fpview or b.stale_view(r, False) is None)):
+            agreed[r] = v
+            continue
+        agreed[r] = V(r, P_ATOM)
+        dropped.add(r)
     dst.reg = agreed
     # What an FP/SIMD spelling neither arm holds reads as (`State.fpview`): what both say,
     # else an unknown value. A bare name would be the entry value, which on at least one
@@ -8363,8 +8374,18 @@ class Lifter:
         """
         dying = _CALL_CLOBBERS if dying is None else dying
         out = []
-        for key, v in sorted(st.reg.items()):
-            if key in dying or not self._reads_mem(v.text):
+        # In the order of the keys, as `_pin` does and for its reason. Which registers
+        # die is settled before the first name is minted, so the others are picked
+        # out of the map first and they alone are sorted. The two questions left are
+        # asked of each in its turn as before: `_reads_mem` after the names before it
+        # are minted, and `_bit`, which gives a register it has not met its bit, of
+        # the same registers in the same order.
+        held = []
+        for entry in st.reg.items():
+            if entry[0] not in dying:
+                held.append(entry)
+        for key, v in sorted(held) if len(held) > 1 else held:
+            if not self._reads_mem(v.text):
                 continue
             if not (self._live_after & _bit(key)):
                 continue
@@ -11689,9 +11710,19 @@ class Lifter:
         for holder in ((st.reg,) if regs else (st.reg, st.slot)):
             # Sorted by key, so the names handed out here depend only on which registers
             # hold a mention of `name`, and not on the order in which earlier code
-            # inserted them.
-            for key, v in sorted(holder.items()):
-                if key == name or name not in v.text or not pat.search(v.text):
+            # inserted them. Only an entry under another key with `name` in its text
+            # can go on, and that is a fact of the entry alone (the text of a value
+            # never changes), so those are picked out of the map as it stands here
+            # and they alone are sorted: a map of forty entries has two of them.
+            # In a loop, here and wherever a pin or a join picks out what it sorts: a
+            # comprehension is a frame before Python 3.12, and how deep a lift goes
+            # decides where a body nested to the limit prints flat.
+            held = []
+            for entry in holder.items():
+                if entry[0] != name and name in entry[1].text:
+                    held.append(entry)
+            for key, v in sorted(held) if len(held) > 1 else held:
+                if not pat.search(v.text):
                     continue
                 if live is not None and holder is st.reg and not live & _bit(key):
                     continue
@@ -11956,9 +11987,15 @@ class Lifter:
                 if "." in v.text or "[" in v.text:
                     flags = {} if self._flags_wanted() else None
                     break
-        for key, v in sorted(st.reg.items()):
-            if v.prec == P_ATOM and v.text == key:
-                continue                      # already opaque: nothing to preserve
+        # Sorted as in `_pin`, and as in `_pin_call` only what can go on. A register
+        # that holds its own bare name is opaque already and has nothing to preserve:
+        # a fact of the entry alone, so those are left out before the sort. `_bit` and
+        # `reads` are asked of the others in their turn, as before.
+        held = []
+        for entry in st.reg.items():
+            if not (entry[1].prec == P_ATOM and entry[1].text == entry[0]):
+                held.append(entry)
+        for key, v in sorted(held) if len(held) > 1 else held:
             if not (self._live_after & _bit(key)):
                 continue
             if not reads(v.text):
@@ -17745,7 +17782,20 @@ class Lifter:
                 return False
             return v.text == r or any(canon(m) in writes(k)
                                       for m in _REG_RE.findall(v.text))
-        for r in sorted(a.reg.keys() | b.reg.keys()):
+        # A register both arms hold as one object is joined to itself, and the loop has
+        # nothing to do for it and writes nothing (`_same_joins`). What the loop writes
+        # into an arm's map is the entry of the register in hand (`arm.reg[r]` below and
+        # in `State.stale_view`), so which registers the arms hold alike is settled
+        # before the first one: the others are picked out of the two maps as they
+        # stand, each once, and they alone are sorted.
+        differ = []
+        for r, v in a.reg.items():
+            if b.reg.get(r) is not v:
+                differ.append(r)
+        for r in b.reg:
+            if r not in a.reg:
+                differ.append(r)
+        for r in sorted(differ) if len(differ) > 1 else differ:
             # A register only one arm tracks holds, on the other path, whatever it came in
             # with, which is the register itself: anything the map knew before the `if` is
             # in both copies of it.
@@ -22669,16 +22719,24 @@ def _signed_load(v: V, mn: str, reg: str) -> V:
     return _narrow(v) if reg.strip()[:1] == "w" else v
 
 
+#: The bytes a load or store moves where its mnemonic says so, whatever the register.
+_WIDTH_BY_MN = {
+    **dict.fromkeys(("strb", "sturb", "ldrb", "ldurb", "ldrsb", "ldursb"), 1),
+    **dict.fromkeys(("strh", "sturh", "ldrh", "ldurh", "ldrsh", "ldursh"), 2),
+    **dict.fromkeys(("ldrsw", "ldursw", "ldpsw"), 4)}
+#: Elsewhere the register's first letter says it.
+_WIDTH_BY_REG = {"x": 8, "d": 8, "w": 4, "s": 4, "h": 2, "b": 1}
+
+
 def _access_width(mn: str, reg: str) -> int:
     """The bytes a load or store of `reg` with `mn` moves, per register: a q register's
     16 where the spelling says nothing narrower."""
-    if mn in ("strb", "sturb", "ldrb", "ldurb", "ldrsb", "ldursb"):
-        return 1
-    if mn in ("strh", "sturh", "ldrh", "ldurh", "ldrsh", "ldursh"):
-        return 2
-    if mn in ("ldrsw", "ldursw", "ldpsw"):
-        return 4
-    return {"x": 8, "d": 8, "w": 4, "s": 4, "h": 2, "b": 1}.get(reg.strip()[:1], 16)
+    # Two lookups in tables made once: every pass over the frame asks this of every
+    # load and store it meets.
+    width = _WIDTH_BY_MN.get(mn)
+    if width is not None:
+        return width
+    return _WIDTH_BY_REG.get(reg.strip()[:1], 16)
 
 
 def _printed_writes(lines: list) -> set:

@@ -4,6 +4,8 @@ name: tests
 # fixtures, the code fences of the docs, the CFG edge check, a determinism diff across
 # two hash seeds, and an install with no capstone. It runs on every pull request and
 # every push to main, and the branch ruleset requires its four jobs before a merge.
+# The `native` job builds the optional native engine and holds it to Python's text; the
+# ruleset does not name it yet.
 # `./check.sh --full` runs the same locally, plus the benchmark, which needs a quiet
 # machine rather than a shared runner.
 on:
@@ -49,10 +51,10 @@ jobs:
       # suite reported 192 green while 131 had run. They raise unittest.SkipTest now,
       # and the count below fails the build if skipping ever spreads quietly. The tests
       # that compare printed text with an emulated CPU run here, with unicorn (the `cpu`
-      # extra). 23 skip, for something a CI checkout does not have: the corpus of builds
+      # extra). 29 skip, for something a CI checkout does not have: the corpus of builds
       # of other Dart releases and targets (tools/build_corpus.py), published apps that
-      # tools/appsweep.py fetches and nothing commits, the Dart SDK or its sources, and a
-      # latin-1 locale.
+      # tools/appsweep.py fetches and nothing commits, the Dart SDK or its sources, a
+      # latin-1 locale, and for six the native engine, which the `native` job builds.
       - name: tests
         # pipefail: without it the step's status was tee's, so a failing test showed
         # green. The default shell GitHub gives a `run` step does not set it.
@@ -62,8 +64,8 @@ jobs:
           skipped=$(sed -n 's/.*[^0-9]\([0-9]\+\) skipped.*/\1/p' /tmp/pytest.out | tail -1)
           skipped=${skipped:-0}
           echo "skipped: $skipped"
-          if [ "$skipped" -gt 23 ]; then
-            echo "::error::$skipped tests skipped; expected at most 23 on a CI checkout"
+          if [ "$skipped" -gt 29 ]; then
+            echo "::error::$skipped tests skipped; expected at most 29 on a CI checkout"
             exit 1
           fi
 
@@ -163,3 +165,41 @@ jobs:
         run: |
           python -m pip install pytest
           python -m pytest tests -q -rs
+
+  native:
+    # The native engine is the lifter's own Python translated to C++ (docs/dev/native.md).
+    # It is optional, and it must never print another byte than Python does. This job
+    # builds it, runs the tests that hold the translator and the runtime to CPython on
+    # small programs, runs the suite with the engine in place, and exports three fixtures
+    # with it and without: the trees must be the same.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: install
+        run: python -m pip install --upgrade pip && pip install -e '.[disasm,test]'
+
+      # Two to three minutes and 1.5 GB for the largest file; the library lands beside
+      # the package, where an export looks for it.
+      - name: build the engine
+        run: python -m jadart.native.build
+
+      # JADART_NATIVE_TESTS=1: the tests of the engine run, and fail rather than skip
+      # where the engine is missing.
+      - name: the suite, with the engine and its own tests
+        env:
+          JADART_NATIVE_TESTS: "1"
+        run: python -m pytest tests -q -rs -n auto
+
+      - name: an export is the same bytes with the engine and without
+        run: |
+          for f in clean/lib/arm64-v8a obf/lib/arm64-v8a clean-x64/lib/x86_64; do
+            python -m jadart.cli export "tests/fixtures/$f/libapp.so" -o /tmp/with -q
+            JADART_NATIVE=0 python -m jadart.cli export "tests/fixtures/$f/libapp.so" \
+              -o /tmp/without -q
+            diff -r /tmp/with /tmp/without
+            rm -rf /tmp/with /tmp/without
+          done

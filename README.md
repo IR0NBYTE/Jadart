@@ -144,7 +144,10 @@ refused with its version hash and the command that identifies it.
   the 12 apps of the benchmark. The first command on a binary parses it: about a second
   on the test app, up to ten on an 18 MB library. It keeps its tables under
   `~/.cache/jadart`, so a later one takes a second or two there. `jadart serve` keeps a
-  binary loaded between commands. See [docs/performance.md](docs/performance.md).
+  binary loaded between commands. On Linux one command builds an optional
+  [native engine](docs/usage.md#a-faster-export-the-native-engine) that exports an arm64
+  app to the same files in less than half the time. See
+  [docs/performance.md](docs/performance.md).
 - **There is no graphical interface.**
 
 ## How it is checked
