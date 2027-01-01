@@ -76,11 +76,15 @@ class SlotKinds:
         self._names = None
 
     def ready(self) -> None:
-        """Build the two tables of the whole program a first question would: what the
-        Fields declare, and the methods of each class (held.Holdings.ready)."""
+        """Build the tables of the whole program a first question would: what the Fields
+        declare, the methods of each class, and the names their code is read with
+        (held.Holdings.ready)."""
         self._declared()
         if self._methods is None:
             self._methods = self._by_class()
+        if self._names is None and self._methods:
+            from .disasm import function_name_by_pc
+            self._names = function_name_by_pc(self._image, self._fr)
 
     def kind(self, cls: int, off: int):
         if off % self._cws:

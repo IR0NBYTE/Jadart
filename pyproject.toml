@@ -59,7 +59,10 @@ cpu = ["unicorn>=2.1,<3"]
 jadart = "jadart.cli:main"
 
 [tool.setuptools]
-packages = ["jadart", "jadart.skill", "jadart.skill.reference"]
+# jadart.native is the optional native engine: the Python that translates the lifter and
+# loads the result, and the C++ runtime it is compiled with. No library is shipped, so an
+# install is pure Python until `python -m jadart.native.build` is run (docs/dev/native.md).
+packages = ["jadart", "jadart.native", "jadart.skill", "jadart.skill.reference"]
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 # The pages of the skill go into the package from the place they are written in: `jadart
 # mcp` hands them to a client as resources.
@@ -67,7 +70,8 @@ package-dir = { "jadart.skill" = "skills/flutter-reverse-engineering" }
 # Nearly every module carries `from __future__ import annotations` and the public surface
 # is annotated, but without this marker PEP 561 says a consumer's type checker must ignore
 # all of it. Shipping the marker is what makes those annotations visible downstream.
-package-data = { jadart = ["py.typed", "behavior.json"], "jadart.skill" = ["*.md"], "jadart.skill.reference" = ["*.md"] }
+# The engine is sealed for the sources it was built from, so they travel with it.
+package-data = { jadart = ["py.typed", "behavior.json"], "jadart.native" = ["avail.json", "rt/*.h", "rt/*.cpp", "rt/*.inc"], "jadart.skill" = ["*.md"], "jadart.skill.reference" = ["*.md"] }
 
 # One source of truth. A version in both places drifts, and the first person
 # to notice is whoever files a bug against the wrong release.

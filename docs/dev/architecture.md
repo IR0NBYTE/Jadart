@@ -2,8 +2,9 @@
 
 Where things are in the package, and the decisions a change has to respect. The format
 itself is in [../snapshot-format.md](../snapshot-format.md). Adding a Dart release or a
-target is in [new-dart-version.md](new-dart-version.md), and the scripts in `tools/` are
-listed in [tools.md](tools.md).
+target is in [new-dart-version.md](new-dart-version.md), the scripts in `tools/` are
+listed in [tools.md](tools.md), and the optional native engine is in
+[native.md](native.md).
 
 ## The pipeline
 
@@ -52,6 +53,7 @@ export.py                     the source tree and the files beside it
 | `dartspell.py` | the `--dart` spelling |
 | `verify.py` | the gates of `jadart verify` |
 | `export.py`, `workers.py` | the whole-binary export, and its worker processes |
+| `native/` | the optional native engine: the lifter translated to C++ ([native.md](native.md)) |
 | `signatures.py` | names for library code from reference builds |
 | `identifiers.py` | identifiers of an obfuscated build, from the same references |
 | `behavior.py`, `diff.py`, `hooks.py` | the commands of those names |

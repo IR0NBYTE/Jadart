@@ -1,13 +1,16 @@
 """Tier 3: work a lift does once. Each test here holds what a shortcut rests on, so that
 the text cannot change where the shortcut is taken."""
+import dis
 import random
+import sys
 
 import pytest
 
 from jadart import expr
 
 from helpers import (
-    CLEAN, _image_of, _lift_asm, _lift_rows, _needs_capstone, _ordinary_346, _x64_fixture,
+    CLEAN, _ann, _image_of, _lift_485, _lift_asm, _lift_rows, _needs_capstone,
+    _ordinary_346, _x64_fixture,
 )
 
 
@@ -618,3 +621,184 @@ def test_what_a_function_hands_on_is_read_off_the_rows_its_entry_was_read_from(
             # as one that is asked the two the other way round, each from rows of its own
             assert apart.forwards(pc) == handed and apart.entry(pc) == entry, hex(pc)
         assert once >= 27, once
+
+
+def _sorted_by(monkeypatch):
+    """{function of expr.py: each list it hands to `sorted`}, filled as the lifter runs;
+    of a list of (key, value) pairs the keys."""
+    seen = {}
+
+    def spy(items, **kw):
+        items = list(items)
+        seen.setdefault(sys._getframe(1).f_code.co_name, []).append(
+            [x[0] if type(x) is tuple else x for x in items])
+        return sorted(items, **kw)
+    monkeypatch.setattr(expr, "sorted", spy, raising=False)
+    return seen
+
+
+#: Seven values a body holds in registers a call destroys, and the rows that read them.
+_HELD_778 = [("ldur", f"x{i}, [x1, #{7 + 8 * i}]") for i in (5, 6, 9, 10, 11, 12, 13)]
+_READ_778 = [("add", f"x0, x0, x{i}") for i in (5, 6, 9, 10, 11, 12, 13)]
+
+
+def test_a_pin_sorts_the_values_it_may_name_and_no_others(monkeypatch):
+    # Before a register moves, at a call and at a store, the values that would go
+    # stale are named in the order of their registers, so that the numbers of the
+    # names depend on nothing else. Each sorted the whole register map for it, forty
+    # entries in a long function for the two it names. What an entry alone rules out
+    # is left out before the sort now, and the rest come in the order they came in.
+    seen = _sorted_by(monkeypatch)
+    # x4 moves on: of nine values held, the two this row loaded are read off it, and
+    # the one in x16 is named first though x17 was written first
+    body = _lift_asm(_HELD_778 + [("ldp", "x17, x16, [x4], #16"), ("add", "x0, x16, x17")]
+                     + _READ_778 + [("ret", "")]).split("\n")
+    assert body[:3] == ["  var t0 = x4.field_0x9;", "  var t1 = x4.field_0x1;",
+                        "  x4 += 16;"], body
+    assert seen.pop("_pin") == [["x17", "x16"]], seen
+    # a call: it destroys the registers of seven of the nine
+    body = _lift_asm(_HELD_778 + [("ldur", "x21, [x1, #0xf]"), ("ldur", "x20, [x1, #7]"),
+                                  ("bl", "#0x400"), ("add", "x0, x20, x21"),
+                                  ("ret", "")]).split("\n")
+    assert body[:3] == ["  var t0 = x1.field_0x8;", "  var t1 = x1.field_0x10;",
+                        "  sub_0x400(...);"], body
+    assert seen.pop("_pin_call") == [["x21", "x20"]], seen
+    # a store: a register the call left holding its own name has nothing to keep
+    seen.clear()
+    body = _lift_asm(_HELD_778[:3] + [
+        ("bl", "#0x400"), ("ldur", "x21, [x3, #7]"), ("ldur", "x20, [x5, #7]"),
+        ("stur", "x2, [x4, #7]"), ("add", "x0, x20, x21"), ("ret", "")]).split("\n")
+    at = body.index("  x4_unknown.field_0x8 = x2_unknown;")
+    assert body[at - 2:at] == ["  var t4 = x5_unknown.field_0x8;",
+                               "  var t5 = x3_unknown.field_0x8;"], body
+    assert seen.pop("_pin_mem") == [["x5", "x2", "x3", "x4", "x21", "x20"]], seen
+
+
+#: Six values held, and an `if` whose one arm writes x9, x3 and x0 in that order.
+_JOIN_778 = [("ldur", f"x{i}, [x1, #{7 + 8 * i}]") for i in (9, 3, 5, 6, 7, 8)] + [
+    ("cbz", "x2, #0x28"), ("add", "x9, x9, #2"), ("add", "x3, x3, #2"),
+    ("add", "x0, x3, x5"), ("add", "x0, x0, x6"), ("add", "x0, x0, x7"),
+    ("add", "x0, x0, x8"), ("add", "x0, x0, x9"), ("ret", "")]
+
+
+def test_a_join_sorts_the_registers_its_arms_left_apart_and_no_others(monkeypatch):
+    # A join sorted every register either arm holds, to name the few the arms left
+    # holding different values in the order of their names, and to put the ones they
+    # do not agree on into the joined map in that order. The registers both arms hold
+    # as one object are most of them and take no part, so they are left out before
+    # the sort.
+    seen = _sorted_by(monkeypatch)
+    body = _lift_asm(_JOIN_778).split("\n")
+    # x0 takes its name before x9, which the arm wrote first
+    assert body[:2] == ["  var t0 = x0;", "  var t1;"] and (
+        "    t1 = x1.field_0x50 + 2;" in body), body
+    assert seen.pop("_phi") == [["x9", "x3", "x0"]], seen
+    assert seen.pop("_merge") == [["x9", "x3", "x0"]], seen
+    # The join of two maps alone: what the arms do not agree on goes in after what
+    # they agree on, in the order of the names.
+    V = expr.V
+    a, b, dst = expr.State(), expr.State(), expr.State()
+    for i in range(3, 20):
+        a.reg[f"x{i}"] = b.reg[f"x{i}"] = V(f"x1.field_{i}")
+    a.reg["x9"] = V("t1")                           # written on one way
+    a.reg["x20"], b.reg["x20"] = V("t3"), V("t4")   # and on both
+    b.reg["x21"] = V("t2")                          # held on one way alone
+    expr._merge(dst, a, b)
+    assert seen.pop("_merge") == [["x9", "x20", "x21"]], seen
+    assert list(dst.reg)[-3:] == ["x20", "x21", "x9"] and len(dst.reg) == 19, dst.reg
+    assert [dst.reg[r].text for r in ("x20", "x21", "x9")] == ["x20", "x21", "x9"]
+    assert all(dst.reg[f"x{i}"] is a.reg[f"x{i}"] for i in range(3, 20) if i != 9)
+
+
+def _joins_checked_778(monkeypatch):
+    """Makes every `_phi` check that it leaves alone the registers its arms hold as one
+    object going in. Returns [joins, names given], counted as they are made."""
+    real, joins = expr.Lifter._phi, [0, 0]
+
+    def phi(self, st, a, b, *rest):
+        alike = [(r, v) for r, v in a.reg.items() if b.reg.get(r) is v]
+        out = real(self, st, a, b, *rest)
+        assert all(a.reg.get(r) is v and b.reg.get(r) is v for r, v in alike), alike
+        joins[0] += 1
+        joins[1] += len(out[0])
+        return out
+    monkeypatch.setattr(expr.Lifter, "_phi", phi)
+    return joins
+
+
+def test_a_join_writes_into_an_arm_s_map_the_register_in_hand_alone(monkeypatch):
+    # `_phi` leaves out the registers its arms hold as one object before it starts.
+    # That is its loop's own test only while no turn of the loop changes what an arm
+    # holds for another register. Held over ordinary bodies, over a join that names
+    # two registers with four more held alike, and over one where an arm's map is
+    # written: one arm wrote d0, which leaves q0 a value nobody knows, and the join
+    # gives that a name in the arm's map (`State.stale_view`).
+    joins = _joins_checked_778(monkeypatch)
+    for i in range(40):
+        expr.lift_function(_ordinary_346(i))
+    assert joins[0] >= 16, joins
+    assert "var t1;" in _lift_asm(_JOIN_778) and joins[1] >= 2, joins
+    joins[:] = [0, 0]
+    named, mint = [], expr.Lifter._mint_view
+    monkeypatch.setattr(expr.Lifter, "_mint_view", lambda self, st: (
+        named.append(1), mint(self, st))[1])
+    out = _lift_485("""
+        stp x29, x30, [x15, #-16]!
+        mov x29, x15
+        sub x15, x15, #64
+        stur q0, [x29, #-56]
+        cbz x5, L0
+        ldur q0, [x29, #-56]
+        b L1
+        L0:
+        fmov d0, #1.0
+        L1:
+        cbz x2, L2
+        ldur q0, [x20, #39]
+        L2:
+        stur q0, [x20, #7]
+        mov x15, x29
+        ldp x29, x30, [x15], #16
+        ret
+        """)
+    assert "if (x5 == 0) {" in out and joins[0] >= 2 and joins[1] >= 1 and named, (
+        out, joins, named)
+
+
+def test_the_joins_of_a_program_leave_alone_what_their_arms_hold_alike(monkeypatch):
+    # The same over the joins of real code: every thirteenth function of the fixture.
+    _needs_capstone()
+    from jadart.disasm import (build_pool_map, disassemble_range, function_name_by_pc,
+                               load_instructions)
+    joins = _joins_checked_778(monkeypatch)
+    image, fr, _hdr = load_instructions(CLEAN)
+    names, pool = function_name_by_pc(image, fr), build_pool_map(fr, image.arch)
+    for cr in sorted(image.all_ranges, key=lambda c: c.pc_offset)[::13]:
+        rows = disassemble_range(image, cr)
+        if rows:
+            expr.lift_function(_ann(image, rows, names, pool), pool)
+    assert joins[0] > 300 and joins[1] > 100, joins
+
+
+def test_the_width_of_an_access_is_looked_up_in_tables_made_once():
+    # Every pass over the frame asks how wide each load and store it meets is, and
+    # each asking went down three tuples of mnemonics and built a dict of six
+    # registers. Two tables made once say the same as that rule, written out here.
+    def rule(mn, reg):
+        if mn in ("strb", "sturb", "ldrb", "ldurb", "ldrsb", "ldursb"):
+            return 1
+        if mn in ("strh", "sturh", "ldrh", "ldurh", "ldrsh", "ldursh"):
+            return 2
+        if mn in ("ldrsw", "ldursw", "ldpsw"):
+            return 4
+        return {"x": 8, "d": 8, "w": 4, "s": 4, "h": 2, "b": 1}.get(reg.strip()[:1], 16)
+    mns = sorted(expr._WIDTH_BY_MN) + ["ldr", "str", "ldur", "stur", "ldp", "stp",
+                                       "ldar", "ldrb ", "LDRB", "mov", ""]
+    regs = ["x0", " x1", "w2", "d3", "s4", "h5", "b6", "q7", "v8.16b", "", " ", "sp",
+            "wzr", "X0", "\tw9"]
+    for mn in mns:
+        for reg in regs:
+            assert expr._access_width(mn, reg) == rule(mn, reg), (mn, reg)
+    assert len(expr._WIDTH_BY_MN) == 15, expr._WIDTH_BY_MN
+    made = {i.opname for i in dis.get_instructions(expr._access_width)}
+    assert not made & {"BUILD_MAP", "BUILD_CONST_KEY_MAP", "BUILD_TUPLE"}, made
