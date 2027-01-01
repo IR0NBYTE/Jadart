@@ -726,9 +726,14 @@ class Landing(NamedTuple):
     empty: int             # concrete classes with no function here
 
 
-def _above(fr, parent):
-    """A function: a class id -> the set of it and every class it is under, by `extends`
-    (`parent`), `implements` or `with`."""
+#: How many classes _above lists, over every class it is asked about. A real app needs a
+#: tenth of it.
+_MAX_ABOVE = 1 << 21
+
+
+def _supertypes(fr, parent) -> dict:
+    """{class id: [the ids of what it is directly under]}, by `extends` (`parent`),
+    `implements` or `with`."""
     faces, arrays = getattr(fr, "class_interfaces", None) or {}, getattr(
         fr, "arrays", None) or {}
     ups = {c: [p] for c, p in parent.items()}
@@ -736,16 +741,26 @@ def _above(fr, parent):
         for t in arrays.get(faces.get(ref)) or ():
             if t in fr.types:
                 ups.setdefault(cid & 0xFFFFFFFF, []).append(fr.types[t] & 0xFFFFFFFF)
+    return ups
+
+
+def _above(fr, parent):
+    """A function: a class id -> the set of it and every class it is under."""
+    ups = _supertypes(fr, parent)
     over: dict = {}
+    left = [_MAX_ABOVE]
 
     def above(cid):
         if cid not in over:
+            if left[0] < 0:
+                return {cid}                    # a crafted chain: join nothing more
             up, todo = set(), [cid]
             while todo:
                 c = todo.pop()
                 if c not in up:
                     up.add(c)
                     todo += ups.get(c, ())
+            left[0] -= len(up)
             over[cid] = up
         return over[cid]
     return above
@@ -786,86 +801,397 @@ def below_classes(fr, image, asked: list) -> list | None:
     The class a receiver is known by is often an interface, as `List` is."""
     from .disasm import same_name
     parent, concrete, _roots = _lines(fr, getattr(image, "arch", None))
-    above = _above(fr, parent)
     for name in asked:
-        tops = {cid & 0xFFFFFFFF for _r, nr, cid, _s in fr.classes
-                if same_name(name, fr.names.get(nr, ""))}
-        if tops:
-            return [c for c in concrete if not tops.isdisjoint(above(c))]
+        todo = [cid & 0xFFFFFFFF for _r, nr, cid, _s in fr.classes
+                if same_name(name, fr.names.get(nr, ""))]
+        if todo:
+            subs, under = defaultdict(list), set()
+            for c, ups in _supertypes(fr, parent).items():
+                for up in ups:
+                    subs[up].append(c)
+            while todo:
+                c = todo.pop()
+                if c not in under:
+                    under.add(c)
+                    todo += subs.get(c, ())
+            return [c for c in concrete if c in under]
     return None
 
 
-@in_memory
-def offsets_of(image, fr, hdr) -> dict:
-    """{pc: {a call-site immediate: how many names the functions at its offset have}},
-    for each offset a call may reach the function there through. They are the ones where
-    `landings` lists it. Selectors whose classes never meet can share an offset, so a
-    call through one with more than one name may be of another selector."""
-    reach = getattr(recover_selectors(image, fr, hdr), "reach", None)
-    if not reach:
-        tables = _landing_tables(image, fr, hdr)
-        reach = tables[1] if tables else {}
-    name = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
-    out: dict = {}
-    for imm, selectors in reach.items():
-        fits = [f for one in selectors for f in one]
-        names = len({name.get(ref, "") for ref, _pc in fits})
-        for _ref, pc in fits:
-            out.setdefault(pc, {})[imm] = names
-    return out
+#: How many cells and classes a Placement may look at, over all it is asked. The largest
+#: app read so far needs a fiftieth of it.
+_MAX_STEPS = 1 << 26
+
+
+class Placement:
+    """Which offsets of the dispatch table each function can be at, worked out for the
+    functions that are asked about.
+
+    A selector has one offset. There the cell of each concrete class at or below a class
+    that defines it holds the nearest definition with code, and no cell belongs to two
+    selectors (SelectorRow::FillTable, dispatch_table_generator.cc, 3.12.2). Functions of
+    one name are one selector where the class of one is above the class of the other, by
+    `extends`, `implements` or `with`: a class takes the selector of a name from each of
+    its supertypes (table_selector_assigner.dart).
+
+    So a function can be at an offset only where each function of its selector has its
+    code in the cell of every class that inherits it. Where a selector has no such
+    offset, the snapshot dropped a definition further down, as it may with one whose code
+    is another function's. Then a function can be at an offset where
+
+    - no concrete class at or below a class that defines its selector has an empty cell,
+      and
+    - a class that inherits the function has its code there.
+
+    Two things stay unsaid. Selectors whose classes never meet can share an offset, and a
+    function can fit more offsets than the one it is at. And of functions with the same
+    code the snapshot may hold one, so a cell can run it under a name that is not here
+    (`twins`)."""
+
+    def __init__(self, entries, fr, image):
+        from .program import _SELECTOR_KINDS, static_function_refs
+        self.entries, self.left = entries, _MAX_STEPS
+        self.rows = rows = {}                   # instructions slot -> its cells
+        npc = len(image.pcs)
+        for k, ci in enumerate(entries):
+            if ci is not None and 0 < ci <= npc:
+                rows.setdefault(ci - 1, []).append(k)
+        self.parent, concrete, self.roots = _lines(fr, getattr(image, "arch", None))
+        self._above = _above(fr, self.parent)
+        self._number(set(concrete))
+        class_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}
+        self.held = set(class_cid.values())     # the class ids the snapshot has
+        self.top = max(self.live, default=0)
+        code = getattr(fr, "func_code_index", None) or {}
+        patched = getattr(fr, "patch_class", None) or {}
+        static = static_function_refs(fr)
+        self.fns = fns = {}                     # function -> (name, class id, slot)
+        self._by_name, self._of_slot = {}, {}
+        known, blank = set(), set()
+        for ref, nr, owner, kind in fr.functions:
+            slot = code.get(ref, 0) - 1
+            if slot < 0:
+                continue                        # no code: the cell keeps what is above
+            name = fr.names.get(nr, "")
+            cid = class_cid.get(owner, class_cid.get(patched.get(owner)))
+            if not name or cid is None:
+                blank.add(slot)
+                continue
+            known.add(slot)
+            if ref not in static and (kind & 0x1F) in _SELECTOR_KINDS:
+                fns[ref] = (name, cid, slot)
+                self._by_name.setdefault(name, []).append(ref)
+                if slot in rows:
+                    self._of_slot.setdefault(slot, []).append(ref)
+        #: The slots in the table whose code no function with a name and a class has.
+        self.unknown = rows.keys() - known
+        self._half = rows.keys() & known & blank
+        self._one: dict = {}    # function -> [its selector's functions, {one: offsets}]
+        self._heirs: dict = {}  # function -> the classes that inherit it
+        self._filled = self._every = self._gone = None
+
+    def _number(self, concrete) -> None:
+        """Number the classes from the top down, so that the ones at or below a class are
+        a stretch of them. `live` lists the concrete ones in that order. `_span` has each
+        class's number, the number past the last one below it, and the two places in
+        `live` that go with them."""
+        kids = defaultdict(list)
+        for c, p in self.parent.items():
+            kids[p].append(c)
+        self.live, self._span, met = [], {}, 0
+        todo = sorted((concrete | kids.keys()) - self.parent.keys(), reverse=True)
+        while todo:
+            c = todo.pop()
+            if c < 0:                           # all below it are numbered
+                n, lo = self._span[~c]
+                self._span[~c] = (n, met, lo, len(self.live))
+                continue
+            self._span[c] = (met, len(self.live))
+            met += 1
+            if c in concrete:
+                self.live.append(c)
+            todo.append(~c)
+            todo += kids.get(c, ())
+
+    def _name(self, name) -> None:
+        """Work out the selectors of one name, and who inherits each function of it."""
+        span, live = self._span, self.live
+        first: dict = {}                        # class id -> its functions of the name
+        for ref in self._by_name[name]:
+            first.setdefault(self.fns[ref][1], []).append(ref)
+        # A class inherits from the nearest class above it that defines the name: of a
+        # class's stretch of `live`, what the next ones down that define it do not take.
+        below, line = defaultdict(list), []
+        for c in sorted((c for c in first if c in span), key=span.get):
+            while line and span[line[-1]][1] <= span[c][0]:
+                line.pop()
+            if line:
+                below[line[-1]].append(c)
+            line.append(c)
+        head = {c: c for c in first}            # union-find over those classes
+
+        def top(c):
+            while head[c] != c:
+                head[c] = c = head[head[c]]
+            return c
+        for c, refs in first.items():
+            _n, _past, lo, hi = span.get(c, (0, 0, 0, 0))
+            heirs = []
+            for d in below.get(c, ()):
+                heirs += live[lo:span[d][2]]
+                lo = span[d][3]
+            heirs += live[lo:hi]
+            self.left -= len(heirs) + len(refs)
+            self._heirs.update(dict.fromkeys(refs, heirs))
+            if len(first) > 1:
+                for d in self._above(c) & first.keys():
+                    head[top(c)] = top(d)
+        sets: dict = {}
+        for c, refs in first.items():
+            sets.setdefault(top(c), []).extend(refs)
+        for refs in sets.values():
+            self._one.update(dict.fromkeys(refs, [refs, None]))
+
+    def placed(self, slots) -> list:
+        """The functions with a name and a class whose code is at one of `slots`."""
+        return [ref for s in slots for ref in self._of_slot.get(s, ())]
+
+    def selector(self, ref) -> list:
+        """[the functions of the selector `ref` is of, {one of them: the offsets it can
+        be at} or None where they are not worked out yet]."""
+        if ref not in self._one:
+            self._name(self.fns[ref][0])
+        return self._one[ref]
+
+    def offsets(self, ref) -> frozenset:
+        """The offsets the function can be at."""
+        one = self.selector(ref)
+        if one[1] is None:
+            one[1] = {} if self.over else self._settle(one[0])
+        return one[1].get(ref, frozenset())
+
+    @property
+    def over(self) -> bool:
+        """Whether the work passed its bound, as it can on a crafted file alone: what was
+        asked last is then not worked out, and no function can be called unplaced."""
+        return self.left < 0
+
+    def _settle(self, refs) -> dict:
+        """{each of `refs` that can be in the table: its offsets}, for the functions of
+        one selector."""
+        rows, fns, heirs = self.rows, self.fns, self._heirs
+        here = sorted((r for r in refs if heirs[r] and fns[r][2] in rows),
+                      key=lambda r: len(rows[fns[r][2]]))
+        at = None                               # where each so far has all its cells
+        for r in here:
+            cells, under = rows[fns[r][2]], heirs[r]
+            self.left -= len(cells)
+            if len(cells) < len(under):
+                at = []
+                break
+            if at is None:
+                at = [k - under[0] for k in cells]
+                if len(under) == 1:
+                    continue
+            held = set(cells)
+            for c in under[:4]:
+                at = [off for off in at if c + off in held]
+            self.left -= len(at) * len(under)
+            if self.over:
+                return {}
+            at = [off for off in at if held.issuperset([c + off for c in under])]
+            if not at:
+                break
+        if at:
+            # A function whose code is in no cell leaves its classes something else there.
+            full, n = self.entries, len(self.entries)
+            rest = [c for r in refs if fns[r][2] not in rows for c in heirs[r]]
+            self.left -= len(at) * len(rest)
+            at = [off for off in at if not rest or all(
+                0 <= c + off < n and full[c + off] is not None for c in rest)]
+        if at:
+            return dict.fromkeys(here, frozenset(at))
+        return self._loose(here, sorted({c for r in refs for c in heirs[r]}))
+
+    def _loose(self, here, every) -> dict:
+        """{each of `here`: the offsets where no class of `every`, lowest first, has an
+        empty cell and one of its own has its code}. The cells are the bits of one
+        number, so that a shift tries every offset at once."""
+        n = len(self.entries)
+        self.left -= (2 * len(every) + len(here)) * (1 + (n >> 12))
+        if not here or self.over:
+            return {}
+        if self._filled is None:
+            self._filled = self._bits(k for k, ci in enumerate(self.entries)
+                                      if ci is not None)
+        low, fit, out = every[0], -1, {}
+        for c in every:
+            fit &= self._filled >> c - low
+            if not fit:
+                return {}
+        for r in here:
+            mine, some = self._bits(self.rows[self.fns[r][2]]), 0
+            for c in self._heirs[r]:
+                some |= mine >> c - low
+            got, at = fit & some, []
+            while got and not self.over:
+                bit = got & -got
+                at.append(bit.bit_length() - 1 - low)
+                got ^= bit
+                self.left -= 1 + (n >> 12)
+            out[r] = frozenset(at)
+        return out
+
+    def _bits(self, cells) -> int:
+        """One number with a bit for each cell of the table, set for those of `cells`."""
+        row = bytearray(len(self.entries) // 8 + 1)
+        for k in cells:
+            row[k >> 3] |= 1 << (k & 7)
+        return int.from_bytes(row, "little")
+
+    def at(self, off) -> dict:
+        """{each function that can be at the offset: the class ids that run it there}."""
+        entries, span, n = self.entries, self._span, len(self.entries)
+        near: dict = {}
+        for c in self.live:
+            k = c + off
+            ci = entries[k] if 0 <= k < n else None
+            for ref in self._of_slot.get(ci - 1, ()) if ci is not None else ():
+                own = span.get(self.fns[ref][1])
+                if own is not None and own[0] <= span[c][0] < own[1]:
+                    near.setdefault(ref, []).append(c)
+        out = {}
+        for ref, cids in near.items():
+            if off in self.offsets(ref):
+                out[ref] = sorted(set(cids).intersection(self._heirs[ref]))
+        return {ref: cids for ref, cids in out.items() if cids}
+
+    def fitting(self, offs) -> dict:
+        """{offset: [the functions that can be at it]} for those of `offs` that have
+        one."""
+        if self._every is None and len(offs) <= _FEW_OFFSETS:
+            found = {off: list(self.at(off)) for off in offs}
+            return {off: refs for off, refs in found.items() if refs}
+        if self._every is None:
+            self._every = every = {}
+            for refs in self._of_slot.values():
+                for ref in refs:
+                    for off in self.offsets(ref):
+                        every.setdefault(off, []).append(ref)
+        return {off: self._every[off] for off in offs if off in self._every}
+
+    def away(self, off, cells) -> set:
+        """Which of `cells` lie in the row of a function that fits one offset and no
+        more, and not this one."""
+        entries, out = self.entries, set()
+        for slot in {entries[k] - 1 for k in cells}:
+            for ref in self._of_slot.get(slot, ()):
+                offs = self.offsets(ref)
+                if len(offs) == 1 and off not in offs:
+                    (own,) = offs
+                    out.update(c + own for c in self._heirs[ref])
+        return {k for k in cells if k in out}
+
+    def found(self, offs, vm_only, slots) -> set:
+        """Which of `slots` have a cell that a call through one of `offs` finds for some
+        class that can have an instance. A call lands on no other."""
+        if not slots:
+            return set()
+        n, seen = len(self.entries), 0
+        ids = {*self.live, *vm_only}
+        low, high = self._bits(c for c in ids if c < n), [c for c in ids if c >= n]
+        for off in offs:
+            self.left -= 1 + (n >> 12) + len(high)
+            if off >= n or self.over:           # past the table, whatever the class is
+                continue
+            seen |= low << off if off >= 0 else low >> -off
+            for c in high:
+                seen |= 1 << c + off if 0 <= c + off < n else 0
+        row = (seen & (1 << n) - 1).to_bytes(n // 8 + 1, "little")
+        return {s for s in slots
+                if any(row[k >> 3] >> (k & 7) & 1 for k in self.rows[s])}
+
+    def through(self, offs, vm_only, slots) -> set | None:
+        """Through which of `offs` a class that can have an instance finds the code at
+        one of `slots`, or None where that is too much work (`over`)."""
+        n, out = len(self.entries), set()
+        ours = {k for s in slots for k in self.rows.get(s, ())}
+        ids = {*self.live, *vm_only}
+        low, high = self._bits(c for c in ids if c < n), [c for c in ids if c >= n]
+        row = self._bits(ours)
+        for off in offs:
+            self.left -= 1 + (n >> 12) + len(high)
+            if self.over:
+                return None
+            if (row >> off & low if off >= 0 else low >> -off & row) or any(
+                    c + off in ours for c in high):
+                out.add(off)
+        return out
+
+    def alone(self, off, vm_only=()) -> int | None:
+        """The slot of the code every filled cell at the offset holds, over the classes
+        that can have an instance, or None where they hold none or more than one. A call
+        through the offset runs that code and no other, whatever its name is."""
+        entries, n, got = self.entries, len(self.entries), None
+        for cids in (self.live, vm_only):
+            if self.over:
+                return None
+            for i, c in enumerate(cids):
+                ci = entries[c + off] if 0 <= c + off < n else None
+                if ci is not None and ci != got:
+                    if got is not None:
+                        self.left -= i
+                        return None
+                    got = ci
+            self.left -= len(cids)
+        return None if got is None or got - 1 not in self.rows else got - 1
+
+    def twins(self, slot) -> bool:
+        """Whether the code at `slot` was most likely that of more functions than the
+        snapshot names, so that a call may land there and be listed nowhere. It is where
+        functions of two selectors have it, and where the table holds it in more cells
+        than its functions explain. A cell of a class that was dropped is explained where
+        the class would be at or below theirs: no object of it was ever made."""
+        refs = self._of_slot.get(slot, ())
+        if slot in self._half or len({id(self.selector(r)) for r in refs}) > 1:
+            return True
+        cells, one = self.rows.get(slot, ()), {self.fns[r][1]: r for r in refs}
+        held, said = set(cells), {}
+        for ref in one.values():
+            for off in self.offsets(ref):
+                said[off] = said.get(off, 0) + sum(c + off in held
+                                                   for c in self._heirs[ref])
+        if max(said.values(), default=0) >= len(cells):
+            return False
+        size = len(self.entries)
+        if self._gone is None:
+            self._gone = self._bits(c for c in range(1, min(self.top + 1, size))
+                                    if c not in self.held)
+        row = self._bits(cells)
+        return all(n + bin((row >> off if off >= 0 else row << min(-off, size))
+                           & self._gone).count("1") < len(cells)
+                   for off, n in said.items())
+
+
+#: Up to how many offsets Placement.fitting reads by themselves. Past it, working out
+#: where every function is costs less.
+_FEW_OFFSETS = 64
 
 
 @in_memory
-def _landing_tables(image, fr, hdr) -> tuple | None:
-    """What `landings` asks of a whole snapshot, whichever calls it is asked about."""
+def placement(image, fr) -> Placement | None:
+    """The Placement of the image, or None where the snapshot has no dispatch table."""
     entries = table_entries(image, fr)
-    if not entries:
-        return None
-    npc = len(image.pcs)
-    rows = defaultdict(list)
-    for k, ci in enumerate(entries):
-        if ci is not None and 0 < ci <= npc:
-            rows[ci - 1].append(k)
-    class_cid = {ref: cid & 0xFFFFFFFF for ref, _n, cid, _s in fr.classes}
-    parent, concrete, roots = _lines(fr, getattr(image, "arch", None))
-    origin = origin_element(image)
-    known = recover_selectors(image, fr, hdr)
-    reach = getattr(known, "reach", None)
-    if not reach:
-        at = _reachable(entries, fr, rows, class_cid, set(concrete), partly=True)
-        reach = {off - origin: tuple(tuple((r, image.pcs[k]) for r, k in one)
-                                     for one in fns) for off, fns in at.items()}
-    code, patched = getattr(fr, "func_code_index", None) or {}, getattr(
-        fr, "patch_class", None) or {}
-    slots, home = {}, {}
-    from .program import _SELECTOR_KINDS, static_function_refs
-    static = static_function_refs(fr)
-    for ref, _nr, owner, kind in fr.functions:
-        cid = class_cid.get(owner, class_cid.get(patched.get(owner)))
-        slot = code.get(ref, 0) - 1
-        if (cid is not None and slot in rows and ref not in static
-                and (kind & 0x1F) in _SELECTOR_KINDS):
-            slots[ref], home[ref] = slot, cid
-    epoch = getattr(hdr, "epoch", None)
+    return Placement(entries, fr, image) if entries else None
+
+
+def vm_classes(fr, epoch) -> list:
+    """The ids of the predefined classes the snapshot holds no Class for, which are in the
+    vm snapshot: Null's is one."""
     predefined = (getattr(epoch, "num_predefined_cids", 0) or getattr(
         getattr(epoch, "cid_table", None), "num_predefined", 0) or 0)
-    held = set(class_cid.values())
-    vm_only = [c for c in range(1, predefined) if c not in held]
-    placed = _placements(fr, rows, slots, {}, class_cid)[0]
-    ups = {c: at_or_above(c, parent) for c in concrete}
-    # A cell -> the offsets of the functions that fit one offset and have it in their row.
-    fits = defaultdict(set)
-    under = defaultdict(list)
-    for c, line in ups.items():
-        for d in line:
-            under[d].append(c)
-    for off, fs in placed.items():
-        for _nm, cid, slot, _ref in fs:
-            for c in under[cid]:
-                k = c + off
-                if 0 <= k < len(entries) and entries[k] == slot + 1:
-                    fits[k].add(off)
-    return entries, reach, slots, home, concrete, vm_only, roots, ups, fits
+    held = {cid & 0xFFFFFFFF for _r, _n, cid, _s in fr.classes}
+    return [c for c in range(1, predefined) if c not in held]
 
 
 def landings(image, fr, hdr, imms) -> list | None:
@@ -883,52 +1209,52 @@ def landings(image, fr, hdr, imms) -> list | None:
     selector alone, and most cells at an offset belong to selectors of other offsets. So
     each cell goes to the first of these that holds:
 
-    - `selectors`: a function `_reachable` puts at this offset, defined by the class of
-      the cell or by one above it.
+    - `selectors`: a function that can be at this offset (Placement) and that the class
+      of the cell inherits.
     - `rest`, first: the cell lies in the row of a function that fits one other offset
       and no more, and no class above it defines a function listed here, whose selector
       the cell would be. That is strong and no proof: where two functions have the same
       code the snapshot may hold only one of them, and the cell can be the other's.
     - `rest`, second: nothing the snapshot holds explains the cell."""
-    tables = _landing_tables(image, fr, hdr)
-    if tables is None:
+    place = placement(image, fr)
+    if place is None:
         return None
-    entries, reach, slots, home, concrete, vm_only, roots, ups, fits = tables
-    origin, npc = origin_element(image), len(image.pcs)
+    entries, origin, npc = place.entries, origin_element(image), len(image.pcs)
+    vm_only = vm_classes(fr, getattr(hdr, "epoch", None))
+    live = set(place.live)
     out = []
     for imm in imms:
         off = imm + origin
-        by_pc = defaultdict(list)               # pc -> (group, ref) of those listed
-        homes = {home[r] for one in reach.get(imm, ()) for r, _pc in one if r in home}
-        for g, one in enumerate(reach.get(imm, ())):
-            for ref, pc in one:
-                by_pc[pc].append((g, ref))
-        runs, rest, cells, empty = defaultdict(list), {}, {}, 0
-        for c in concrete + vm_only:
+        here = place.at(off)
+        homes = {place.fns[ref][1] for ref in here}
+        runs = {c for cids in here.values() for c in cids}
+        away = place.away(off, [c + off for c in place.live + vm_only if c not in runs
+                                and 0 <= c + off < len(entries)
+                                and 0 < (entries[c + off] or 0) <= npc])
+        rest, cells, empty = {}, {}, 0
+        for c in sorted(live) + vm_only:
             k = c + off
             ci = entries[k] if 0 <= k < len(entries) else None
             if ci is None or not 0 < ci <= npc:
-                empty += c in ups
+                empty += c in live
                 continue
             pc = cells[c] = image.pcs[ci - 1]
-            line = ups.get(c) or roots          # Null is right under Object
-            mine = {}                           # group -> [(how far above c, ref)]
-            for g, r in by_pc.get(pc, ()):
-                if home[r] in line:
-                    at = line.index(home[r]) if c in ups else 0
-                    mine.setdefault(g, []).append((at, r))
-            if mine:
-                # Of one selector's functions a class runs the nearest. Two selectors
-                # whose functions share their code are told apart by nothing.
-                for g, fs in mine.items():
-                    runs[g, min(fs)[1]].append(c)
+            if c in runs:
                 continue
+            if c not in live:                   # Null is right under Object
+                mine = [ref for ref in here if place.fns[ref][2] == ci - 1
+                        and place.fns[ref][1] in place.roots]
+                for ref in mine:
+                    here[ref].append(c)
+                if mine:
+                    continue
             elsewhere, loose = rest.setdefault(pc, ([], []))
-            (elsewhere if fits.get(k, set()) - {off} and homes.isdisjoint(line)
-             else loose).append(c)
-        groups = defaultdict(list)
-        for (g, r), cs in runs.items():
-            groups[g].append((r, image.pcs[slots[r]], cs))
+            line = at_or_above(c, place.parent) if c in live else place.roots
+            (elsewhere if k in away and homes.isdisjoint(line) else loose).append(c)
+        groups: dict = {}                       # by selector
+        for ref, cids in here.items():
+            groups.setdefault(id(place.selector(ref)), []).append(
+                (ref, image.pcs[place.fns[ref][2]], cids))
         got = [sorted(fs, key=lambda f: (f[1], f[0])) for fs in groups.values()]
         got.sort(key=lambda fs: (-sum(len(cs) for _r, _pc, cs in fs), fs[0][:2]))
         out.append(Landing(imm, off, got, rest, cells, empty))

@@ -1001,7 +1001,7 @@ def _xrefs_graph(args) -> int:
                        getattr(args, "sigs", None))
     except JadartError as e:
         return _fail(e)
-    virt = sum(e["kind"] == "virtual" for e in g["edges"])
+    virt, both = (sum(e["kind"] == k for e in g["edges"]) for k in ("virtual", "shared"))
     for n in g["nodes"]:
         n["label"] = _called(n["pc_offset"], n["label"])
     if as_json:
@@ -1011,7 +1011,8 @@ def _xrefs_graph(args) -> int:
                      "direction": None if whole else direction,
                      "roots": [va_of(image, r) for r in roots],
                      "node_count": len(g["nodes"]), "edge_count": len(g["edges"]),
-                     "virtual_edges": virt, "cut": g["cut"], "notes": g["notes"],
+                     "virtual_edges": virt, "shared_edges": both, "cut": g["cut"],
+                     "notes": g["notes"],
                      "nodes": [{"va": n["va"], "pc_offset": n["pc_offset"],
                                 "name": n["name"], "class": n["class"],
                                 **_gave(n["pc_offset"]),
@@ -1032,8 +1033,11 @@ def _xrefs_graph(args) -> int:
             + ("both directions" if direction == "both" else direction))
     print(comment(f"// {what}: {len(g['nodes'])} functions, {len(g['edges'])} calls"))
     if virt:
-        print(comment(f"// {virt} virtual: a dispatch site that may call the target, "
-                      "picked by its selector's name, not proven"))
+        print(comment(f"// {virt} virtual: a call through the dispatch table that may "
+                      "land on the target"))
+    if both:
+        print(comment(f"// {both} shared: one at an offset where functions of other "
+                      "names can be too, so it may be a call of those"))
     for n in g["notes"]:
         print(comment(f"// {n}"))
     for e in g["edges"]:
@@ -1169,7 +1173,7 @@ def cmd_functions(args) -> int:
     """List every code range in the image, with its size, its name and its call counts."""
     from .budget import shell_word
     from .disasm import load_instructions, addr_label, va_of, shared_names
-    from .callgraph import function_table, ORIGINS
+    from .callgraph import function_table, virtual_count, ORIGINS
 
     # The filters that need no call graph pick the rows first, and the graph is built for
     # those rows alone, so asking for one name does not build the whole graph (#353).
@@ -1210,10 +1214,11 @@ def cmd_functions(args) -> int:
         return _fail(e)
     if args.called:
         rows = [f for f in rows if f.callers]
-    if args.virtual:
-        rows = [f for f in rows if f.virtual_callers]
+    if args.virtual:                    # what is not known is kept: None is no 0
+        rows = [f for f in rows if f.virtual_callers != 0 or f.virtual_shared
+                or f.virtual_open]
     keys = {"addr": lambda f: f.pc_offset, "size": lambda f: -f.size,
-            "callers": lambda f: -(f.callers + f.virtual_callers),
+            "callers": lambda f: -(f.callers + (f.virtual_callers or 0)),
             "name": lambda f: _called(f.pc_offset, f.label).lower()}
     if used is not None and not rows:
         return _no_use(args, f"{len(used)} functions use it, and none of them passes "
@@ -1237,6 +1242,8 @@ def cmd_functions(args) -> int:
                                     "library": f.library, "callers": f.callers,
                                     "callees": f.callees, "indirect": f.indirect,
                                     "virtual_callers": f.virtual_callers,
+                                    "virtual_callers_shared": f.virtual_shared,
+                                    "virtual_callers_complete": not f.virtual_open,
                                     "overloads": f.overloads,
                                     **({"shared_by": shared_names(image, fr, f.pc_offset)}
                                        if f.origin == "shared" else {}),
@@ -1280,6 +1287,14 @@ def cmd_functions(args) -> int:
         print(comment("// the calls/in/vin columns are omitted rather than shown as 0"))
     for note in notes:
         print(comment(f"// {note}"))
+    # `vin` counts the functions with a call through the dispatch table that may land on
+    # this one. It is a possibility, so it is never added to the direct `in` column.
+    vin = {f.pc_offset: virtual_count(f) for f in shown} if not graph_error else {}
+    if any(v.endswith("+") for v in vin.values()):
+        print(comment("// N+ in vin: N functions have a virtual call that may land here, "
+                      "and more may (`xrefs FILE function ADDRESS`)"))
+    if "?" in vin.values():
+        print(comment("// ? in vin: which virtual calls may land here is not known"))
     if graph_error:
         print(heading(f"{'address':<14} {'size':>7}  name"))
     else:
@@ -1290,11 +1305,10 @@ def cmd_functions(args) -> int:
             print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7}  "
                   f"{_called(f.pc_offset, f.label)}{lib}")
             continue
-        # `vin` counts sites that could reach this through the dispatch table. It is a
-        # possibility, so it is never added to the direct `in` column.
-        vin = str(f.virtual_callers) if f.virtual_callers else dim("-")
+        n = vin[f.pc_offset]
         print(f"{addr_label(image, f.pc_offset):<14} {f.size:>7} {f.callees:>6} "
-              f"{f.callers:>5} {vin:>5}  {_called(f.pc_offset, f.label)}{lib}")
+              f"{f.callers:>5} {dim('-') if n == '0' else n:>5}  "
+              f"{_called(f.pc_offset, f.label)}{lib}")
         if used is not None:
             print("\n".join(map(dim, _use_lines(used[f.pc_offset], label))))
     if args.limit > 0 and len(rows) > args.limit:
@@ -1830,12 +1844,13 @@ def _selector_sites(image, imm) -> tuple:
 def _named_elsewhere(image, fr, names, asked) -> str:
     """Which selectors with no name may reach a function called `asked`, of those a call
     goes through, as the end of a message."""
-    from .dispatch import named_in, spelled
-    fns = {ref: fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions}
-    near = named_in({(imm, n): fns.get(one[0][0], "")
-                     for imm, sels in getattr(names, "reach", {}).items()
-                     for n, one in enumerate(sels) if imm not in names}, asked)
-    near = list(dict.fromkeys(imm for imm, _n in near))
+    from .dispatch import named_in, origin_element, placement, spelled
+    place = placement(image, fr)
+    if place is None:
+        return ""
+    near = named_in({ref: fn[0] for ref, fn in place.fns.items()}, asked)
+    near = sorted({off - origin_element(image) for ref in near
+                   for off in place.offsets(ref)} - names.keys())
     if len(near) <= 16:                         # each is one read of the calls
         near = [imm for imm in near if (_selector_sites(image, imm)[0] or ({},))[0]]
     if not near:
@@ -2285,6 +2300,7 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
 
     from .disasm import shared_names, shared_note
     from .callgraph import callers_of
+    from .dispatch import ORIGIN_ELEMENT, spelled
     try:
         ranges = _ranges(image, fr, pattern)
     except JadartError:
@@ -2295,64 +2311,108 @@ def _xrefs_to_function(args, image, fr, pattern=None) -> int | None:
         return None
 
     targets = {cr.pc_offset: nm for nm, cr in ranges}
-    # A --sigs library feeds the selector vote as well as the name column: on an
-    # --obfuscate build it is the only thing that gives the vote anything to count.
-    extra = matched = None
+    # A name matched by shape names a caller. It is no proof of what a call lands on.
+    matched = None
     sigs = getattr(args, "sigs", None)
     if sigs:
         from .signatures import library_for, match
         matched = match(image, fr, library_for(fr, sigs))
-        extra = {pc: m.name for pc, m in matched.items()}
-    found = callers_of(image, fr, list(targets), extra_names=extra)
+    found, notes = callers_of(image, fr, list(targets))
     who = _ref_namer(image, fr, matched)
+    size = {cr.pc_offset: cr.size for cr in image.all_ranges}
+    origin = ORIGIN_ELEMENT.get(getattr(getattr(image, "arch", None), "name", None), 0)
+
+    def ref(pc):
+        return {"pc_offset": pc, "va": va_of(image, pc), "size": size.get(pc, 0),
+                **who(pc)}
     fns = []
     for pc in sorted(targets):
-        r = found[pc]
+        r, may = found[pc], {}
+        for t in r.virtual:
+            for c, ats in t.sites.items():
+                one = may.setdefault(c, {**ref(c), "sites": [], "shared": True})
+                one["sites"] += [va_of(image, at) for at in ats]
+                one["shared"] &= t.shared
         fns.append({
             "name": targets[pc], "pc_offset": pc, "va": va_of(image, pc),
             **_gave(pc, whole=True),
             **({"shared_by": shared_names(image, fr, pc)}
                if shared_names(image, fr, pc) else {}),
-            "overloads": r["overloads"],
-            "called_by": [{"pc_offset": c.pc_offset, "va": va_of(image, c.pc_offset),
-                           "size": c.size, **who(c.pc_offset)} for c in r["direct"]],
-            "may_be_called_by": [{"pc_offset": c.pc_offset, "va": va_of(image, c.pc_offset),
-                                  "size": c.size, **who(c.pc_offset)}
-                                 for c in r["virtual"]],
+            "overloads": None if r.unknown and not r.virtual else max(
+                (t.implementations for t in r.virtual), default=0),
+            "called_by": [ref(c) for c in r.direct if c in size],
+            "may_be_called_by": [may[c] for c in sorted(may) if c in size],
+            "virtual_callers_complete": not (r.unknown or r.twins),
+            "selectors": [
+                {"selector": spelled(t.imm), **_gave_word(spelled(t.imm)),
+                 "selector_offset": t.imm + origin, "call_site_imm": t.imm,
+                 "names": list(t.names), "shared": t.shared,
+                 "implementations": t.implementations, "lands_here": t.sure,
+                 "call_sites": sum(map(len, t.sites.values())),
+                 "called_from": len(t.sites)} for t in r.virtual],
+            **({"not_known": r.unknown} if r.unknown else {}),
+            **({"at_most": {"call_sites": r.at_most[0], "called_from": r.at_most[1]}}
+               if r.at_most else {}),
         })
     total = sum(len(f["called_by"]) for f in fns)
-    virt = sum(len(f["may_be_called_by"]) for f in fns)
+    virt, both = (sum(s["call_sites"] for f in fns for s in f["selectors"]
+                      if s["shared"] is k) for k in (False, True))
     if getattr(args, "json", False):
         return emit({"ok": True, "pattern": pattern, "kind": "function",
                      "count": len(fns), "call_sites": total, "virtual_call_sites": virt,
-                     "functions": fns})
+                     "shared_call_sites": both, "functions": fns,
+                     **({"notes": notes} if notes else {})})
+    for note in notes:
+        print(comment(f"// {note}"))
     for f in fns:
-        print(comment(f"// {_called(f['pc_offset'], f['name'])}  "
-                      f"{addr_label(image, f['pc_offset'])}"))
-        if shared_note(image, fr, f["pc_offset"]):
-            print(comment(f"// {shared_note(image, fr, f['pc_offset'])}"))
+        pc = f["pc_offset"]
+        r = found[pc]
+        print(comment(f"// {_called(pc, f['name'])}  {addr_label(image, pc)}"))
+        if shared_note(image, fr, pc):
+            print(comment(f"// {shared_note(image, fr, pc)}"))
         if f["called_by"]:
             n = len(f["called_by"])
             print(heading(f"  {n} direct call site{'' if n == 1 else 's'}"))
             for c in f["called_by"]:
                 print(_ref_line(image, c))
-        if f["may_be_called_by"]:
-            n, m = f["overloads"], len(f["may_be_called_by"])
-            # With one implementation the site can only land here. With many, this is one
-            # candidate among them and the receiver's runtime class decides, so the header
-            # says which it is.
-            certainty = ("the only implementation, so these sites resolve here" if n <= 1
-                         else f"one of {n} implementations of this selector")
-            print(heading(f"  {m} virtual call site{'' if m == 1 else 's'}")
-                  + dim(f"  ({certainty})"))
-            for c in f["may_be_called_by"]:
-                print(_ref_line(image, c))
-        if not f["called_by"] and not f["may_be_called_by"]:
+        for t in r.virtual:
+            _print_through(image, t, ref)
+        if not f["called_by"] and not r.virtual and not r.unknown:
             # This does not mean unused: a closure is reached through a captured context
             # and leaves no edge a static pass can see.
             print(dim("    no call sites found (may be reached through a closure, "
                       "or only from the runtime)"))
+        for line in r.unsaid():
+            print(comment(f"// {line}"))
     return EXIT_OK
+
+
+def _print_through(image, t, ref) -> None:
+    """The calls at one offset of the dispatch table that may land on a function, `t` a
+    callgraph.Through. With one implementation in the snapshot the table can still hold
+    code of another, so only calls that land nowhere else are said to land here."""
+    from .dispatch import spelled
+    from .fill import visible
+    n, names = sum(map(len, t.sites.values())), list(t.names)
+    if t.sure:
+        what = "every one of them lands here"
+    elif t.shared:
+        some = [visible(nm) + (f" ({t.names[nm]:,} functions)" if t.names[nm] > 1 else "")
+                for nm in names[:5]]
+        what = (f"an offset {len(names)} names share, so they may be calls of another: "
+                + ", ".join(some)
+                + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
+    else:
+        every = t.names[names[0]]
+        what = ((f"one of {every:,} implementations of " if every > 1 else
+                 "the only implementation of ") + visible(names[0])
+                + " the snapshot has there")
+    word = spelled(t.imm)
+    print(heading(f"  {_count(n, 'virtual call')} in {_count(len(t.sites), 'function')}")
+          + dim(f"  ({_named_word(_gave_word(word), word)}: {what})"))
+    for c, ats in t.sites.items():
+        print(_ref_line(image, ref(c)) + (dim(f"  {len(ats)} calls") if len(ats) > 1
+                                          else ""))
 
 
 #: What a native library is called on the platforms Flutter builds for: an ELF `.so`, a
@@ -2651,7 +2711,7 @@ def cmd_behavior(args) -> int:
                 at = k["site_pc_offset"]
                 at = addr_label(image, at) if at is not None else None
                 what = {"direct": f"call at {at}" if at else "call, site not read",
-                        "virtual": f"virtual call at {at}, one implementation",
+                        "virtual": f"virtual call at {at}, it can land nowhere else",
                         "reference": f"loads a reference at {at}"}[k["kind"]]
                 print(f"      {addr_label(image, k['pc_offset']):<9} {label(k)}  "
                       + dim(f"{k['library']}  {what}"))
@@ -3692,8 +3752,7 @@ def _line_range(text) -> tuple:
 
 class _Parser(argparse.ArgumentParser):
     """An ArgumentParser whose refusal of a command line is a JSON document when the
-    line asks for JSON, as every other failure is. The parser of each command is one
-    too: argparse makes them of the class of the parser they are added to."""
+    line asks for JSON, as every other failure is."""
 
     def error(self, message):
         if not _JSON[0]:
@@ -3701,6 +3760,34 @@ class _Parser(argparse.ArgumentParser):
         _write_json({"ok": False, "error": f"{self.prog}: {message}",
                      "type": "UsageError", "exit": EXIT_USAGE})
         self.exit(EXIT_USAGE)
+
+
+#: Stands for a `--` that is a word of its own, in _Command. No command line can hold it.
+_DASHES = "\0--"
+
+
+class _Command(_Parser):
+    """The parser of one command. The first `--` of a line ends the options, and another
+    one after it is a name like any other. argparse took one from the words of every
+    argument until Python 3.12.5: the name in `lift FILE -- --` was an empty list, and
+    `selectors FILE -- --` was read as no selector at all."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        args = list(sys.argv[1:] if args is None else args)
+        if args.count("--") < 2:
+            return super().parse_known_args(args, namespace)
+
+        def back(value):
+            if isinstance(value, list):
+                return [back(v) for v in value]
+            return "--" if value == _DASHES else value
+        first = args.index("--") + 1
+        out, rest = super().parse_known_args(
+            args[:first] + [_DASHES if a == "--" else a for a in args[first:]],
+            namespace)
+        for name, value in list(vars(out).items()):
+            setattr(out, name, back(value))
+        return out, back(rest)
 
 
 def _flag_first(argv: list) -> list:
@@ -3824,7 +3911,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action=_VersionAction,
                     help="print the tool version and the format epochs it can parse")
     sub = ap.add_subparsers(title="commands", metavar="<command>", dest="command",
-                            required=True)
+                            required=True, parser_class=_Command)
 
     p = _add(sub, common, "info", "header, epoch, target and object counts")
     p.add_argument("--lenient", action="store_true",
@@ -3895,7 +3982,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--called", action="store_true",
                    help="only functions something calls directly")
     p.add_argument("--virtual", action="store_true",
-                   help="only functions a dispatch-table call site can reach")
+                   help="only functions a call through the dispatch table may land on")
     p.add_argument("-v", "--verbose", action="store_true", help="show the owning library")
     _add_sigs(p)
     p.set_defaults(func=cmd_functions)
@@ -4112,7 +4199,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="follow what calls NAME, what NAME calls, or both (default)")
     p.add_argument("--dot", action="store_true",
                    help="write the graph as Graphviz DOT; virtual calls are dashed, "
-                        "because they are possible targets, not proven ones")
+                        "because they are possible targets, not proven ones, and dotted "
+                        "where they may be calls of another name")
     p.add_argument("--whole", action="store_true",
                    help="the whole call graph instead of the part around NAME, with no "
                         "bound on its size: `xrefs FILE function --graph --whole`")

@@ -913,26 +913,34 @@ def _owned_ranges(image: InstrImage, fr, name: str) -> list:
     unnamed one). Exact spellings win over ones that leave a library key out.
 
     The class is the one `xrefs` prints before the name (callgraph.range_classes): the
-    Class that owns the Function, through its PatchClass where it has one."""
+    Class that owns the Function, through its PatchClass where it has one. Only the splits
+    behind a class of this binary are looked at, since a name can have thousands of dots
+    and a binary has thousands of functions."""
     from .callgraph import owner_class
-    cls = {ref: fr.names.get(nr, "") for ref, nr, _cid, _s in fr.classes}
-    body_of = _shared_ranges(image, fr)
-    rows = []
-    for ref, nr, ow, _kt in fr.functions:
-        nm, cr = fr.names.get(nr), image.code_ranges.get(ref) or body_of.get(ref)
-        owner = cls.get(owner_class(fr, ow))
-        if nm and owner and cr is not None:
-            rows.append((owner, nm, cr))
-    cuts = [i for i, c in enumerate(name) if c == "."]
-    for match in (str.__eq__, same_name):
+    splits = {}     # class ref -> [(where its name ends in `name`, is it spelled out)]
+    for ref, nr, _cid, _s in fr.classes:
+        owner = fr.names.get(nr, "")
+        bare = bare_name(owner) if "@" in owner else owner
+        ends = [(len(c), c == owner) for c in dict.fromkeys((owner, bare))
+                if c and name.startswith(c + ".") and same_name(c, owner)]
+        if ends:
+            splits[ref] = ends
+    exact, loose = [], []
+    body_of = _shared_ranges(image, fr) if splits else {}
+    for ref, nr, ow, _kt in fr.functions if splits else ():
+        for end, whole in splits.get(owner_class(fr, ow), ()):
+            nm, want = fr.names.get(nr), name[end + 1:]
+            cr = image.code_ranges.get(ref) or body_of.get(ref)
+            if nm and cr is not None and same_name(want, nm):
+                loose.append((end, nm, cr))
+                if whole and want == nm:
+                    exact.append((end, nm, cr))
+    for found in (exact, loose):
         out, seen = [], set()
-        for i in cuts:
-            want_cls, want = name[:i], name[i + 1:]
-            for owner, nm, cr in rows:
-                if (match(want_cls, owner) and match(want, nm)
-                        and cr.pc_offset not in seen):
-                    seen.add(cr.pc_offset)
-                    out.append((_printed_name(image, fr, nm, cr), cr))
+        for _end, nm, cr in sorted(found, key=lambda one: one[0]):
+            if cr.pc_offset not in seen:
+                seen.add(cr.pc_offset)
+                out.append((_printed_name(image, fr, nm, cr), cr))
         if out:
             return out
     return []
@@ -1321,8 +1329,8 @@ def function_name_by_pc(image: InstrImage, fr, raw: bool = False,
 
     A body several functions of different names share is named `shared_0x...`
     (shared_bodies). With `owned` it keeps the name of the function that owns its Code,
-    for a caller that matches ranges by name and prints none: the call graph's vote, a
-    signature.
+    for a caller that matches ranges by name and prints none: the call graph's pool
+    loads, a signature.
 
     Names from the binary are escaped and cut (fill.visible, #74, #94) unless `raw` is
     set. Only interop sets it: its JSON keeps names as written, and it escapes and cuts
@@ -2112,22 +2120,28 @@ def _rn_tables(reg: int):
             bytes(1 if (b & 0x03) == hi else 0 for b in range(256)))
 
 
-A64_DISPATCH = 21                      # the dispatch table; the object pool is _PP
-_RN_TABLES = (_rn_tables(_PP), _rn_tables(A64_DISPATCH))
+_RN_PP = _rn_tables(_PP)
 
 A64_BL = 0x94000000            # bl #imm26                  (w & 0xFC000000)
 A64_BLR = 0xD63F0000           # blr xN                      (w & 0xFFFFFC1F)
-
-
-def _word_loadstore(w: int) -> bool:
-    """Whether `w` sits in the arm64 load/store encoding group (op0 = x1x0)."""
-    return (w & 0x0A000000) == 0x08000000
 
 
 def _word_loads_x(w: int) -> bool:
     """Whether `w` is a load _word_load reads that writes a 64-bit general register, the
     only kind whose first operand capstone spells `xN`."""
     return _word_load(w) is not None and not (w >> 26) & 1 and w >> 30 == 3
+
+
+def a64_words(text: bytes):
+    """The instructions image as a sequence of 32-bit words, without the bytes past the
+    last whole one."""
+    body = memoryview(text)[:len(text) // 4 * 4]
+    if sys.byteorder == "little":
+        # A view, not a copy: the image is already in memory once.
+        return body.cast("I")
+    words = array("I", body.tobytes())
+    words.byteswap()
+    return words
 
 
 class A64Words:
@@ -2139,25 +2153,20 @@ class A64Words:
     slicing and a regex, which run in C, and only those words are looked at in Python.
 
     A candidate is a `bl`, a `blr`, or any word whose Rn field is x27, the object pool
-    register, or x21, the dispatch table. That catches every load and add off either, and
-    also words where those five bits mean something else. Callers classify pool words with
-    _word_load and _word_add_pp, the decoders pool_xrefs uses.
+    register. That catches every load and add off it, and also words where those five bits
+    mean something else. Callers classify pool words with _word_load and _word_add_pp, the
+    decoders pool_xrefs uses.
     """
 
     def __init__(self, text: bytes):
         n = len(text) // 4
         body = memoryview(text)[:n * 4]
-        if sys.byteorder == "little":
-            # A view, not a copy: the image is already in memory once.
-            self.words = body.cast("I")
-        else:
-            self.words = array("I", body.tobytes())
-            self.words.byteswap()
+        self.words = a64_words(text)
         b0, b1 = bytes(body[0::4]), bytes(body[1::4])
         marks = int.from_bytes(bytes(body[3::4]).translate(_TOP_CALL), "little")
-        for lo, hi in _RN_TABLES:
-            marks |= (int.from_bytes(b0.translate(lo), "little")
-                      & int.from_bytes(b1.translate(hi), "little"))
+        lo, hi = _RN_PP
+        marks |= (int.from_bytes(b0.translate(lo), "little")
+                  & int.from_bytes(b1.translate(hi), "little"))
         marks = marks.to_bytes(n, "little") if n else b""
         # An array and not a list: 32-bit slots take far less memory than as many Python
         # ints.

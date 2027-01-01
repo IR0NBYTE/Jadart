@@ -67,7 +67,7 @@ $ jadart libraries -a $F
 $ jadart functions $F -l package:flubench_corpus -s size --limit 3
 // 17 match the filter
 address           size  calls    in   vin  name
-0x1ee3e4           488     13     0     -  build
+0x1ee3e4           488     13     0     1  build
 0x1ee830           428     17     1     -  benchRunAll
 0x1ee9f0           272      5     1     -  benchDecodeFlag
 ```
@@ -186,8 +186,9 @@ Run the claims again. It takes a minute and finds what reading does not:
 3. **No claim rests on a gap.** Search your notes for `(...)`, `?`, `_unknown`,
    `field_0x`, `sel_0x` and `sub_0x`: each is on the open list, or the claim holds without
    it.
-4. **"Never" and "only" have been asked for.** `xrefs` counts direct callers. A virtual
-   call, a closure or a tear-off reaches a function with none. Say "no direct caller".
+4. **"Never" and "only" have been asked for.** A function without a direct caller can be
+   reached by a virtual call, a closure or a tear-off. Say "no direct caller", and of the
+   virtual calls what `xrefs` says: none, which ones, or not known.
 5. **The other reading fails.** For each finding that matters, name what else the lines
    could mean and the line that rules it out. If none does, it is not derived yet.
 

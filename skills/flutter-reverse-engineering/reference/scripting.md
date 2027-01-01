@@ -167,9 +167,10 @@ $ grep benchDecodeFlag out/index.txt
 ```
 
 Between tabs: address, `file:line` in the tree, lines there, function, bytes, direct
-callers, functions that may call it through the dispatch table, callees, behaviours,
-strings. Line 27 and 27 lines make `sed -n 27,53p out/<file>` the whole body. Ask a column
-with `awk -F'\t' '$9 ~ /network/' out/index.txt`, and sort by one with
+callers, functions that may call it through the dispatch table (`2+` is two and maybe
+more, `?` not known), callees, behaviours, strings. Line 27 and 27 lines make
+`sed -n 27,53p out/<file>` the whole body. Ask a column with
+`awk -F'\t' '$9 ~ /network/' out/index.txt`, and sort by one with
 `sort -t"$(printf '\t')" -k5,5n`. The line is made for `grep`, so long strings are cut and
 `+3` counts the ones left out: search `strings -g` before you say that a text is not
 there.

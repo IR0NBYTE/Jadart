@@ -8,8 +8,8 @@ its body starts.
 Nothing here is found out anew. Where a function is in the tree is what the writer of the
 tree counted, the callers and callees are the ones `functions` counts, the behaviours are
 those `behavior` lists the function under, and the strings are in the lines of its body.
-The functions that may call it through the dispatch table are counted as `context` does:
-those with a call at an offset where `selectors` lists the function.
+The functions that may call it through the dispatch table are counted as `functions` does:
+`12+` is for more than 12, and `?` for a number that is not known.
 """
 from __future__ import annotations
 
@@ -110,32 +110,19 @@ def behaviours(image, fr, rows) -> dict:
     return {pc: list(ids) for pc, ids in out.items()}
 
 
-def _may_call(image, fr, hdr) -> dict | None:
-    """pc -> how many functions have a call through the dispatch table that may land
-    there, or None for an image of which no graph has those calls (x86_64)."""
-    from .callgraph import callers_by_immediate
-    from .disasm import require_decoder
-    from .dispatch import offsets_of
-    if require_decoder(image) != "arm64":
-        return None
-    every = callers_by_immediate(image, fr)
-    return {pc: len(set().union(*(every.get(imm, ()) for imm in imms)))
-            for pc, imms in offsets_of(image, fr, hdr).items()}
-
-
 def gather(image, fr, hdr, placed, sigs=None, given=None) -> list:
     """The index as plain dicts, one for each function of `placed`, in its order: what
     export.export printed, as (file, line, lines, function ref, name, CodeRange or None,
     note, strings, how many more strings). `given` is what a reader gave the binary
     (notes.Given): a name of theirs stands before the one the binary has.
 
-    The counts are None where there is no code to count for, or no call graph."""
-    from .callgraph import function_table
+    The counts are None where there is no code to count for, or no call graph. The one
+    of the virtual callers is the text callgraph.virtual_count gives."""
+    from .callgraph import function_table, virtual_count
     from .disasm import addr_label
     table, error, _notes = function_table(image, fr, hdr, sigs=sigs)
     by_pc = {} if error else {f.pc_offset: f for f in table}
     does = {} if error else behaviours(image, fr, table)
-    may = None if error else _may_call(image, fr, hdr)
     name = _namer(fr)
     out = []
     for file, line, lines, ref, shown, cr, note, strings, more in placed:
@@ -148,8 +135,7 @@ def gather(image, fr, hdr, placed, sigs=None, given=None) -> list:
             "file": file, "line": line, "lines": lines, "name": called,
             "size": cr.size if cr is not None else 0,
             "callers": f and f.callers, "callees": f and f.callees,
-            "virtual_callers": None if may is None or cr is None
-            else may.get(cr.pc_offset, 0),
+            "virtual_callers": f and virtual_count(f),
             "behavior": does.get(cr.pc_offset, []) if cr is not None else [],
             "strings": strings, "more_strings": more})
     return out

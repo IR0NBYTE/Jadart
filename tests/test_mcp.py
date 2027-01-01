@@ -382,13 +382,12 @@ def test_what_nothing_has_the_name_of_is_an_error_that_helps(client):
 
 def test_what_no_direct_call_reaches_is_followed_through_its_name(client):
     """A getter of a class of translations, and most methods of a widget, are called
-    through the dispatch table alone: an answer that stops there leads nowhere."""
+    through the dispatch table alone: an answer without those calls leads nowhere."""
     _needs_capstone()
     text, wrong = client.call("xrefs", of="FluBenchApp.build")
     assert not wrong and text.split("\n")[2:] == [
-        "    no call sites found (may be reached through a closure, or only from the "
-        "runtime)", "[a method or a getter is mostly called through its name: dispatch "
-        "'build' says which sel_0x that is, and xrefs of the sel_0x who calls it]"]
+        "  1 virtual call in 1 function  (sel_0xf0a: one of 28 implementations of build "
+        "the snapshot has there)", "    0x280cdc       148 bytes  StatelessElement.build"]
     text, wrong = client.call("dispatch", selector="build", grep="xrefs FILE function")
     assert not wrong
     text, wrong = client.call("xrefs", of=re.search(r"sel_m?0x[0-9a-f]+", text)[0])

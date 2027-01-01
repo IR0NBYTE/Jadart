@@ -1220,9 +1220,7 @@ def test_guard_the_cell_of_a_dropped_twin_is_counted_and_not_explained():
     table[6 + 10] = 1                               # `remove`, which Fixed alone has
     table[7 + 10] = 2                               # Fixed's `add`, at offset 11
     image = NS(pcs=[0x100, 0x200], symbol_names={}, first_code=0, arch=None)
-    with mock.patch.object(D, "table_entries", return_value=table), \
-            mock.patch.object(D, "recover_selectors",
-                              lambda i, f, h: _at_origin(D, table, f, i)):
+    with mock.patch.object(D, "table_entries", return_value=table):
         at20, at10 = D.landings(image, fr, NS(epoch=None), [20 - 4096, 10 - 4096])
     assert at20.selectors == [[(50, 0x100, [5, 6, 7])]] and not at20.rest
     assert at10.selectors == []
@@ -1230,11 +1228,192 @@ def test_guard_the_cell_of_a_dropped_twin_is_counted_and_not_explained():
     assert at10.cells == {6: 0x100, 7: 0x200} and at10.empty == 2
 
 
-def _at_origin(D, table, fr, image):
-    out = D.build_selector_map(table, fr, image)
-    out.reach = {off - 4096: tuple(tuple((r, image.pcs[k]) for r, k in one)
-                                   for one in fns) for off, fns in out.reach.items()}
-    return out
+def _placed(rows, classes, functions, faces=None):
+    """The Placement of a made-up snapshot, and its functions as {(name, class id): ref}.
+    `rows` has {(class id, offset): code_index} for each filled cell, `classes` {class
+    id: that of its superclass or None}, an abstract one with a minus, `functions` [(name,
+    class id, code_index)] and `faces` {class id: [what it implements]}."""
+    from types import SimpleNamespace as NS
+    from jadart.dispatch import _ABSTRACT, Placement
+    from jadart.program import _KIND_INDEX as K
+    table = [None] * 100
+    for (cid, off), ci in rows.items():
+        assert table[cid + off] in (None, ci), "a cell belongs to one selector"
+        table[cid + off] = ci
+    up = {abs(c): s for c, s in classes.items()}
+    fr = NS(classes=[(100 + c, 0, c, 200 + (s or 0)) for c, s in up.items()],
+            types={200 + c: c for c in up}, patch_class={},
+            class_state={-c: _ABSTRACT for c in classes if c < 0},
+            names={300 + i: fn[0] for i, fn in enumerate(functions)},
+            functions=[(400 + i, 300 + i, 100 + fn[1], K["RegularFunction"])
+                       for i, fn in enumerate(functions)],
+            func_code_index={400 + i: fn[2] for i, fn in enumerate(functions)},
+            class_interfaces={100 + c: 500 + c for c in faces or ()},
+            arrays={500 + c: [200 + i for i in its] for c, its in (faces or {}).items()})
+    image = NS(pcs=list(range(0x100, 0x1000, 0x100)), arch=None)
+    return Placement(table, fr, image), {
+        fn[:2]: 400 + i for i, fn in enumerate(functions)}
+
+
+def test_a_function_is_only_where_its_whole_selector_can_be():
+    """List (2) defines `add`, and Fixed (3) below it has its own. Their selector is at
+    offset 10: at 20 and at 40 List's cell holds its code too, as part of other rows, but
+    at 20 Fixed has an empty cell, and at 40 one with code that is not its `add`. Each of
+    the two alone fits 40 or 50. And `add` of Set (4), which is above neither and under
+    neither, is another selector, whose place tells nothing about theirs."""
+    rows = {(2, 10): 1, (3, 10): 2, (2, 20): 1, (2, 40): 1, (3, 40): 9, (3, 50): 2,
+            (2, 50): 9, (4, 30): 3}
+    fns = [("add", 2, 1), ("add", 3, 2), ("add", 4, 3)]
+    place, refs = _placed(rows, {1: None, 2: 1, 3: 2, 4: 1}, fns)
+    assert {key: place.offsets(ref) for key, ref in refs.items()} == {
+        ("add", 2): {10}, ("add", 3): {10}, ("add", 4): {30}}
+    assert place.at(10) == {400: [2], 401: [3]} and place.at(20) == place.at(40) == {}
+    assert place.fitting([10, 20, 30, 40, 50]) == {10: [400, 401], 30: [402]}
+    # Set implements List: a class takes the selector from each of its supertypes, so the
+    # three are one selector, and it has no offset. Then only an empty cell rules one out.
+    place, refs = _placed(rows, {1: None, 2: 1, 3: 2, 4: 1}, fns, {4: [2]})
+    assert place.selector(400) is place.selector(402)
+    rows = {(2, 10): 1, (3, 10): 2, (4, 10): 3, (2, 20): 1, (3, 20): 2, (2, 40): 1}
+    place, refs = _placed(rows, {1: None, 2: 1, 3: 2, 4: 1}, fns, {4: [2]})
+    assert {place.offsets(ref) for ref in refs.values()} == {frozenset([10])}
+    place, refs = _placed(rows, {1: None, 2: 1, 3: 2, 4: 1}, fns)
+    assert [place.offsets(ref) for ref in (400, 401, 402)] == [{10, 20}, {10, 20}, {10}]
+
+
+def test_a_definition_the_snapshot_dropped_takes_no_method_from_its_place():
+    """The snapshot holds `add` of List (2) alone, and the cell of Fixed (3) below it has
+    code that no function is named for: Fixed's own `add`, dropped. No offset has List's
+    code in both cells. What is left is where neither cell is empty, and that is both the
+    right one and one that is not. It is never nowhere."""
+    rows = {(2, 10): 1, (3, 10): 9, (2, 20): 1, (2, 40): 1, (3, 40): 8}
+    place, refs = _placed(rows, {1: None, 2: 1, 3: 2}, [("add", 2, 1)])
+    assert place.offsets(400) == {10, 40}
+    assert place.at(10) == place.at(40) == {400: [2]}
+    # Code of a function with no name is no function the list can say a word about.
+    assert place.unknown == {7, 8}
+    # A function that is in no cell leaves its class something else there, or nothing.
+    place, refs = _placed({(2, 10): 1, (3, 10): 9, (2, 20): 1}, {1: None, 2: 1, 3: 2},
+                          [("add", 2, 1), ("add", 3, 5)])
+    assert place.offsets(400) == {10} and place.offsets(401) == frozenset()
+
+
+def test_the_code_of_more_functions_than_are_named_is_said_to_be():
+    """Functions with the same code are one Code in the table, and the snapshot may hold
+    one of them. So where a name is at fewer cells than the code is in, or two selectors
+    have it, calls may land there that no list has. A cell of a class that was dropped is
+    no sign of it: nothing of that class was ever made."""
+    line = {1: None, 2: 1, 3: 2, 5: 1, 8: 1}
+    for rows, fns, twins in (
+            ({(2, 10): 1, (3, 10): 1}, [("add", 2, 1)], False),
+            ({(2, 10): 1, (3, 10): 1, (5, 40): 1}, [("add", 2, 1)], True),
+            ({(2, 10): 1, (3, 10): 1}, [("add", 2, 1), ("put", 2, 1)], True),
+            ({(2, 10): 1, (3, 10): 1}, [("add", 2, 1), ("", 2, 1)], True),
+            ({(2, 10): 1, (3, 10): 1, (4, 10): 1}, [("add", 2, 1)], False),  # no class 4
+            ({(2, 10): 1, (3, 10): 2, (5, 20): 2}, [("add", 2, 1), ("add", 3, 2),
+                                                    ("put", 5, 3)], False)):
+        place, _refs = _placed(rows, line, fns)
+        assert place.twins(0) is twins, (rows, fns)
+
+
+def test_a_call_lands_on_one_function_only_where_every_cell_is_it():
+    """At offset 10 each class that can have an object runs the code at slot 0, whatever
+    it is called, and at 20 one of them runs other code. A class of the vm snapshot is one
+    that can, and a cell past the instructions is no code."""
+    rows = {(2, 10): 1, (3, 10): 1, (2, 20): 1, (3, 20): 7, (4, 30): 90, (7, 10): 2}
+    for fns in ([("add", 2, 1)], []):
+        place, _refs = _placed(rows, {1: None, 2: 1, 3: 2, 4: 1}, fns)
+        assert [place.alone(off) for off in (10, 20, 30, 50)] == [0, None, None, None]
+        assert place.alone(10, [5, 6]) == 0 and place.alone(10, [5, 7]) is None
+
+
+def test_the_functions_of_an_offset_are_the_ones_the_rule_gives():
+    """Each function of three fixtures, against Placement's own text worked out the slow
+    way: who inherits it, which functions are of its selector, and every offset its code
+    is at tried cell by cell. The few selectors with the most cells are left out."""
+    from jadart import dispatch as D
+    from jadart.disasm import load_instructions
+    for lib in (CLEAN, OBF, CLEAN.replace("fixtures/clean", "fixtures/deferred")):
+        image, fr, _hdr = load_instructions(lib)
+        entries, place = D.table_entries(image, fr), D.placement(image, fr)
+        want, left = _by_the_rule(entries, fr, image)
+        assert len(want) > 60 and left < 8, (lib, len(want), left)
+        for ref, offs in want.items():
+            assert place.offsets(ref) == offs, (lib, ref)
+        every = place.fitting(range(-5000, len(entries)))
+        for off in sorted({off for offs in want.values() for off in offs})[::97]:
+            assert sorted(place.at(off)) == sorted(every[off]), (lib, off)
+
+
+def _by_the_rule(entries, fr, image, most=300_000) -> tuple:
+    from collections import defaultdict
+    from jadart.dispatch import _ABSTRACT
+    from jadart.program import _SELECTOR_KINDS, static_function_refs
+    cid = {r: c & 0xFFFFFFFF for r, _n, c, _s in fr.classes}
+    top = 1 << image.arch.cid_tag_bits
+    up = {cid[r]: fr.types[s] & 0xFFFFFFFF for r, _n, _c, s in fr.classes
+          if s in fr.types and cid[r] < top}
+    concrete = [c for c in cid.values() if c < top
+                and not fr.class_state.get(c, 0) & _ABSTRACT]
+    faces = {cid[r]: [fr.types[t] & 0xFFFFFFFF for t in fr.arrays.get(
+        fr.class_interfaces.get(r)) or () if t in fr.types] for r in cid}
+
+    def over(c) -> set:
+        out, todo = set(), [c]
+        while todo:
+            d = todo.pop()
+            if d not in out:
+                out.add(d)
+                todo += ([up[d]] if d in up else []) + faces.get(d, [])
+        return out
+
+    def line(c) -> list:
+        out = []
+        while c is not None and c not in out:
+            out.append(c)
+            c = up.get(c)
+        return out
+    static, named, fns = static_function_refs(fr), defaultdict(list), {}
+    for ref, nr, owner, kind in fr.functions:
+        slot, c = fr.func_code_index.get(ref, 0) - 1, cid.get(
+            owner, cid.get(fr.patch_class.get(owner)))
+        if slot >= 0 and fr.names.get(nr) and c is not None and ref not in static \
+                and (kind & 0x1F) in _SELECTOR_KINDS:
+            fns[ref] = (c, slot)
+            named[fr.names[nr]].append(ref)
+    cells = defaultdict(set)
+    for k, ci in enumerate(entries):
+        cells[None if ci is None else ci - 1].add(k)
+    filled = set(range(len(entries))) - cells.pop(None)
+    lines, above = {c: line(c) for c in concrete}, {c: over(c) for c, _s in fns.values()}
+    out, left = {}, 0
+    for refs in named.values():
+        homes, heirs = {fns[r][0] for r in refs}, defaultdict(list)
+        for c in concrete:
+            near = next((d for d in lines[c] if d in homes), None)
+            for r in refs if near is not None else ():
+                if fns[r][0] == near:
+                    heirs[r].append(c)
+        todo = set(refs)
+        while todo:
+            one, edge = [], [todo.pop()]
+            while edge:                         # the functions of one selector
+                one.append(edge.pop())
+                c = fns[one[-1]][0]
+                near = {q for q in todo if fns[q][0] in above[c] or c in above[fns[q][0]]}
+                todo -= near
+                edge += near
+            here = [r for r in one if heirs[r] and fns[r][1] in cells]
+            if sum(len(cells[fns[r][1]]) * len(heirs[r]) for r in here) > most:
+                left += 1
+                continue
+            may = {k - c for r in here for k in cells[fns[r][1]] for c in heirs[r]}
+            may = [o for o in may if all(c + o in filled for r in one for c in heirs[r])]
+            full = {o for o in may if all(c + o in cells[fns[r][1]]
+                                          for r in here for c in heirs[r])}
+            for r in here:
+                out[r] = full or {o for o in may if any(c + o in cells[fns[r][1]]
+                                                        for c in heirs[r])}
+    return out, left
 
 
 def test_the_calls_through_an_offset_are_the_ones_the_graph_has():
@@ -1272,6 +1451,25 @@ def test_the_calls_through_an_offset_of_x86_64_are_the_ones_tier_3_prints():
         pc = min(found)
         _rc, text, _err = _fresh(["lift", lib, hex(va_of(image, pc))])
         assert text.count(spelled(imm) + "(") >= len(found[pc]), (hex(imm), text)
+
+
+def test_a_crafted_chain_of_classes_is_not_listed_without_end():
+    """Each class of a chain has all before it above it, so a file with 100,000 in a row
+    asks for five billion. Past a bound a class lists itself alone. Which classes are at
+    or below one is read downwards, and is complete for any chain."""
+    from types import SimpleNamespace as NS
+    from jadart import dispatch as D
+    n = 3000
+    fr = NS(classes=[(20_000 + c, 30_000 + c, c, 10_000 + c - 1) for c in range(1, n)],
+            types={10_000 + c: c for c in range(1, n)}, class_state={},
+            names={30_000 + c: f"C{c}" for c in range(1, n)})
+    above = D._above(fr, D._lines(fr, None)[0])
+    assert above(40) == set(range(1, 41))
+    assert sum(len(above(c)) for c in range(1, n)) < 3_000_000
+    for top in (1, n - 9):
+        assert D.below_classes(fr, NS(arch=None), ["none", f"C{top}"]) == list(
+            range(top, n))
+    assert D.below_classes(fr, NS(arch=None), ["none"]) is None
 
 
 def test_the_table_of_an_old_release_counts_its_code_from_zero():

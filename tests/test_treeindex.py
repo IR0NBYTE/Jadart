@@ -147,14 +147,24 @@ def test_the_counts_are_the_ones_the_commands_give(app):
 
 
 def test_who_may_call_it_is_counted_by_the_selectors_it_fits(app):
-    """As `context` names them. The `vin` of `functions` goes by the most common name in
-    the rows of an offset, and counts calls of other selectors."""
+    """As `context` names them and the `vin` of `functions` counts them, for each row: a
+    number, `N+` where more may be, and `?` where it is not known."""
     _out, rows = app
     for name, n in (("_FluBenchPageState@310063981.build", 1),
                     ("FluBenchPage.createState", 1), ("benchRunAll", 0)):
         doc = json.loads(_fresh(["context", CLEAN, rows[name]["address"], "-j"])[1])
         assert sum(one["count"] for one in doc["virtual_callers"]) == n, name
         assert rows[name]["virtual"] == str(n), rows[name]
+    table = {f"0x{f['va']:x}": f for f in json.loads(
+        _fresh(["functions", CLEAN, "-n", "0", "-j"])[1])["functions"]}
+    more = 0
+    for r in rows.values():
+        f = table.get(r["address"])
+        if f is not None:
+            plus = f["virtual_callers_shared"] or not f["virtual_callers_complete"]
+            assert r["virtual"] == f"{f['virtual_callers']}{'+' if plus else ''}", r
+            more += bool(plus)
+    assert more
 
 
 def test_the_row_the_docs_show_is_in_the_index(app):

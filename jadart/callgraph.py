@@ -18,17 +18,16 @@ things particular to a Dart AOT image:
     indirect    blr xN (blx rN on arm32): closures and virtual dispatch
     pool        ldr xN, [x27, #off] of a Function, torn off and called later
 
-A virtual call goes through the dispatch-table register, and its selector is recovered
-from the table, so those sites are attributed by selector. A closure call through a
-captured context stays unresolved.
+A virtual call goes through the dispatch table at the receiver's class id plus an offset,
+which is its selector's. The functions that can be at that offset are the ones it may
+reach (dispatch.Placement, which `selectors` prints too), so those sites are attributed by
+offset. A closure call through a captured context stays unresolved.
 """
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
-from collections import Counter
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
-from itertools import compress
 from typing import NamedTuple
 
 from .branches import arch_name, indirect_call, row_kinds
@@ -38,8 +37,8 @@ from .keep import in_memory, in_session, kept, settled
 from .disasm import (CodeRange, MissingDisassembler, UnsupportedArch, disassemble_range,
                      va_of, pool_byte_offset, _mem_base_disp, _add_imm_from_pp,
                      require_decoder, x64_pool_offset,
-                     MAX_INSNS, A64Words, A64_BL, A64_BLR, A64_DISPATCH, _PP, _word_load,
-                     _word_add_pp, _word_loadstore, _word_loads_x)
+                     MAX_INSNS, A64Words, A64_BL, A64_BLR, _PP, _word_load, _word_add_pp,
+                     _word_loads_x, a64_words)
 from .objstore import stub_names
 from .vmstubs import vm_stub_names
 
@@ -52,20 +51,39 @@ class CallIndex:
     optional, and a ref exists only for functions that kept their Code object.
 
     Direct and virtual edges are kept apart. A `bl` names one callee. A virtual site names
-    a selector, which the dispatch table maps to a set of possible callees. Merged, one
+    an offset, which the dispatch table maps to a set of possible callees. Merged, one
     `toString` call site would add dozens of edges that look the same as direct calls.
+
+    The virtual edges are not held pair by pair: one call of `build` may reach hundreds of
+    functions, and every call at its offset the same ones. `targets` gives them for a
+    site, and caller_counts and virtual_callers for a function.
     """
     callers: dict = field(default_factory=dict)    # target pc -> [caller pc, ...]
     callees: dict = field(default_factory=dict)    # caller pc -> [target pc, ...]
     indirect: dict = field(default_factory=dict)   # caller pc -> register call sites
     unresolved: int = 0                            # a call to no range start
 
-    # virtual dispatch, resolved through the serialized dispatch table
-    sites: dict = field(default_factory=dict)      # caller pc -> [(blr addr, sel off)]
-    may_call: dict = field(default_factory=dict)   # caller pc -> {possible target pc}
-    may_be_called_by: dict = field(default_factory=dict)   # target pc -> {caller pc}
-    sel_targets: dict = field(default_factory=dict)        # sel off -> {target pc}
-    virtual_sites: int = 0                         # blr sites attributed to a selector
+    # virtual dispatch, through the serialized dispatch table
+    sites: dict = field(default_factory=dict)      # caller pc -> [(call addr, immediate)]
+    #: immediate -> {the pc of each function that can be at its offset}
+    sel_targets: dict = field(default_factory=dict)
+    #: immediate -> {the name of such a function: how many have it}. With more than one
+    #: the selectors share the offset, and a call does not say which of them it is of.
+    sel_names: dict = field(default_factory=dict)
+    #: immediate -> the pc of the code that every filled cell at its offset holds
+    lone: dict = field(default_factory=dict)
+    #: call addr -> the pc it lands on, or None for none, where the code states the class
+    #: id of the receiver
+    fixed: dict = field(default_factory=dict)
+    #: pcs the table may reach and nothing says through which offset: `gap` is why, or ""
+    #: where it is that the snapshot has no name or no class for them
+    unknown: set = field(default_factory=set)
+    gap: str = ""
+    #: pcs whose code was most likely that of more functions than the snapshot names, so a
+    #: call may land there and be in no edge (Placement.twins)
+    twins: set = field(default_factory=set)
+    unread: list = field(default_factory=list)     # table calls whose offset is not read
+    virtual_sites: int = 0                         # the calls in `sites`
     opaque_sites: int = 0                          # register calls nothing attributed
     undecodable: list = field(default_factory=list)  # pcs of ranges that would not decode
     #: The (caller pc, target pc) pairs in callers/callees that came from a pool load and
@@ -78,22 +96,84 @@ class CallIndex:
     #: which code refers to which function reads these instead (`behavior`, #447).
     pool_refs: dict = field(default_factory=dict)
 
+    def targets(self, at: int, imm: int):
+        """The pcs the virtual call at `at` through `imm` may land on."""
+        if at in self.fixed:
+            pc = self.fixed[at]
+            return () if pc is None else (pc,)
+        return (self.lone[imm],) if imm in self.lone else self.sel_targets.get(imm, ())
+
+    def shared(self, at: int, imm: int) -> bool:
+        """Whether that call may be of a selector with another name."""
+        return (at not in self.fixed and imm not in self.lone
+                and len(self.sel_names.get(imm, ())) > 1)
+
+    def why_unknown(self, pc: int) -> str | None:
+        """Why the calls that may land on the code at `pc` are not all known, or None."""
+        if pc not in self.unknown:
+            return None
+        return self.gap or "the snapshot has no name or class for it"
+
+    def virtual_callers(self, pcs) -> dict:
+        """{pc of `pcs`: {immediate: {the pc of a function: [its calls through that
+        immediate that may land on the first]}}}."""
+        want, out = set(pcs), {pc: {} for pc in pcs}
+        for caller, sites in self.sites.items():
+            for at, imm in sites:
+                for t in want.intersection(self.targets(at, imm)):
+                    out[t].setdefault(imm, {}).setdefault(caller, []).append(at)
+        return out
+
+    def caller_counts(self) -> dict:
+        """{pc: (functions with a virtual call that no other name's selector can be the
+        one of, the other functions with one that may land there)}, for each pc that
+        has any."""
+        through, own, shared = {}, {}, {}
+        for caller, sites in self.sites.items():
+            for at, imm in sites:
+                if at not in self.fixed:
+                    through.setdefault(imm, set()).add(caller)
+                elif self.fixed[at] is not None:
+                    own.setdefault(self.fixed[at], []).append({caller})
+        for imm, callers in through.items():
+            into = shared if self.shared(-1, imm) else own
+            for t in self.targets(-1, imm):
+                into.setdefault(t, []).append(callers)
+        out = {}
+        for pc in own.keys() | shared.keys():
+            mine = own.get(pc, ())
+            if len(mine) == 1 and pc not in shared:
+                out[pc] = (len(mine[0]), 0)
+                continue
+            sure = set().union(*mine)
+            out[pc] = (len(sure), len(set().union(*shared.get(pc, ())) - sure))
+        return out
+
+    def overloads(self) -> dict:
+        """{pc: how many functions can be where a virtual call to it goes, at most}."""
+        out: dict = {}
+        for imm in {imm for sites in self.sites.values() for _at, imm in sites}:
+            n = 1 if imm in self.lone else sum(self.sel_names.get(imm, {}).values())
+            for t in self.targets(-1, imm):
+                out[t] = max(out.get(t, 0), n)
+        for pc in self.fixed.values():
+            if pc is not None:
+                out.setdefault(pc, 1)
+        return out
+
 
 @kept
 def own_names(fr):
     """`fr` as the call graph reads names out of it: with this snapshot's own strings and
     without its base objects' (baseobjects.py).
 
-    The graph finds two kinds of edge by name. A pool slot that names a function is an
-    edge to the first function of that name (build_index), and a virtual site's targets
-    are the functions of whichever name most rows in reach of its offset carry
-    (selector_targets). `==`, `[]`, `[]=`, `get:length` and `<anonymous closure>` are
-    base strings on every release that has a vm snapshot, and many functions share
-    them. With those names the vote returns larger sets for the same sites and is no
-    more often right, and more ranges have to be decoded for edges that are then
-    dropped. So the graph leaves the base names out until its edges come from the
-    table's rows. Every other reader of `fr` gets them. The pool map the graph reads is
-    built over this as well."""
+    The graph finds one kind of edge by name: a pool slot that names a function is an edge
+    to the first function of that name (build_index). `==`, `[]`, `[]=`, `get:length` and
+    `<anonymous closure>` are base strings on every release that has a vm snapshot, and
+    many functions share them. With those names more ranges have to be decoded for edges
+    that are then dropped. So the graph leaves the base names out there. Every other
+    reader of `fr` gets them, the placement of the functions in the dispatch table
+    included. The pool map the graph reads is built over this as well."""
     if not getattr(fr, "base_first_ref", 0):
         return fr
     first = fr.first_ref
@@ -134,142 +214,37 @@ def _function_slots(fr, arch=None) -> dict:
     return out
 
 
-def selector_targets(image, fr, offsets, extra_names: dict = None,
-                     reach: set = None, ctx: tuple = None) -> dict:
-    """Selector call-site immediate -> the set of functions a site could reach.
-
-    The dispatch table maps array index k to a code_index, and `k = cid +
-    selector_offset`, so walking every class id at one selector offset gives every
-    implementation the runtime could land on. Only the offsets passed in, those seen at
-    call sites, are resolved.
-
-    The table is packed, and unrelated (class, selector) pairs share its rows, so the walk
-    also returns functions that have nothing to do with the selector. They are filtered by
-    name, as dispatch.build_selector_map does: every real implementation of a selector has
-    the same method name, so the most common name among the candidates is taken as the
-    selector and the other rows are dropped.
-
-    The vote needs names, and an `--obfuscate` build has almost none. `extra_names` (pc ->
-    name) supplies those from signature matching.
-
-    `reach` (a set of pcs) passes over every offset whose candidates cannot include one of
-    them: a pc is a candidate at an offset only through a row k that holds it, at the
-    class id `k - sel`. The offsets that are kept get the whole vote, so their sets are
-    the ones the call without `reach` returns, which an overload count needs.
-
-    `ctx` is what _selector_ctx returned for the same `reach`, for a caller that has
-    already read the table once.
-    """
-    from .dispatch import ORIGIN_ELEMENT_ARM64
-    if not offsets:
-        return {}
-    if ctx is None:
-        ctx = _selector_ctx(image, fr, reach)
-    if ctx is None:
-        return {}
-    entries, slot_name, cids, cidset, rows = ctx
-    pcs = image.pcs
-    npc, nrows = len(pcs), len(entries)
-    offsets = list(offsets)
-
-    def vote(ci):
-        """What the function a cell holds votes with: its method name, None for no
-        function or no name. The vote compares method names, so the class qualifier of
-        a matched `Class.method` comes off."""
-        if ci is None or not 0 < ci <= npc:
-            return None
-        nm = slot_name.get(ci - 1) or ""        # slot = code_index - 1
-        if not nm and extra_names:
-            nm = extra_names.get(pcs[ci - 1], "").rsplit(".", 1)[-1]
-        return nm or None
-
-    # The whole graph votes at every offset its sites use, over every class id, and
-    # read cell by cell that was a third of its time. So the vote of every cell is
-    # read once, and an offset's candidates are cut out of that list: a slice for each
-    # stretch of class ids, less the numbers in it that are no class's. Not for a few
-    # offsets, where reading every cell of the table costs more than the votes.
-    whole = len(offsets) * len(cids) >= nrows + npc
-    votes = stretches = None
-    out = {}
-    for off in offsets:
-        sel = off + ORIGIN_ELEMENT_ARM64        # call-site immediate back to row space
-        if rows is not None and not any(k - sel in cidset for k in rows):
-            continue
-        if whole and votes is None:
-            by_index = {ci: vote(ci) for ci in range(1, npc + 1)}
-            votes = list(map(by_index.get, entries))
-            stretches, first = [], 0
-            for i in range(1, len(cids) + 1):
-                if i == len(cids) or cids[i] - cids[i - 1] > _STRETCH:
-                    held = bytearray(cids[i - 1] + 1 - cids[first])
-                    for cid in cids[first:i]:
-                        held[cid - cids[first]] = 1
-                    stretches.append((cids[first], bytes(held)))
-                    first = i
-        # The class ids whose cell at this offset is in the table, lowest first, and
-        # what those cells vote, in the same order.
-        low, high = bisect_left(cids, -sel), bisect_left(cids, nrows - sel)
-        if votes is None:
-            window = [vote(entries[cid + sel]) for cid in cids[low:high]]
-        else:
-            window = []
-            for first, held in stretches:
-                lo, hi = first + sel, first + sel + len(held)
-                if hi > 0 and lo < nrows:
-                    skip = max(-lo, 0)
-                    cells = votes[lo + skip:hi]
-                    window += compress(cells, held[skip:skip + len(cells)])
-        named = Counter(window)
-        named.pop(None, None)
-        if not named:
-            continue                            # nothing to vote with: leave unresolved
-        # Same rule as dispatch.build_selector_map: a tie has no winner.
-        counts = list(named.values())
-        most = max(counts)
-        if counts.count(most) > 1:
-            continue
-        winner = list(named)[counts.index(most)]
-        hits, at = set(), -1
-        while True:
-            try:
-                at = window.index(winner, at + 1)
-            except ValueError:
-                break
-            hits.add(pcs[entries[cids[low + at] + sel] - 1])
-        if hits:
-            out[off] = hits
-    return out
+#: Why no virtual call is given a target where the placement passed its bound.
+OVER = "the dispatch table takes more work to read than any real one"
 
 
-#: How far apart two class ids may be and still be read in one slice of the table
-#: (selector_targets). A slice of this many cells costs about what reading one cell by
-#: itself does, so no table is read slower than cell by cell, and what marks the class
-#: ids in a stretch is at most this many bytes for each.
-_STRETCH = 16
+def targets_at(image, fr, imms, place=None) -> tuple:
+    """What the dispatch table says of a call through each of `imms`: ({immediate: the
+    pcs of the functions that can be at its offset}, {immediate: {their names: how many
+    have it}}, {immediate: the pc of the code every class with a filled cell runs there}).
 
-
-def _selector_ctx(image, fr, reach: set = None):
-    """What selector_targets reads before it votes: (entries, slot names, class ids,
-    the same as a set, and the rows holding a pc of `reach` or None), or None when the
-    snapshot has no dispatch table. Separate so that a query naming one function reads
-    the table once for both the questions it asks of it (_settle_dispatch)."""
-    from .dispatch import _slot_names, table_entries
-    entries = table_entries(image, fr)
-    if not entries:
-        return None
-    cids = sorted({cid & 0xFFFFFFFF for _r, _n, cid, _s in fr.classes})
-    cidset = set(cids)
-    npc = len(image.pcs)
-    rows = None
-    if reach is not None:
-        rows = [k for k, ci in enumerate(entries)
-                if ci is not None and 0 < ci <= npc and image.pcs[ci - 1] in reach]
-        if len(rows) > len(cids):
-            rows = None                         # the test would cost more than the vote
-    # With no row that holds a pc of `reach`, every offset is passed over and nothing is
-    # voted, so the names are not read either.
-    slot_name = {} if rows == [] else _slot_names(own_names(fr), image)
-    return entries, slot_name, cids, cidset, rows
+    The first is what `selectors` lists (dispatch.Placement, given as `place` where the
+    caller has it). The last is so whatever the code is called, and where it has no name:
+    the call runs that code or none."""
+    from .dispatch import origin_element, placement, vm_classes
+    place = place or placement(image, fr)
+    if place is None:
+        return {}, {}, {}
+    pcs, origin = image.pcs, origin_element(image)
+    vm_only = vm_classes(fr, getattr(image, "epoch", None))
+    fits = place.fitting({imm + origin for imm in imms})
+    to, names, lone = {}, {}, {}
+    for imm in sorted(imms):
+        refs = fits.get(imm + origin)
+        if refs:
+            to[imm] = settled({pcs[place.fns[ref][2]] for ref in refs})
+            names[imm] = had = {}
+            for nm in sorted(place.fns[ref][0] for ref in refs):
+                had[nm] = had.get(nm, 0) + 1
+        slot = place.alone(imm + origin, vm_only)
+        if slot is not None:
+            lone[imm] = pcs[slot]
+    return to, names, lone
 
 
 def _in_release(f):
@@ -286,31 +261,29 @@ def _in_release(f):
 
 @kept
 @_in_release
-def build_index(image, fr=None, virtual: bool = True,
-                extra_names: dict = None, only: set = None) -> CallIndex:
+def build_index(image, fr=None, virtual: bool = True, only: set = None) -> CallIndex:
     """One pass over every code range, collecting direct, pool-mediated and virtual edges.
 
     A direct call whose target is not the start of a known range, or one the instruction
     word and capstone do not confirm, is counted in `unresolved` and not recorded. These
     are mostly calls into a stub's inner entries (arm32's write-barrier wrappers).
 
-    The dispatch table is read after the sweep, so that only the selector offsets in use
-    get resolved.
+    The dispatch table is read after the sweep, so that only the offsets in use get
+    resolved (targets_at).
 
     On arm64 only the ranges that need operands are decoded. A `bl` is one fixed opcode,
-    so direct edges come straight off the raw words (A64Words). The other two kinds need
-    text: detect_dispatch reads a virtual site off decoded instructions, and a
-    pool-mediated call needs its load resolved. So a range goes through capstone only when
-    it holds a `blr` beside a load from the dispatch table, or a pool access that could
-    name a function.
+    so direct edges come straight off the raw words (A64Words), and the calls through the
+    dispatch table off the few words each of them is made of (_a64_calls). A pool-mediated
+    call needs its load resolved. So a range goes through capstone only when it holds a
+    pool access that could name a function. The direct and pool edges of a range are the
+    ones in its first MAX_INSNS instructions. Its virtual calls are read to the end.
 
     `only` (a set of pcs) builds the part of the graph that touches those ranges and no
-    more: their callers, callees and register calls, the virtual sites that may reach
-    them, and the selector sets they belong to, each what the whole graph holds for them.
-    Every range is still read, since any one of them may call these, but a range outside
-    `only` is decoded only where a call into `only` could be in it: a pool load naming one
-    of them, or a dispatch site whose offset can reach one of them (_settle_dispatch).
-    Nothing about any other range is complete, its dispatch sites included.
+    more: their callers, callees and register calls, and what the dispatch table says of
+    them, each what the whole graph holds for them. Every range is still read, since any
+    one of them may call these, but a range outside `only` is decoded only where a pool
+    load in it names one of them. Nothing but the virtual calls of any other range is
+    complete, and where those go is looked up only where it may be a range in `only`.
     """
     idx = CallIndex()
     ranges = image.all_ranges
@@ -330,8 +303,6 @@ def build_index(image, fr=None, virtual: bool = True,
             name_to_pc.setdefault(nm, pc)
 
     want_virtual = virtual and fr is not None
-    if want_virtual:
-        from .expr import detect_dispatch
 
     # The raw word reading is arm64 only; any other decoder keeps the full sweep.
     words = A64Words(image.text) if arch_name == "arm64" else None
@@ -344,31 +315,25 @@ def build_index(image, fr=None, virtual: bool = True,
         off for off, nm in fn_by_pool.items() if name_to_pc.get(nm) in only} | {
         off for off, pc in slot_pc.items() if pc in only}
 
-    # With `only`, a range outside it that would be decoded for its dispatch sites alone
-    # is put off until the offsets that can reach `only` are known (_settle_dispatch).
-    deferred = [] if only is not None and words is not None and want_virtual else None
+    calls = {} if words is None or not want_virtual else _a64_calls(
+        image, words.words, idx.undecodable)
+    # Of the calls through the table, the ones in the part of a range `indirect` counts.
+    counted = sum(at - src < 4 * MAX_INSNS for src, its in calls.items()
+                  for at, _imm, _cid in its)
     for cr in ranges:
         src = cr.pc_offset
         keep = None if only is None or src in only else only
         if words is not None and src % 4 == 0:
-            rw = _read_words(words, image, cr, fn_offsets if keep is None else into,
-                             want_virtual)
-        else:
-            rw = _RangeWords(None, 0, want_virtual, True, None)
-        if not (rw.need_virtual or rw.need_pool):
-            _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
-            continue
-        if deferred is not None and keep is not None and not rw.need_pool:
-            # Its direct edges and `blr` count come off the words whether it is decoded or
-            # not, so they are taken now, which keeps them in range order.
-            _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
-            deferred.append((cr, rw.last_blr))
-            continue
-        # detect_dispatch answers each `blr` from the instructions before it, so a range
-        # decoded only for dispatch can stop at its last `blr`.
-        limit = MAX_INSNS if rw.need_pool else rw.last_blr
+            rw = _read_words(words, image, cr, fn_offsets if keep is None else into)
+            if not rw.need_pool:
+                _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
+                continue
         try:
-            dis = disassemble_range(image, cr, limit)
+            dis = disassemble_range(image, cr)
+            if x64 and want_virtual:
+                calls[src] = _x64_calls(image, dis if len(dis) < MAX_INSNS else
+                                        disassemble_range(image, cr, cr.size or 512))
+                counted += sum(one[0] <= dis[-1][0] for one in calls[src])
         except (MissingDisassembler, UnsupportedArch):
             # No range can be decoded: capstone is absent, or the architecture has no
             # decoder. Skipping each range would build an empty graph, which reads as
@@ -378,14 +343,7 @@ def build_index(image, fr=None, virtual: bool = True,
             # One range that will not decode must not stop the graph, and must not vanish
             # from it either: a missing function would read as one that nothing calls.
             # Recorded by pc so that the caller can say how many and which.
-            idx.undecodable.append(cr.pc_offset)
-            continue
-        if rw.need_virtual:
-            _add_sites(idx, src, detect_dispatch(dis))
-        if not rw.need_pool:
-            # Decoded for detect_dispatch alone: the words already gave every `bl` and
-            # `blr` in order.
-            _words_edges(idx, src, rw.targets, rw.nblr, starts, keep)
+            idx.undecodable.append(src)
             continue
         # A pool-mediated edge interleaves with the direct ones in instruction order and
         # shares their dedupe, so a range that may have one is read from its decoded rows
@@ -429,270 +387,323 @@ def build_index(image, fr=None, virtual: bool = True,
             elif far:
                 far.pop(op.split(",", 1)[0].strip(), None)
 
-    sel_targets = None
-    if deferred:
-        sel_targets = _settle_dispatch(idx, image, fr, words, deferred, only,
-                                       extra_names, detect_dispatch)
-
-    # A register call the dispatch detector could not attribute is a closure call or a
-    # call through a captured context. On arm32 it can be a virtual call too, since the
-    # detector reads only arm64's `blr` off x21.
-    idx.opaque_sites = sum(idx.indirect.values()) - idx.virtual_sites
-
-    if want_virtual and idx.sites:
-        offsets = {off for sites in idx.sites.values() for _a, off in sites}
-        if sel_targets is not None:
-            idx.sel_targets = {off: sel_targets[off] for off in offsets
-                               if off in sel_targets}
-        else:
-            idx.sel_targets = selector_targets(image, fr, offsets, extra_names,
-                                               reach=only)
-        for caller, sites in idx.sites.items():
-            for _addr, off in sites:
-                for t in idx.sel_targets.get(off, ()):
-                    if only is not None and t not in only:
-                        continue
-                    idx.may_call.setdefault(caller, set()).add(t)
-                    idx.may_be_called_by.setdefault(t, set()).add(caller)
-    # The order of each set as its members alone give it, for a graph read back from
-    # disk (keep.settled).
-    for sets in (idx.may_call, idx.may_be_called_by, idx.sel_targets):
-        for k, v in sets.items():
-            sets[k] = settled(v)
+    if want_virtual:
+        _read_table(idx, image, fr, only, calls)
+    # A register call that is none through the table is a closure call or a call through a
+    # captured context. On arm32 it can be a virtual call too, since those are not read
+    # there.
+    idx.opaque_sites = sum(idx.indirect.values()) - counted
+    idx.undecodable = sorted(set(idx.undecodable))
+    # The order of a set as its members alone give it, for a graph read back from disk
+    # (keep.settled).
     idx.pool = settled(idx.pool)
     return idx
 
 
-def _add_sites(idx: CallIndex, src: int, disp: dict) -> None:
-    """Record the dispatch sites detect_dispatch found in range `src`."""
-    for blr_addr, (_recv, off) in disp.items():
-        if off is None:
-            continue
-        idx.sites.setdefault(src, []).append((blr_addr, off))
-        idx.virtual_sites += 1
+def graph_notes(image, idx: CallIndex) -> list:
+    """What every count and list of callers in `idx` leaves out, as lines to print."""
+    notes, n = [], len(idx.undecodable)
+    if n:
+        shown = ", ".join(f"0x{pc:x}" for pc in idx.undecodable[:5])
+        notes.append(f"{n} code ranges would not decode and are absent from the call "
+                     f"graph: {shown}" + (f" and {n - 5} more" if n > 5 else ""))
+    return notes + unread_note(image, idx.unread)
 
 
-#: How many (offset, row) tests, and then (offset, class id) votes, _settle_dispatch may
-#: make before it stops narrowing and decodes every range it put off, as the whole graph
-#: does. The rows are the table rows holding a pc of `only`, at most one per class id
-#: (_selector_ctx), and the offsets are at most the distinct values the put-off ranges
-#: spell, so on a crafted image either could reach millions. A name inherited by thousands
-#: of classes is also cheaper to decode than to test.
-SETTLE_TESTS = 1 << 22
+def unread_note(image, unread) -> list:
+    """The line on the calls at the addresses `unread`, which are in no list of callers,
+    or none."""
+    if not unread:
+        return []
+    n, at = len(unread), sorted(unread)[:5]
+    return [f"{n:,} call{'' if n == 1 else 's'} through the dispatch table at an offset "
+            "that is not read may land on any function in it: "
+            + ", ".join(f"0x{va_of(image, pc):x}" for pc in at)
+            + (f" and {n - 5:,} more" if n > 5 else "")]
 
 
-def _settle_dispatch(idx: CallIndex, image, fr, words, deferred: list, only: set,
-                     extra_names, detect_dispatch) -> dict:
-    """Decode the put-off ranges whose dispatch sites can reach `only`, and no others.
-    Returns the selector sets voted on the way (offset -> pcs), each the whole set
-    selector_targets gives that offset with `reach=only`, or None when it could not narrow
-    and decoded every range.
+def _read_table(idx: CallIndex, image, fr, only, calls: dict) -> None:
+    """Fill in the virtual calls, `calls` as _a64_calls gives them, and what the dispatch
+    table says of them, for the functions in `only` where it is given."""
+    from .dispatch import ORIGIN_ELEMENT, origin_element, placement, vm_classes
+    pcs, stated = image.pcs, {}         # call addr -> (immediate, the class id it states)
+    for src, its in sorted(calls.items()):
+        idx.unread += [at for at, imm, _cid in its if imm is None]
+        its = [one for one in its if one[1] is not None]
+        if its:
+            idx.sites[src] = [(at, imm) for at, imm, _cid in its]
+            stated.update({at: (imm, cid) for at, imm, cid in its if cid is not None})
+    idx.virtual_sites = sum(map(len, idx.sites.values()))
+    place, known = placement(image, fr), set()
+    if arch_name(image) not in ORIGIN_ELEMENT:
+        idx.gap = f"the virtual calls of {arch_name(image)} are not read"
+    elif place is not None:
+        used = {imm for its in idx.sites.values() for _at, imm in its}
+        origin, entries = origin_element(image), place.entries
+        vm_only = vm_classes(fr, getattr(image, "epoch", None))
+        slots = {s for s in place.rows if only is None or pcs[s] in only}
+        # No call finds the code in a cell that none of the offsets and classes make.
+        found = place.found([imm + origin for imm in used], vm_only,
+                            slots & place.unknown)
+        if only is not None:
+            near = {off - origin for ref in place.placed(slots)
+                    for off in place.offsets(ref)}
+            used = {imm for imm in used if imm in near
+                    or place.alone(imm + origin, vm_only) in slots} if slots else set()
+        idx.sel_targets, idx.sel_names, idx.lone = targets_at(image, fr, used, place)
+        for at, (imm, cid) in stated.items():
+            k = cid + imm + origin
+            ci = entries[k] if 0 <= k < len(entries) else None
+            idx.fixed[at] = pcs[ci - 1] if ci is not None and 0 < ci <= len(pcs) else None
+        known = slots - place.unknown
+        idx.twins = settled({pcs[s] for s in known if place.twins(s)})
+        known |= slots - found
+        if place.over:
+            idx.gap = OVER
+    elif idx.sites or idx.unread:
+        idx.gap = "no dispatch table is found in this snapshot"
+    if idx.gap:
+        idx.sel_targets, idx.sel_names, known = {}, {}, set()
+    # Code in no cell of the table is called through none.
+    table = place.rows if place is not None else range(len(pcs)) if idx.gap else ()
+    idx.unknown = settled({pcs[s] for s in table if s not in known
+                           and (only is None or pcs[s] in only)})
 
-    A virtual caller count and an overload count are right only over the offsets some site
-    uses, so the sites have to be known. Most of them call selectors that cannot reach
-    `only`, and the table can tell which without decoding them (#353).
 
-    A site's offset is a number the range spells: an add or sub immediate onto the class
-    id, a value a move put in the register added, or nothing at all (a copy of the class
-    id, offset 0). _dispatch_values reads every such number off a range's words, a
-    superset of what detect_dispatch can return for it. The vote runs over those numbers,
-    passing over the ones no row of `only` lines up with as selector_targets does, and a
-    range is decoded when it spells an offset whose set holds a pc of `only`. A range that
-    spells none of them has no site that can reach `only`, so leaving it undecoded changes
-    no count of `only`'s rows.
+#: `ldr xT, [x21, xI, lsl #3]`, a load off the dispatch table by an index, as the bytes of
+#: its word. No word that is not aligned can hide one: each byte is of a range of its own.
+_A64_TABLE_LOAD = re.compile(rb"[\xa0-\xbf]\x7a[\x60-\x7f]\xf8")
+#: How every call through the table ends, `ldr x30, [x21, x30, lsl #3]` and `blr x30`
+#: (FlowGraphCompiler::EmitDispatchTableCall, flow_graph_compiler_arm64.cc).
+_A64_TABLE_CALL = 0xF87E7ABE, 0xD63F03C0
+#: The words an arm64 call is read in: from up to this many before the index, for the
+#: class id where the code states it (_stated_class), to the `blr`.
+_CID_ROWS = 16
 
-    build_index never puts off a range that is in `only`, so their own sites, which a
-    callee graph reads (graph._virtual_callees), are all there.
-    """
-    from .dispatch import ORIGIN_ELEMENT_ARM64
-    ctx = _selector_ctx(image, fr, only)
-    if ctx is not None and ctx[4] == []:
-        return {}                     # no row holds a pc of `only`: no site can reach it
-    values = []
-    if ctx is not None and ctx[4] is not None:
-        values = [_dispatch_values(words, cr.pc_offset, lim) for cr, lim in deferred]
-    cand = set().union(*values) if values else set()
-    if values:
-        # The vote's own reach test, made first so that it can be bounded. Offsets already
-        # seen at a decoded site are voted as well: the sets returned stand in for
-        # selector_targets over every offset build_index saw.
-        cand.update(off for ss in idx.sites.values() for _a, off in ss)
-        rows, cidset = ctx[4], ctx[3]
-        if len(cand) * max(1, len(rows)) > SETTLE_TESTS:
-            values = []
+#: The operand of a call through the dispatch table on x86_64. The load of the table
+#: stands right before it, and the class id is in rcx (flow_graph_compiler_x64.cc).
+_X64_CALL = re.compile(
+    r"(?:qword ptr )?\[(\w+) \+ (\w+)\*8(?: ([+-]) (0x[0-9a-f]+|\d+))?\]")
+
+#: The register a call through the table takes the class id from.
+_CID_REG = {"arm64": re.compile(r"\b[xw]0\b"), "x64": re.compile(r"\b(?:[re]?cx|cl)\b")}
+
+
+def _a64_calls(image, words, bad: list) -> dict:
+    """{pc of an arm64 range: [(the address of a call through the dispatch table in it,
+    the immediate the code adds to the class id or None where that is not read, the class
+    id where the code states it or None)]}, in order. `words` are those of the image
+    (disasm.a64_words). A range that would not decode where it has to be goes to `bad`.
+
+    The compiler writes the index, the load and the call in one piece, with the class id
+    in x0. So a call is read off its words, without knowing where the class id came from:
+    out of the object, out of a join of two paths, or a number, which is Null's where the
+    receiver is known to be null. A range with a load off the table in any other form is
+    decoded and read as the lifter reads it (expr.detect_dispatch), and where that shows
+    fewer calls than there are loads, the loads stand for calls that are not read."""
+    out, odd = {}, {}
+    ranges = sorted(image.all_ranges, key=lambda cr: cr.pc_offset)
+    starts = [cr.pc_offset for cr in ranges]
+    for m in _A64_TABLE_LOAD.finditer(image.text):
+        at = m.start()
+        i = bisect_right(starts, at) - 1
+        if i < 0 or at - starts[i] >= (ranges[i].size or 512) or (at - starts[i]) % 4:
+            continue                            # in no range, or across two instructions
+        first, k, imm = starts[i], at // 4, None
+        if at % 4 == 0 and (*words[k:k + 2],) == _A64_TABLE_CALL:
+            imm = _a64_index(words, first // 4, k)
+        if imm is None:
+            odd.setdefault(i, []).append(at)
         else:
-            cand = {off for off in cand
-                    if any(k - (off + ORIGIN_ELEMENT_ARM64) in cidset for k in rows)}
-            if len(cand) * len(ctx[2]) > SETTLE_TESTS:
-                values = []                     # and the vote over what is left
-    if not values:
-        # No table, no rows to narrow by, or too many: decode them all.
-        for cr, lim in deferred:
-            _decode_sites(idx, image, cr, lim, detect_dispatch)
-        return None
-    sets = selector_targets(image, fr, cand, extra_names, reach=only, ctx=ctx)
-    hit = {off for off, pcs in sets.items() if not only.isdisjoint(pcs)}
-    for (cr, lim), vals in zip(deferred, values):
-        if not hit.isdisjoint(vals):
-            _decode_sites(idx, image, cr, lim, detect_dispatch)
-    return sets
+            out.setdefault(first, []).append((at + 4, imm, _a64_stated(
+                image, ranges[i], words, k, bad)))
+    for i, loads in sorted(odd.items()):
+        from .expr import detect_dispatch
+        its = out.setdefault(starts[i], [])
+        have = {one[0] for one in its}
+        found = [(at, imm, None) for at, (_recv, imm) in detect_dispatch(
+            _decoded(image, ranges[i], bad)).items() if at not in have]
+        its += found if len(found) >= len(loads) else [(at, None, None) for at in loads]
+        its.sort(key=lambda one: one[0])
+    return out
 
 
-def _decode_sites(idx: CallIndex, image, cr, limit: int, detect_dispatch) -> None:
-    """Decode one range for its dispatch sites, as build_index's loop does."""
+def _decoded(image, cr, bad: list) -> list:
+    """The rows of a whole range, or none of them and its pc in `bad`."""
     try:
-        dis = disassemble_range(image, cr, limit)
+        return disassemble_range(image, cr, cr.size or 512)
     except (MissingDisassembler, UnsupportedArch):
         raise
     except Exception:
-        idx.undecodable.append(cr.pc_offset)
-        return
-    _add_sites(idx, cr.pc_offset, detect_dispatch(dis))
+        bad.append(cr.pc_offset)        # one range must not hide the others' calls
+        return []
+
+
+def _a64_index(words, first: int, i: int) -> int | None:
+    """What the words before word `i` add to the class id in x0 to make the index in x30,
+    or None where they are not as the compiler writes them: an `add` or `sub` of an
+    immediate, a `mov` where it is 0, or an `add` of a register set to a constant right
+    before. `first` is where the function starts."""
+    w = words[i - 1] if i > first else 0
+    if w & 0xBF8003FF == 0x9100001E:            # add or sub x30, x0, #imm
+        v = ((w >> 10) & 0xFFF) << (12 if (w >> 22) & 1 else 0)
+        return -v if (w >> 30) & 1 else v
+    if w == 0xAA0003FE:                         # mov x30, x0
+        return 0
+    if w & 0xFFE0FFFF != 0x8B00001E:            # add x30, x0, xN
+        return None
+    reg, halves = (w >> 16) & 31, []
+    for j in range(i - 2, max(first - 1, i - 6), -1):
+        w = words[j]
+        if w & 31 != reg or not w >> 31:
+            return None
+        top, opc, at = (w >> 23) & 0x3F, (w >> 29) & 3, 16 * ((w >> 21) & 3)
+        half = (w >> 5) & 0xFFFF
+        if top == 0x25 and opc == 3:            # movk, sixteen bits of the number
+            halves.append((at, half))
+            continue
+        if top == 0x25 and opc in (0, 2):       # movn, movz
+            v = half << at if opc else ~(half << at)
+        elif top == 0x24 and opc == 1 and (w >> 5) & 31 == 31:
+            v = _bitmask_imm(w)                 # orr xN, xzr, #imm
+            if v is None:
+                return None
+        else:
+            return None
+        for at, half in reversed(halves):
+            v = v & ~(0xFFFF << at) | half << at
+        v &= (1 << 64) - 1
+        return v - (1 << 64) if v >> 63 else v
+    return None
+
+
+def _a64_stated(image, cr, words, i: int, bad: list) -> int | None:
+    """_stated_class of the call whose load is word `i` of the range `cr`. Most take the
+    class id out of an object right before (`ubfx x0, xN, #0xc, #0x14`), and only where a
+    number was put in x0 after that is the range decoded."""
+    for j in range(i - 2, max(cr.pc_offset // 4 - 1, i - 2 - _CID_ROWS), -1):
+        w = words[j]
+        if w & 0xFFFFFC1F == 0xD34C7C00:
+            return None
+        if w & 0xFFE0001F == 0xD2800000:        # mov x0, #imm
+            dis = _decoded(image, cr, bad)
+            at = next((n for n, row in enumerate(dis) if row[0] == i * 4), None)
+            return None if at is None else _stated_class(image, dis, at)
+    return None
+
+
+def _x64_calls(image, dis) -> list:
+    """What _a64_calls says of each call through the dispatch table in the rows `dis` of
+    an x86_64 range."""
+    from .vmstubs import x64_thread
+    slot = (x64_thread(image) or {}).get("dispatch_table")
+    out = []
+    for i, (at, mn, op) in enumerate(dis):
+        m = _X64_CALL.search(op) if mn == "call" else None
+        if m is None:
+            continue
+        base, index, sign, disp = m.groups()
+        disp = int(disp or "0", 0)
+        load = tuple(dis[i - 1][1:3]) if i else None
+        if index != "rcx" or disp % 8 or slot is None or load != (
+                "mov", f"{base}, qword ptr [r14 + 0x{slot:x}]"):
+            out.append((at, None, None))
+        else:
+            imm = disp // 8
+            out.append((at, -imm if sign == "-" else imm, _stated_class(image, dis, i)))
+    return out
+
+
+def _stated_class(image, dis, i: int) -> int | None:
+    """The class id the code puts as a number in the register the call at row `i` takes it
+    from, or None where the rows before it do not show that one runs into the other."""
+    arch = arch_name(image)
+    names = _CID_REG[arch]
+    for j in range(i - 1, max(-1, i - 2 - _CID_ROWS), -1):
+        _at, mn, op = dis[j]
+        if not names.search(op):
+            continue
+        reg, _comma, value = op.partition(", ")
+        if arch == "arm64":
+            if mn in ("add", "sub", "mov") and reg == "x30":
+                continue                            # the index row itself
+            value = value.removeprefix("#")
+        if mn != "mov" or not names.fullmatch(reg) or not re.fullmatch(
+                r"0x[0-9a-f]+|\d+", value):
+            return None
+        kinds = row_kinds(image, dis)
+        after = {row[0] for row in dis[j + 1:i + 1]}
+        if any(k is not None for k, _t in kinds[j:i]) or any(
+                t in after for _k, t in kinds) or any(
+                indirect_call(image, a, m) for a, m, _o in dis[j:i]):
+            return None
+        return int(value, 0)
+    return None
 
 
 def selector_sites(image, imm: int) -> tuple:
     """({pc of a function: [the call sites in it through the dispatch table at the
-    immediate `imm`]}, [pcs of the ranges that would not decode]).
-
-    Not read off the graph: that decodes most of the image, and does not read a dispatch
-    call of x86_64. The words of a range say whether `imm` can be in it at all, and only
-    the ranges that pass are decoded and asked (expr.detect_dispatch). They are few, so
-    each is read to its end, past MAX_INSNS."""
-    found, bad = _sites_at(image, {imm})
-    return found.get(imm, {}), bad
-
-
-def _sites_at(image, imms: set) -> tuple:
-    """selector_sites of each of `imms`, in one pass: ({immediate: {pc: [call sites]}},
-    [pcs of the ranges that would not decode])."""
-    near = _near_table_calls(image, frozenset(imms))
-    may = {cr.pc_offset for ranges in near.values() for cr in ranges}
-    out, bad = {}, []
-    for cr in image.all_ranges:
-        if cr.pc_offset not in may:
-            continue
-        try:
-            dis = disassemble_range(image, cr, cr.size or 512)
-        except (MissingDisassembler, UnsupportedArch):
-            raise
-        except Exception:
-            bad.append(cr.pc_offset)        # one range must not hide the others' calls
-            continue
-        for at, imm in sorted(_table_calls(image, dis).items()):
-            if imm in imms:
-                out.setdefault(imm, {}).setdefault(cr.pc_offset, []).append(at)
-    return out, bad
-
-
-def _table_calls(image, dis) -> dict:
-    """{a call site through the dispatch table in the decoded rows `dis`: its
-    immediate}, on x86_64 too."""
-    from .expr import _callee_rows, detect_dispatch, image_target
-    with image_target(image):
-        return {at: imm for at, (_recv, imm) in detect_dispatch(
-            _callee_rows(image, dis, None)).items() if imm is not None}
-
-
-def table_calls(image, cr) -> dict:
-    """_table_calls of a whole code range."""
-    return _table_calls(image, disassemble_range(image, cr, cr.size or 512))
-
-
-def callers_through(image, fr, imms) -> dict:
-    """{immediate: the pcs of the functions with a call through the dispatch table at
-    it}, for those of `imms` that have one. It is what selector_sites says. A session
-    has the whole graph of an arm64 image, and with it the calls of every immediate."""
-    if not imms:
-        return {}
-    if in_session() and require_decoder(image) == "arm64":
-        every = callers_by_immediate(image, fr)
-        return {imm: every[imm] for imm in imms if imm in every}
-    return {imm: set(at) for imm, at in _sites_at(image, set(imms))[0].items()}
-
-
-@in_memory
-def callers_by_immediate(image, fr) -> dict:
-    """{immediate: the pcs of the functions with a call at it}, for an arm64 image. The
-    graph reads MAX_INSNS of a function, so the longer ones are read here."""
-    out: dict = {}
-    for pc, sites in build_index(image, fr, extra_names=None).sites.items():
-        for _at, imm in sites:
-            out.setdefault(imm, set()).add(pc)
-    for cr in image.all_ranges:
-        if cr.size > 4 * MAX_INSNS:
-            for imm in table_calls(image, cr).values():
-                out.setdefault(imm, set()).add(cr.pc_offset)
-    return out
+    immediate `imm`]}, [pcs of the ranges that would not decode])."""
+    found, bad = _calls_at(image, {imm})
+    return {pc: [at for at, _imm in its] for pc, its in found.items()}, bad
 
 
 def selectors_called(image, imms) -> set:
-    """Those of the immediates `imms` that a call through the dispatch table goes by:
-    selector_sites for many of them, in one pass over the code. A range that will not
-    decode shows no call."""
-    near = _near_table_calls(image, frozenset(imms))
-    out, read = set(), {}
-    for imm, ranges in near.items():
-        for cr in ranges:
-            got = read.get(cr.pc_offset)
-            if got is None:
-                try:
-                    got = set(table_calls(image, cr).values())
-                except (MissingDisassembler, UnsupportedArch):
-                    raise
-                except Exception:
-                    got = set()
-                read[cr.pc_offset] = got
-            if imm in got:
-                out.add(imm)
-                break
-    return out
+    """Those of the immediates `imms` that a call through the dispatch table goes by, in
+    one pass over the code. A range that will not decode shows no call."""
+    found, _bad = _calls_at(image, set(imms), False)
+    return {imm for its in found.values() for _at, imm in its}
 
 
-def _near_table_calls(image, imms: frozenset) -> dict:
-    """{immediate: the ranges that can have a call through the dispatch table at it}, for
-    each of `imms`, by the bytes of the code alone."""
+def _calls_at(image, imms: set, every: bool = True) -> tuple:
+    """({pc of a range: [(a call through the dispatch table in it, its immediate)]} for
+    the immediates `imms`, [pcs of the ranges that would not decode]). Without `every`
+    one call at each of them is enough.
+
+    Not read off the graph, which reads much more. Of an x86_64 image only ranges with
+    the bytes of such a call in them are decoded."""
     from .dispatch import ORIGIN_ELEMENT
     arch_name = require_decoder(image)
     if arch_name not in ORIGIN_ELEMENT:
         raise UnsupportedArch(f"the virtual calls of {arch_name} are not read, so no "
                               "line prints a selector of this binary")
-    ranges = image.all_ranges
-    if arch_name != "arm64":
-        return {imm: _x64_table_calls(image, ranges, imm) for imm in imms}
-    words, near = A64Words(image.text), {imm: [] for imm in imms}
-    for cr in ranges:
-        may = imms
-        if not cr.pc_offset % 4:
-            rw = _read_words(words, image, cr, frozenset(), True, cr.size or 512)
-            may = (imms & _dispatch_values(words, cr.pc_offset, rw.last_blr)
-                   if rw.need_virtual else ())
-        for imm in may:
-            near[imm].append(cr)
-    return near
+    bad: list = []
+    if arch_name == "arm64":
+        calls = _in_release(_a64_calls)(image, a64_words(image.text), bad)
+    else:
+        calls, left = {}, set(imms)
+        for cr, near in _x64_near(image, imms):
+            if every or not left.isdisjoint(near):
+                its = calls[cr.pc_offset] = _x64_calls(image, _decoded(image, cr, bad))
+                left.difference_update(imm for _at, imm, _cid in its)
+    out = {}
+    for pc, its in calls.items():
+        got = [(at, imm) for at, imm, _cid in its if imm in imms]
+        if got:
+            out[pc] = got
+    return out, bad
 
 
-def _x64_table_calls(image, ranges, imm: int) -> list:
-    """The ranges of an x86_64 image with the bytes of `call [table + class id * 8 +
-    imm * 8]` in them: FF /2 with a SIB byte of scale 8 and the displacement, which is
-    8, 32 or no bits wide."""
-    disp = imm * 8
-    forms = []
-    if -(1 << 31) <= disp < 1 << 31:
-        forms.append(b"\xff\x94[\xc0-\xff]" + re.escape(disp.to_bytes(4, "little",
-                                                                     signed=True)))
-    if -128 <= disp < 128:
-        forms.append(b"\xff\x54[\xc0-\xff]" + re.escape(disp.to_bytes(1, "little",
-                                                                     signed=True)))
-    if not disp:
-        forms.append(b"\xff\x14[\xc0-\xff]")
-    if not forms:
-        return []
-    hits = [m.start() for m in re.finditer(b"|".join(forms), image.text, re.S)]
-    out = []
-    for cr in ranges:
-        i = bisect_left(hits, cr.pc_offset)
-        if i < len(hits) and hits[i] < cr.pc_offset + (cr.size or 512):
-            out.append(cr)
+#: FF /2 with a SIB byte after it, and a displacement of no, 8 or 32 bits.
+_X64_TABLE_CALL = re.compile(rb"\xff[\x14\x54\x94]")
+
+
+def _x64_near(image, imms: set) -> list:
+    """[(a range of an x86_64 image, those of `imms` that the bytes of a
+    `call [table + class id * 8 + imm * 8]` in it can be of)], for each that has any."""
+    text, hits, out = image.text, [], []
+    for m in _X64_TABLE_CALL.finditer(text):
+        at = m.start()
+        sib, size = text[at + 2:at + 3], {0x14: 0, 0x54: 1, 0x94: 4}[text[at + 1]]
+        if sib and sib[0] >= 0xC0:                      # scale 8
+            disp = int.from_bytes(text[at + 3:at + 3 + size], "little", signed=True)
+            if not disp % 8 and disp // 8 in imms:
+                hits.append((at, disp // 8))
+    for cr in image.all_ranges:
+        i = bisect_left(hits, (cr.pc_offset,))
+        j = bisect_left(hits, (cr.pc_offset + (cr.size or 512),))
+        if i < j:
+            out.append((cr, {imm for _at, imm in hits[i:j]}))
     return out
 
 
@@ -717,55 +728,6 @@ def _bitmask_imm(w: int):
     for i in range(width // size):
         v |= elem << (i * size)
     return v
-
-
-def _dispatch_values(words, pc_offset: int, nwords: int) -> frozenset:
-    """Every selector offset detect_dispatch could read in the first `nwords` words from
-    `pc_offset`, and more. _settle_dispatch needs only a superset, and a value missing
-    here would hide a site, so each number is taken with both signs and at both widths.
-
-    detect_dispatch takes an offset from three places. An `add` or `sub` immediate onto
-    the class id, twelve bits, shifted left by twelve or not. A register added to it
-    whose value was set by a `mov` with an immediate, which is what capstone prints for
-    movz, movn and an orr of a logical immediate with the zero register; a 32-bit one
-    is read masked to 32 bits; a `movk` behind it sets sixteen bits of it. And a copy of
-    the class id, offset 0, which no word spells."""
-    data = words.words
-    first = pc_offset // 4
-    out = {0}
-    held = {}                   # register -> what the last move of an immediate left
-    for i in range(first, min(first + nwords, len(data))):
-        w = data[i]
-        top = (w >> 23) & 0x3F
-        if top == 0x22 or top == 0x23:                 # add/sub (immediate)
-            v = ((w >> 10) & 0xFFF) << (12 if (w >> 22) & 1 else 0)
-            out.add(v)
-            out.add(-v)
-            continue
-        if top == 0x25:                                # move wide
-            opc = (w >> 29) & 3
-            at = 16 * ((w >> 21) & 3)
-            v = ((w >> 5) & 0xFFFF) << at
-            if opc == 1 or opc == 3 and w & 31 not in held:
-                continue                               # unallocated, or half a constant
-            if opc == 3:
-                v |= held[w & 31] & ~(0xFFFF << at)
-            elif opc == 0:
-                v = ~v
-        elif top == 0x24 and (w >> 29) & 3 == 1 and (w >> 5) & 31 == 31:
-            v = _bitmask_imm(w)                        # orr rd, zr, #imm
-            if v is None:
-                continue
-        else:
-            continue
-        held[w & 31] = v
-        v32 = v & 0xFFFFFFFF
-        v64 = v & 0xFFFFFFFFFFFFFFFF
-        for x in (v32, v64, v64 - (1 << 64) if v64 >> 63 else v64,
-                  v32 - (1 << 32) if v32 >> 31 else v32):
-            out.add(x)
-            out.add(-x)
-    return frozenset(out)
 
 
 def _words_edges(idx: CallIndex, src: int, targets: list, nblr: int, starts: set,
@@ -833,27 +795,15 @@ def _far_pool_hit(words: A64Words, first: int, nwords: int, fn_set: set) -> bool
 
 
 class _RangeWords(NamedTuple):
-    """One range as read off its raw words, and what still needs a decode."""
-    targets: list          # bl targets in instruction order; None when not read
+    """One range as read off its raw words, and whether it still needs a decode."""
+    targets: list          # bl targets in instruction order
     nblr: int              # blr sites
-    need_virtual: bool     # detect_dispatch has something to find here
     need_pool: bool        # a pool load may name a function
-    last_blr: int          # instructions up to and including the last blr
 
 
-def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool,
-                limit: int = MAX_INSNS):
-    """Read one range off its raw words into a _RangeWords. The two flags say what, if
-    anything, still needs the range decoded.
-
-    The window is the one disassemble_range reads, `size or 512` bytes capped at `limit`
-    instructions.
-
-    need_virtual is set for a `blr` in a range that also loads from the dispatch table,
-    when virtual sites are wanted, because only detect_dispatch can say which selector it
-    calls. It attributes a `blr` only when its register came out of an indexed load off
-    x21, so in a range with no such load every `blr` is a closure call, and counting them
-    is enough.
+def _read_words(words: A64Words, image, cr, fn_offsets: set) -> _RangeWords:
+    """Read one range off its raw words, in the window disassemble_range reads: `size or
+    512` bytes capped at MAX_INSNS instructions.
 
     need_pool is set for a pool load, direct or far, whose offset is an entry that names a
     function. A missed one would read as "nothing calls this", so pool loads are read with
@@ -866,9 +816,8 @@ def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool,
     would not be a function reference.
     """
     end = min(len(image.text), cr.pc_offset + (cr.size or 512))
-    nwords = min(max(0, end - cr.pc_offset) // 4, limit)
-    targets, nblr, far, dispatch, need_pool, last_blr = [], 0, False, False, False, 0
-    first = cr.pc_offset // 4
+    nwords = min(max(0, end - cr.pc_offset) // 4, MAX_INSNS)
+    targets, nblr, far, need_pool = [], 0, False, False
     for i, w in words.window(cr.pc_offset, nwords):
         if (w & 0xFC000000) == A64_BL:
             imm = w & 0x03FFFFFF
@@ -877,9 +826,6 @@ def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool,
             targets.append(i * 4 + imm * 4)
         elif (w & 0xFFFFFC1F) == A64_BLR:
             nblr += 1
-            last_blr = i - first + 1
-        elif ((w >> 5) & 31) == A64_DISPATCH:
-            dispatch = dispatch or _word_loadstore(w)
         elif ((w >> 5) & 31) == _PP and fn_offsets and not need_pool:
             ld = _word_load(w)
             if ld is not None:
@@ -892,16 +838,15 @@ def _read_words(words: A64Words, image, cr, fn_offsets: set, want_virtual: bool,
         # range already needs a decode) or a 0xD6 word that is not a plain blr: ret, br,
         # or blraaz and its kin, which the decoded path does not count either.
     if far and not need_pool:
-        need_pool = _far_pool_hit(words, first, nwords, fn_offsets)
-    return _RangeWords(targets, nblr, bool(want_virtual and nblr and dispatch), need_pool,
-                       last_blr)
+        need_pool = _far_pool_hit(words, cr.pc_offset // 4, nwords, fn_offsets)
+    return _RangeWords(targets, nblr, need_pool)
 
 
 # ---------------------------------------------------------------------------
 # The function table
 # ---------------------------------------------------------------------------
 
-def _graph(image, fr, extra_names, only) -> CallIndex:
+def _graph(image, fr, only) -> CallIndex:
     """build_index for `functions` and `xrefs`: the whole graph, or the part about the
     ranges in `only`.
 
@@ -911,12 +856,12 @@ def _graph(image, fr, extra_names, only) -> CallIndex:
     graph drops that range's calls and names it in a note, where a part might never
     have tried it. The part is then built here, as it is outside a session."""
     if only is None:
-        return build_index(image, fr, extra_names=extra_names)
-    if extra_names is None and in_session():
-        whole = build_index(image, fr, extra_names=None)
+        return build_index(image, fr)
+    if in_session():
+        whole = build_index(image, fr)
         if not whole.undecodable:
             return whole
-    return build_index(image, fr, extra_names=extra_names, only=only)
+    return build_index(image, fr, only=only)
 
 
 @dataclass
@@ -929,14 +874,29 @@ class Func:
     callers: int = 0
     callees: int = 0
     indirect: int = 0
-    virtual_callers: int = 0    # call sites that could reach this through the dispatch table
-    overloads: int = 0          # how many functions share its selector; 1 means unambiguous
+    #: The functions with a call through the dispatch table that may land here, where no
+    #: other name's selector is at the offset of the call. None where the snapshot does
+    #: not say, and nothing else does (CallIndex.unknown).
+    virtual_callers: int | None = 0
+    virtual_shared: int = 0     # the others: with a call at an offset more names share
+    virtual_open: bool = False  # more may land here, and the table does not say which
+    overloads: int | None = 0   # how many functions can be where those calls go, at most
     #: The virtual address, which names the range when it has no name; see sub_label.
     va: int | None = None
 
     @property
     def label(self) -> str:
         return self.name or f"sub_0x{self.pc_offset if self.va is None else self.va:x}"
+
+
+def virtual_count(f: Func) -> str:
+    """The virtual callers of a row as `functions` and index.txt print them: how many
+    there are, `N+` where more may be, and `?` where it is not known."""
+    if f.virtual_callers is None:
+        return "?"
+    if f.virtual_shared or f.virtual_open:
+        return f"{f.virtual_callers}+"
+    return str(f.virtual_callers)
 
 
 #: Where a name came from, strongest evidence first.
@@ -1225,32 +1185,25 @@ def _table(image, fr, hdr, sigs, only) -> tuple:
 
     graph_error = None
     try:
-        idx = _graph(image, fr, {
-            pc: m.name for pc, m in matched.items()} if matched else None, wanted)
+        idx = _graph(image, fr, wanted)
     except (MissingDisassembler, UnsupportedArch) as e:
         idx, graph_error = CallIndex(), e
-    if idx.undecodable:
-        shown = ", ".join(f"0x{pc:x}" for pc in idx.undecodable[:5])
-        more = f" and {len(idx.undecodable) - 5} more" if len(idx.undecodable) > 5 else ""
-        notes.append(f"{len(idx.undecodable)} code ranges would not decode and are absent "
-                     f"from the call graph: {shown}{more}")
-    # How many implementations share a target's selector. With 1, a virtual site reaching
-    # it can land nowhere else.
-    share = {}
-    for _off, tgts in idx.sel_targets.items():
-        for t in tgts:
-            share[t] = max(share.get(t, 0), len(tgts))
-
+    notes += graph_notes(image, idx)
+    counts, share = idx.caller_counts(), idx.overloads()
     for f in out:
         pc = f.pc_offset
         if wanted is not None and pc not in wanted:
             f.callers = f.callees = f.indirect = f.virtual_callers = f.overloads = None
+            f.virtual_shared = f.virtual_open = None
             continue
         f.callers = len(idx.callers.get(pc, ()))
         f.callees = len(idx.callees.get(pc, ()))
         f.indirect = idx.indirect.get(pc, 0)
-        f.virtual_callers = len(idx.may_be_called_by.get(pc, ()))
+        f.virtual_callers, f.virtual_shared = counts.get(pc, (0, 0))
         f.overloads = share.get(pc, 0)
+        f.virtual_open = pc in idx.unknown or pc in idx.twins
+        if pc in idx.unknown and not f.virtual_callers:
+            f.virtual_callers = f.overloads = None
     out.sort(key=lambda f: f.pc_offset)
     return out, graph_error, notes, not idx.undecodable
 
@@ -1286,7 +1239,7 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None,
     from .fill import printable, quoted
     from .pattern import expression
     given = given or {}
-    idx = _graph(image, fr, None, None)
+    idx = _graph(image, fr, None)
     pool = build_pool_map(fr, getattr(image, "arch", None), image)
     labels = {off: pool.held.text(off, pool.get(off)) or ""
               for off in (pool_byte_offset(i, getattr(image, "arch", None))
@@ -1342,33 +1295,103 @@ def users(image, fr, patterns, depth: int = 0, matched: dict = None,
     return out or {}, count
 
 
-def callers_of(image, fr, targets, extra_names: dict = None) -> dict:
-    """target pc -> {"direct": [CodeRange], "virtual": [CodeRange], "overloads": int}, for
-    the `xrefs` of a function.
+class Through(NamedTuple):
+    """The calls at one offset of the dispatch table that may land on a function."""
+    imm: int            # the immediate the calls add to the class id
+    names: dict         # the names of the functions that can be there: how many have it
+    sites: dict         # pc of a function -> [the addresses of its calls]
+    sure: bool          # the calls land on this function and on no other
 
-    A direct entry calls this function. A virtual entry calls its selector, and
-    `overloads` says how many implementations share that: with 1 the site can only land
-    here, with 82 it may never reach this one at runtime. The two are kept apart so that a
-    reader can tell which is certain.
-    """
-    idx = _graph(image, fr, extra_names, set(targets))
-    by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
-    share = {}
-    for _off, tgts in idx.sel_targets.items():
-        for t in tgts:
-            share[t] = max(share.get(t, 0), len(tgts))
-    out = {}
-    for t in targets:
-        out[t] = {
-            "direct": [by_pc[c] for c in idx.callers.get(t, ()) if c in by_pc],
-            "virtual": [by_pc[c] for c in sorted(idx.may_be_called_by.get(t, ()))
-                        if c in by_pc],
-            "overloads": share.get(t, 0),
-        }
+    @property
+    def shared(self) -> bool:
+        """Whether the calls may be of a selector with another name."""
+        return not self.sure and len(self.names) > 1
+
+    @property
+    def implementations(self) -> int:
+        """How many functions can be where the calls go."""
+        return 1 if self.sure else sum(self.names.values())
+
+
+class Callers(NamedTuple):
+    """Who calls a function, as far as the image says (callers_of)."""
+    direct: list        # the pcs of the functions with a direct call or a reference
+    virtual: list       # a Through for each offset, the ones only its name has first
+    unknown: str | None     # why the calls through the table are not known, or None
+    twins: bool         # a call may land here that is not listed (CallIndex.twins)
+    #: Where the snapshot does not say which calls: (how many calls, in how many
+    #: functions) find its code for some class. No other call can land on it.
+    at_most: tuple | None
+
+    def unsaid(self) -> list:
+        """What the list of the virtual calls leaves open, a line each."""
+        out = []
+        if self.unknown:
+            out.append(f"not known which {'other ' if self.virtual else ''}virtual calls "
+                       f"may land here: {self.unknown}")
+        if self.at_most:
+            calls, fns = self.at_most
+            out.append(f"at most {calls:,} virtual call{'' if calls == 1 else 's'} in "
+                       f"{fns:,} function{'' if fns == 1 else 's'} can land here")
+        if self.twins:
+            out.append(f"{'more ' if self.virtual else ''}virtual calls may land here: a "
+                       "function with the same code may have lost its name")
+        return out
+
+
+def callers_of(image, fr, targets) -> tuple:
+    """({pc of `targets`: its Callers}, [what the lists leave out, a line each]), for the
+    `xrefs` of a function.
+
+    A direct entry calls this function. A virtual one calls a selector at an offset where
+    this function can be, and lands on it only for the classes that run it. The two are
+    kept apart so that a reader can tell which is certain."""
+    idx = _graph(image, fr, set(targets))
+    return callers_in(image, fr, idx, targets), graph_notes(image, idx)
+
+
+def callers_in(image, fr, idx: CallIndex, targets) -> dict:
+    """callers_of's answer, out of a graph that has the functions of `targets`."""
+    from .dispatch import placement
+    found, place, out = idx.virtual_callers(targets), None, {}
+    for pc in targets:
+        through = []
+        for imm, callers in sorted(found[pc].items()):
+            fixed = {c: [at for at in ats if at in idx.fixed]
+                     for c, ats in callers.items()}
+            rest = {c: [at for at in ats if at not in idx.fixed]
+                    for c, ats in callers.items()}
+            for sites, sure in ((fixed, True), (rest, imm in idx.lone)):
+                sites = {c: ats for c, ats in sorted(sites.items()) if ats}
+                if sites:
+                    through.append(Through(imm, idx.sel_names.get(imm, {}), sites, sure))
+        through.sort(key=lambda t: (not t.sure, t.shared))
+        why, most = idx.why_unknown(pc), None
+        if why is not None and not idx.gap:
+            place = place or placement(image, fr)
+            most = _at_most(image, fr, idx, pc, place)
+        out[pc] = Callers(list(idx.callers.get(pc, ())), through, why, pc in idx.twins,
+                          most)
     return out
 
 
-def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
+def _at_most(image, fr, idx: CallIndex, pc: int, place) -> tuple | None:
+    """(how many of the virtual calls in `idx`, in how many functions) find the code at
+    `pc` in the cell of some class that can have an instance, or None where that is too
+    much work, as in a crafted file. `place` is the image's Placement."""
+    from .dispatch import origin_element, vm_classes
+    origin = origin_element(image)
+    may = place.through({imm + origin for its in idx.sites.values() for _at, imm in its},
+                        vm_classes(fr, getattr(image, "epoch", None)),
+                        [s for s, at in enumerate(image.pcs) if at == pc])
+    if may is None:
+        return None
+    here = [sum(idx.fixed[at] == pc if at in idx.fixed else imm + origin in may
+                for at, imm in its) for its in idx.sites.values()]
+    return sum(here), len(here) - here.count(0)
+
+
+def call_sites(image, fr, targets) -> dict:
     """For `behavior` (#447): each target pc to {"direct": [(caller pc, site pc)],
     "virtual": [(caller pc, site pc)], "reference": [(caller pc, load pc)]}. callers_of
     gives the calling functions; this gives the instructions.
@@ -1383,12 +1406,11 @@ def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
     (CallIndex.pool_refs), never by name, since the graph's pool pairs give every slot of
     a name to the first function of that name.
 
-    A virtual site is given only when every row the dispatch table holds at its
-    selector offset, named or not, is the target, so it can land nowhere else. The
-    graph's own set is not enough: it keeps the implementations whose name wins a vote
-    among the rows, which a nameless row never joins (selector_targets)."""
+    A virtual site is given only when it can land nowhere else: every cell of the
+    dispatch table at its offset that a class has is the target, with a name or without
+    one, or the code states the class."""
     want = set(targets)
-    idx = _graph(image, fr, extra_names, want)
+    idx = _graph(image, fr, want)
     by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
     words = A64Words(image.text) if arch_name(image) == "arm64" else None
     out = {t: {"direct": [], "virtual": [], "reference": []} for t in want}
@@ -1421,27 +1443,11 @@ def call_sites(image, fr, targets, extra_names: dict = None) -> dict:
                     if i * 4 + imm * 4 == t:
                         out[t]["direct"].append((c, i * 4))
         out[t]["reference"] = sorted(set(idx.pool_refs.get(t, ())))
-    ctx = None
-    only = {}
-    for t in want:
-        for c in idx.may_be_called_by.get(t, ()):
-            for addr, off in idx.sites.get(c, ()):
-                if idx.sel_targets.get(off) == {t}:
-                    only.setdefault(off, []).append((t, c, addr))
-    if only:
-        from .dispatch import ORIGIN_ELEMENT_ARM64
-        ctx = _selector_ctx(image, fr, None)
-    for off, hits in sorted(only.items()):
-        if ctx is None:
-            break
-        entries, _names, cids, _cidset, _rows = ctx
-        sel, npc = off + ORIGIN_ELEMENT_ARM64, len(image.pcs)
-        rows = {image.pcs[entries[c + sel] - 1] for c in cids
-                if 0 <= c + sel < len(entries) and entries[c + sel] is not None
-                and 0 < entries[c + sel] <= npc}
-        for t, c, addr in hits:
-            if rows == {t}:
-                out[t]["virtual"].append((c, addr))
+    for c, sites in idx.sites.items():
+        for at, imm in sites:
+            t = idx.fixed[at] if at in idx.fixed else idx.lone.get(imm)
+            if t in want:
+                out[t]["virtual"].append((c, at))
     for t in want:
         out[t]["virtual"].sort()
     return out

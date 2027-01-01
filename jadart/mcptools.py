@@ -389,9 +389,6 @@ def read_class(ask, a) -> Said:
 #: command takes by its offset.
 _SLOT = re.compile(r"pool_(0x[0-9a-f]+)")
 _STATIC = re.compile(r"(?:static )?@(0x[0-9a-f]+)")
-#: What `xrefs function` prints for one function that nothing calls by its address.
-_UNCALLED = re.compile(r"// (?P<name>\S+)  0x[0-9a-f]+\n(?://.*\n)*"
-                       r"    no call sites found")
 
 
 def xrefs(ask, a) -> Said:
@@ -409,12 +406,6 @@ def xrefs(ask, a) -> Said:
             kind, what = its, m[1]
     for k in [kind] if kind else ("function", "field", "string"):
         said = ask("xrefs", k, what, opts=["-i"] if k == "string" else [])
-        m = _UNCALLED.match(said.text)
-        if m and k == "function":
-            said = said._replace(text=said.text + (
-                f"[a method or a getter is mostly called through its name: dispatch "
-                f"{m['name'][:200]!r} says which sel_0x that is, and xrefs of the sel_0x "
-                f"who calls it]\n"))
         if said.exit != 1:
             return said
     if kind not in (None, "function"):
@@ -794,8 +785,8 @@ Find the code that decides about this text in the Flutter app the jadart tools h
 1. search for the most telling word of it, kind uses: the functions that load the string.
    If there is none, kind strings says whether the text is in the binary at all.
 2. read_function each of them. One that only builds a widget or a message shows it and
-   does not decide: xrefs says who calls it. A getter of a class of translations is called
-   through its name: dispatch gives the sel_0x of it, and xrefs of that its callers.
+   does not decide: xrefs says who calls it. A getter of a class of translations has
+   virtual calls alone, and xrefs lists the ones that may land on it.
 3. Go on upwards until a condition decides whether the text is shown or used, and read
    where both sides of that condition come from.
 
