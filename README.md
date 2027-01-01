@@ -96,6 +96,7 @@ recovered.
 | `xrefs` | what uses a string, a pool entry, a function or a static; the call graph |
 | `ffi` | where the app calls into native libraries |
 | `behavior` | network, crypto and file use, by caller |
+| `rename`, `note`, `notes` | names and comments of your own, in every output from then on |
 | `diff` | what changed between two builds of one app |
 | `symbols` | names and addresses as an IDA, Ghidra or radare2 script |
 | `hook` | a Frida script that logs calls to a function |

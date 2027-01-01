@@ -55,12 +55,13 @@ def _doc(ask, lib, fn, *more):
     return doc
 
 
-def _asked(command, lib):
+def _asked(command, lib, notes="NOTES"):
     """The words of a command an answer names, as `ask` takes them. A path too long for
-    the budget is FILE there, and how long it is depends on where the tests are."""
+    the budget is FILE there, and how long it is depends on where the tests are. That of
+    the notes is NOTES then."""
     program, *words = shlex.split(command)
     assert program == "jadart", command
-    return [{"FILE": lib}.get(w, w) for w in words]
+    return [{"FILE": lib, "NOTES": notes}.get(w, w) for w in words]
 
 
 def _known(ask, lib):
@@ -73,11 +74,53 @@ def _known(ask, lib):
     return out
 
 
+@pytest.fixture(scope="module")
+def given(ask, tmp_path_factory):
+    """A function: a binary -> (the options that name a file with a name for most of what
+    the answers on it speak of, and comments; what each name stands for; the names that
+    must be in an answer)."""
+    from test_notes import _give_many
+    made = {}
+
+    def one(lib):
+        if lib not in made:
+            text = []
+            for fn in _known(ask, lib):
+                doc = _doc(ask, lib, fn, "--budget", "0")
+                # As an export prints a class and its functions, which is what is read.
+                body = "\n  ".join(doc["body"])
+                klass = doc["function"]["qualified"].rpartition(".")[0]
+                text += [f"class {klass or '::'} {{\n  {body}\n}}", json.dumps(doc), *(
+                    f"{{  // 0x{one['va']:x}, 1 bytes" for one in _records(doc))]
+            path = str(tmp_path_factory.mktemp("notes") / "n.jsonl")
+            spelled, sure = _give_many(lib, path, "\n".join(text))
+            made[lib] = ["--notes", path], spelled, sure
+        return made[lib]
+    return one
+
+
+def _records(doc):
+    """Every object in a document that names a function."""
+    for x in doc.values() if isinstance(doc, dict) else doc:
+        if isinstance(x, (dict, list)):
+            yield from _records(x)
+    if isinstance(doc, dict) and "va" in doc and "size" in doc:
+        yield doc
+
+
+#: Each test of a whole answer is run without a name given and with names for most things.
+WITH = pytest.mark.parametrize("named", [False, True], ids=["plain", "named"])
+
+
+@WITH
 @pytest.mark.parametrize("lib", FUNCTIONS, ids=["arm64", "x64", "obfuscated"])
-def test_every_quoted_line_is_the_line_lift_prints_there(ask, lib):
+def test_every_quoted_line_is_the_line_lift_prints_there(ask, given, lib, named):
     """The body is `lift`'s, and each line of another function that is quoted is the one
     `lift` prints for that function under the same number, so that `lift --lines` goes
-    on from it. A body that is given whole is that function's."""
+    on from it. A body that is given whole is that function's. What a reader gave stands
+    in all of them, and his lines are counted."""
+    more = given(lib)[0] if named else []
+    ask = _with(ask, more)
     known, quoted, bodies = _known(ask, lib), 0, 0
     assert len(known) >= len(FUNCTIONS[lib]) * 2 // 3, known
     lifted = {}
@@ -104,44 +147,56 @@ def test_every_quoted_line_is_the_line_lift_prints_there(ask, lib):
                     assert "\n".join(one["body"]) in "\n".join(body), (fn, one["as"])
                     bodies += 1
                 if part == "closures" and "inside" not in one:
-                    for n in one["at"]:
-                        assert one["as"] in lines(mine)[n - 1], (fn, one)
+                    for n in one["at"]:     # a method, used as a value, by its own name
+                        line = lines(mine)[n - 1]
+                        assert one["as"] in line or one.get("given", "?") in line, (
+                            fn, one)
+                assert not named or one.get("note") is None or "\n" in one["note"]
     assert quoted > 8 and (bodies > 3 or lib == OBF)
 
 
+def _with(ask, more):
+    return lambda argv: ask([*argv, *more])
+
+
+@WITH
 @pytest.mark.parametrize("lib", FUNCTIONS, ids=["arm64", "x64", "obfuscated"])
-def test_an_answer_keeps_its_budget_and_names_what_it_leaves_out(ask, lib):
+def test_an_answer_keeps_its_budget_and_names_what_it_leaves_out(ask, given, lib, named):
     """At most the characters asked for, in text and in `-j`, no line cut, and every
     thing that is not there counted under its part with a command. Where the list has no
     room for the address of each, it ends with the command for the whole answer, and how
-    long that is."""
-    short = 0
+    long that is. The names and the lines of a reader are part of what is counted."""
+    short, more = 0, given(lib)[0] if named else []
+    file, ask = " ".join([lib, *more]), _with(ask, more)
     for fn in _known(ask, lib):
         full = _doc(ask, lib, fn, "--budget", "0")
         text = ask(["context", lib, fn, "--budget", "0"])[1]
         size, whole = len(text), set(text.split("\n"))
         body = {ln.strip() for ln in full["body"]}
         # A function that is given whole there may be a line here.
-        named = {re.split(r"  \d+ bytes", ln)[0] for ln in whole}
+        begun = {re.split(r"  \d+ bytes", ln)[0] for ln in whole}
+        # And what a reader wrote of it stands over its body there, and under it here.
+        said = {ln.strip() for ln in whole if ln.startswith("    //^ ")}
         for budget in (1000, 2000, 4000, 8000):
             rc, text, _err = ask(["context", lib, fn, "--budget", str(budget)])
             assert rc == 0 and len(text) <= budget, (fn, budget, len(text))
             shown, _, rest = text.partition("\n// not shown, and the command for it\n")
             for ln in shown.split("\n"):
                 assert (ln in whole or ln.startswith("// outline: ")
-                        or re.split(r"  \d+ bytes", ln)[0] in named - whole
+                        or re.split(r"  \d+ bytes", ln)[0] in begun - whole
+                        or ln.startswith("      ") and ln.strip() in said
                         or re.match(r" +\.\.\. \d+ lines?$", ln)
                         or re.match(r" *\d+  ", ln) and re.sub(
                             r"^ *\d+  ", "", ln).strip() in body), (fn, budget, ln)
             rest = list(filter(None, rest.split("\n")))
             unnamed = [ln for ln in rest if re.match(r"//   \d+ of ", ln) and (
                 not ln.endswith(")") or re.search(r" and \d+ more\)$", ln))]
-            last = (f"//   the whole answer, {size} characters: jadart context {lib} "
+            last = (f"//   the whole answer, {size} characters: jadart context {file} "
                     f"0x{full['function']['va']:x} --budget 0")
             # The path of this file is long. Where there is no room for it, each command
-            # has FILE in its place.
-            assert unnamed == [] or rest.pop() in (
-                last if lib in text else last.replace(lib, "FILE"),), (fn, budget, rest)
+            # has FILE in its place, and NOTES in that of the file of names.
+            assert unnamed == [] or rest.pop() in (last if lib in text else last.replace(
+                file, "FILE --notes NOTES" if named else "FILE"),), (fn, budget, rest)
             short += bool(unnamed)
             for ln in rest:
                 assert re.match(r"//   \d+ (of `.*`|lines of the body): jadart ", ln), ln
@@ -153,7 +208,7 @@ def test_an_answer_keeps_its_budget_and_names_what_it_leaves_out(ask, lib):
             assert ("whole" in doc) == any(
                 x["count"] > len(x["first"]) for x in doc["left"] if x["part"] != "body")
             if "whole" in doc:
-                command = _asked(doc["whole"]["command"], lib)
+                command = _asked(doc["whole"]["command"], lib, *more[1:])
                 assert command[0] == "context" and len(json.dumps(
                     json.loads(ask(command)[1]), separators=(",", ":"),
                     ensure_ascii=True)) == doc["whole"]["characters"], (fn, budget)
@@ -165,15 +220,116 @@ def test_an_answer_keeps_its_budget_and_names_what_it_leaves_out(ask, lib):
     assert short or lib == OBF
 
 
-def test_the_commands_for_what_is_left_run(ask):
+@pytest.mark.parametrize("lib", FUNCTIONS, ids=["arm64", "x64", "obfuscated"])
+def test_what_is_found_is_the_same_whatever_a_thing_is_called(ask, given, lib):
+    """Calls and stores are found in the text of bodies, by name. So the whole answer with
+    a name for most things, each name turned back, is the answer without them: the same
+    callers, closures, fields and counts, the same lines in the same place."""
+    from test_notes import _GAVE
+    more, spelled, sure = given(lib)
+    seen = set()
+
+    def back(x, key=""):
+        if isinstance(x, dict):             # there are lines of a reader over the others
+            return {k: back(v, k) for k, v in x.items()
+                    if k not in ("given", "note", "line_notes", "line")}
+        if isinstance(x, list):
+            return len(x) if key == "at" and x and isinstance(x[0], int) else [
+                back(v, key) for v in x]
+        if not isinstance(x, str):
+            return x
+        seen.update(name[:-1] for _new, name in _GAVE.findall(x))
+        return _GAVE.sub(lambda m: (m.group(1) or "") + spelled[m.group(2)[:-1]][
+            2 if key == "calls" else 1 if m.group(1) else 0], x.replace(
+            " ".join(["", *more]), ""))
+
+    for fn in _known(ask, lib):
+        plain = _doc(ask, lib, fn, "--budget", "0")
+        named = _doc(ask, lib, fn, "--budget", "0", *more)
+        assert back(named) == back(plain), fn
+        for one in _records(named):
+            seen.add(one.get("given", "^")[:-1])
+        for part in ("virtual", "data", "fields", "virtual_callers"):
+            seen.update(one.get("given", "^")[:-1] for one in named[part])
+    # And none was left out without a word.
+    assert sure <= seen and len(sure) > 10, (len(sure), sure - seen)
+
+
+def test_an_answer_says_what_a_reader_gave(ask, tmp_path):
+    """In the heading, in the body, in a line that is quoted, in the line about a function
+    it calls and over that function's body. The name the binary has is still there."""
+    path = str(tmp_path / "n.jsonl")
+    for argv in (["rename", CLEAN, "benchWithdraw", "drain"],
+                 ["note", CLEAN, "benchWithdraw", "takes what is there\nand no more"],
+                 ["note", CLEAN, "0x1eebb8", "not with `>=`"],
+                 ["rename", CLEAN, "BenchAccount.field_0x8", "cents"],
+                 ["rename", CLEAN, "benchRunAll", "runAll"]):
+        rc, _out, err = _fresh([*argv, "--notes", path])
+        assert rc == 0, err
+    text = ask(["context", CLEAN, "drain", "--notes", path])[1]
+    assert text == ask(["context", CLEAN, "0x1eebac", "--notes", path])[1]
+    assert text.split("\n")[:7] == [
+        "// drain^(a1)  0x1eebac  (36 bytes)",
+        "//   BenchAccount.benchWithdraw  package:flubench_corpus/constructs.dart",
+        "//^ takes what is there", "//^ and no more", "//^ 0x1eebb8: not with `>=`",
+        "  if (a1 > this.cents^) {", "    return false;"]
+    assert "\n  0x1ee830  runAll^ (benchRunAll)  (428 bytes, 29 lines)\n" in text
+    assert re.search(r"\n +\d+: var t10 = drain\^\(t9, ", text)
+    text = ask(["context", CLEAN, "runAll^", "--notes", path])[1]
+    assert ("\n  0x1eebac  drain^(a1)  36 bytes, 6 lines; the binary calls it "
+            "BenchAccount#benchWithdraw:\n    //^ takes what is there\n    //^ and no "
+            "more\n    //^ 0x1eebb8: not with `>=`\n      if (a1 > this.cents^) {\n"
+            ) in text
+    # Where there is no room for its body, the line about it has what was written of it.
+    assert any("\n  0x1eebac  drain^(a1)  36 bytes, 6 lines; the binary calls it "
+               "BenchAccount#benchWithdraw; returns false or true\n      //^ takes what "
+               "is there\n      //^ and no more\n  0x" in ask(
+                   ["context", CLEAN, "runAll", "--notes", path, "--budget", str(n)])[1]
+               for n in range(2000, 3600, 100))
+
+
+def test_what_a_reader_wrote_keeps_to_its_part_of_the_budget(ask, tmp_path):
+    """A note can have 2,000 characters, and every instruction can have one. The body and
+    what calls it have their room all the same: what a third of the budget does not hold
+    is counted, each note whole or not at all, and one command prints all of them."""
+    path, at = str(tmp_path / "n.jsonl"), 0x1ee830
+    (tmp_path / "in.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [
+        {"fn": hex(at), "note": "why " * 400}, *(
+            {"fn": hex(at), "at": hex(at + 4 * i), "note": f"step {i} " + "x" * 90}
+            for i in range(1, 61))]))
+    rc, _out, err = _fresh(["notes", CLEAN, "--import", str(tmp_path / "in.jsonl"),
+                            "--notes", path])
+    assert rc == 0, err
+    argv, fits = ["context", CLEAN, hex(at), "--notes", path], set()
+    for budget in (1000, 2500, 8000, 0):
+        text = ask([*argv, "--budget", str(budget)])[1]
+        said = re.findall(r"^//\^ (?:(?:why )+why|0x\w+: step \d+ x{90})$", text, re.M)
+        left = re.search(r"^//   (\d+) notes of a reader: (.*)$", text, re.M)
+        assert len(said) + (int(left.group(1)) if left else 0) == 61, budget
+        doc = json.loads(ask([*argv, "-j", "--budget", str(budget)])[1])
+        mine = doc["function"]
+        gone = sum(x["count"] for x in doc["left"] if x["part"] == "reader_notes")
+        assert ("note" in mine) + len(mine.get("line_notes", ())) + gone == 61
+        fits.add((len(said), left is None, "called by" in text))
+        if budget:
+            assert len(text) <= budget
+            rc, out, _err = _fresh(_asked(left.group(2), CLEAN, path))
+            assert rc == 0 and out.count("//^ ") == 61
+    assert (61, True, True) in fits and len(fits) == 4, fits
+
+
+@WITH
+def test_the_commands_for_what_is_left_run(ask, given, named):
     """What an answer has no room for is one command away: each command it names for a
-    part, with an address or an offset it names in the place of the capital word."""
-    ran = set()
+    part, with an address or an offset it names in the place of the capital word. The
+    numbers of lines in it count what a reader wrote, so it names their file."""
+    ran, more = set(), given(CLEAN)[0] if named else []
     for fn, budget in (("benchRunAll", 2000), ("0x1ee3e4", 2000), ("Navigator.of", 1500),
                        ("_AppBarState.build", 4000), ("TextPainter.paint", 1000)):
-        _rc, text, _err = ask(["context", CLEAN, fn, "--budget", str(budget)])
+        _rc, text, _err = ask(["context", CLEAN, fn, "--budget", str(budget), *more])
         for ln in text.partition("// not shown")[2].split("\n")[1:-1]:
-            command = _asked(ln.partition(": ")[2].partition("  (")[0], CLEAN)
+            command = _asked(ln.partition(": ")[2].partition("  (")[0], CLEAN, *more[1:])
+            assert not named or "--lines" not in command or more[1] in command, command
             command = [{"A:B": "40:44"}.get(w, w) for w in command]
             if command[-1] in ("ADDRESS", "OFFSET", "SELECTOR"):
                 first = re.search(r"  \(.*?(0x[0-9a-f]+|sel_\w+)", ln)

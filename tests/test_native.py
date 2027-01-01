@@ -226,7 +226,7 @@ def test_an_export_is_the_same_whatever_the_engine_does():
     if not hasattr(os, "fork"):
         _skip("  SKIP test_an_export_is_the_same_whatever_the_engine_does (no fork)")
     marks, text = _wiring()
-    assert marks == ["ok "] * 15, text
+    assert marks == ["ok "] * 16, text
 
 
 def test_with_the_engine_built_here_an_export_is_the_same():
@@ -237,4 +237,4 @@ def test_with_the_engine_built_here_an_export_is_the_same():
         _skip("  SKIP test_with_the_engine_built_here_an_export_is_the_same "
               "(no engine: python -m jadart.native.build)")
     marks, text = _wiring("real")
-    assert marks == ["ok "] * 8, text
+    assert marks == ["ok "] * 9, text

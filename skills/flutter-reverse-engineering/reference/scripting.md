@@ -62,6 +62,20 @@ so you do not grep the body for them:
 this binary, and `count` when it is called more than once. `strings[].pool` is the slot
 `xrefs FILE pool` takes. Every `-j` record with a `pc_offset` also carries its `va`.
 
+What a reader gave (`jadart rename`, `jadart note`) has fields of its own, so a field that
+says what the binary holds never changes: `given` beside `name` in a function, a call or
+a row, `note`, and `line_notes` with the address of each. `jadart -j notes FILE` lists
+all of them, and `jadart notes FILE --import -` takes many at once, one JSON object a
+line:
+
+```
+{"target": "0x1eedb4", "name": "checkSecret", "note": "compares a0 with a literal"}
+```
+
+They are kept by the hash of the library, in your data directory. `--notes DIR` or
+`JADART_NOTES` keeps them elsewhere, in a repository say: one entry a line, sorted, so git
+merges the work of two. A script that must see the binary alone passes `--no-notes`.
+
 ## Exit codes, for branching
 
 | code | meaning |
@@ -117,7 +131,8 @@ skill applies unchanged. First call that needs a table builds it; later calls ta
   (`--server-wait SECONDS`; give the first `functions`/`xrefs function` a longer wait, as
   it builds the whole call graph). The server stops after 30 min idle (`--idle MINUTES`, 0
   for never); `kill` it when done to free the memory.
-- `export` and anything with `--sigs` never use the server.
+- `export`, anything with `--sigs`, and `rename`, `note` and `notes` never use the server.
+  A name given shows in its next answer all the same.
 
 Use the server when you expect more than a handful of commands on one binary; use the
 cache (it is on by default) the rest of the time.
@@ -137,8 +152,9 @@ code        1830488 of 1833648 bytes in the instruction table printed (99.8%)
 `export` writes one `.dart` file per library under `sources/` (code with no known library
 goes to `sources/_ranges/`), plus `strings.txt`, `constants.txt`, `pool.txt`,
 `selectors.txt` and `summary.txt`; from an APK/IPA it also decodes `assets/` and writes
-`container.txt`. Read `summary.txt` first, which says how much was recovered, then open
-the one library file you need rather than pulling the tree into context.
+`container.txt`. `reader_notes.txt` is there where names or comments were given
+([SKILL.md](../SKILL.md)). Read `summary.txt` first, which says how much was recovered,
+then open the one library file you need rather than pulling the tree into context.
 
 With `--index` it also writes `index.txt`, one line for each function of the tree. That is
 the file to grep first, since each line says where the function is, who calls it and what

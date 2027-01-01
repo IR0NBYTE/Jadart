@@ -27,6 +27,38 @@ one. There is no third kind. What you only suspect goes on the other list.
 dispatch(...) in 0x1ee3e4, receiver unknown: hook`. An unanswered question belongs in the
 report. A guess does not, and a guess you wrote down as a claim is hard to find again.
 
+Both lists can live on the code they are about, where the next command prints them:
+
+```
+$ jadart note $F benchFetchToken "waits 1 ms: const Duration{field_0x8: 0x3e8}, in us"
+// 0x1ee7b8 has the note now
+$ jadart note $F 0x1ee3e4 "OPEN: a call through dispatch(...), receiver unknown. Hook it."
+// 0x1ee3e4 has the note now
+$ jadart notes $F -f OPEN
+function  0x1ee3e4       build
+    //^ OPEN: a call through dispatch(...), receiver unknown. Hook it.
+$ jadart lift $F benchFetchToken
+// benchFetchToken(a0)  0x1ee7b8  (120 bytes)
+//^ waits 1 ms: const Duration{field_0x8: 0x3e8}, in us
+```
+
+A function the binary has no name for gets one with `jadart rename` once a claim is
+shown, and never before. So does a field, by the class of the method that prints it:
+
+```
+$ jadart rename $F BenchAccount.field_0x8 balance
+// BenchAccount.field_0x8 is balance^ now
+$ jadart note $F BenchAccount.field_0x8 "benchWithdraw takes a1 off it"
+// BenchAccount.field_0x8 has the note now
+$ jadart decompile $F BenchAccount
+class BenchAccount {
+  //^ field_0x8 is balance^: benchWithdraw takes a1 off it
+...
+      this.balance^ -= a1;
+```
+
+`jadart notes $F` is then the ledger.
+
 ## 1. Size the job
 
 ```
@@ -139,7 +171,9 @@ how much of the list you read. "31 of 214 functions read, chosen from the login 
 worth more than silence about the other 183.
 
 If several workers share the job, split it by library, give each the ledger's columns, and
-start one `jadart serve` for all. Merge the ledgers, not the prose.
+start one `jadart serve` for all. Notes on the code are shared as they are written: each
+worker sees what the others have proved in the next command, and writes at the same time
+as they do. Merge the ledgers, not the prose.
 
 ## 6. Check yourself before you report
 
@@ -147,7 +181,8 @@ Run the claims again. It takes a minute and finds what reading does not:
 
 1. **Every quoted line is still printed** by the command beside it.
 2. **Every name in the report is in the binary**, or marked as yours. `strings -g`,
-   `classes -f` or `functions -f` finds it. A name ending in `~` came from a reference.
+   `classes -f` or `functions -f` finds it. A name ending in `~` came from a reference,
+   and one ending in `^` from a reader. `--no-notes` prints the binary alone.
 3. **No claim rests on a gap.** Search your notes for `(...)`, `?`, `_unknown`,
    `field_0x`, `sel_0x` and `sub_0x`: each is on the open list, or the claim holds without
    it.

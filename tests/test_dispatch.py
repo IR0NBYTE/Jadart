@@ -1239,7 +1239,7 @@ def _at_origin(D, table, fr, image):
 
 def test_the_calls_through_an_offset_are_the_ones_the_graph_has():
     _needs_capstone()
-    from jadart.callgraph import build_index, selector_sites
+    from jadart.callgraph import build_index, selector_sites, selectors_called
     from jadart.disasm import load_instructions
     image, fr, _hdr = load_instructions(CLEAN)
     sites = {}
@@ -1250,17 +1250,22 @@ def test_the_calls_through_an_offset_are_the_ones_the_graph_has():
         assert selector_sites(image, off) == (
             {pc: sorted(at) for pc, at in sites[off].items()}, []), off
     assert selector_sites(image, 0x123456) == ({}, [])
+    # Many at once are answered from one pass over the code.
+    asked = {*sorted(sites)[::3], *range(40), 0x123456}
+    assert selectors_called(image, asked) == asked & sites.keys() != asked
 
 
 def test_the_calls_through_an_offset_of_x86_64_are_the_ones_tier_3_prints():
     """x86_64 calls `[table + cid * 8 + disp]` in one instruction, and its table starts
     16 cells in."""
     _needs_capstone()
-    from jadart.callgraph import selector_sites
+    from jadart.callgraph import selector_sites, selectors_called
     from jadart.disasm import load_instructions, va_of
     from jadart.dispatch import spelled
     lib = _FIXTURES["x64"]
     image, _fr, _hdr = load_instructions(lib)
+    assert selectors_called(image, {0x276e, 0x2e84, 0xd, -0xc, 0x123456}) == {
+        0x276e, 0x2e84, 0xd, -0xc}
     for imm in (0x276e, 0x2e84, 0xd, -0xc):
         found, bad = selector_sites(image, imm)
         assert found and not bad

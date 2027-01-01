@@ -58,6 +58,7 @@ out/
   pool.txt        object pool entries that resolve to a name
   selectors.txt   virtual call offsets and their names
   index.txt       one line for each function, with --index
+  reader_notes.txt  the names and comments you gave, if any (see below)
   summary.txt     what was recovered and what was not
 ```
 
@@ -112,7 +113,9 @@ directly, how many may call it through the dispatch table, how many it calls, wh
 `behavior` lists it under, and its strings. `-` stands for none, `?` for what was not
 counted (the dispatch table column of an x86_64 build), and `no code` for a function
 without a body. A line has at most 240 characters of strings, and `+3` says that three
-more are in the body.
+more are in the body. A name of your own
+([see below](#names-and-comments-of-your-own-rename-note-notes)) stands before the one the
+binary has: `drain^ (BenchAccount.benchWithdraw)`.
 
 ```
 awk -F'\t' '$9 ~ /network/' out/index.txt    # the functions `behavior` has under network
@@ -143,6 +146,8 @@ editor or a script built on a Dart parser can read it.
 | `const C{...}` | `const C(more)` | a constant object cut for length |
 | `C.(a)` | `C.new(a)` | the unnamed constructor |
 | `&f` | `$and$f` | the function of a const closure |
+| `f~(a)` | `f$sig$(a)` | a name inferred with `--sigs` |
+| `f^(a)` | `f$given$(a)` | a name a reader gave with `rename` |
 | `x;` in a class | `var x;` | a field |
 | `f();  // no code` | `external f();  // no code` | a function with no body |
 
@@ -329,10 +334,16 @@ ends so:
 ```
 
 `FILE` is the file you asked about, and the words in capitals after it take one of those
-in the brackets. A path too long for the budget is `FILE` in every command there. Most
-functions of an app fit whole. A body that does not fit is given as its
-[outline](#a-long-function---outline). Where something that is left out has no address
-there, the last line is the command that prints the whole answer.
+in the brackets. A path too long for the budget is `FILE` in every command there, and the
+file of `--notes` is `NOTES`. Most functions of an app fit whole. A body that does not fit
+is given as its [outline](#a-long-function---outline). Where something that is left out
+has no address there, the last line is the command that prints the whole answer.
+
+[Names and comments of your own](#names-and-comments-of-your-own-rename-note-notes) are
+there as `lift` prints them, in the lines that are quoted too, and what you wrote of a
+function it calls or a list it loads is under the line about that. What is found and
+counted does not change with them. Your comments on the function take a third of the
+budget at most, and the command that prints the others is at the end.
 
 A name of several functions is answered with the list of them, and exit code 1. `-j` has
 the parts as fields, `counts` with how many there are of each, and `left` for what is not
@@ -677,6 +688,141 @@ On an app that was in no reference, three references matched 4,440 functions and
 of the names were right (measured at 1.1.0). A reference of a nearby Dart release still
 matches: 3.12.2 against 3.10.9 was 98.8% right.
 
+## Names and comments of your own: `rename`, `note`, `notes`
+
+You work out what `sub_0x159098` does. Say so once, and every command prints it from
+then on, today and next week, for you and for anyone who reads the same file:
+
+```bash
+jadart rename libapp.so sub_0x159098 checkSecret
+jadart note libapp.so checkSecret "true when a0 is the literal; nothing else loads it"
+jadart note libapp.so 0x1590bc "the literal it is compared with"
+```
+
+```
+$ jadart lift libapp.so checkSecret
+// checkSecret^(a0)  0x159098  (76 bytes)
+//^ true when a0 is the literal; nothing else loads it
+//^ 0x1590bc: the literal it is compared with
+  return a0.==("FLUBENCH{str_literal_compare}");
+```
+
+**The mark.** A name you gave ends in `^` wherever it is printed, and a line you wrote
+begins with `//^ `. Nothing the binary says can look like that, so what somebody worked
+out is never taken for what was read. A `~` still marks a name inferred with `--sigs`.
+Where the binary has a name of its own both are printed: `drain^ (benchWithdraw)` in a
+list, and `// the binary calls it benchWithdraw` under the header of a body.
+
+**What can have a name.** A function, by its address or by any name it goes by. Where
+the binary has no name for it, also a selector (`sel_0x4def`), a static field
+(`THR.field_0x78.field_0xad1`), a pool entry (`pool_0xb18`) and a field of a class
+(`BenchAccount.field_0x8`), spelled as the output spells them. A comment can go on each
+of these, and on one instruction by its address. A name is one identifier of at most 64
+characters. A class has a comment and no name of yours, since its own name stands in many
+lines that do not say they mean the class: `jadart note libapp.so "class BenchAccount"
+"holds the balance"`.
+
+**A field of a class.** `this.field_0x8` is another field in each class, so say the class
+in place of `this`. It is the one that `decompile` and `export` print the method under:
+
+```bash
+jadart rename libapp.so BenchAccount.field_0x8 balance
+```
+
+Every method of the class, and of the classes that extend it, then prints
+`this.balance^`. A field that the class has from a class above it gets its name there,
+and the answer says which class that is. The offset stays where the name could be wrong:
+on another object (`a1.field_0x8`), because no line says what class it is of, and in a
+body that several classes share, unless the field has that name in all of them. Two
+classes of one name are told apart by number, `cid1240.field_0x8`. The comments of a
+class and of its fields are printed at the head of the class, in `classes`, `decompile`
+and `export`.
+
+A body has to say `this` for that. In a build with no names few functions are known to be
+of a class, and the rest print `a0`. Up to Dart 3.3 the receiver comes on the stack, and
+no body says `this`.
+
+**Where it works.** A given name is taken wherever a function, a selector, a static field
+or a pool entry is asked for: `lift`, `context`, `disasm`, `xrefs`, `functions -f` and
+`--uses`, `selectors`, `hook`, `symbols -f`, `diff -f`. With the mark, `checkSecret^`, the
+given names are searched first. Without it a name the binary has comes first. The scripts
+of `symbols --format` have given names and comments too, marked as they are here.
+`diff` names the functions of each build by the file of that build, and prints the bodies
+of `--body` without given names.
+
+An export has the names in its bodies and in `index.txt`, and the whole list in
+`reader_notes.txt`. So it differs from an export made before the names were given: to
+compare two trees, make both with `--no-notes`, which writes what the binary says alone.
+
+**It changes the text and nothing else.** The analysis goes by what the binary says.
+Take the given names and your lines out of a body and it is, byte for byte, the body
+without them. In `-j` the binary's name stays in its field and yours is beside it:
+`given`, `note` and `line_notes`.
+
+`jadart notes libapp.so` lists what was given. `-f TEXT` lists the entries with the text
+in the target, the name or the comment, and with the address of a function the comments on
+its lines too. `--remove TARGET...` takes entries out. `rename` with `""` takes a name
+away and `note` with `""` a comment. `note --add` puts a line under the comment that is
+there, and `-` reads the comment from stdin.
+
+### Where it is kept
+
+In one file for each binary, `~/.local/share/jadart/notes/<bytes>-<hash>.jsonl`, or below
+`$XDG_DATA_HOME`. The name comes from the bytes of the library and not from its path: the
+same `libapp.so` finds its notes wherever it is unpacked, and inside the APK too. A file
+is never used for another binary.
+
+- `--notes PATH`, or `JADART_NOTES` in the environment, names another place: a file, or a
+  directory that has one file for each binary. Keep that directory in git to share it. A
+  file has one entry a line, sorted, so the work of two people merges line by line. Where
+  a merge leaves two entries that disagree, neither is used, and every command says so
+  until `rename` or `note` settles it.
+- Several commands can write at once, and none loses the entry of another. On a file
+  system that cannot lock a directory, such as NFS, a `.lock` file stands beside the notes
+  while one writes.
+- `--no-notes`, or `JADART_NOTES=0`, prints what the binary says alone.
+- A damaged line stops the command and is named, and the file is never rewritten. An
+  entry that names nothing in the binary is not used, and `notes` lists it with the
+  reason.
+- `jadart serve`, `jadart mcp` and the cache need nothing: a name shows in the next
+  answer.
+
+A notes file is what somebody wrote. Read a claim in it as one, whoever sent it.
+
+### Many at once
+
+`notes --import FILE` takes one JSON object a line, and `-` is stdin. A target is spelled
+as on a command line. Every line is checked first, and nothing is taken if one is wrong:
+
+```
+{"target": "sub_0x159098", "name": "checkSecret", "note": "compares a0 with a literal"}
+{"target": "sel_0x4def", "name": "validate"}
+```
+
+`notes --export` writes the file itself, which `--import` takes for the same binary.
+
+### The next build
+
+`jadart notes old.apk --port new.apk` carries the entries over:
+
+```
+// 2 entries carried over, 0 there before, 2 left; /home/me/.local/share/jadart/...
+function  0x1ee830       runAll^: unchanged only by position (class id); look at 0x158b2c
+field     BenchAccount.field_0x8 balance^: its class is not shown to be the same
+```
+
+An entry goes over only where `jadart diff` proves that it is about the same thing: a
+function that is `unchanged`, an instruction of one, a static field or a pool entry that
+such functions use in the same place, a class proven the same and a field of it that such
+a method uses, a selector where a call through it reaches the same functions. The rest is
+listed with the reason, and with the function of the new build to look at where there is
+one. A likely match is not a proof, so giving that name is yours to do. What the new
+build has already stays. `--export` writes the new file to stdout and changes nothing.
+arm64 only, as `diff` is.
+
+A comment with a number in it, an address say, gets a line that says which build the
+number is of.
+
 ## Two builds: `diff`
 
 `jadart diff OLD NEW` pairs the functions of two builds of one app and reports what
@@ -846,7 +992,8 @@ jadart --server ~/.jadart/app.sock lift app.apk Vault.unlock
 - A command waits 10 seconds for the server (`--server-wait SECONDS`) and then runs by
   itself.
 - The server stops after 30 minutes without a request (`--idle MINUTES`, 0 for never).
-- `export`, and any command with `--sigs`, always run by themselves.
+- `export`, any command with `--sigs`, and `rename`, `note` and `notes` always run by
+  themselves.
 - It needs unix sockets, so it does not run on Windows.
 
 [performance.md](performance.md) has the timings with and without a server.
@@ -892,6 +1039,10 @@ it, and a security review.
   path that leads out of it, by `..` or by a link, is refused.
 - **What it writes.** Nothing. With `--out DIR` the tools `export` and `save` write there,
   and only under a name that is not taken.
+- **Names and comments of a reader.** One given in a shell
+  ([`rename`, `note`](#names-and-comments-of-your-own-rename-note-notes)) shows in the
+  next answer, and `notes` lists them through the tool `jadart`. The server takes none
+  itself, since it writes nothing.
 - **What it keeps.** Each app in use is loaded in a process of its own, two at a time
   (`--max-open N`): about 460 MB of memory for a `libapp.so` of 18 MB. After the first
   answer that process prepares, whenever the client is quiet, what most questions need.

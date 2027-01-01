@@ -13,6 +13,10 @@ Every other line is a line of another function's body, quoted whole under the nu
 (`functions`), a call site (`xrefs`), what a selector may reach (`selectors`), a constant
 (`constants`). So this never says something those commands do not.
 
+What a reader gave the binary (notes.py) goes on over finished text, here as everywhere.
+Lines are searched as they are without it and printed as they are with it
+(`Tables.shown`), so what is found and counted is the same whatever a thing is called.
+
 What a binary holds can be text written for whoever reads the answer. A name comes out
 of the tables escaped (fill.visible), a string is a quoted literal (fill.quoted), and a
 line of a body is the lifter's. No size or count from the file decides how much work is
@@ -118,7 +122,7 @@ class Tables:
     an answer. Each is a kept table (keep.py), so `jadart serve` builds them for its
     first command and for no later one."""
 
-    def __init__(self, image, fr, hdr, sigs=None):
+    def __init__(self, image, fr, hdr, sigs=None, given=None):
         from .callgraph import range_classes, range_names
         from .disasm import build_pool_map, rebaser
         from .dispatch import recover_selectors
@@ -139,6 +143,11 @@ class Tables:
         self.show = rebaser(image, fr)
         self.matched = match(image, fr, library_for(fr, sigs)) if sigs else None
         self.named = range_names(image, fr, self.matched)
+        #: What a reader gave it (notes.Given) or None, the names the headings of `lift`
+        #: have where no given one stands there, and pc -> the lines `lift` prints.
+        self.given, self.shown = given, {}
+        self.headed = self.named if given is None or self.matched is None else (
+            range_names(image, fr))
         self.classes = range_classes(image, fr)
         self.by_pc, self.functions, self.refs, self.libraries = _who_is_who(image, fr)
         self.room = 0
@@ -148,22 +157,30 @@ class Tables:
 
     def lift(self, cr):
         """(the rows of `cr`, its Body) as `lift` makes them: every instruction of the
-        range, and the same arguments to the lifter (cli.cmd_lift)."""
+        range, and the same arguments to the lifter (cli.cmd_lift). The Body has no given
+        name in it, and `shown` the lines with them."""
         from .branches import row_kinds
         from .disasm import annotate, disassemble_range, every_insn, monomorphic_entry
         from .expr import lift_function
-        image = self.image
+        image, given = self.image, self.given
         dis = disassemble_range(image, cr, every_insn(cr))
         if not dis:
             return dis, None
-        return dis, lift_function(
+        body = lift_function(
             annotate(dis, self.names, self.pool, kinds=row_kinds(image, dis)), self.pool,
             receiver=self.entry.names(cr), arity=self.arity, selectors=self.selectors,
             arch=getattr(image, "arch", None),
             fields=self.layout.for_function(cr.owner_ref), allocs=self.allocs,
-            casts=self.casts, show=self.show, cut_end=None, returns=self.returns,
+            casts=self.casts, show=self.show if given is None else given.printer(
+                self.show, self.names), cut_end=None, returns=self.returns,
             mono=monomorphic_entry(image, cr), stack=self.entry.stack(cr),
             thread=self.thread)
+        self.shown[cr.pc_offset] = body
+        if given is not None:
+            self.shown[cr.pc_offset] = given.lines(
+                body, given.receiver(self.layout, cr.owner_ref))
+            body = given.without(body)
+        return dis, body
 
     def other(self, pc: int):
         """(rows, Body) of another function than the one asked for, or None where the
@@ -179,7 +196,8 @@ class Tables:
     def who(self, pc: int) -> dict:
         """The function at `pc` as every list here names one: its name, with its class
         where the snapshot states one, its address and size, and its library. A closure
-        has no name, and `in` is the function it is written in."""
+        has no name, and `in` is the function it is written in. `given` is the name a
+        reader gave it."""
         from .behavior import qualified
         from .disasm import sub_label, va_of
         cr = self.by_pc.get(pc)
@@ -188,9 +206,19 @@ class Tables:
                or sub_label(self.image, pc),
                "va": va_of(self.image, pc), "pc_offset": pc,
                "size": cr.size if cr is not None else 0,
-               "library": self.libraries.get(pc, "")}
+               "library": self.libraries.get(pc, ""), **self.gave(pc)}
         inside = self.written_in(pc) if name == "<anonymous closure>" else ""
         return {**out, "in": inside} if inside else out
+
+    def gave(self, pc: int, whole: bool = False) -> dict:
+        """The fields of a record that hold what a reader gave the function at `pc`, and
+        with `whole` what was written of it and of its lines."""
+        return {} if self.given is None else self.given.record(pc, whole)
+
+    def gave_word(self, word: str) -> dict:
+        """`gave` for a selector or a slot of the pool, by what the output prints for one
+        with no name."""
+        return {} if self.given is None else self.given.record_word(word)
 
     def parent(self, ref):
         """The Function the closure `ref` was made in, or None: its ClosureData names it,
@@ -269,9 +297,18 @@ class Tables:
 
     def first(self, pc: int) -> int:
         """The number of the first line of the body in what `lift FILE ADDRESS` prints:
-        the heading is over it, and the line that says who shares the body."""
+        the heading is over it, the line that says who shares the body, and the lines a
+        reader gave."""
         from .disasm import shared_note
-        return 3 if shared_note(self.image, self.fr, pc) else 2
+        said = () if self.given is None else self.given.under(
+            pc, self.headed.get(pc, ("",))[0])
+        return (3 if shared_note(self.image, self.fr, pc) else 2) + len(said)
+
+    def quote(self, pc: int, at) -> list:
+        """The lines at the indexes `at` of the body at `pc`, in order, as `lift` prints
+        them and with the numbers it gives them."""
+        lines, first = self.shown[pc], self.first(pc)
+        return [{"line": first + i, "text": lines[i].strip()} for i in sorted(at)]
 
     def loads(self, rows) -> list:
         """The pool offsets the rows load, in order and once each, as disasm.annotate
@@ -380,11 +417,6 @@ def _around(lines: list, hits, uses: int = 0) -> set:
     return out
 
 
-def _quote(lines: list, at, first: int) -> list:
-    """The lines at the indexes `at` with the numbers `lift` gives them, in order."""
-    return [{"line": first + i, "text": lines[i].strip()} for i in sorted(at)]
-
-
 def _calling(lines: list, spelling: str, count: int) -> list:
     """The indexes of the lines that call `spelling`, where they make up `count` calls,
     and [] where they do not: a name that is also the end of another one, or a body that
@@ -432,9 +464,10 @@ def meant(image, fr, ranges: list) -> list:
     return [(nm, cr) for nm, cr in ranges if cr.pc_offset not in torn] or ranges
 
 
-def gather(image, fr, hdr, cr, name, sigs=None) -> dict:
+def gather(image, fr, hdr, cr, name, sigs=None, given=None) -> dict:
     """Everything `context` may say about the function at the code range `cr`, which
     `name` names, as plain lists and dicts. `answer` and `document` choose among them.
+    `given` is what a reader gave the binary (notes.Given), or None.
 
     `function` is the function and `body` its lines as `lift` prints them. For a closure
     `made_in` has the functions that make it. `callers` are the direct callers with the
@@ -449,7 +482,7 @@ def gather(image, fr, hdr, cr, name, sigs=None) -> dict:
     of what is not listed."""
     from .callgraph import _graph
     from .disasm import MissingDisassembler, UnsupportedArch, shared_note
-    t = Tables(image, fr, hdr, sigs)
+    t = Tables(image, fr, hdr, sigs, given)
     pc = cr.pc_offset
     rows, body = t.lift(cr)
     body = body if body is not None else []
@@ -458,11 +491,12 @@ def gather(image, fr, hdr, cr, name, sigs=None) -> dict:
     twins = t.tear_offs(pc)
     mine = {**who, "name": name, "qualified": who["name"], "extends": _extends(t, ref),
             "params": t.entry.params(cr, body), "instructions": len(rows or ()),
-            "line": t.first(pc), "lines": len(body), "behavior": t.behavior(body)}
+            "line": t.first(pc), "lines": len(body), "behavior": t.behavior(body),
+            **t.gave(pc, whole=True)}
     shared = shared_note(image, fr, pc)
     if shared:
         mine["shared"] = shared
-    out = {"function": mine, "body": list(body), "counts": {},
+    out = {"function": mine, "body": list(t.shown.get(pc, ())), "counts": {},
            "notes": [t.signote] if t.signote else []}
     shown = _shown(t, ref)
     stubs = {c: {p for p, site in t.allocs.by_pc.items() if site.class_ref == c}
@@ -541,23 +575,30 @@ def _about(t: Tables, pc: int) -> dict:
     """A function this one makes or calls: who it is and, where there is room to lift it,
     what its own body says of it: its parameters, what it returns, the first strings it
     prints and the first functions it calls, each with how many there are."""
-    one = t.who(pc)
+    one = {**t.who(pc), **t.gave(pc, whole=True)}
     got = t.other(pc)
     body = got[1] if got is not None else None
     one["params"] = t.entry.params(t.by_pc[pc], body)
     if body is None:
         return one
-    says = list(dict.fromkeys(m.group(1) for m in map(_RETURN.match, body) if m))
+
+    def returned(lines):
+        return list(dict.fromkeys(m.group(1) for m in map(_RETURN.match, lines) if m))
+
+    says, shown = returned(body), t.shown[pc]
     said = [s for _off, s in getattr(body, "strings", ()) if s != '""']
-    calls = list(dict.fromkeys(
-        _KEY.sub("", nm) for nm, kind, _pc, _n in getattr(body, "calls", ())
-        if kind in ("direct", "tail", "virtual") and not nm.startswith(("sub_", "sel_"))))
+    calls: dict = {}
+    for nm, kind, to, _n in getattr(body, "calls", ()):
+        if kind in ("direct", "tail", "virtual") and not nm.startswith(("sub_", "sel_")):
+            nm = _KEY.sub("", nm)
+            calls.setdefault(nm, t.gave(to).get("given", nm))
     one.update(lines=len(body), behavior=[b["category"] for b in t.behavior(body)],
-               returns=says if len(says) <= 3 and all(
+               returns=returned(shown) if len(says) <= 3 and all(
                    len(r) <= 60 and not _TEMP.fullmatch(r) for r in says) else [],
                returns_total=len(says),
                strings=[_short(s) for s in said[:_STRINGS]], strings_total=len(said),
-               calls=calls[:_CALLS], calls_total=len(calls), body=list(body))
+               calls=list(calls.values())[:_CALLS], calls_total=len(calls),
+               body=list(shown))
     return one
 
 
@@ -581,8 +622,7 @@ def _made_in(t: Tables, mine: dict, body, idx, counts: dict) -> list:
         one, got = t.who(src), t.other(src)
         if got is not None and got[1]:
             one["lines"] = len(got[1])
-            one["at"] = _quote(got[1], _making(got[1], t.closure_names(pc), slots),
-                               t.first(src))
+            one["at"] = t.quote(src, _making(got[1], t.closure_names(pc), slots))
         out.append(one)
     return out
 
@@ -613,8 +653,8 @@ def _callers(t: Tables, mine: dict, idx, twins: set, counts: dict) -> list:
             one["tear_off"] = True
             if got is not None and got[1]:
                 one["lines"] = len(got[1])
-                one["at"] = _quote(got[1], _making(
-                    got[1], t.closure_names(handed[src]), ()), t.first(src))
+                one["at"] = t.quote(src, _making(
+                    got[1], t.closure_names(handed[src]), ()))
             out.append(one)
             continue
         if got is not None and got[1]:
@@ -625,8 +665,8 @@ def _callers(t: Tables, mine: dict, idx, twins: set, counts: dict) -> list:
             hits = hits[:2 if len(out) < _FULL_CALLERS else 1]
             said = sum(_code(lines[i]).count(spelling + "(") for i in hits)
             one.update(lines=len(lines), count=n, quoted=said)
-            one["at"] = _quote(lines, _around(lines, hits, uses=1)
-                               if len(out) < _FULL_CALLERS else hits, t.first(src))
+            one["at"] = t.quote(src, _around(lines, hits, uses=1)
+                                if len(out) < _FULL_CALLERS else hits)
         out.append(one)
     return out
 
@@ -656,7 +696,7 @@ def _makers(t: Tables, mine: dict, idx, ref: int, stubs, counts: dict) -> list:
             hits = hits[:1]
             if len(out) < _FULL_MAKERS:
                 hits = _around(got[1], _around(got[1], hits, uses=_FILLS))
-            one["at"] = _quote(got[1], hits, t.first(src))
+            one["at"] = t.quote(src, hits)
         out.append(one)
     return out
 
@@ -694,7 +734,8 @@ def _virtual_callers(t: Tables, mine: dict, idx, counts: dict) -> list:
         pcs = _nearest(t, mine, found[imm])
         near = sum(t.rank(mine, p) <= 1 for p in pcs)
         out.append({"selector": t.selectors.get(imm) or spelled(imm),
-                    "spelled": spelled(imm), "names": fits[imm], "count": len(pcs),
+                    "spelled": spelled(imm), **t.gave_word(spelled(imm)),
+                    "names": fits[imm], "count": len(pcs),
                     "near": near,
                     "callers": [t.who(p) for p in pcs[:min(near, _NEAR) or _FAR]]})
     counts["virtual_callers"] = len(out) + len(fits) - len(asked)
@@ -756,7 +797,7 @@ def _callees(t: Tables, mine: dict, body, counts: dict) -> tuple:
             far.add(pc)
             continue
         found[pc] = (spelled, kind, n + (found[pc][2] if pc in found else 0))
-    checks = [{"as": found[pc][0], "type": t.checks(pc)} for pc in found
+    checks = [{"as": found[pc][0], "type": t.checks(pc), **t.gave(pc)} for pc in found
               if t.checks(pc) is not None]
     for c in {c["as"] for c in checks}:
         found = {pc: f for pc, f in found.items() if f[0] != c}
@@ -794,7 +835,7 @@ def _virtual(t: Tables, mine: dict, cr, counts: dict) -> list:
         if name is not None and not 0 < near <= _FEW:
             continue
         out.append({"selector": name or spelled(one.imm), "spelled": spelled(one.imm),
-                    "count": sites[one.imm],
+                    **t.gave_word(spelled(one.imm)), "count": sites[one.imm],
                     "reach": [{"name": nm, **r} for nm, r in sorted(
                         reach.items(), key=lambda x: (not x[1]["near"],
                                                       -x[1]["classes"], x[0]))],
@@ -823,9 +864,12 @@ def _fields(t: Tables, cr, body, idx, stubs, said: set, counts: dict) -> tuple:
     if not found:
         return [], []
     at = {nm: off for off, nm in t.layout.for_function(cr.owner_ref).items()}
+    given = {} if t.given is None else t.given.receiver(t.layout, cr.owner_ref)
     for nm, f in found.items():
         m = re.fullmatch(r"field\d*_0x([0-9a-f]+)", nm)
         f["offset"] = int(m.group(1), 16) if m else at.get(nm)
+        if nm in given:
+            f["given"] = given[nm]
     offsets = {f["offset"] for f in found.values()} - {None}
     ref = t.layout.func_owner.get(cr.owner_ref)
     own = {t.image.code_ranges[r].pc_offset for r, o in t.layout.func_owner.items()
@@ -865,7 +909,7 @@ def _fields(t: Tables, cr, body, idx, stubs, said: set, counts: dict) -> tuple:
             body = t.other(may[n])[1]
             one.update(lines=len(body), sets=sorted(set(sets[n])), count=len(sets[n]),
                        quoted=len(lines.get(n, ())))
-            one["at"] = _quote(body, _around(body, lines.get(n, ())), t.first(may[n]))
+            one["at"] = t.quote(may[n], _around(body, lines.get(n, ())))
         out.append(one)
     return list(found.values()), out
 
@@ -925,23 +969,24 @@ def _data(t: Tables, bodies: list) -> list:
         ref = held.ref(off) if held is not None else None
         s = t.fr.strings.get(ref) if ref is not None else None
         elems = _const_elems(t.fr, ref) if ref is not None and s is None else None
+        gave = t.gave_word(f"pool_0x{off:x}")
         if s is not None:
             whole = quoted(s)
             if len(whole) - 2 > _LITERAL_CUT and t.pool.get(off, "") in text:
                 out.append({"kind": "string", "pool": off, "length": len(s),
-                            "value": whole})
+                            "value": whole, **gave})
         elif elems is not None and len(elems) > _LIST_INLINE:
             out.append({"kind": "list", "pool": off, "length": len(elems),
                         "value": ", ".join(hex(v) if isinstance(v, int) else quoted(v)
-                                           for v in elems)})
+                                           for v in elems), **gave})
         elif held is not None and f"pool_0x{off:x}" in labels:
             said, slot = _constant(held, off), held.slot(off)
             if said:
-                out.append({"pool": off, **said})
+                out.append({"pool": off, **said, **gave})
             elif slot:
                 size = f" of length {slot['length']}" if "length" in slot else ""
                 bare.append({"pool": off, "kind": slot["kind"],
-                             "value": held.text(off) + size})
+                             "value": held.text(off) + size, **gave})
     return out + bare
 
 
@@ -967,14 +1012,18 @@ def _constant(held, off: int) -> dict:
 
 class _Item:
     """One thing an answer holds or leaves out: the lines that name it, the lines with
-    its whole body where it has one, its value in a `-j` document, how it is named where
-    it is left out and the command that prints it. `long` is whether its body is over
-    SHORT_BODY, and `deep` how many closures it is inside of."""
-    __slots__ = ("part", "line", "whole", "value", "what", "command", "long", "deep")
+    its whole body where it has one, its value in a `-j` document and what comes to that
+    with the body (`more`), how it is named where it is left out and the command that
+    prints it. `long` is whether its body is over SHORT_BODY, and `deep` how many
+    closures it is inside of."""
+    __slots__ = ("part", "line", "whole", "value", "more", "what", "command", "long",
+                 "deep")
 
-    def __init__(self, part, line, value, what, command, whole=None, long=False, deep=0):
+    def __init__(self, part, line, value, what, command, whole=None, more=None,
+                 long=False, deep=0):
         self.part, self.line, self.whole, self.value = part, line, whole, value
-        self.what, self.command, self.long, self.deep = what, command, long, deep
+        self.more, self.what, self.command = more, what, command
+        self.long, self.deep = long, deep
 
 
 def _choose(items: list, room, cost, chosen: dict) -> None:
@@ -1004,6 +1053,27 @@ def _choose(items: list, room, cost, chosen: dict) -> None:
 def _address(one: dict) -> str:
     return f"0x{one['va']:x}" if one.get("va") is not None else (
         f"isolate+0x{one['pc_offset']:x}")
+
+
+def _named(one: dict, name: str) -> str:
+    """What a line calls a thing that the binary calls `name`: that, behind the name a
+    reader gave it if one did."""
+    if "given" not in one:
+        return name
+    from .notes import behind
+    return behind(one["given"], name)
+
+
+def _said(one: dict, pad: str, lines: bool = True) -> list:
+    """The lines a reader wrote of a thing and, with `lines`, of the instructions of a
+    function, as they stand over its body in `lift`."""
+    if "note" not in one and "line_notes" not in one:
+        return []
+    from .notes import Given
+    out = Given.comment(one["note"], pad) if "note" in one else []
+    for at in one.get("line_notes", ()) if lines else ():
+        out += Given.comment(f"{_address(at)}: {at['note']}", pad)
+    return out
 
 
 def _some(items: list, most: int, total: int = 0) -> str:
@@ -1037,10 +1107,11 @@ def _sized(one: dict) -> str:
                                      f", {n} line{'' if n == 1 else 's'}")
 
 
-def _site_lines(part: str, one: dict, mine: dict) -> list:
+def _site_lines(part: str, one: dict, mine: dict, fields=()) -> list:
     """A function that calls, makes or sets, and under it the lines that do. What those
     lines do not show is said beside its size: that there are more of them, that it hands
-    the function on and does not call it, and that there was no room to read it."""
+    the function on and does not call it, and that there was no room to read it.
+    `fields` are those of `this`, which a reader can have named."""
     inside, n = f" in {one['in']}" if "in" in one else "", one.get("count", 0)
     facts = [_sized(one)]
     if "lines" not in one:
@@ -1048,22 +1119,28 @@ def _site_lines(part: str, one: dict, mine: dict) -> list:
     elif one.get("tear_off"):
         facts.append("takes it as a value")
     elif part == "setters" and not one["quoted"]:
-        facts.append("sets " + ", ".join(one["sets"]))
+        called = {f["field"]: _named(f, f["field"]) for f in fields}
+        facts.append("sets " + ", ".join(called.get(nm, nm) for nm in one["sets"]))
     elif n > one.get("quoted", n):
         facts.append({"callers": f"{n} call{'' if n == 1 else 's'}",
                       "makers": f"makes {n}"}.get(part, f"{n} such lines"))
-    out = [f"  {_address(one)}  {one['name']}{inside}  ({', '.join(facts)})  "
+    out = [f"  {_address(one)}  {_named(one, one['name'])}{inside}  "
+           f"({', '.join(facts)})  "
            f"{_where(one, mine)}".rstrip()]
     return out + [f"      {x['line']}: {x['text']}" for x in one.get("at") or ()]
 
 
-def _function_line(one: dict, mine: dict, body: bool) -> str:
+def _function_line(one: dict, mine: dict, body: bool, given: dict) -> str:
     """A function this one makes or calls on one line: where it is, its name with its
-    parameters, its size, and what its own body says of it unless that is under it."""
-    facts = [_sized(one)]
+    parameters, its size, and what its own body says of it unless that is under it.
+    `given` has the names a reader gave the closures it can be inside of."""
+    facts, name = [_sized(one)], one.get("given", one["as"])
+    if _named(one, one["as"]) != name:
+        facts.append(f"the binary calls it {one['as']}")
     if one.get("at"):
         facts.append("line " + _some(list(map(str, one["at"])), 4)
-                     + (f" of {one['inside']}" if "inside" in one else "")
+                     + (f" of {given.get(one['inside'], one['inside'])}"
+                        if "inside" in one else "")
                      + (" takes it as a value" if one.get("tear_off") else ""))
     if one.get("count", 1) > 1:
         facts.append(f"called {one['count']} times")
@@ -1080,10 +1157,14 @@ def _function_line(one: dict, mine: dict, body: bool) -> str:
         if one["calls"]:
             facts.append("calls " + _some(one["calls"], _CALLS, one["calls_total"]))
     facts += [x for x in (_where(one, mine),) if x]
-    # The label of a function with no name holds its address.
-    at = "" if one["as"].startswith("sub_") else f"{_address(one)}  "
-    return (f"  {at}{one['as']}({one['params']})  " + "; ".join(facts)
-            + (":" if body else ""))
+    at = "" if _labelled(one) else f"{_address(one)}  "
+    return f"  {at}{name}({one['params']})  " + "; ".join(facts) + (":" if body else "")
+
+
+def _labelled(one: dict) -> bool:
+    """Whether a line calls a function by the label of one with no name, which holds its
+    address."""
+    return "given" not in one and one["as"].startswith("sub_")
 
 
 def _items(parts: dict, file: str) -> list:
@@ -1096,35 +1177,39 @@ def _items(parts: dict, file: str) -> list:
                           ("makers", "lift FILE ADDRESS"),
                           ("setters", "lift FILE ADDRESS")):
         for one in parts[part]:
-            out.append(_Item(part, _site_lines(part, one, mine), one,
-                             f"{_address(one)} {one['name']}", command))
+            out.append(_Item(part, _site_lines(part, one, mine, parts["fields"]), one,
+                             f"{_address(one)} {_named(one, one['name'])}", command))
+    given = {one["as"]: one["given"] for one in parts["closures"] if "given" in one}
     for part in ("closures", "callees"):
         depth = {}
         for one in parts[part]:
             deep = depth[one["as"]] = depth.get(one.get("inside"), -1) + 1
-            whole = None
-            if one.get("lines"):
-                whole = [_function_line(one, mine, True)] + [
-                    f"    {ln}" for ln in one["body"]]
+            value = {k: v for k, v in one.items() if k not in ("body", "line_notes")}
+            whole = more = None
+            if one.get("lines") and (part == "closures" or one["lines"] <= SHORT_BODY):
+                whole = [_function_line(one, mine, True, given), *_said(one, "    "),
+                         *(f"    {ln}" for ln in one["body"])]
+                more = {k: v for k, v in one.items() if k == "line_notes"}
+                more["body"] = [ln.strip() for ln in one["body"]]
             out.append(_Item(
-                part, [_function_line(one, mine, False)],
-                {k: v for k, v in one.items() if k != "body"},
-                one["as"] if one["as"].startswith("sub_") else
-                f"{_address(one)} {one['as']}", "lift FILE ADDRESS",
-                whole if part == "closures" or one.get("lines", 0) <= SHORT_BODY
-                else None, one.get("lines", 0) > SHORT_BODY, deep))
+                part, [_function_line(one, mine, False, given),
+                       *_said(one, "      ", lines=False)], value,
+                one["as"] if _labelled(one) else
+                f"{_address(one)} {_named(one, one['as'])}", "lift FILE ADDRESS",
+                whole, more, one.get("lines", 0) > SHORT_BODY, deep))
     for one in parts["virtual"]:
-        out.append(_Item("virtual", [_virtual_line(one)], one, one["selector"],
-                         "selectors FILE SELECTOR"))
+        out.append(_Item("virtual", [_virtual_line(one), *_said(one, "      ")], one,
+                         _named(one, one["selector"]), "selectors FILE SELECTOR"))
     for one in parts["virtual_callers"]:
-        out.append(_Item("virtual_callers", [_through_line(one)], one, one["spelled"],
-                         "xrefs FILE function SELECTOR"))
+        out.append(_Item("virtual_callers", [_through_line(one), *_said(one, "      ")],
+                         one, one["spelled"], "xrefs FILE function SELECTOR"))
     for one in parts["data"]:
         n, at = one.get("length"), f"0x{one['pool']:x}"
-        what = (f"const[{n}] @{at}" if one["kind"] == "list" and n else
-                f"pool_{at}" + (f", {n} characters" if n else ""))
-        out.append(_Item("data", [f"  {what}: {one['value']}"], one, what,
-                         "constants FILE OFFSET" if one["kind"] == "list" and n
+        listed = one["kind"] == "list" and n
+        what = f"const[{n}] @{at}" if listed else (
+            _named(one, f"pool_{at}") + (f", {n} characters" if n else ""))
+        out.append(_Item("data", [f"  {what}: {one['value']}", *_said(one, "      ")],
+                         one, what, "constants FILE OFFSET" if listed
                          else "xrefs FILE pool OFFSET"))
     return out
 
@@ -1135,13 +1220,13 @@ def _virtual_line(one: dict) -> str:
     said = []
     for r in one["reach"]:
         near = r["near"] if len(r["near"]) <= _FEW else []
-        said += [f"{f['name']} {_address(f)}" for f in near]
+        said += [f"{_named(f, f['name'])} {_address(f)}" for f in near]
         rest = r["classes"] - sum(f["classes"] for f in near)
         if rest:
             said.append(f"{r['name'] or '(no name)'} of {rest} "
                         f"{'other ' if near else ''}class{'' if rest == 1 else 'es'}")
     times = f", {one['count']} calls" if one["count"] > 1 else ""
-    return (f"  {one['selector']}{times}: "
+    return (f"  {_named(one, one['selector'])}{times}: "
             + (_some(said, 5) or "no function the snapshot names"))
 
 
@@ -1149,10 +1234,11 @@ def _through_line(one: dict) -> str:
     """A selector a virtual call may reach this function by, and the functions with such
     a call: those of its own package by name and the others by how many, or a few of any
     where none is known to be of its package."""
-    name, spelled, n = one["selector"], one["spelled"], one["names"]
+    spelled, n = one["spelled"], one["names"]
+    name = one.get("given", one["selector"])
     near, far = one["near"], one["count"] - one["near"]
-    said = _some([f"{f['name']} {_address(f)}" for f in one["callers"]], _NEAR,
-                 near or far)
+    said = _some([f"{_named(f, f['name'])} {_address(f)}" for f in one["callers"]],
+                 _NEAR, near or far)
     return (f"  {name}" + (f" ({spelled})" if name != spelled else "")
             + (f", an offset shared by {n} names" if n > 1 else "") + f": {said}"
             + (" in its own package" + (f", and {far} other{'' if far == 1 else 's'}"
@@ -1187,10 +1273,11 @@ def _titles(parts: dict) -> dict:
 
 def heading(parts: dict) -> list:
     """The lines over the body: the heading `lift` prints, and under it the class and the
-    library, or the functions that share the body, and the behaviours it calls into."""
+    library with the name the binary has, or the functions that share the body, then what
+    a reader wrote of it, and the behaviours it calls into."""
     from .fill import visible
     mine = parts["function"]
-    out = [f"// {mine['name']}({mine['params']})  {_address(mine)}  "
+    out = [f"// {mine.get('given', mine['name'])}({mine['params']})  {_address(mine)}  "
            f"({mine['size']} bytes)"]
     if mine.get("shared"):
         out.append(f"// {mine['shared']}")
@@ -1199,15 +1286,38 @@ def heading(parts: dict) -> list:
         inside = f" in {mine['in']}" if "in" in mine else ""
         out.append(f"//   {mine['qualified']}{inside}{up}  {visible(mine['library'])}"
                    .rstrip())
+    out += _said(mine, "")
     if mine["behavior"]:
         out.append("//   behavior: " + "; ".join(
             f"{b['category']} ({_some(b['first'], _FIRST, b['count'])})"
             for b in mine["behavior"]))
-    checks = [f"{c['as']} for {c['type'] or 'a type'}" for c in parts["type_checks"]]
+    checks = [f"{_named(c, c['as'])} for {c['type'] or 'a type'}"
+              for c in parts["type_checks"]]
     if checks:
         out.append(f"//   type checks: "
                    f"{_some(checks, len(checks), parts['counts']['type_checks'])}")
     return out + [f"// {n}" for n in parts["notes"]]
+
+
+def _bounded(parts: dict, budget: int, file: str) -> tuple:
+    """(`parts` with what a reader wrote of the function as far as a third of `budget`
+    holds it, each note whole or not at all; the entry of `left` for the rest, or None).
+    A note can have 2,000 characters, and every instruction can have one."""
+    mine, room, gone = parts["function"], budget // 3, 0
+    if budget <= 0 or _size(_said(mine, "")) <= room:
+        return parts, None
+    stay = {k: v for k, v in mine.items() if k not in ("note", "line_notes")}
+    for k, v in [("note", mine.get("note")), *(
+            ("line_notes", [x]) for x in mine.get("line_notes", ()))]:
+        size = _size(_said({k: v}, "")) if v else 0
+        if size > room:
+            gone += 1
+        elif v:
+            room -= size
+            stay[k] = stay.get(k, []) + v if k == "line_notes" else v
+    return {**parts, "function": stay}, {
+        "part": "reader_notes", "count": gone, "first": [],
+        "command": f"jadart notes {file} -f {_address(mine)}"}
 
 
 def _left(parts: dict, items: list, chosen: dict, file: str, names: int) -> list:
@@ -1288,11 +1398,13 @@ def _size(lines) -> int:
     return sum(len(ln) + 1 for ln in lines)
 
 
-def answer(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) -> dict:
+def answer(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None,
+           short: str = "FILE") -> dict:
     """What an answer of at most `budget` characters says of `parts`, as `gather`
     returned them; 0 is no bound. `file` is how the commands in it name the file, as a
-    shell takes it, and FILE where a long path would leave no room for what they are for.
-    `whole` is how long the answer with no bound is, where that is known.
+    shell takes it, and `short` how they do where a long path would leave no room for
+    what they are for. `whole` is how long the answer with no bound is, where that is
+    known.
 
     Returns {"lines": the text, "size": its characters with a newline each, "form": how
     the body is given, "left": what is not there}.
@@ -1301,14 +1413,17 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) ->
     without it, and then what ORDER says. Where a body is long its outline is there, or
     the start of that, and a third of the room is for the rest. Where a thing that is not
     there is not named either, the last line is the command for the whole answer."""
-    head, items, titles = heading(parts), _items(parts, file), _titles(parts)
+    full = parts
     if whole is None:
-        whole = answer(parts, 0, file)["size"] if budget > 0 else 0
+        whole = answer(full, 0, file)["size"] if budget > 0 else 0
+    parts, over = _bounded(full, budget, file)
+    head, items, titles = heading(parts), _items(parts, file), _titles(parts)
+    beside = {"body": "lines of the body", "reader_notes": "notes of a reader"}
 
     def left_lines(left, unnamed):
         out = ["", "// not shown, and the command for it"] if left else []
         for x in left:
-            what = "lines of the body" if x["part"] == "body" else (
+            what = beside.get(x["part"]) or (
                 f"of `{titles[x['part']].split(':')[0]}`")
             said = _some(x["first"], len(x["first"]), x["count"]) if x["first"] else ""
             out.append(f"//   {x['count']} {what}: {x['command']}"
@@ -1340,7 +1455,7 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) ->
                 out += ["", f"// {titles[part]}"]
             for i in mine:
                 out += items[i].whole if chosen[i] else items[i].line
-        left = ([body_left] if body_left else []) + _left(
+        left = [x for x in (over, body_left) if x] + _left(
             parts, items, chosen, file, names)
         return out + left_lines(left, _unnamed(items, chosen, names)), left
 
@@ -1366,23 +1481,26 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) ->
     while budget > 0 and chosen and _size(lines) > budget:
         chosen.popitem()
         lines, left = compose(chosen)
-    if 0 < budget < _size(lines) and file != "FILE":
-        return answer(parts, budget, "FILE", whole)
+    if 0 < budget < _size(lines) and file != short:
+        return answer(full, budget, short, whole, short)
     return {"lines": lines, "size": _size(lines), "form": form, "left": left}
 
 
 # ------------------------------------------------------------------ an answer as `-j`
 
-def document(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) -> dict:
+def document(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None,
+             short: str = "FILE") -> dict:
     """The `-j` form of an answer, at most `budget` characters as a pipe gets it unless
     the function and what `left` says are more by themselves: the function, its `body` or
     the rows of its `outline`, and under the name of each part what there is room for.
     `left` names the rest as `answer` does, and where it cannot name each thing `whole`
     is the command for the whole answer."""
+    full = parts
+    if whole is None:
+        whole = len(_encode(document(full, 0, file))) if budget > 0 else 0
+    parts, over = _bounded(full, budget, file)
     items = _items(parts, file)
     body = [ln.strip() for ln in parts["body"]]
-    if whole is None:
-        whole = len(_encode(document(parts, 0, file))) if budget > 0 else 0
 
     def build(chosen):
         doc = {"ok": True, "function": parts["function"], "budget": budget, "form": form}
@@ -1392,11 +1510,10 @@ def document(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) 
             doc["outline"] = as_entries(rows, parts["function"]["line"])
         for part in PARTS:
             doc[part] = [
-                {**it.value, "body": [ln.strip() for ln in it.whole[1:]]}
-                if chosen[i] else it.value
+                {**it.value, **it.more} if chosen[i] else it.value
                 for i, it in enumerate(items) if it.part == part and i in chosen]
         doc.update(type_checks=parts["type_checks"], instance=parts["instance"],
-                   counts=parts["counts"], left=([body_left] if body_left else [])
+                   counts=parts["counts"], left=[x for x in (over, body_left) if x]
                    + _left(parts, items, chosen, file, names))
         if whole and _unnamed(items, chosen, names):
             doc["whole"] = {"characters": whole, "command":
@@ -1408,8 +1525,7 @@ def document(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) 
 
     def cost(i, form, _chosen):
         it = items[i]
-        return len(_encode(it.value if form == "line"
-                           else [ln.strip() for ln in it.whole[1:]])) + 9
+        return len(_encode(it.value)) + 9 if form == "line" else len(_encode(it.more))
 
     names = _names_left(parts, items, file, budget, lambda x: len(_encode(x)))
     form, rows, body_left = "whole", [], None
@@ -1431,8 +1547,8 @@ def document(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) 
     while budget > 0 and chosen and len(_encode(build(chosen))) > budget:
         chosen.popitem()
     doc = build(chosen)
-    if 0 < budget < len(_encode(doc)) and file != "FILE":
-        return document(parts, budget, "FILE", whole)
+    if 0 < budget < len(_encode(doc)) and file != short:
+        return document(full, budget, short, whole, short)
     # How often it reads and sets each field is the least of it, and has what is left.
     fields = {"fields": parts["fields"]}
     if budget <= 0 or len(_encode({**doc, **fields})) <= budget:

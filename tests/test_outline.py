@@ -32,6 +32,10 @@ KEPT = [
     "t22.field_0x10 = Axis.horizontal;",
     "t1 = PathProviderPlatform._instance@413436587;", "t2 = _Private@12.field;",
     "t8 = debugPrint;", "t3 = _sequence@567113086;", "counter = t1 + 1;",
+    # A name that a reader gave has a `^` after it, and one from a reference build a `~`.
+    "var t2 = t1.validate^(a1);", "var t2 = t1.padLeft~(a1, t0);", "drain^(t1);",
+    "var t2 = t1.validate$given$(a1);", "t1 = t2.==~(t3);", "t1 = t2.verify^(a1) & 1;",
+    "var t1 = token^;", "t1.field_0x8 = config^;", "//^ what a reader says of it",
 ]
 DROPPED = [
     "}", "  }", "var t3;", "var t1 = t0.field_0x8;", "this.field_0x8 = NULL;",
@@ -44,6 +48,9 @@ DROPPED = [
     "t1 = t2.length;", "var t3 = a1;", "t1 = (~(t2 & 0xff)).toUnsigned(32) | (t3 & 1);",
     "t9 = double.nan;", "var d0_unknown;", "t1.field_0x8 = xmm0;", "t1 = rax + r12;",
     "t38.endValue = 100;", "t1 = st0;",
+    # The `~` and the `^` of arithmetic, and a field a reader named, as one with a name.
+    "t1 = ~(t2);", "t1 = a1 ^ (t2 + 1);", "t1 = t2 ^ (~(t3 >> 1));", "t1 ^= t2;",
+    "t1 = t2[~(a1)];", "t1 = -(~(t2));", "this.cents^ = t1;", "t1 = this.cents^;",
 ]
 
 

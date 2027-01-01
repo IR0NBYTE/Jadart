@@ -47,6 +47,7 @@ can be searched for and counted.
 | `TRUNCATED` | a function of more than 4,000 instructions, cut there by `export` and `decompile`; `lift` and `disasm` print all of it |
 | `padLeft~(...)` | a name matched from a reference build with `--sigs`, not read here |
 | `Widget~`, `child~: a2` | an identifier of an obfuscated build, from `--sigs` |
+| `checkPin^`, `//^ compares a0` | a name and a comment a reader gave ([usage.md](usage.md#names-and-comments-of-your-own-rename-note-notes)), not read here |
 
 `export --dart` and `lift --dart` respell these so the text parses as Dart
 ([usage.md](usage.md#text-that-parses-as-dart)).

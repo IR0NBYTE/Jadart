@@ -216,11 +216,18 @@ class Worker:
         started."""
         home = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         paths = [home] + [p for p in sys.path if p and p != home]
+        env = dict(os.environ, JADART_CACHE="0")       # a server leaves nothing on disk
+        notes = env.get("JADART_NOTES")
+        if notes:
+            # A path in it is from where the server was started, not from `cwd`.
+            from .notes import turned_off
+            if not turned_off(notes):
+                env["JADART_NOTES"] = os.path.join(os.getcwd(), notes)
         self.process = subprocess.Popen(
             [sys.executable, "-c", _START, "\n".join(paths)], cwd=cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             start_new_session=True,   # a group of its own, which `end` can end whole
-            env=dict(os.environ, JADART_CACHE="0"),    # a server leaves nothing on disk
+            env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.replies: queue.SimpleQueue = queue.SimpleQueue()
         self.over = False

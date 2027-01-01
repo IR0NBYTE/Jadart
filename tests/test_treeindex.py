@@ -181,6 +181,36 @@ def test_a_name_says_what_the_function_is(app):
     assert rows["FluBenchApp.build"]["strings"] == '"FluBench"'
 
 
+def test_what_a_reader_wrote_is_no_string_of_the_binary(app, tmp_path):
+    """A comment over a body can have a word in quotes, and the row of the function has
+    the strings of the binary alone. A name that was given stands before the one the
+    binary has, and the lines of a comment are counted where the functions are."""
+    _out, rows = app
+    notes, secret = str(tmp_path / "n.jsonl"), rows["benchCheckSecret"]
+    for argv in (["rename", CLEAN, "benchCheckSecret", "checkPin"],
+                 ["note", CLEAN, "benchCheckSecret", 'the "PIN" of "page 2"\nand "more"'],
+                 ["note", CLEAN, "0x1eedbc", '"here"'],
+                 ["rename", CLEAN, "0x1eec70", "onAdd"]):
+        rc, _text, err = _fresh([*argv, "--notes", notes])
+        assert rc == 0, err
+    out = tmp_path / "out"
+    rc, _text, err = _fresh(["export", CLEAN, "-a", "-q", "--index", "-o", str(out),
+                             "--notes", notes])
+    assert rc == 0 and _check(out) >= 12, err
+    named = {r["address"]: r for r in _index(out) if r["address"] != "-"}
+    for r in rows.values():
+        now = named.get(r["address"], r)
+        assert [now[k] for k in COLUMNS if k not in ("at", "lines", "name")] == [
+            r[k] for k in COLUMNS if k not in ("at", "lines", "name")], (r, now)
+    now = named[secret["address"]]
+    assert now["name"] == "checkPin^ (benchCheckSecret)"
+    assert now["strings"] == secret["strings"] == '"FLUBENCH{str_literal_compare}"'
+    # Its name in the binary and the three lines of the reader.
+    assert int(now["lines"]) == int(secret["lines"]) + 4
+    assert "onAdd^ (<anonymous closure> in benchMakeAdder)" in {
+        r["name"] for r in named.values()}
+
+
 def test_the_strings_of_a_line_are_bounded_and_counted():
     """A row is what grep prints, so no function fills an answer with its strings. A
     literal is cut at no escape, and what is left out is counted."""

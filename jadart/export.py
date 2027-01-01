@@ -19,6 +19,7 @@ go beside it:
       constants.txt               the elements behind each const[N] label
       selectors.txt               virtual-dispatch selector offsets -> names
       index.txt                   a line for each function, with --index (treeindex.py)
+      reader_notes.txt            the names and comments a reader gave, if any
       summary.txt                 what was recovered, and what was not
 
 Of the container's other files only the Flutter asset bundle is written out, because its
@@ -224,7 +225,7 @@ def unique_each(rels, reserved=()) -> list:
 #: removed first or the two trees would mix (#595).
 EXPORT_NAMES = ("sources", "assets", "assets.txt", "container.txt", "strings.txt",
                 "pool.txt", "constants.txt", "selectors.txt", "index.txt",
-                "summary.txt")
+                "reader_notes.txt", "summary.txt")
 
 
 #: The third line of the summary.txt of an export that has not finished, or never did.
@@ -588,7 +589,8 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
            max_methods: int = None, progress=None, label: str = None,
            container: str = None, sigs: str = None, jobs: int = 1,
            dart: bool = False, replace: bool = False,
-           sigs_any_release: bool = False, index: bool = False) -> dict:
+           sigs_any_release: bool = False, index: bool = False,
+           notes=None) -> dict:
     """Recover everything and write it to `outdir`. Returns a stats dict.
 
     Every code range of the binary is printed once. A function its class does not list,
@@ -606,6 +608,9 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
 
     `index` writes index.txt beside the tree, which is the same with it and without it
     (treeindex.py).
+
+    `notes` is what a reader gave the binary (notes.Notes): the names and comments go
+    on over the finished text of a body, so all else of the tree is as without them.
 
     `container` is the apk/ipa the snapshot came out of, when there was one. Its Flutter
     assets are unpacked and the rest is inventoried (container.py).
@@ -641,12 +646,15 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     if sigs:
         from .signatures import with_identifiers
         fr = with_identifiers(path, image, fr, hdr, sigs, sigs_any_release)
+    given = notes.on(image, fr, hdr) if notes else None
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
     # Loaded once for every class: program.decompile_class reads the whole snapshot again
     # on each call.
     pc_to_name, signote = names_with_signatures(image, fr, sigs)
+    # Tiers 1 and 2 only print a name, so a given one can stand in the table.
+    named_so = given.listed(pc_to_name) if given else pc_to_name
     pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
     arity = make_arity_resolver(image) if tier >= 3 else None
     returns = make_return_resolver(image, fr) if tier >= 3 else None
@@ -658,6 +666,11 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
     allocs = recover_allocations(image, fr, layout) if tier >= 3 else None
     casts = recover_casts(image, fr, layout) if tier >= 3 else None
     thread = thread_jumps(image)
+    # It reads and keeps nothing, so one serves every body, and the engine has it too: a
+    # call to a function with a given name is marked there as here (notes.Given.printer).
+    show = rebaser(image, fr if tier >= 3 else None)
+    if given and tier >= 3:
+        show = given.printer(show, pc_to_name)
     # The native engine, where one is built for this machine, lifts the bodies of tier 3
     # from these same tables. What it does not answer, Python lifts (native/lifts.py),
     # and all of them where the engine is not to be had, whatever the reason.
@@ -666,7 +679,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         try:
             from .native import lifts as _lifts
             native = _lifts.start(image, fr, pc_to_name, pool_map, arity, entry, returns,
-                                  selectors, layout, allocs, casts, thread, jobs)
+                                  selectors, layout, allocs, casts, thread, show, jobs)
         except Exception:
             pass
         if progress is not None and native.refused and sys.stderr is not None:
@@ -752,27 +765,29 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                                          fields=(layout.for_function(ref) if lone
                                                  else layout.for_member(ref)),
                                          allocs=allocs, casts=casts,
-                                         show=rebaser(image, fr),
+                                         show=show,
                                          cut_end=cut_end(cr, dis, most),
                                          returns=returns,
                                          mono=monomorphic_entry(image, cr),
                                          stack=entry.stack(cr), thread=thread)
                 # As program.decompile_class: the tier 3 body's own names, else empty.
                 params = entry.params(cr, body) if entry is not None else ""
+            if tier == 2:
+                ann = annotate(dis, named_so, pool_map, kinds=row_kinds(image, dis))
+                body = render_function(ann, exits=exits(image, dis),
+                                       cut_end=cut_end(cr, dis, most), indent="  ",
+                                       depth=depth, show=show)
+            elif body is None:
+                body = render_body(dis, named_so, pool_map, indent=pad + "    ",
+                                   kinds=row_kinds(image, dis), show=show)
+            if given:
+                body = (given.under(cr.pc_offset, disp, pad + "  ")
+                        + given.lines(body, given.receiver(layout, ref, not lone)))
+                disp = given.head(cr.pc_offset, disp)
             out.append(f"{pad}{disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
                        f"{cr.size} bytes{note}")
             at = len(out)
-            if body is not None:
-                out.extend(body)
-            elif tier == 2:
-                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
-                out.extend(render_function(ann, exits=exits(image, dis),
-                                           cut_end=cut_end(cr, dis, most), indent="  ",
-                                           depth=depth, show=rebaser(image)))
-            else:
-                out.extend(render_body(dis, pc_to_name, pool_map, indent=pad + "    ",
-                                       kinds=row_kinds(image, dis),
-                                       show=rebaser(image)))
+            out.extend(body)
             spans.append((at, len(out)))
             out.append(pad + "}")
             if index:                   # `at` is also the number of the header's line
@@ -807,7 +822,7 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
         head = f"class {k.name}"
         if k.super_name and k.super_name != "Object":
             head += f" extends {k.super_name}"
-        out = [head + " {"]
+        out = [head + " {", *(given.members(k.ref) if given else ())]
         # By offset, not by name: a reader coming from `x2.field_0x18` in a body scans the
         # column of offsets, and it is also the order the fields were declared in.
         seen_f = {}
@@ -1145,9 +1160,17 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
             for imm, name in sorted(selectors.items(), key=lambda kv: kv[1]):
                 fh.write(f"{name}\tselector_offset={imm + origin_element(image)}\t"
                          f"call_site_imm={imm}\n")
+    if given:
+        # All of them, with what each is about: a comment on a selector, a pool entry or
+        # a class with no function stands in no body.
+        from .notes import listing, row_lines
+        with _writing(outdir, os.path.join(outdir, "reader_notes.txt")) as fh:
+            for row in listing(given):
+                fh.write("\n".join(row_lines(row)) + "\n")
 
     if index:
-        lines = treeindex.text(treeindex.gather(image, fr, hdr, placed_at, sigs))
+        lines = treeindex.text(
+            treeindex.gather(image, fr, hdr, placed_at, sigs, given))
         with _writing(outdir, os.path.join(outdir, "index.txt")) as fh:
             fh.write("\n".join(lines) + "\n")
         stats["indexed"] = len(lines) - 1
@@ -1237,6 +1260,10 @@ def export(path, outdir: str, tier: int = 3, app_only: bool = False,
                      f"index.txt\n")
         if signote:
             fh.write(f"signatures  {signote}\n")
+        if given:
+            fh.write(f"notes       {len(notes)} entries a reader gave: a name of theirs "
+                     f"ends in {'$given$' if dart else '^'} and a line of theirs begins "
+                     f"//^; {notes.unused} not used; reader_notes.txt lists them\n")
 
         c = stats.get("container")
         if c:

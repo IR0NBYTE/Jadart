@@ -14,6 +14,10 @@ if os.environ.get("JADART_TEST_NO_CAPSTONE"):
 # Each test answers for itself: a table another run left on disk would hide what this
 # one builds. tests/test_cache.py turns the cache on, in a directory of its own.
 os.environ["JADART_CACHE"] = "0"
+# And each test reads the binary alone: a name some reader gave a fixture on this machine
+# (jadart/notes.py) would be in what every test compares. tests/test_notes.py names its
+# own files.
+os.environ["JADART_NOTES"] = "0"
 
 import pytest
 

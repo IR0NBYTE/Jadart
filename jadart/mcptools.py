@@ -475,7 +475,7 @@ def diff(ask, a) -> Said:
 #: The commands `jadart` answers with: each reads the file it is given and prints.
 LINES = ("info", "libraries", "classes", "functions", "symbols", "hook", "lift", "disasm",
          "decompile", "selectors", "constants", "strings", "xrefs", "ffi", "behavior",
-         "verify", "context")
+         "verify", "context", "notes")
 
 
 def _words(text: str) -> list:
@@ -702,8 +702,9 @@ exact reading into a false one. Quote these as they stand:
   a1, x2  registers, not named parameters     t0          a value the tool named
   name~   taken from another build            goto L      a jump that did not nest
 `// x2 holds "id"` says what a register held at that call. A virtual call can land on any
-override of the name (dispatch lists them). The resource
-jadart://skill/reference/reading-output.md explains every spelling.
+override of the name (dispatch lists them). A name that ends in ^ and a line that begins
+with //^ were written by a reader of the app, not by the app: a claim, to be checked. The
+resource jadart://skill/reference/reading-output.md explains every spelling.
 
 An answer that finds nothing says the word is not in the binary, not that the app does not
 do the thing.

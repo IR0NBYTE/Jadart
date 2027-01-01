@@ -443,7 +443,7 @@ class Lifts:
 
 
 def start(image, fr, names, pool, arity, entry, returns, selectors, layout, allocs,
-          casts, thread, jobs=None):
+          casts, thread, show=None, jobs=None):
     """A Lifts for the tables of one image, as `export` holds them, for `jobs` workers.
     It is off, with the reason in `.off`, where the engine is not to be had for this
     image."""
@@ -485,7 +485,7 @@ def start(image, fr, names, pool, arity, entry, returns, selectors, layout, allo
         if engine.lib.jd_allocated() > MOST_KEPT:
             raise RuntimeError("the engine holds the tables of too many images")
         tables = glue.Tables(image, names, pool, arity, entry, returns, selectors,
-                             layout, allocs, casts, thread, rebaser(image, fr))
+                             layout, allocs, casts, thread, show or rebaser(image, fr))
         glue.ready(tables)
         engine.keep(tables)
     except Exception as e:              # whatever stops it: the export goes on in Python

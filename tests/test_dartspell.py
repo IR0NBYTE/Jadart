@@ -167,6 +167,29 @@ def test_a_name_becomes_one_dart_identifier_and_reads_back():
     assert encode("field_0x8") == "field_0x8" and decode("a$zz") == "a$zz"
 
 
+def test_the_mark_after_a_name_is_part_of_the_name():
+    """A name ends in `~` where a signature library inferred it, and in `^` where a
+    reader gave it. `new Offset~();` was printed as it stood, which no Dart parser takes.
+    An operator is no mark: it has a space before it, or begins what it is applied to."""
+    from jadart import dartspell
+    for line, said in (
+            ("  var t2 = new Offset~();", "  var t2 = new Offset$sig$();"),
+            ("  t1 = const _RootZone~@5048458{};",
+             "  t1 = const _RootZone$sig$$5048458();"),
+            ("  t1 = const Border~{field_0x8: Brightness~.light};",
+             "  t1 = const Border$sig$(field_0x8: Brightness$sig$.light);"),
+            ("  t0.padLeft~(checkPin^(a1 ~/ 2), ~a2);",
+             "  t0.padLeft$sig$(checkPin$given$(a1 ~/ 2), ~a2);"),
+            ("  Offset~#scale~(t0 ^ t1, new Closure(run^, this));",
+             "  Offset$sig$$h$scale$sig$(t0 ^ t1, new Closure(run$given$, this));"),
+            ("  t1 = ~/(a0, 2) + _Smi#~(a1);",
+             "  t1 = $tdiv$(a0, 2) + _Smi$h$$not$(a1);")):
+        assert dartspell.spell_body([line]) == [said]
+        assert dartspell.unspell_body([said]) == [line]
+        assert not _dart_tokens_left([said])
+    assert _dart_tokens_left(["  var t2 = new Offset~();"])
+
+
 def _dart_trees(tmp_path, so, **how):
     """An export of `so` in the default spelling and one with `dart`: {file: lines}
     of each, and the two stats."""

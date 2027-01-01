@@ -34,6 +34,7 @@ class Member:
     static: bool = False    # fields: a static, which has no place in an instance
     slot: int = -1          # static fields: byte offset in the isolate's field table, -1
                             # where the id is shared or not this table's (fields.py)
+    ref: int = 0            # functions: the Function object
 
     def where(self) -> str:
         """The comment a class listing puts after a field: where its value is kept."""
@@ -650,7 +651,8 @@ def build_program(fr, hdr, raw: bool = False) -> Program:
         owner = by_ref.get(owner_class(fr, owner_ref))
         nm = S.get(name_ref, "")
         if owner and nm:
-            owner.members.append(Member(name=nm, kind=_decode_fn_kind(kind_tag)))
+            owner.members.append(Member(name=nm, kind=_decode_fn_kind(kind_tag),
+                                        ref=ref))
     # A surviving Field still says where it lives, so Tier 0 prints the layout too
     # (fields.py).
     from .fields import recover_fields, recover_statics, _STATIC_BIT
@@ -744,7 +746,7 @@ def decompile_class(path, class_name: str, max_methods: int = None,
                     structured: bool = True, tier: int = 3,
                     sigs: str | None = None,
                     sigs_any_release: bool = False,
-                    library: str | None = None) -> str | None:
+                    library: str | None = None, notes=None) -> str | None:
     """The class named `class_name` as text, its header and each method's body, or None
     where the program has no such class. The body is printed at the requested tier:
 
@@ -754,7 +756,7 @@ def decompile_class(path, class_name: str, max_methods: int = None,
 
     `structured=False` forces tier 1. Every method is printed, as `export` prints the
     class. `max_methods` cuts the class there, and its last line then says how many
-    methods were left out."""
+    methods were left out. `notes` is what a reader gave the binary (notes.Notes)."""
     from .branches import exits, row_kinds
     from .disasm import shared_bodies
     from .disasm import (load_instructions, disassemble_function, build_pool_map,
@@ -774,6 +776,7 @@ def decompile_class(path, class_name: str, max_methods: int = None,
         # the identifiers too, so that a class is printed here as everywhere else
         from .signatures import with_identifiers
         fr = with_identifiers(path, image, fr, hdr, sigs, sigs_any_release)
+    given = notes.on(image, fr, hdr) if notes else None
     prog = build_program(fr, hdr)
     S = fr.names                         # names, as printed (#74)
 
@@ -803,6 +806,8 @@ def decompile_class(path, class_name: str, max_methods: int = None,
 
     pc_to_name, signote = names_with_signatures(image, fr, sigs)
     pool_map = build_pool_map(fr, getattr(image, "arch", None), image)
+    # Tiers 1 and 2 only print a name, so a given one can stand in the table.
+    shown = given.listed(pc_to_name) if given else pc_to_name
 
     tname = {1: "Tier 1 annotated " + (getattr(getattr(image, "arch", None), "name", None) or "arm64"),
              2: "Tier 2 control-flow", 3: "Tier 3 expressions"}
@@ -815,6 +820,8 @@ def decompile_class(path, class_name: str, max_methods: int = None,
     if signote:
         lines.append(f"// {signote}")
     lines.append(head + " {")
+    if given:
+        lines += given.members(my_ref)
     # an instance method receives `this` in x1, the first argument (receiver_for)
     arity = make_arity_resolver(image) if lvl >= 3 else None
     entry = entry_names(image, fr, hdr, arity) if lvl >= 3 else None
@@ -843,7 +850,10 @@ def decompile_class(path, class_name: str, max_methods: int = None,
             # registers, so their brackets stay empty. `entry.params` is asked after the
             # lift, which says which stack arguments the body read by name (#420).
             body = None
+            show = rebaser(image, fr if lvl >= 3 else None)
             if lvl >= 3:
+                if given:
+                    show = given.printer(show, pc_to_name)
                 ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
                 body = lift_function(ann, pool_map, receiver=entry.names(cr),
                                      arity=arity, indent="  ", depth=2,
@@ -851,19 +861,23 @@ def decompile_class(path, class_name: str, max_methods: int = None,
                                      arch=getattr(image, "arch", None),
                                      fields=layout.for_member(ref),
                                      allocs=allocs, casts=casts,
-                                     show=rebaser(image, fr), cut_end=cut_end(cr, dis),
+                                     show=show, cut_end=cut_end(cr, dis),
                                      returns=returns,
                                      mono=monomorphic_entry(image, cr),
                                      stack=entry.stack(cr), thread=thread)
             elif lvl == 2:
-                ann = annotate(dis, pc_to_name, pool_map, kinds=row_kinds(image, dis))
+                ann = annotate(dis, shown, pool_map, kinds=row_kinds(image, dis))
                 body = render_function(ann, exits=exits(image, dis),
                                        cut_end=cut_end(cr, dis), indent="  ", depth=2,
-                                       show=rebaser(image))
+                                       show=show)
             else:
-                body = render_body(dis, pc_to_name, pool_map, indent="      ",
-                                   kinds=row_kinds(image, dis), show=rebaser(image))
+                body = render_body(dis, shown, pool_map, indent="      ",
+                                   kinds=row_kinds(image, dis), show=show)
             params = entry.params(cr, body) if entry is not None else ""
+            if given:
+                body = (given.under(cr.pc_offset, disp, "    ")
+                        + given.lines(body, given.receiver(layout, ref, True)))
+                disp = given.head(cr.pc_offset, disp)
             n = len(shared_bodies(image, fr).owners(cr.pc_offset))
             note += f", the code of {n} functions" if n else ""
             lines.append(f"  {disp}({params}) {{  // {addr_label(image, cr.pc_offset)}, "
@@ -891,14 +905,21 @@ def _elsewhere(image, fr, ref) -> str:
 
 
 def emit_tier0(prog: Program, name_filter: str | None = None,
-               libraries: bool = False) -> str:
+               libraries: bool = False, given=None) -> str:
     """The Tier 0 skeleton of `prog`: classes with superclass, fields and methods.
     `name_filter` keeps the classes whose name, or a member's name, contains it.
-    `libraries` puts the library a class was declared in behind its first line."""
+    `libraries` puts the library a class was declared in behind its first line. With
+    `given` (notes.Given) what a reader wrote of a class stands at its head, and a
+    function has the name it was given."""
+    def called(m: Member) -> str:
+        return given.record_of(m.ref).get("given", "") if given is not None else ""
+
     def keep(k: Klass) -> bool:
         if name_filter is None:
             return True
-        return name_filter in k.name or any(name_filter in m.name for m in k.members)
+        return name_filter in k.name or any(name_filter in m.name
+                                            or name_filter in called(m)
+                                            for m in k.members)
 
     order = {"field": 0, "ctor": 1, "getter": 2, "setter": 3, "method": 4}
     out = []
@@ -910,10 +931,14 @@ def emit_tier0(prog: Program, name_filter: str | None = None,
             head += f" extends {k.super_name}"
         where = f"  // {k.library}" if libraries and k.library else ""
         out.append(head + " {" + where)
+        if given is not None:
+            out += given.members(k.ref)
         seen = set()
         for m in sorted(k.members, key=lambda m: (order.get(m.kind, 9), m.name)):
             # strip Dart's internal name decorations (get:/set: prefixes, ctor trailing dot)
             nm = m.name.split(":", 1)[1] if m.name.startswith(("get:", "set:")) else m.name
+            own, mine = nm, called(m)
+            nm = mine or nm
             if m.kind == "field":
                 # The offset lets a reader find the slot when the receiver is a bare
                 # register and the lift could not put the field's name in: `x2.field_0x18`
@@ -932,6 +957,8 @@ def emit_tier0(prog: Program, name_filter: str | None = None,
             if (m.kind, sig) in seen:
                 continue
             seen.add((m.kind, sig))
+            if mine:
+                suffix += f"  // the binary calls it {own}"
             out.append(f"  {sig}{suffix}")
         out.append("}")
     return "\n".join(out)

@@ -454,13 +454,74 @@ def test_one_command_line_reads_the_app_and_nothing_else(client):
     # LINES if it reads the one file it is given and writes nothing. A new option goes in
     # _TEXTS if it takes a text that is never a path, and below if it takes a number, or
     # names a file and is refused.
-    numbers, refused = {"server_wait", "lines", "budget"}, {"sigs", "server"}
+    numbers = {"server_wait", "lines", "budget"}
+    refused = {"sigs", "server", "notes", "notes_at", "remove", "take", "port"}
     (commands,) = [a.choices for a in cli.build_parser()._actions if a.dest == "command"]
-    assert set(LINES) | {"export", "diff", "signatures", "serve", "mcp"} == set(commands)
+    assert set(LINES) | {"export", "diff", "signatures", "serve", "mcp",
+                         "rename", "note"} == set(commands)
     for name in LINES:
         for act in commands[name]._actions:
             assert act.nargs == 0 or act.type in (int, float) or (
                 act.dest in _TEXTS | numbers | refused), (name, act.dest)
+
+
+def test_a_name_given_in_a_shell_shows_in_the_next_answer(tmp_path, monkeypatch):
+    monkeypatch.setenv("JADART_NOTES", str(tmp_path) + os.sep)
+    client = _Client(CLEAN)
+    try:
+        before, wrong = client.call("read_function", function="0x1eebac")
+        assert not wrong and "takeOut" not in before
+        assert _fresh(["rename", CLEAN, "0x1eebac", "takeOut"])[0] == 0
+        after, wrong = client.call("read_function", function="0x1eebac")
+        assert not wrong and "takeOut^" in after and "that ends in ^" in INSTRUCTIONS
+        assert "takeOut^" in client.call("context", function="takeOut")[0]
+        # A line put in by hand counts too: the file is written in place then, and the
+        # directory it is in does not change.
+        [held] = tmp_path.glob("*.jsonl")
+        assert "runAll" not in client.call("read_function", function="0x1ee830")[0]
+        with open(held, "a") as fh:
+            fh.write('{"fn": "0x1ee830", "name": "runAll"}\n')
+        assert "runAll^" in client.call("read_function", function="0x1ee830")[0]
+        listed, wrong = client.call("jadart", command="notes -f takeOut")
+        assert not wrong and "0x1eebac       takeOut^ (benchWithdraw)" in listed
+        for more in ("--remove 0x1eebac", "--import x", "--port x"):
+            assert client.call("jadart", command="notes " + more)[1], more
+        assert _fresh(["notes", CLEAN, "--remove", "0x1eebac"])[0] == 0
+        assert client.call("read_function", function="0x1eebac")[0] == before
+    finally:
+        client.close()
+
+
+def test_a_comparison_asked_again_has_the_name_given_since(tmp_path, monkeypatch):
+    """It is made in a process of its own, and its text is kept like any other."""
+    monkeypatch.setenv("JADART_NOTES", str(tmp_path) + os.sep)
+    client = _Client(CLEAN, OBF)
+    ask = {"old": CLEAN, "new": OBF, "only": "unchanged", "filter": "benchWithdraw"}
+    try:
+        text, wrong = client.call("diff", **ask)
+        assert not wrong and " BenchAccount.benchWithdraw -> sub_0x158ea8" in text
+        assert _fresh(["rename", CLEAN, "0x1eebac", "takeOut"])[0] == 0
+        text, wrong = client.call("diff", **ask)
+        assert not wrong and " takeOut^ (BenchAccount.benchWithdraw) -> sub_" in text
+    finally:
+        client.close()
+
+
+def test_a_worker_finds_the_notes_from_where_the_server_was_started(
+        tmp_path, monkeypatch):
+    """The worker of a file under --root runs in that directory, and JADART_NOTES can name
+    a place from here."""
+    (tmp_path / "notes").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JADART_NOTES", "notes" + os.sep)
+    root, name = os.path.split(CLEAN)
+    assert _fresh(["rename", CLEAN, "0x1eebac", "takeOut"])[0] == 0
+    client = _Client("--root", root)
+    try:
+        said, wrong = client.call("read_function", file=name, function="0x1eebac")
+        assert not wrong and "takeOut^" in said
+    finally:
+        client.close()
 
 
 def test_an_option_nobody_thought_of_is_refused():
