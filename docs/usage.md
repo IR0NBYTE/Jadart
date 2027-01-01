@@ -298,37 +298,46 @@ where there is something to say:
 - **The body**, as `lift` prints it, under its class, its library and what `behavior`
   lists it under.
 - **made in**: for a closure, the function that makes it, with the line.
-- **called by**: each direct caller with the line that calls, and for the nearest three
-  the lines that fill the arguments. Where nothing calls it by name, as with the `build`
-  of a widget, it is the functions that make an object of its class instead.
+- **called by**: each direct caller with the first line that calls, and for the nearest
+  three the lines that fill the arguments. `5 calls` beside a caller says that there are
+  more, `takes it as a value` that it hands the function on and does not call it, and
+  `not read` that there was no room to look for the line. Where nothing calls it by name,
+  as with the `build` of a widget, it is the functions that make an object of its class
+  instead.
 - **closures it makes**: each with the line that makes it, and its body.
-- **calls in its own package**: a line for each, with its size, its arguments, what it
-  returns, its strings and behaviours, and the whole body of a short one.
-- **lines that set the fields of `this` it uses**, in any function.
-- **calls through the dispatch table**: the functions that each may reach.
-- **loads, whole**: a string or a list that the body shows cut, and a constant that it
-  shows as `pool_0x1234`.
+- **calls in its own package**, and of functions with no name: a line for each, with its
+  size, its arguments, what it returns, its strings and behaviours, and the whole body of
+  a short one. The body names the others.
+- **lines that set the fields of `this` it uses**, in any function, three for a field.
+- **calls through the dispatch table**: what a selector with no name may reach, and one
+  that may reach up to four functions of its own package.
+- **loads, whole**: a string or a list that the body shows cut, and what it shows as
+  `pool_0x1234`.
 - **virtual calls that may land here**: the selector, and the functions that call it.
   Selectors can share an offset of the table. A call through a shared one may be of
   another function, and the line says how many names share it.
 
 An answer has at most 8,000 characters. `--budget N` sets another bound, and `--budget 0`
 none. What tells most comes first, and no line is cut. What does not fit is counted at
-the end, with the command that prints it:
+the end, with the command that prints it. `context libapp.so benchRunAll --budget 2000`
+ends so:
 
 ```
 // not shown, and the command for it
-//   26 lines of the body: jadart lift libapp.so 0x1ee3e4 --lines 19: --outline
-//   1 of `closures it makes`: jadart lift FILE ADDRESS  (0x1ee6e0 _run@310063981)
+//   5 of `calls in its own package`: jadart lift FILE ADDRESS  (0x1eebac BenchAccount#benchWithdraw, 0x1eec2c benchMakeAdder, 0x1eedb4 benchCheckSecret, 0x1eebdc benchFirstOrDefault and 1 more)
+//   the whole answer, 2759 characters: jadart context libapp.so 0x1ee830 --budget 0
 ```
 
-Most functions of an app fit whole. A body that does not fit is given as its
+`FILE` is the file you asked about, and the words in capitals after it take one of those
+in the brackets. A path too long for the budget is `FILE` in every command there. Most
+functions of an app fit whole. A body that does not fit is given as its
 [outline](#a-long-function---outline). Where something that is left out has no address
-there, the last line is the command that prints all of it.
+there, the last line is the command that prints the whole answer.
 
 A name of several functions is answered with the list of them, and exit code 1. `-j` has
 the parts as fields, `counts` with how many there are of each, and `left` for what is not
-there.
+there. The fields that are always there can take 1,500 characters, so give it a budget of
+2,000 or more.
 
 ### A long function: `--outline`
 

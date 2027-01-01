@@ -39,8 +39,8 @@ ROOM = {"made_in": 24_000, "callers": 16_000, "makers": 16_000, "closures": 16_0
         "setters": 12_000, "callees": 16_000}
 
 #: How many functions a part describes at most. What is over that is counted.
-MOST = {"made_in": 6, "callers": 24, "makers": 6, "closures": 40, "callees": 60,
-        "virtual_callers": 8, "type_checks": 8}
+MOST = {"made_in": 6, "callers": 24, "makers": 100, "closures": 40, "callees": 60,
+        "setters": 100, "virtual_callers": 8, "type_checks": 8}
 
 #: The longest body of another function that is printed whole, in lines. A longer closure
 #: comes after what takes a line each.
@@ -98,6 +98,9 @@ _SLOT = re.compile(r"\bfield\d*_0x[0-9a-f]+\b")
 _NOTHING = re.compile(r"(?:NULL|pool_0x[0-9a-f]+|THR\.field_0x[0-9a-f]+);")
 _RETURN = re.compile(r"\s*return (.+);\Z")
 _LABEL = re.compile(r"\bpool_0x[0-9a-f]+\b")
+#: What comes before the operand byte of an x86_64 instruction that reads memory and
+#: writes none: MOV to a register, LEA, CMP, MOVSXD, MOVZX and MOVSX.
+_X64_READS = frozenset(b"\x8b\x8d\x3b\x39\x63\xb6\xb7\xbe\xbf")
 #: The kinds of object that own a type testing stub.
 _TYPES = ("TypeCid", "FunctionTypeCid", "RecordTypeCid", "TypeParameterCid")
 
@@ -552,6 +555,7 @@ def _about(t: Tables, pc: int) -> dict:
     one.update(lines=len(body), behavior=[b["category"] for b in t.behavior(body)],
                returns=says if len(says) <= 3 and all(
                    len(r) <= 60 and not _TEMP.fullmatch(r) for r in says) else [],
+               returns_total=len(says),
                strings=[_short(s) for s in said[:_STRINGS]], strings_total=len(said),
                calls=calls[:_CALLS], calls_total=len(calls), body=list(body))
     return one
@@ -584,9 +588,11 @@ def _made_in(t: Tables, mine: dict, body, idx, counts: dict) -> list:
 
 
 def _callers(t: Tables, mine: dict, idx, twins: set, counts: dict) -> list:
-    """The functions that call this one, each with the lines that do. The first few have
-    the lines that set the arguments too. For a tear-off (`twins`) it is the functions
-    that hand it on, with the lines that make it and say where it goes (`tear_off`)."""
+    """The functions that call this one, each with the first lines that do (`at`), how
+    many calls it has (`count`) and how many of them are quoted (`quoted`). The first few
+    have the lines that set the arguments too. For a tear-off (`twins`) it is the
+    functions that hand it on, with the lines that make it and say where it goes
+    (`tear_off`)."""
     if idx is None:
         return []
     pc = mine["pc_offset"]
@@ -616,19 +622,20 @@ def _callers(t: Tables, mine: dict, idx, twins: set, counts: dict) -> list:
             n = sum(k for _nm, kind, to, k in lines.calls
                     if to == pc and kind in ("direct", "tail"))
             hits = _calling(lines, spelling, n) if n else []
-            one["lines"] = len(lines)
-            one["at"] = _quote(lines, _around(lines, hits[:2], uses=1)
-                               if len(out) < _FULL_CALLERS else hits[:1], t.first(src))
-            one["calls_here"] = n
+            hits = hits[:2 if len(out) < _FULL_CALLERS else 1]
+            said = sum(_code(lines[i]).count(spelling + "(") for i in hits)
+            one.update(lines=len(lines), count=n, quoted=said)
+            one["at"] = _quote(lines, _around(lines, hits, uses=1)
+                               if len(out) < _FULL_CALLERS else hits, t.first(src))
         out.append(one)
     return out
 
 
 def _makers(t: Tables, mine: dict, idx, ref: int, stubs, counts: dict) -> list:
     """The functions that make an object of the class `ref`, which this one runs on, or
-    load a constant one, with the lines that do, and for the first ones what they put
-    into it and where it goes. The framework calls `build` and `initState`, so no code of
-    the app does by name."""
+    load a constant one, with the first line that does, in how many lines they do
+    (`count`), and for the first ones what they put into it and where it goes. The
+    framework calls `build` and `initState`, so no code of the app does by name."""
     from .disasm import pool_xrefs
     found = {src for s in stubs for src in idx.callers.get(s, ())}
     held = _constants_of(t, ref)
@@ -644,10 +651,11 @@ def _makers(t: Tables, mine: dict, idx, ref: int, stubs, counts: dict) -> list:
     for src in _nearest(t, mine, found)[:MOST["makers"]]:
         one, got = t.who(src), t.other(src)
         if got is not None and got[1]:
-            hits = [i for i, ln in enumerate(got[1]) if want.search(_code(ln))][:1]
+            hits = [i for i, ln in enumerate(got[1]) if want.search(_code(ln))]
+            one.update(lines=len(got[1]), count=len(hits), quoted=len(hits[:1]))
+            hits = hits[:1]
             if len(out) < _FULL_MAKERS:
                 hits = _around(got[1], _around(got[1], hits, uses=_FILLS))
-            one["lines"] = len(got[1])
             one["at"] = _quote(got[1], hits, t.first(src))
         out.append(one)
     return out
@@ -799,9 +807,12 @@ def _fields(t: Tables, cr, body, idx, stubs, said: set, counts: dict) -> tuple:
     """(the fields of `this` the body reads and sets in the order it names them, the
     functions with lines that set them). A field has no name in most release builds, and
     what is put into it says what it is. Those lines are in the class's own code, or in
-    the code that makes such an object where the constructor is compiled into it. A line
-    that puts null there is the last to be given. The functions in `said` are makers
-    whose lines are there already."""
+    the code that makes such an object where the constructor is compiled into it. Three
+    lines for each field are quoted, and one that puts null there is the last of them.
+    `count` is how many there are in a function and `sets` the fields. One with no line
+    to quote is named after the others, and then one that was not read and has a store
+    that may be to such a field. The functions in `said` are makers whose lines are there
+    already."""
     found: dict = {}
     for ln in map(_code, body):
         put = _STORE.match(ln)
@@ -832,26 +843,30 @@ def _fields(t: Tables, cr, body, idx, stubs, said: set, counts: dict) -> tuple:
 
     may = sorted((p for p in (own | makers) - said if p in t.by_pc
                   and _may_store(t.image, t.by_pc[p], offsets)), key=first_of_all)
-    t.room, stores, unread = ROOM["setters"], {nm: [] for nm in found}, 0
+    t.room, stores, unread = ROOM["setters"], {nm: [] for nm in found}, set()
+    sets: dict = {}
     for n, pc in enumerate(may):
         got = t.other(pc)
-        unread += got is None
+        if got is None:
+            unread.add(n)
         for i, nm, null in _stores(got[1] if got is not None else (), cls, pc in own):
             if nm in stores:
                 stores[nm].append((null, n, i))
+                sets.setdefault(n, []).append(nm)
     lines: dict = {}
-    for nm, those in stores.items():
+    for those in stores.values():
         for _null, n, i in sorted(those)[:_SETTERS]:
-            lines.setdefault(n, []).append((i, nm))
-    counts["setters"] = len({n for those in stores.values() for _z, n, _i in those}) + (
-        unread)
-    out = []
-    for n, hits in sorted(lines.items()):
-        body = t.other(may[n])[1]
-        out.append({**t.who(may[n]), "lines": len(body),
-                    "sets": sorted({nm for _i, nm in hits}),
-                    "at": _quote(body, _around(body, [i for i, _nm in hits]),
-                                 t.first(may[n]))})
+            lines.setdefault(n, set()).add(i)
+    counts["setters"], out = len(sets) + len(unread), []
+    for n in [*sorted(lines), *sorted(set(sets) - set(lines)), *sorted(unread)][
+            :MOST["setters"]]:
+        one = t.who(may[n])
+        if n in sets:
+            body = t.other(may[n])[1]
+            one.update(lines=len(body), sets=sorted(set(sets[n])), count=len(sets[n]),
+                       quoted=len(lines.get(n, ())))
+            one["at"] = _quote(body, _around(body, lines.get(n, ())), t.first(may[n]))
+        out.append(one)
     return list(found.values()), out
 
 
@@ -871,15 +886,26 @@ def _stores(lines, cls: str, own: bool) -> list:
 
 
 def _may_store(image, cr, offsets: set) -> bool:
-    """Whether the code at `cr` may store to one of the field offsets: on arm64, whether
-    it has a store at that distance from a tagged pointer (STUR of a word, a doubleword or
-    a floating-point register). On another target every function may."""
-    if getattr(getattr(image, "arch", None), "name", "") != "arm64":
-        return True
+    """Whether the code at `cr` may store to one of the field offsets, which are one less
+    from a tagged pointer. On arm64 it does where it has a store at that distance (STUR of
+    any width), and on x86_64 it may where it has an operand there that is not of an
+    instruction that only reads. On another target every function may."""
+    arch = getattr(getattr(image, "arch", None), "name", "")
     code = image.text[cr.pc_offset:cr.pc_offset + cr.size]
+    if arch == "x64":
+        for k in range(1, len(code) - 2):
+            # A base register and a distance of one byte, which off rsp and r12 comes
+            # after one more byte.
+            if 0x40 <= code[k] < 0x80 and code[k - 1] not in _X64_READS and (
+                    code[k + (2 if code[k] & 7 == 4 else 1)] + 1 in offsets):
+                return True
+        return any(o > 128 for o in offsets)
+    if arch != "arm64":
+        return True
     for k in range(0, len(code) - 3, 4):
         w = int.from_bytes(code[k:k + 4], "little")
-        if w & 0xBBE00C00 == 0xB8000000 and ((w >> 12) & 0x1FF) + 1 in offsets:
+        if (w & 0x3BE00C00 == 0x38000000 or w & 0xFFE00C00 == 0x3C800000) and (
+                (w >> 12) & 0x1FF) + 1 in offsets:
             return True
     return any(o > 255 for o in offsets)
 
@@ -887,13 +913,14 @@ def _may_store(image, cr, offsets: set) -> bool:
 def _data(t: Tables, bodies: list) -> list:
     """What the bodies, each (rows, Body), load from the object pool that no line of them
     shows whole: a const list of more elements than a label spells, a string a label cut,
-    and what a `pool_0x..` label stands for where the snapshot says it. Each has the
-    offset `constants` and `xrefs FILE pool` take."""
+    and what a `pool_0x..` label stands for. Where the snapshot states no value for that
+    it is the kind of thing it is, as an empty list or a call into the VM, and comes after
+    the others. Each has the offset `constants` and `xrefs FILE pool` take."""
     from .disasm import _LIST_INLINE, _LITERAL_CUT, _const_elems
     from .fill import quoted
     held = getattr(t.pool, "held", None)
-    out, text = [], "\n".join(ln for _rows, body in bodies for ln in body or ())
-    labels = set(_LABEL.findall(text))
+    text = "\n".join(ln for _rows, body in bodies for ln in body or ())
+    labels, out, bare = set(_LABEL.findall(text)), [], []
     for off in dict.fromkeys(o for rows, _body in bodies for o in t.loads(rows)):
         ref = held.ref(off) if held is not None else None
         s = t.fr.strings.get(ref) if ref is not None else None
@@ -908,10 +935,14 @@ def _data(t: Tables, bodies: list) -> list:
                         "value": ", ".join(hex(v) if isinstance(v, int) else quoted(v)
                                            for v in elems)})
         elif held is not None and f"pool_0x{off:x}" in labels:
-            said = _constant(held, off)
+            said, slot = _constant(held, off), held.slot(off)
             if said:
                 out.append({"pool": off, **said})
-    return out
+            elif slot:
+                size = f" of length {slot['length']}" if "length" in slot else ""
+                bare.append({"pool": off, "kind": slot["kind"],
+                             "value": held.text(off) + size})
+    return out + bare
 
 
 def _constant(held, off: int) -> dict:
@@ -1006,10 +1037,22 @@ def _sized(one: dict) -> str:
                                      f", {n} line{'' if n == 1 else 's'}")
 
 
-def _site_lines(one: dict, mine: dict) -> list:
-    """A function that calls, makes or sets, and under it the lines that do."""
-    inside = f" in {one['in']}" if "in" in one else ""
-    out = [f"  {_address(one)}  {one['name']}{inside}  ({_sized(one)})  "
+def _site_lines(part: str, one: dict, mine: dict) -> list:
+    """A function that calls, makes or sets, and under it the lines that do. What those
+    lines do not show is said beside its size: that there are more of them, that it hands
+    the function on and does not call it, and that there was no room to read it."""
+    inside, n = f" in {one['in']}" if "in" in one else "", one.get("count", 0)
+    facts = [_sized(one)]
+    if "lines" not in one:
+        facts.append("may set one, not read" if part == "setters" else "not read")
+    elif one.get("tear_off"):
+        facts.append("takes it as a value")
+    elif part == "setters" and not one["quoted"]:
+        facts.append("sets " + ", ".join(one["sets"]))
+    elif n > one.get("quoted", n):
+        facts.append({"callers": f"{n} call{'' if n == 1 else 's'}",
+                      "makers": f"makes {n}"}.get(part, f"{n} such lines"))
+    out = [f"  {_address(one)}  {one['name']}{inside}  ({', '.join(facts)})  "
            f"{_where(one, mine)}".rstrip()]
     return out + [f"      {x['line']}: {x['text']}" for x in one.get("at") or ()]
 
@@ -1019,7 +1062,7 @@ def _function_line(one: dict, mine: dict, body: bool) -> str:
     parameters, its size, and what its own body says of it unless that is under it."""
     facts = [_sized(one)]
     if one.get("at"):
-        facts.append("line " + ", ".join(map(str, one["at"][:4]))
+        facts.append("line " + _some(list(map(str, one["at"])), 4)
                      + (f" of {one['inside']}" if "inside" in one else "")
                      + (" takes it as a value" if one.get("tear_off") else ""))
     if one.get("count", 1) > 1:
@@ -1053,7 +1096,7 @@ def _items(parts: dict, file: str) -> list:
                           ("makers", "lift FILE ADDRESS"),
                           ("setters", "lift FILE ADDRESS")):
         for one in parts[part]:
-            out.append(_Item(part, _site_lines(one, mine), one,
+            out.append(_Item(part, _site_lines(part, one, mine), one,
                              f"{_address(one)} {one['name']}", command))
     for part in ("closures", "callees"):
         depth = {}
@@ -1104,20 +1147,24 @@ def _virtual_line(one: dict) -> str:
 
 def _through_line(one: dict) -> str:
     """A selector a virtual call may reach this function by, and the functions with such
-    a call: those of its own package by name, and of the others how many."""
+    a call: those of its own package by name and the others by how many, or a few of any
+    where none is known to be of its package."""
     name, spelled, n = one["selector"], one["spelled"], one["names"]
     near, far = one["near"], one["count"] - one["near"]
     said = _some([f"{f['name']} {_address(f)}" for f in one["callers"]], _NEAR,
                  near or far)
     return (f"  {name}" + (f" ({spelled})" if name != spelled else "")
-            + (f", an offset shared by {n} names" if n > 1 else "") + ": "
-            + (said if near else f"in other packages {said}")
-            + (f"; {far} in other packages" if near and far else ""))
+            + (f", an offset shared by {n} names" if n > 1 else "") + f": {said}"
+            + (" in its own package" + (f", and {far} other{'' if far == 1 else 's'}"
+                                        if far else "") if near else ""))
 
 
 def _titles(parts: dict) -> dict:
-    """What stands over each part."""
+    """What stands over each part. Before a colon it is the name of the part, which the
+    list of what is left out repeats."""
     made, short = parts["instance"], _KEY.sub("", parts["instance"]["class"])
+    nameless = [one["as"].startswith("sub_") for one in parts["callees"]]
+    some, of = len(parts["virtual"]), parts["counts"].get("virtual", 0)
     return {
         "made_in": "made in",
         "callers": "called by",
@@ -1126,8 +1173,12 @@ def _titles(parts: dict) -> dict:
             f"an object of its class {short} is made in"),
         "closures": "closures it makes",
         "setters": "lines that set the fields of `this` it uses",
-        "callees": "calls in its own package",
-        "virtual": "calls through the dispatch table: the named functions each may reach",
+        "callees": "calls in its own package" + (
+            ", and of functions with no name" if any(nameless) else "")
+        if not all(nameless) else "calls of functions with no name",
+        "virtual": "calls through the dispatch table: the named functions each may reach"
+                   + (f" ({some} of the {of} selectors it calls through)"
+                      if some < of else ""),
         "data": "loads, whole",
         "virtual_callers": "virtual calls that may land here: the selector, and the "
                            "functions that call it",
@@ -1174,6 +1225,8 @@ def _left(parts: dict, items: list, chosen: dict, file: str, names: int) -> list
         command = gone[0].command if gone else (
             f"xrefs {file} function {here}" if part in ("callers", "made_in") else
             "xrefs FILE function SELECTOR" if part == "virtual_callers" else
+            "xrefs FILE function STUB" if part == "makers" else
+            "decompile FILE CLASS" if part == "setters" else
             f"lift {file} {here}")
         out.append({"part": part, "count": len(gone) + over,
                     "first": [it.what for it in gone[:names]],
@@ -1191,34 +1244,42 @@ def _names_left(parts: dict, items: list, file: str, budget: int, size) -> int:
     return names
 
 
-def _unnamed(left: list) -> bool:
-    """Whether a thing that is left out has no name there, and so no address to give to
-    the command for its part."""
-    return any(x["count"] > len(x["first"]) for x in left if x["part"] != "body")
+def _unnamed(items: list, chosen: dict, names: int) -> bool:
+    """Whether a thing that an answer with no bound has, and this one has not, goes
+    without a name too, and so with no address to give to the command for its part."""
+    gone = [it.part for i, it in enumerate(items) if i not in chosen]
+    return any(gone.count(part) > names for part in set(gone))
 
 
-def _form(parts: dict, file: str, room, size) -> tuple:
+def _body_left(parts: dict, file: str, count=None, lines: str = "") -> dict:
+    """What the list of what is left out says of the body: how many of its lines, and the
+    command that prints the ones `lines` names. Without these it is the longest it can
+    be, which is the room to keep for it."""
+    mine, n = parts["function"], len(parts["body"])
+    return {"part": "body", "count": n if count is None else count, "first": [],
+            "command": f"jadart lift {file} {_address(mine)} --lines "
+                       f"{lines or '%d: --outline' % (mine['line'] + n)}"}
+
+
+def _form(parts: dict, file: str, room: int, more: int, size) -> tuple:
     """(how the body is given, the rows of the outline that is in its place, what of the
     body is left or None): `whole` where it fits, `outline` where that does, and else the
-    `start` of the outline. `size(rows)` is what the body or an outline takes."""
+    `start` of the outline. `size(rows)` is what the body or an outline takes, and `more`
+    what the line about the rest of the body does."""
     mine, body = parts["function"], parts["body"]
-    here, n = _address(mine), len(body)
-    if room is None or size(None) <= room:
+    if size(None) <= room:
         return "whole", [], None
-    rows = outline(body, mine["line"])
+    rows, room = outline(body, mine["line"]), room - more
     if size(rows) <= room:
-        return "outline", rows, {
-            "part": "body", "count": n - kept(rows), "first": [],
-            "command": f"jadart lift {file} {here} --lines A:B"}
+        return "outline", rows, _body_left(parts, file, len(body) - kept(rows), "A:B")
     k, step = 0, len(rows)
     while step:                         # the most rows that take two thirds of the room
         while k + step <= len(rows) and size(rows[:k + step]) <= room * 2 // 3:
             k += step
         step //= 2
-    last = mine["line"] - 1 + sum(x if m is None else 1 for m, x in rows[:k])
-    return "start", rows[:k], {
-        "part": "body", "count": mine["line"] + n - 1 - last, "first": [],
-        "command": f"jadart lift {file} {here} --lines {last + 1}: --outline"}
+    given = sum(x if m is None else 1 for m, x in rows[:k])
+    return "start", rows[:k], _body_left(parts, file, len(body) - given,
+                                         f"{mine['line'] + given}: --outline")
 
 
 # ------------------------------------------------------------------ an answer as text
@@ -1227,10 +1288,11 @@ def _size(lines) -> int:
     return sum(len(ln) + 1 for ln in lines)
 
 
-def answer(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
+def answer(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) -> dict:
     """What an answer of at most `budget` characters says of `parts`, as `gather`
     returned them; 0 is no bound. `file` is how the commands in it name the file, as a
-    shell takes it.
+    shell takes it, and FILE where a long path would leave no room for what they are for.
+    `whole` is how long the answer with no bound is, where that is known.
 
     Returns {"lines": the text, "size": its characters with a newline each, "form": how
     the body is given, "left": what is not there}.
@@ -1238,11 +1300,12 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
     The body comes first and whole where it fits, since nothing else explains a function
     without it, and then what ORDER says. Where a body is long its outline is there, or
     the start of that, and a third of the room is for the rest. Where a thing that is not
-    there is not named either, the last line is the command for all of it."""
+    there is not named either, the last line is the command for the whole answer."""
     head, items, titles = heading(parts), _items(parts, file), _titles(parts)
-    whole, path = answer(parts, 0, file)["size"] if budget > 0 else 0, file
+    if whole is None:
+        whole = answer(parts, 0, file)["size"] if budget > 0 else 0
 
-    def left_lines(left):
+    def left_lines(left, unnamed):
         out = ["", "// not shown, and the command for it"] if left else []
         for x in left:
             what = "lines of the body" if x["part"] == "body" else (
@@ -1250,9 +1313,9 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
             said = _some(x["first"], len(x["first"]), x["count"]) if x["first"] else ""
             out.append(f"//   {x['count']} {what}: {x['command']}"
                        + (f"  ({said})" if said else ""))
-        if whole and _unnamed(left):
-            out.append(f"//   all of it, {whole} characters: jadart context {path} "
-                       f"{_address(parts['function'])} --budget 0")
+        if whole and unnamed:
+            out.append(f"//   the whole answer, {whole} characters: jadart context "
+                       f"{file} {_address(parts['function'])} --budget 0")
         return out
 
     def body_lines(rows):
@@ -1279,17 +1342,19 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
                 out += items[i].whole if chosen[i] else items[i].line
         left = ([body_left] if body_left else []) + _left(
             parts, items, chosen, file, names)
-        return out + left_lines(left), left
+        return out + left_lines(left, _unnamed(items, chosen, names)), left
 
-    names = _names_left(parts, items, file, budget, lambda x: _size(left_lines(x)))
+    names = _names_left(parts, items, file, budget,
+                        lambda x: _size(left_lines(x, True)))
     form, rows, body_left = "whole", [], None
     if budget > 0:
         # What may be left out is said at its longest from the start: a thing that is
         # taken only makes that list shorter.
-        spare = _size(compose({})[0]) - _size(parts["body"])
-        room = budget - spare - 60
-        form, rows, body_left = _form(parts, file, room,
-                                      lambda r: _size(body_lines(r)))
+        spare, body_left = _size(compose({})[0]), _body_left(parts, file)
+        more, body_left = _size(compose({})[0]) - spare, None
+        form, rows, body_left = _form(
+            parts, file, budget - spare + _size(parts["body"]), more,
+            lambda r: _size(body_lines(r)))
     chosen: dict = {}
     for _ in range(3):
         before = dict(chosen)
@@ -1301,23 +1366,23 @@ def answer(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
     while budget > 0 and chosen and _size(lines) > budget:
         chosen.popitem()
         lines, left = compose(chosen)
-    if 0 < budget < _size(lines):           # a long path, and the least budget
-        path = "FILE"
-        lines, left = compose(chosen)
+    if 0 < budget < _size(lines) and file != "FILE":
+        return answer(parts, budget, "FILE", whole)
     return {"lines": lines, "size": _size(lines), "form": form, "left": left}
 
 
 # ------------------------------------------------------------------ an answer as `-j`
 
-def document(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
+def document(parts: dict, budget: int = BUDGET, file: str = "FILE", whole=None) -> dict:
     """The `-j` form of an answer, at most `budget` characters as a pipe gets it unless
     the function and what `left` says are more by themselves: the function, its `body` or
     the rows of its `outline`, and under the name of each part what there is room for.
     `left` names the rest as `answer` does, and where it cannot name each thing `whole`
-    is the command for all of it."""
+    is the command for the whole answer."""
     items = _items(parts, file)
     body = [ln.strip() for ln in parts["body"]]
-    whole = len(_encode(document(parts, 0, file))) if budget > 0 else 0
+    if whole is None:
+        whole = len(_encode(document(parts, 0, file))) if budget > 0 else 0
 
     def build(chosen):
         doc = {"ok": True, "function": parts["function"], "budget": budget, "form": form}
@@ -1333,7 +1398,7 @@ def document(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
         doc.update(type_checks=parts["type_checks"], instance=parts["instance"],
                    counts=parts["counts"], left=([body_left] if body_left else [])
                    + _left(parts, items, chosen, file, names))
-        if whole and _unnamed(doc["left"]):
+        if whole and _unnamed(items, chosen, names):
             doc["whole"] = {"characters": whole, "command":
                             f"jadart context {file} {_address(parts['function'])} "
                             "-j --budget 0"}
@@ -1349,9 +1414,12 @@ def document(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
     names = _names_left(parts, items, file, budget, lambda x: len(_encode(x)))
     form, rows, body_left = "whole", [], None
     if budget > 0:
-        room = budget - len(_encode(build({}))) + len(_encode(body)) - 60
+        spare, body_left = len(_encode(build({}))), _body_left(parts, file)
+        more, body_left = len(_encode(build({}))) - spare, None
+        # `outline` is longer than `body`, and so may the word for the form be.
         form, rows, body_left = _form(
-            parts, file, room, lambda r: len(_encode(
+            parts, file, budget - spare + len(_encode(body)), more + 9,
+            lambda r: len(_encode(
                 body if r is None else as_entries(r, parts["function"]["line"]))))
     chosen: dict = {}
     for _ in range(3):
@@ -1363,6 +1431,8 @@ def document(parts: dict, budget: int = BUDGET, file: str = "FILE") -> dict:
     while budget > 0 and chosen and len(_encode(build(chosen))) > budget:
         chosen.popitem()
     doc = build(chosen)
+    if 0 < budget < len(_encode(doc)) and file != "FILE":
+        return document(parts, budget, "FILE", whole)
     # How often it reads and sets each field is the least of it, and has what is left.
     fields = {"fields": parts["fields"]}
     if budget <= 0 or len(_encode({**doc, **fields})) <= budget:

@@ -335,6 +335,23 @@ def _whole_entries(rows, i: int, j: int, room: int) -> int:
     return j
 
 
+def _in_order(rows, i: int, end: int) -> int:
+    """`end` moved back to where the entries from i on stop following each other in some
+    list, for `cut` says where the part of a list begins and no more. The calls of every
+    function come after the lines of every body, so a part that begins in the body of
+    the last function ends before the calls of the first."""
+    last, there = {}, set()
+    for j in range(i, end):
+        path = rows[j][1]
+        for n, step in enumerate(path):
+            if isinstance(step, int) and path[:n + 1] not in there:
+                if step != last.get(path[:n], step - 1) + 1:
+                    return j
+                last[path[:n]] = step
+                there.add(path[:n + 1])
+    return end
+
+
 def _build(doc: dict, paths) -> tuple:
     """(the document with only the entries at `paths`, the lists of it that are not
     whole). An entry that holds one of them is there with the rest of its fields, and
@@ -392,6 +409,7 @@ def cut_document(doc: dict, ask: Ask, command) -> dict:
                           f"{ask.first}")
     i = bisect_left(numbers, ask.first)
     end = len(rows) if ask.last is None else bisect_right(numbers, ask.last)
+    stop = _in_order(rows, i, end) if lined else end
 
     def build(j, room=None):
         last = numbers[j - 1] if j > i else ask.first - 1
@@ -415,15 +433,15 @@ def cut_document(doc: dict, ask: Ask, command) -> dict:
         return out
 
     if ask.budget is None:
-        return build(end)
+        return build(stop)
     base = len(_encode(_bare(doc)))
-    if _fitting(rows, i, end, ask.budget - base) == end:
-        out = build(end)
+    if _fitting(rows, i, stop, ask.budget - base) == stop:
+        out = build(stop)
         if len(_encode(out)) <= ask.budget:
             return out
     room = most = ask.budget - base - len(_encode(build(i)["page"]))
     while True:
-        j = _fitting(rows, i, end, room)
+        j = _fitting(rows, i, stop, room)
         if not lined:
             j = _whole_entries(rows, i, j, most)
         out = build(j, most)

@@ -70,6 +70,8 @@ address for, and read the lines with [reading-output.md](reading-output.md).
 
 - The number before a quoted line is the one `lift` gives it, so
   `jadart lift $F 0x1ee830 --lines 15:25` prints what is around it.
+- `5 calls` beside a caller says that more lines call than the ones quoted, and `takes it
+  as a value` that it hands the function on, to be called by somebody else.
 - **made in** stands in a closure's answer for its callers. **An object of its class is
   made in** stands there for a method nothing calls by name, such as `build`: the
   framework calls it, and where the object is made is where to read on.

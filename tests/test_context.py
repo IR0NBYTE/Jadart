@@ -55,6 +55,14 @@ def _doc(ask, lib, fn, *more):
     return doc
 
 
+def _asked(command, lib):
+    """The words of a command an answer names, as `ask` takes them. A path too long for
+    the budget is FILE there, and how long it is depends on where the tests are."""
+    program, *words = shlex.split(command)
+    assert program == "jadart", command
+    return [{"FILE": lib}.get(w, w) for w in words]
+
+
 def _known(ask, lib):
     """The functions of FUNCTIONS that name one function of `lib`."""
     out = []
@@ -128,12 +136,12 @@ def test_an_answer_keeps_its_budget_and_names_what_it_leaves_out(ask, lib):
             rest = list(filter(None, rest.split("\n")))
             unnamed = [ln for ln in rest if re.match(r"//   \d+ of ", ln) and (
                 not ln.endswith(")") or re.search(r" and \d+ more\)$", ln))]
-            last = (f"//   all of it, {size} characters: jadart context {lib} "
+            last = (f"//   the whole answer, {size} characters: jadart context {lib} "
                     f"0x{full['function']['va']:x} --budget 0")
-            # The path of this file is long. Where it takes the last of the room, the
-            # line has FILE for it.
-            assert unnamed == [] or rest.pop() in (last, last.replace(lib, "FILE") if len(
-                text) + len(lib) - 4 > budget else ""), (fn, budget, rest)
+            # The path of this file is long. Where there is no room for it, each command
+            # has FILE in its place.
+            assert unnamed == [] or rest.pop() in (
+                last if lib in text else last.replace(lib, "FILE"),), (fn, budget, rest)
             short += bool(unnamed)
             for ln in rest:
                 assert re.match(r"//   \d+ (of `.*`|lines of the body): jadart ", ln), ln
@@ -145,9 +153,9 @@ def test_an_answer_keeps_its_budget_and_names_what_it_leaves_out(ask, lib):
             assert ("whole" in doc) == any(
                 x["count"] > len(x["first"]) for x in doc["left"] if x["part"] != "body")
             if "whole" in doc:
-                command = shlex.split(doc["whole"]["command"])
-                assert command[:2] == ["jadart", "context"] and len(json.dumps(
-                    json.loads(ask(command[1:])[1]), separators=(",", ":"),
+                command = _asked(doc["whole"]["command"], lib)
+                assert command[0] == "context" and len(json.dumps(
+                    json.loads(ask(command)[1]), separators=(",", ":"),
                     ensure_ascii=True)) == doc["whole"]["characters"], (fn, budget)
             for part in PARTS:
                 gone = len(full[part]) - len(doc[part])
@@ -165,8 +173,8 @@ def test_the_commands_for_what_is_left_run(ask):
                        ("_AppBarState.build", 4000), ("TextPainter.paint", 1000)):
         _rc, text, _err = ask(["context", CLEAN, fn, "--budget", str(budget)])
         for ln in text.partition("// not shown")[2].split("\n")[1:-1]:
-            command = shlex.split(ln.partition(": jadart ")[2].partition("  (")[0])
-            command = [{"A:B": "40:44", "FILE": CLEAN}.get(w, w) for w in command]
+            command = _asked(ln.partition(": ")[2].partition("  (")[0], CLEAN)
+            command = [{"A:B": "40:44"}.get(w, w) for w in command]
             if command[-1] in ("ADDRESS", "OFFSET", "SELECTOR"):
                 first = re.search(r"  \(.*?(0x[0-9a-f]+|sel_\w+)", ln)
                 if first is None:           # no room for the names, or a name alone
@@ -266,12 +274,13 @@ def test_a_shared_offset_is_said_to_be_one():
     from jadart import context as c
     one = {"selector": "build", "spelled": "sel_0x10", "names": 1, "count": 3, "near": 1,
            "callers": [{"name": "A.b", "va": 16, "pc_offset": 0}]}
-    assert c._through_line(one) == "  build (sel_0x10): A.b 0x10; 2 in other packages"
-    assert c._through_line({**one, "names": 3}) == (
-        "  build (sel_0x10), an offset shared by 3 names: A.b 0x10; 2 in other packages")
-    # Of the callers in other packages two are kept, and the rest are counted.
+    assert c._through_line(one) == (
+        "  build (sel_0x10): A.b 0x10 in its own package, and 2 others")
+    assert c._through_line({**one, "names": 3, "count": 1}) == (
+        "  build (sel_0x10), an offset shared by 3 names: A.b 0x10 in its own package")
+    # Of callers that are not known to be of its package the rest are counted.
     assert c._through_line({**one, "near": 0, "count": 30, "selector": "sel_0x10"}) == (
-        "  sel_0x10: in other packages A.b 0x10 and 29 more")
+        "  sel_0x10: A.b 0x10 and 29 more")
     assert c._some(["a", "b", "c"], 2) == "a, b and 1 more"
     assert c._some(["a", "b"], 2) == c._some(["a", "b"], 5, 2) == "a, b"
 
@@ -290,6 +299,75 @@ def test_a_session_finds_the_virtual_callers_a_command_finds(monkeypatch):
     long = {cr.pc_offset for cr in image.all_ranges if cr.size > 4 * MAX_INSNS}
     assert long & set().union(*every.values())
     assert callers_through(image, fr, ()) == {}
+
+
+def _gathered(monkeypatch, lib, vas) -> list:
+    """(the range, what `gather` has of it) for each address, in this process."""
+    from jadart import context as c, keep
+    from jadart.disasm import load_instructions, va_of
+    from jadart.source import open_source
+    _needs_capstone()
+    monkeypatch.setattr(keep, "_live", None)
+    monkeypatch.setenv("JADART_CACHE", "0")
+    image, fr, hdr = load_instructions(open_source(lib))
+    return [(cr, c.gather(image, fr, hdr, cr, "f"), image) for cr in image.all_ranges
+            if va_of(image, cr.pc_offset) in vas]
+
+
+def test_an_answer_fits_whatever_the_length_of_the_path(monkeypatch):
+    """Each command of an answer repeats the path. Where it does not fit it is FILE."""
+    from jadart import context as c
+    for _cr, parts, _image in _gathered(monkeypatch, CLEAN, (
+            0x1ee3e4, 0x19dfb8, 0x1ee830, 0x1efcd8)):
+        for n in (3, 40, 77, 110, 180, 240):
+            for budget in (1000, 2000, 4000, 8000):
+                got = c.answer(parts, budget, "x" * n)
+                assert got["size"] <= budget, (parts["function"]["va"], n, budget)
+                assert got["size"] == sum(len(ln) + 1 for ln in got["lines"])
+                # The name is there where there is room for it.
+                assert n > 77 or budget < 2000 or not any(
+                    "jadart context FILE" in ln for ln in got["lines"]), (n, budget)
+                doc = len(c._encode(c.document(parts, budget, "x" * n)))
+                assert doc <= max(budget, 2000), (parts["function"]["va"], n, budget, doc)
+
+
+def test_an_answer_says_what_its_lines_do_not_show(monkeypatch):
+    """How often a function calls where not every line is there, that one takes this one
+    as a value and does not call it, which it did not read, and what a slot with no value
+    is. With no bound nothing is left out but what is over MOST, and that is counted."""
+    from jadart import context as c
+    said = {}
+    for _cr, parts, _image in _gathered(monkeypatch, CLEAN, (
+            0x13b760, 0x1c3d60, 0x13811c, 0x20f750, 0x142680, 0x1c2428)):
+        text = "\n".join(c.answer(parts, 0, "F")["lines"])
+        said[parts["function"]["va"]] = text
+        for part, word in (("callers", "call"), ("makers", "makes"), ("setters", "such")):
+            for one in parts[part]:
+                line = c._site_lines(part, one, parts["function"])[0]
+                more = one.get("count", 0) > one.get("quoted", 0)
+                assert ("not read" in line) == ("lines" not in one), line
+                if "lines" in one and not one.get("tear_off") and one.get("quoted"):
+                    assert (f"{one['count']} {word}" in line or f"{word} {one['count']}"
+                            in line) == more, line
+        for x in c.answer(parts, 0, "F")["left"]:
+            assert x["part"] in c.MOST and parts["counts"][x["part"]] > c.MOST[x["part"]]
+    assert "StringBuffer.writeCharCode  (524 bytes, 53 lines, 2 calls)" in said[0x13b760]
+    assert ", takes it as a value)" in said[0x1c3d60]
+    assert " lines, sets field_0x8)" in said[0x13811c]
+    assert " bytes, may set one, not read)" in said[0x20f750]
+    assert "\n  pool_0x838: runtime entry\n  pool_0x840: Type object" in said[0x142680]
+    assert ", not read)" in said[0x1c2428]
+
+
+@pytest.mark.parametrize("lib, va, far", [(CLEAN, 0x1eebac, 0x40),
+                                         (CLEAN_X64, 0x2427cc, 0x40)],
+                         ids=["arm64", "x64"])
+def test_what_may_store_to_a_field_is_read_off_the_code(monkeypatch, lib, va, far):
+    """`this.field_0x8 -= a1` stores at 7 off a tagged pointer."""
+    from jadart import context as c
+    ((cr, parts, image),) = _gathered(monkeypatch, lib, (va,))
+    assert any("this.field_0x8 -= a1" in ln for ln in parts["body"])
+    assert c._may_store(image, cr, {8}) and not c._may_store(image, cr, {far})
 
 
 def test_a_name_in_a_binary_starts_no_line_of_its_own(monkeypatch):
@@ -410,7 +488,7 @@ def test_a_long_function_is_given_as_its_outline(ask):
         body = next(x for x in doc["left"] if x["part"] == "body")
         if doc["form"] == "start":
             assert body["command"].endswith(f" --lines {at}: --outline")
-            rc, out, _err = ask(shlex.split(body["command"])[1:])
+            rc, out, _err = ask(_asked(body["command"], CLEAN))
             assert rc == 0 and re.match(rf" *({at}  |\.\.\. \d+ line)", out), out[:80]
         else:
             assert at == doc["function"]["line"] + doc["function"]["lines"]

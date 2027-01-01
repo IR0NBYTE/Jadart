@@ -107,15 +107,9 @@ def _join(parts: list) -> dict:
     return whole
 
 
-@pytest.mark.parametrize("argv", LINES, ids=lambda a: " ".join([a[0], *a[2:]]))
-def test_the_parts_of_a_document_join_to_the_whole(served, argv):
-    """The same in `-j`: `page.next` is the command for the rest, `page.cut` says which
-    lists are not whole and where each part of one begins, and nothing is given twice or
-    left out."""
-    rc, whole, _err = served.ask([*argv, "-j"])
-    assert rc == 0
-    budget = max(1200, len(whole) // 5)
-    line, parts, sizes, given = [*argv, "-j", "--budget", str(budget)], [], [], 0
+def _joins(served, argv, whole: str, budget: int):
+    """The parts of the `-j` answer to `argv` join to `whole`, each in the budget."""
+    line, parts = [*argv, "-j", "--budget", str(budget)], []
     while line:
         rc, text, _err = served.ask(line)
         assert rc == 0, line
@@ -135,6 +129,34 @@ def test_the_parts_of_a_document_join_to_the_whole(served, argv):
     for f in joined["functions"] if argv[0] == "lift" else ():
         assert f.pop("line") > 1                # only where a part was asked for
     assert joined == json.loads(whole)
+
+
+@pytest.mark.parametrize("argv", LINES, ids=lambda a: " ".join([a[0], *a[2:]]))
+def test_the_parts_of_a_document_join_to_the_whole(served, argv):
+    """The same in `-j`: `page.next` is the command for the rest, `page.cut` says which
+    lists are not whole and where each part of one begins, and nothing is given twice or
+    left out."""
+    rc, whole, _err = served.ask([*argv, "-j"])
+    assert rc == 0
+    _joins(served, argv, whole, max(1200, len(whole) // 5))
+
+
+@pytest.mark.parametrize("budget", [1200, 1500, 1900, 2600])
+def test_the_parts_join_whatever_the_length_of_the_path(served, budget):
+    """The command that goes on holds the path, so its length moves where a part ends.
+    The calls of the first function come after the body of the last, and no part may
+    hold both: `page.cut` has one place for the part of a list."""
+    whole = served.ask(["lift", CLEAN, "markNeedsBuild", "-j"])[1]
+    for n in (1, 24, 49, 77, 103, 150, 220):
+        _joins(served, ["lift", "x" * n + ".so", "markNeedsBuild"], whole, budget)
+    # The lines asked for can cross that place too. Then `next` has the rest of them.
+    last = json.loads(served.ask(["lift", CLEAN, "markNeedsBuild", "-j", "--lines",
+                                  "1:"])[1])["functions"][-1]
+    end = last["line"] + len(last["body"]) - 1
+    doc = json.loads(served.ask(["lift", CLEAN, "markNeedsBuild", "-j", "--lines",
+                                 f"{end - 2}:{end + 9}"])[1])
+    assert doc["page"]["last"] == end and len(doc["functions"]) == 1
+    assert f" --lines {end + 1}:{end + 9}" in doc["page"]["next"]
 
 
 @pytest.mark.parametrize("argv", [["lift", CLEAN, "benchRunAll"], ["behavior", CLEAN],
