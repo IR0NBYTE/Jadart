@@ -68,6 +68,15 @@ recovered, so compare two exports only when the same version made both.
   reads as. An arm64 library of Dart 2.19 or later is lifted with the tables the
   lifter starts with, as before (#778).
 
+### Fixed
+
+- `behavior` said "no call or reference from outside Dart, Flutter and its own libraries"
+  of every category where it had no call graph to look in, as on a machine without
+  capstone. It says that the callers are not known, and the same of who loads a host or
+  a shared object where no code can be read: an x86_64 app with a shared object ended
+  the command with exit code 2 there. With `-j`, `calls`, the counts of callers without
+  a library and `referenced_by` are `null`, not `[]` and `0` (#784).
+
 ## 1.6.0 - 2026-12-30
 
 ### What a script has to change

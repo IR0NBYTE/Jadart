@@ -2295,59 +2295,62 @@ def cmd_behavior(args) -> int:
     arch = getattr(image, "arch", None)
     pool = build_pool_map(fr, arch, image)
     sos = {off: lab for off, lab in pool.items() if _soname_re().search(lab)}
-    refs = pool_xrefs(image, sos) if sos else {}
-    sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
-                "pool_offset": off,
-                "referenced_by": [{"name": qualified(classes.get(cr.pc_offset, ""),
-                                                     names.get(cr.pc_offset, ("",))[0]),
-                                   "library": libs.get(cr.pc_offset, ""),
-                                   "pc_offset": cr.pc_offset,
-                                   "va": va_of(image, cr.pc_offset)}
-                                  for cr in sorted(refs.get(off, ()),
-                                                   key=lambda c: c.pc_offset)]}
-                  for off in sorted(sos)]
 
-    def loaders(off_refs):
+    # Code may be impossible to read here: capstone is an optional extra, and not every
+    # architecture has a decoder. Who loads or calls what is then None, which is printed
+    # as not known. An empty list says that nothing does.
+    load_error = None
+
+    def loads_of(slots):
+        nonlocal load_error
+        try:
+            return pool_xrefs(image, slots) if slots else {}
+        except JadartError as e:
+            load_error = e
+            return None
+
+    def loaders(refs, off):
+        if refs is None:
+            return None
         return [{"name": qualified(classes.get(cr.pc_offset, ""),
                                    names.get(cr.pc_offset, ("",))[0]),
                  "library": libs.get(cr.pc_offset, ""), "pc_offset": cr.pc_offset,
                  "va": va_of(image, cr.pc_offset)}
-                for cr in sorted(off_refs, key=lambda c: c.pc_offset)]
+                for cr in sorted(refs.get(off, ()), key=lambda c: c.pc_offset)]
+
+    refs = loads_of(sos)
+    sonames = [{"library": sos[off][1:-1] if sos[off][:1] == '"' else sos[off],
+                "pool_offset": off, "referenced_by": loaders(refs, off)}
+               for off in sorted(sos)]
 
     # The hosts the snapshot states, with the functions that load each string, or the
     # constant it is in.
     hosts = stated_hosts(fr, pool.held, lambda i: pool_byte_offset(i, arch))
     slots = {h["pool_offset"] for row in hosts for st in row["strings"]
              for h in st["held_by"]}
-    try:
-        loads = pool_xrefs(image, slots) if slots else {}
-    except JadartError as e:
-        # No code is read on this target, so the hosts are listed without their users.
-        loads, host_error = {}, e
-    else:
-        host_error = None
+    loads = loads_of(slots)
     for row in hosts:
         for st in row["strings"]:
             for h in st["held_by"]:
-                h["referenced_by"] = loaders(loads.get(h["pool_offset"], ()))
+                h["referenced_by"] = loaders(loads, h["pool_offset"])
 
     def sites_of(pcs):
         nonlocal graph_error
         if graph_error is not None:
-            return {}
+            return None
         try:
             return call_sites(image, fr, pcs)
         except (MissingDisassembler, UnsupportedArch) as e:
             graph_error = e
-            return {}
+            return None
 
     from .disasm import MissingDisassembler, UnsupportedArch
     doc = report(rows, classes, sites_of, load(), lambda pc: va_of(image, pc), sonames,
                  hosts)
     notes = list(notes)
-    if host_error is not None and hosts:
-        notes.append(f"the hosts are listed without the functions that load them: "
-                     f"{host_error}")
+    if load_error is not None:
+        notes.append(f"the hosts and the shared objects are listed without the functions "
+                     f"that load them: {load_error}")
     if graph_error is not None:
         notes.append(f"no call graph, so no callers are listed: {graph_error}")
     notes += doc.pop("notes")
@@ -2392,11 +2395,13 @@ def cmd_behavior(args) -> int:
                     print(f"      {addr_label(image, r['pc_offset']):<9} {label(r)}")
         for so in sos_here:
             print(f"  {so['library']}" + dim(f"   pool_0x{so['pool_offset']:x}"))
-            for r in so["referenced_by"]:
+            for r in so["referenced_by"] or ():
                 print(f"      {addr_label(image, r['pc_offset']):<9} {label(r)}"
                       + (dim(f"  {r['library']}") if r["library"] else ""))
+            if so["referenced_by"] is None:
+                print(dim("      which functions load the name is not known here"))
         groups = {"app": "app", "package": "other packages", "unknown": "callers"}
-        for call in c["calls"]:
+        for call in c["calls"] or ():
             r = call["callee"]
             print(f"  {heading(label(r))}  {addr_label(image, r['pc_offset'])}")
             last = None
@@ -2411,7 +2416,9 @@ def cmd_behavior(args) -> int:
                         "reference": f"loads a reference at {at}"}[k["kind"]]
                 print(f"      {addr_label(image, k['pc_offset']):<9} {label(k)}  "
                       + dim(f"{k['library']}  {what}"))
-        if not c["calls"]:
+        if c["calls"] is None:
+            print(dim("  who calls them is not known here: there is no call graph"))
+        elif not c["calls"]:
             print(dim("  no call or reference from outside Dart, Flutter and its own "
                       "libraries"))
         if hosts_here:
@@ -2431,10 +2438,13 @@ def cmd_behavior(args) -> int:
                     if h["constant"] is not None:
                         where = f"inside {h['constant']}  {where}"
                     print(f"      {shown}" + dim(where))
-                    for r in h["referenced_by"]:
+                    for r in h["referenced_by"] or ():
                         print(f"        {addr_label(image, r['pc_offset']):<9} {label(r)}"
                               + (dim(f"  {r['library']}") if r["library"] else ""))
-                    if not h["referenced_by"]:
+                    if h["referenced_by"] is None:
+                        print(dim("        which functions load this slot is not known "
+                                  "here"))
+                    elif not h["referenced_by"]:
                         print(dim("        no function loads this slot by itself"))
         if c["callers_without_library"]:
             n, named = c["callers_without_library"], c["callers_without_library_named"]

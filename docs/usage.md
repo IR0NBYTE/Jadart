@@ -372,7 +372,8 @@ call or a load of a reference to the function. The categories are data,
 `jadart/behavior.json`, matched on exact library URIs and class names.
 
 On an obfuscated build most code has no library, so the report says how many functions
-it could not place. It never says a category is absent.
+it could not place. It never says a category is absent. Without capstone it cannot read
+who calls a category and says that this is not known; with `-j`, `calls` is then `null`.
 
 The network part ends with the hosts the snapshot states, each with the strings that
 state it and the functions that load them:

@@ -12,7 +12,7 @@ import threading
 
 import pytest
 
-from helpers import CLEAN, OBF, ROOT, _fresh, _needs_capstone
+from helpers import CLEAN, OBF, ROOT, _capstone_available, _fresh, _needs_capstone
 
 from jadart.mcp import HANDSHAKE, STATELESS, page
 from jadart.mcptools import INSTRUCTIONS, LINES, PROMPTS, Refused, Said, pages
@@ -401,15 +401,19 @@ def test_behavior_is_an_index_and_then_one_category(client):
     at = lines.index("base64   base64 codecs, which also turn stored bytes into keys at "
                      "runtime")
     assert lines[at + 1].startswith("  dart:convert  16 functions  Base64Codec 4, ")
+    # How many call them, or that it is not known where nothing can read the code.
     assert lines[at + 2:at + 4] == [
-        "  called from 1 function of the app's own code: category \"base64\" lists them",
-        ""]
+        "  called from 1 function of the app's own code: category \"base64\" lists them"
+        if _capstone_available() else
+        "  who calls them is not known here: there is no call graph", ""]
     assert "in the libraries of: crypto, storage, clipboard, " in text
-    # a category is its lines of the whole, with the note about what has no name
+    # a category is its lines of the whole, with the notes at the end of it
     text, wrong = client.call("behavior", category="BASE")
-    block, note = _body(text).split("\n\n")
-    assert not wrong and block + "\n\n" in whole and whole.endswith(note + "\n")
-    assert "benchDecodeFlag  package:flubench_corpus/constructs.dart  call at " in block
+    block, notes = _body(text).split("\n\n", 1)
+    assert not wrong and block + "\n\n" in whole and whole.endswith("\n\n" + notes + "\n")
+    assert all(note.startswith("// ") for note in notes.split("\n\n")), notes
+    assert _capstone_available() is (
+        "benchDecodeFlag  package:flubench_corpus/constructs.dart  call at " in block)
     text, wrong = client.call("behavior", category="nope")
     assert wrong and "They are: network, TLS and certificates, crypto" in text
 
