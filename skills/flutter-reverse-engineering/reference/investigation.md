@@ -78,15 +78,22 @@ address for, and read the lines with [reading-output.md](reading-output.md).
   made in** stands there for a method nothing calls by name, such as `build`: the
   framework calls it, and where the object is made is where to read on.
 - **virtual calls that may land here** may, and need not. Where an offset is shared by
-  several names, such a call may be of another function.
+  several names, such a call may be of another function. A line at the top says where
+  there may be more, or where the binary does not say.
 - What does not fit in 8,000 characters is counted at the end, with the command for it.
   Nothing is left out without a word. Give `--budget 16000` for a large function.
 - What you have settled goes into a name and a note at once (`jadart rename`, `jadart
   note`, [SKILL.md](../SKILL.md)). Every later answer has them where the function is
   called, here too: `drain^(t9, ...)`.
 
-For the callers alone, `xrefs $F function NAME`. For the shape of a neighbourhood rather
-than one hop, ask for a graph instead of chaining `xrefs`:
+For the callers alone, `xrefs $F function NAME`. It lists virtual calls apart from direct
+ones, and its brackets say what such a call proves: `one of 48 implementations of build`
+is a call of `build` whose receiver decides, `an offset 2 names share` may be a call of
+something else, and `every one of them lands here` is as good as a direct call. `not known
+which virtual calls may land here` is not "none": quote it as it stands.
+
+For the shape of a neighbourhood rather than one hop, ask for a graph instead of chaining
+`xrefs`:
 
 ```
 jadart xrefs $F function benchRunAll --graph --depth 2 -j   # nodes, edges, kinds
@@ -94,7 +101,8 @@ jadart xrefs $F function benchRunAll --graph --dot | dot -Tsvg > calls.svg
 jadart disasm $F benchRunAll --graph -j                     # the lifter's own blocks
 ```
 
-An edge of kind `virtual` is a call that **may** land there, not one that does.
+An edge of kind `virtual` is a call that **may** land there, not one that does. One of
+kind `shared` may also be a call of a method with another name.
 
 ## A long function: the outline first
 
@@ -138,9 +146,9 @@ $ jadart selectors $F sel_m0xe6c
     0x296acc      116 bytes  _DelayedData@5048458.perform  dart:async  for 1 class
     ...
 // 840 classes have a function at this offset; 94 of them run one listed here
-// 488 run one that fits another offset, so it is most likely not this call's
-// 258 run one nothing explains ...
-// 141 calls in 107 functions go through it; `jadart xrefs FILE function sel_m0xe6c` lists them
+// 515 run one that fits another offset, so it is most likely not this call's
+// 231 run one nothing explains ...
+// 142 calls in 108 functions go through it; `jadart xrefs FILE function sel_m0xe6c` lists them
 ```
 
 Read it as three buckets. **Listed** functions fit this offset and are reachable; this is
@@ -185,9 +193,10 @@ address           size  calls    in   vin  name
 ...
 ```
 
-`in` is direct callers, `vin` virtual call sites that could reach it. `-s callers` sorts
-by how heavily a function is called (stubs and hot helpers rise to the top); `-s size`,
-`-s name`, `-s addr` also. `-l URL` groups by library, `-v` adds the owning library,
-`--named`/`--anonymous`/`--called`/`--virtual` filter. On an obfuscated build, finding a
-function by what it *does* rather than its name is `functions --uses`; see
-[obfuscated.md](obfuscated.md).
+`in` is direct callers, `vin` the functions with a virtual call that may land on it: `-`
+is none, `2+` two and maybe more, `?` not known, as for most of an obfuscated build.
+`-s callers` sorts by how heavily a function is called (stubs and hot helpers rise to the
+top); `-s size`, `-s name`, `-s addr` also. `-l URL` groups by library, `-v` adds the
+owning library, `--named`/`--anonymous`/`--called`/`--virtual` filter. On an obfuscated
+build, finding a function by what it *does* rather than its name is `functions --uses`;
+see [obfuscated.md](obfuscated.md).

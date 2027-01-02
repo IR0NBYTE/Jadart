@@ -100,11 +100,11 @@ recovered, so compare two exports only when the same version made both.
   piece of work, and the export waited for the process that had the longest one. An
   app's own 958 KB of code with one class of 244 KB take 2.8 s on 16 CPUs and 2.3 s on
   32 where they took 3.0, by the times of their runs replayed (#778).
-- `functions`, `xrefs function` and `xrefs --graph` build the call graph of a large
-  app in less time, the same graph. Naming the functions a call through the dispatch
-  table can reach took a third of it, a look at every class for every selector called:
-  0.57 s where it took 1.43 s on an app of 9.6 MB, and `functions -n 5` there takes
-  4.0 s where it took 4.9 (#780).
+- `functions`, `xrefs function`, `xrefs --graph`, `behavior` and `context` answer sooner
+  the first time they are asked about a large app. The calls through the dispatch table
+  are read off the words of an arm64 library, where the code was decoded for them, and
+  only the functions that are asked about are looked for in the table. `functions -n 5`
+  takes about 3 s on an app of 9.6 MB where it took 4.9 (#780, #794).
 - Tier 3 lifts a whole binary with about 5% less CPU time, and the text is the same byte
   for byte. The rows after a call are decoded as they are read, a word printed before is
   not handed to capstone again, a register or an operand is looked up where it was
@@ -127,6 +127,20 @@ recovered, so compare two exports only when the same version made both.
 
 ### Fixed
 
+- `xrefs FILE function`, its graph, `functions`, `behavior` and `context` name the calls
+  through the dispatch table that can land on a method. They went by the name that most
+  cells at an offset of the table have, and most of those are of other methods: a
+  widget's `build` had 313 virtual callers where one call can run it, and the 613 calls
+  of `==` were given to functions named `skip`. A call at an offset that two names share
+  is listed as shared, with the names. Where the binary does not say, no number is made
+  up: `functions` prints `?`, or `2+` for two and maybe more, and `xrefs` says `not known
+  which virtual calls may land here`, with how many can at the most. An x86_64 build has
+  virtual callers too. With `-j`, `virtual_callers` and `overloads` can be `null`, and
+  `virtual_callers_shared`, `virtual_callers_complete` and the `selectors` of a function
+  are new (#794).
+- `lift FILE -- --` says that no function is named `--`, as on a newer Python. It ended in
+  an internal error before Python 3.12.5. A name of thousands of parts is turned down at
+  once, where it took 15 s (#794).
 - `classes -l URL` lists the classes of the libraries that match and no others. It
   listed each class that has the name of one of them too, and as every library has a
   `::`, an app's own came with the top-level functions of all the rest (#792).

@@ -81,6 +81,10 @@ selector (`sel_0x4def`), a static field (`THR.field_0x78.field_0xad1`) and a poo
 `jadart note $G "class zv" "..."`, which stands at its head in `decompile` and `export`.
 Name what you have shown and nothing else: [SKILL.md](../SKILL.md) has the rules.
 
+What calls a method through the dispatch table is mostly lost with the names. `vin` is `?`
+then, and `xrefs` says `not known which virtual calls may land here`, with how many can at
+the most. Neither means that nothing calls it.
+
 Behaviour-level categories (`behavior`) are weak here, because most code has no library:
 the report says how many functions it could not place. Lead with `strings`,
 `functions --uses` and `constants` instead.

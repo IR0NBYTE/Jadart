@@ -441,22 +441,6 @@ def test_a_shared_offset_is_said_to_be_one():
     assert c._some(["a", "b"], 2) == c._some(["a", "b"], 5, 2) == "a, b"
 
 
-def test_a_session_finds_the_virtual_callers_a_command_finds(monkeypatch):
-    """A command reads the functions that can hold the number of a selector, and a
-    session has the whole graph, which stops at MAX_INSNS of a long function."""
-    from jadart import keep
-    from jadart.callgraph import callers_by_immediate, callers_through
-    from jadart.disasm import MAX_INSNS, load_instructions
-    _needs_capstone()
-    monkeypatch.setattr(keep, "_live", None)
-    image, fr, _hdr = load_instructions(CLEAN)
-    every = callers_by_immediate(image, fr)
-    assert len(every) > 300 and callers_through(image, fr, set(every)) == every
-    long = {cr.pc_offset for cr in image.all_ranges if cr.size > 4 * MAX_INSNS}
-    assert long & set().union(*every.values())
-    assert callers_through(image, fr, ()) == {}
-
-
 def _gathered(monkeypatch, lib, vas) -> list:
     """(the range, what `gather` has of it) for each address, in this process."""
     from jadart import context as c, keep

@@ -192,8 +192,10 @@ stable nor a beta tag. Such a build is refused until someone identifies it.
 - A name is attached to a field only where the class of the object is stated in the
   binary. Guessing the class from the offset is not done.
 - `--obfuscate` removes the app's names and the library names. Strings, constants,
-  structure and the call graph are unchanged. On an obfuscated build virtual calls get
-  almost no names, because naming a selector needs class names to agree on it.
+  structure and the direct calls are unchanged. On an obfuscated build virtual calls get
+  almost no names, because naming a selector needs class names to agree on it. Which
+  virtual calls may land on a function is not known there for most of them. The output
+  says so, with how many calls can at the most.
 - A default release build moves names into the ELF symbol table
   (`dwarf_stack_traces_mode`). Jadart reads them from a library that still has its symbol
   table; a stripped one has lost them.

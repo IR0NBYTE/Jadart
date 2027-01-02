@@ -1484,8 +1484,7 @@ def test_a_selector_offset_past_sixteen_bits_is_read_from_its_two_halves():
     `mov` and a `movk`. Such a call printed as `dispatch(...)`, thousands of them in an
     app of 18 MB, and no command counted them as calls of their selector (#745). A `movk`
     on its own, or of another shape, still names nothing."""
-    from jadart.callgraph import _dispatch_values
-    from jadart.disasm import A64Words
+    from jadart.callgraph import _a64_index
 
     def call(*mid):
         return _lift_rows(_dispatch_rows(*mid))
@@ -1501,11 +1500,10 @@ def test_a_selector_offset_past_sixteen_bits_is_read_from_its_two_halves():
                 (lo, ("movk", "x17, x1, lsl #16"), add),
                 (lo, ("movk", "w17, #1, lsl #32"), add)):
         assert call(*mid)[-2:] == declined, mid
-    # movz x17, #0x7d82; movk x17, #1, lsl #16, and the first with a movk of x16
-    words = lambda *ws: A64Words(b"".join(w.to_bytes(4, "little") for w in ws))
-    got = _dispatch_values(words(0xd28fb051, 0xf2a00031), 0, 2)
-    assert {0x7d82, 0x17d82, -0x17d82} <= got
-    assert 0x17d82 not in _dispatch_values(words(0xd28fb051, 0xf2a00030), 0, 2)
+    # The call graph reads it off the words: movz x17, #0x7d82; movk x17, #1, lsl #16;
+    # add x30, x0, x17, and the same with a movk of x16.
+    assert _a64_index((0xd28fb051, 0xf2a00031, 0x8b11001e), 0, 3) == 0x17d82
+    assert _a64_index((0xd28fb051, 0xf2a00030, 0x8b11001e), 0, 3) is None
 
 
 #: The rows that end a dispatch call once the row is in x30.

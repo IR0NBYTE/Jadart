@@ -502,8 +502,7 @@ def gather(image, fr, hdr, cr, name, sigs=None, given=None) -> dict:
     stubs = {c: {p for p, site in t.allocs.by_pc.items() if site.class_ref == c}
              for c in {ref, shown} - {None}}
     try:
-        idx = _graph(image, fr, {p: m.name for p, m in t.matched.items()}
-                     if t.matched else None, {pc}.union(twins, *stubs.values()))
+        idx = _graph(image, fr, {pc}.union(twins, *stubs.values()))
     except (MissingDisassembler, UnsupportedArch) as e:
         idx = None
         out["notes"].append(f"no call graph, so no callers: {e}")
@@ -516,13 +515,14 @@ def gather(image, fr, hdr, cr, name, sigs=None, given=None) -> dict:
         and not out["callers"] and not out["made_in"]) else []
     out["instance"] = {"class": t.layout.class_name.get(of, ""),
                        "widget": shown is not None}
-    out["virtual_callers"] = _virtual_callers(t, mine, idx, counts)
+    out["virtual_callers"], open_ = _virtual_callers(t, mine, idx, counts)
+    out["notes"] += open_
     out["closures"] = _closures(t, mine, rows, body, counts)
     out["callees"], out["type_checks"] = _callees(t, mine, body, counts)
     out["fields"], out["setters"] = _fields(
         t, cr, body, idx, stubs.get(ref, ()),
         {one["pc_offset"] for one in out["makers"][:_FULL_MAKERS]}, counts)
-    out["virtual"] = _virtual(t, mine, cr, counts)
+    out["virtual"] = _virtual(t, mine, idx, counts)
     # A closure is part of the source of the function, so its constants are too.
     held = [t.other(one["pc_offset"]) for one in out["closures"]
             if "body" in one and "tear_off" not in one]
@@ -713,33 +713,29 @@ def _constants_of(t: Tables, ref: int) -> list:
             if kind == "ref" and v in made and of(v) == cid]
 
 
-def _virtual_callers(t: Tables, mine: dict, idx, counts: dict) -> list:
-    """The selectors a call may reach this function by, which is where `selectors` lists
-    it, each with the functions that call through it: the nearest by name (`callers`),
-    and how many there are (`count`) and are of its own package (`near`). `names` is how
-    many names of functions fit the offset of the selector. Where that is more than one
-    the call may be of another function, and the reader is told so.
-
-    The virtual callers of the call graph are not used. It gives an offset to the most
-    common name of all the rows there, and most of those are another offset's."""
-    from .callgraph import callers_through
-    from .dispatch import offsets_of, spelled
-    fits = offsets_of(t.image, t.fr, t.hdr).get(mine["pc_offset"], {})
-    asked = sorted(fits, key=lambda imm: (fits[imm], imm))[:MOST["virtual_callers"]]
-    found = callers_through(t.image, t.fr, asked) if idx is not None else {}
+def _virtual_callers(t: Tables, mine: dict, idx, counts: dict) -> tuple:
+    """(the selectors a call may reach this function by, what that leaves open). They are
+    the ones `xrefs` lists, each with the functions that call through it: the nearest by
+    name (`callers`), and how many there are (`count`) and are of its own package
+    (`near`). `names` is how many names of functions fit the offset of the selector.
+    Where that is more than one the call may be of another function, and the reader is
+    told so."""
+    from .callgraph import callers_in
+    from .dispatch import spelled
+    if idx is None:
+        return [], []
+    found = callers_in(t.image, t.fr, idx, [mine["pc_offset"]])[mine["pc_offset"]]
+    counts["virtual_callers"] = len(found.virtual)
     out = []
-    for imm in asked:
-        if imm not in found:                    # nothing calls through it
-            continue
-        pcs = _nearest(t, mine, found[imm])
+    for one in found.virtual[:MOST["virtual_callers"]]:
+        pcs = _nearest(t, mine, one.sites)
         near = sum(t.rank(mine, p) <= 1 for p in pcs)
-        out.append({"selector": t.selectors.get(imm) or spelled(imm),
-                    "spelled": spelled(imm), **t.gave_word(spelled(imm)),
-                    "names": fits[imm], "count": len(pcs),
+        out.append({"selector": t.selectors.get(one.imm) or spelled(one.imm),
+                    "spelled": spelled(one.imm), **t.gave_word(spelled(one.imm)),
+                    "names": len(one.names) if one.shared else 1, "count": len(pcs),
                     "near": near,
                     "callers": [t.who(p) for p in pcs[:min(near, _NEAR) or _FAR]]})
-    counts["virtual_callers"] = len(out) + len(fits) - len(asked)
-    return out
+    return out, found.unsaid()
 
 
 def _closures(t: Tables, mine: dict, rows, body, counts: dict) -> list:
@@ -810,14 +806,13 @@ def _callees(t: Tables, mine: dict, body, counts: dict) -> tuple:
     return out, checks[:MOST["type_checks"]]
 
 
-def _virtual(t: Tables, mine: dict, cr, counts: dict) -> list:
+def _virtual(t: Tables, mine: dict, idx, counts: dict) -> list:
     """The selectors this function calls through that a reader needs a word about: one
     with no name, and one that may reach a few functions of its own package. The rest is
     counted: `==` may reach any."""
-    from .callgraph import table_calls
     from .dispatch import landings, spelled
     sites: dict = {}
-    for imm in table_calls(t.image, cr).values():
+    for _at, imm in idx.sites.get(mine["pc_offset"], ()) if idx is not None else ():
         sites[imm] = sites.get(imm, 0) + 1
     names, out = None, []
     for one in (landings(t.image, t.fr, t.hdr, sorted(sites)) or ()) if sites else ():

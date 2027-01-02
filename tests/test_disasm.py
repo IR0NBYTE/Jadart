@@ -582,7 +582,7 @@ def test_the_word_reader_finds_what_a_full_scan_finds():
     every = struct.unpack_from(f"<{len(image.text) // 4}I", image.text)
     want = [i for i, w in enumerate(every)
             if (w & 0xFC000000) == 0x94000000 or (w >> 24) == 0xD6
-            or ((w >> 5) & 31) in (21, 27)]
+            or ((w >> 5) & 31) == 27]
     assert list(words.candidates) == want
     assert list(words.words) == list(every)
 

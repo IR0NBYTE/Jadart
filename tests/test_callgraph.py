@@ -3,11 +3,12 @@ import os
 import re
 import unittest
 
+import pytest
+
 from helpers import (
-    CLEAN_X64,
-    _A32_ANCHOR, CLEAN, CORPUS, FLUFFYCHAT, _LEAF_425, OBF, _capstone_available, _fresh,
-    _graph_cli, _graph_json, _needs_capstone, _parse_dot, _rows_noted_425, _Served, _skip,
-    _word_image, _x64_fixture,
+    _A32_ANCHOR, CLEAN, CLEAN_X64, CORPUS, FLUFFYCHAT, _LEAF_425, OBF,
+    _capstone_available, _fresh, _graph_cli, _graph_json, _needs_capstone, _parse_dot,
+    _rows_noted_425, _Served, _skip, _word_image, _x64_fixture,
 )
 
 
@@ -676,33 +677,48 @@ def test_call_graph_finds_a_known_caller():
     names = function_name_by_pc(image, fr)
     pcs = [pc for pc, nm in names.items() if nm == "benchWithdraw"]
     assert pcs, "benchWithdraw not recovered"
-    found = callers_of(image, fr, pcs)
-    callers = {names.get(c.pc_offset, "")
-               for r in found.values() for c in r["direct"]}
+    found, _notes = callers_of(image, fr, pcs)
+    callers = {names.get(c, "")
+               for r in found.values() for c in r.direct}
     assert "benchRunAll" in callers, f"callers were {sorted(callers)}"
 
 
-def test_virtual_targets_are_filtered_by_the_defining_name():
-    """`k = cid + selector_offset` is a PACKING: two (class, selector) pairs legitimately
-    share a row, so walking every class id at one offset returns real implementations
-    mixed with unrelated collisions. Unfiltered, the median selector came back with 370
-    targets, which is nonsense for a method a few dozen classes override. Every real
-    implementation carries the same method name, so the modal name is the selector."""
-    if not _capstone_available():
-        _skip("  SKIP test_virtual_targets_are_filtered_by_the_defining_name (no capstone)")
+def test_a_virtual_call_is_of_no_selector_of_another_offset():
+    """`k = cid + selector_offset` is a PACKING, and most cells at one offset are the
+    other selectors'. The graph took the most common name among them for the selector, and
+    a name that thousands of classes have won at offsets that are not its own: of 331
+    offsets 304 got no function that can be there. Of the clean fixture's own source: the
+    only call of a widget's `build` is the one StatefulElement or StatelessElement makes,
+    and `benchCheckSecret` walks a string's runes with an iterator and a `skip`."""
+    _needs_capstone()
+    from jadart.callgraph import build_index, range_names, range_classes
     from jadart.disasm import load_instructions
-    from jadart.callgraph import build_index
     image, fr, _ = load_instructions(CLEAN)
     idx = build_index(image, fr)
-    assert idx.sel_targets, "no selector resolved to any target"
-    sizes = sorted(len(v) for v in idx.sel_targets.values())
-    median = sizes[len(sizes) // 2]
-    assert median <= 20, (
-        f"median {median} targets per selector: the collision filter is not working")
-    assert sizes[-1] < len(image.all_ranges) // 8, f"largest set is {sizes[-1]}"
-    # A selector every implementation of which is one function resolves a virtual site
-    # as precisely as a direct call, and those must exist in a real program.
-    assert any(n == 1 for n in sizes), "no selector resolved to a single target"
+    names = {pc: nm for pc, (nm, _o) in range_names(image, fr).items()}
+    cls = range_classes(image, fr)
+    builds = [pc for pc, nm in names.items() if nm == "build"
+              and cls.get(pc, "").endswith("State@310063981")]
+    (found,) = idx.virtual_callers(builds).values()
+    (callers,) = found.values()
+    assert [(cls[pc], names[pc]) for pc in callers] == [("StatefulElement", "build")]
+    # Every function at an offset with one name has it, and the sets are not the 370
+    # functions of a walk over every class.
+    sizes = sorted(len(pcs) for imm, pcs in idx.sel_targets.items()
+                   if len(idx.sel_names[imm]) == 1)
+    assert len(sizes) > 200 and sizes[len(sizes) // 2] <= 20 and sizes[0] == 1, sizes
+    assert all(set(idx.sel_names[imm]) <= {names[pc] for pc in pcs} | {
+        nm for pc in pcs for nm in _every_name(image, fr, pc)}
+        for imm, pcs in idx.sel_targets.items())
+
+
+def _every_name(image, fr, pc) -> set:
+    """The name of each function whose code is at `pc`."""
+    return {fr.names.get(nr, "") for ref, nr, _ow, _kt in fr.functions
+            if image.code_ranges.get(ref) is not None
+            and image.code_ranges[ref].pc_offset == pc
+            or fr.func_code_index.get(ref, 0)
+            and image.pcs[fr.func_code_index[ref] - 1] == pc}
 
 
 def test_virtual_edges_stay_separate_from_direct_ones():
@@ -714,16 +730,26 @@ def test_virtual_edges_stay_separate_from_direct_ones():
     from jadart.callgraph import build_index
     image, fr, _ = load_instructions(CLEAN)
     idx = build_index(image, fr)
-    direct = {(s, t) for s, ts in idx.callees.items() for t in ts}
-    virtual = {(s, t) for s, ts in idx.may_call.items() for t in ts}
+    virtual = {(s, t) for s, ss in idx.sites.items() for at, imm in ss
+               for t in idx.targets(at, imm)}
     assert virtual, "no virtual edges resolved at all"
     # the two views of the virtual relation must agree, as with the direct one
-    back = {(s, t) for t, ss in idx.may_be_called_by.items() for s in ss}
+    pcs = [cr.pc_offset for cr in image.all_ranges]
+    back = {(s, t) for t, by in idx.virtual_callers(pcs).items()
+            for callers in by.values() for s in callers}
     assert virtual == back, f"{len(virtual ^ back)} virtual edges appear on one side only"
-    assert direct is not virtual
-    # every blr is accounted for: attributed to a selector, or counted as opaque
-    assert idx.virtual_sites + idx.opaque_sites == sum(idx.indirect.values())
-    assert idx.opaque_sites >= 0
+    counts = idx.caller_counts()
+    assert {t for _s, t in virtual} == set(counts)
+    assert sum(a + b for a, b in counts.values()) == len(virtual)
+    # a direct edge is never one because of a virtual call
+    plain = build_index(image, fr, virtual=False)
+    assert (idx.callees, idx.callers, idx.pool) == (plain.callees, plain.callers,
+                                                    plain.pool) and not plain.sites
+    # every blr is accounted for: attributed to a selector, or counted as opaque. The
+    # calls of a function past its 4,000th instruction are in no count of `indirect`.
+    counted = sum(at - s < 4 * 4000 for s, ss in idx.sites.items() for at, _imm in ss)
+    assert counted + idx.opaque_sites == sum(idx.indirect.values())
+    assert idx.virtual_sites - counted == 39 and idx.opaque_sites > 1000
 
 
 def test_one_name_builds_only_its_part_of_the_call_graph():
@@ -768,16 +794,17 @@ def test_one_name_builds_only_its_part_of_the_call_graph():
         assert rc == 0 and len(built) == 1, (rc, len(built))
         return json.loads(out.getvalue()), built[0], decoded[0]
 
-    _doc, _idx, all_decodes = run("functions", CLEAN, "-n", "1")
+    _doc, whole_idx, all_decodes = run("functions", CLEAN, "-n", "1")
     for argv in (("functions", CLEAN, "-f", "benchWithdraw"),
                  ("xrefs", CLEAN, "function", "benchWithdraw")):
         doc, idx, decodes = run(*argv)
         edges = ([(s, t) for t, ss in idx.callers.items() for s in ss]
-                 + [(s, t) for s, ts in idx.callees.items() for t in ts]
-                 + [(s, t) for t, ss in idx.may_be_called_by.items() for s in ss])
+                 + [(s, t) for s, ts in idx.callees.items() for t in ts])
         assert edges and all(pc in e for e in edges), (
             f"{argv[0]}: {sum(pc not in e for e in edges)} of {len(edges)} edges in the "
             f"index do not touch benchWithdraw")
+        # benchWithdraw is static: no offset of the table is looked up for it.
+        assert not idx.sel_targets and len(whole_idx.sel_targets) > 300
         assert decodes < all_decodes, (argv[0], decodes, all_decodes)
         if argv[0] == "functions":
             (row,) = doc["functions"]
@@ -788,83 +815,6 @@ def test_one_name_builds_only_its_part_of_the_call_graph():
         else:
             (fn,) = doc["functions"]
             assert len(fn["called_by"]) == whole.callers, fn
-
-
-def _vote_cell_by_cell(image, ctx, offsets, extra_names=None):
-    """selector_targets as it is defined: every class id's cell at each offset, the
-    most common method name among them, no winner on a tie."""
-    from collections import Counter
-    from jadart.dispatch import ORIGIN_ELEMENT_ARM64
-    entries, slot_name, cids, _cidset, _rows = ctx
-    out = {}
-    for off in offsets:
-        cand = []
-        for cid in cids:
-            k = cid + off + ORIGIN_ELEMENT_ARM64
-            ci = entries[k] if 0 <= k < len(entries) else None
-            if ci is not None and 0 < ci <= len(image.pcs):
-                pc = image.pcs[ci - 1]
-                nm = slot_name.get(ci - 1) or ""
-                if not nm and extra_names:
-                    nm = extra_names.get(pc, "").rsplit(".", 1)[-1]
-                cand.append((pc, nm))
-        named = Counter(nm for _pc, nm in cand if nm).most_common(2)
-        if named and (len(named) == 1 or named[0][1] != named[1][1]):
-            out[off] = {pc for pc, nm in cand if nm == named[0][0]}
-    return out
-
-
-def test_the_selector_vote_reads_a_cell_of_the_table_once(monkeypatch):
-    # The call graph votes at every offset its sites use, and each vote runs over every
-    # class id: read cell by cell that was a third of the graph's time (1.4 s of 4.4 on
-    # an app of 9.6 MB). The vote of a cell is now read once for all the offsets, and an
-    # offset's candidates are slices of that list. The answers are those of the vote as
-    # it is defined, for many offsets and for a few, with names from signatures, with
-    # `reach`, and however the class ids are cut into stretches.
-    from jadart import callgraph
-    from jadart.disasm import load_instructions
-
-    class Counted(dict):
-        asked = 0
-
-        def get(self, key, default=None):
-            Counted.asked += 1
-            return dict.get(self, key, default)
-
-    for lib in (CLEAN, OBF):
-        image, fr, _hdr = load_instructions(lib)
-        ctx = callgraph._selector_ctx(image, fr)
-        entries, slot_name, cids, cidset, rows = ctx
-        assert rows is None and len(cids) > 2000 and len(entries) > 20000
-        extra = {pc: f"Some.m{pc % 5}" for pc in image.pcs[::3]}
-        # Offsets on both sides of the table's ends, where a slice is cut short.
-        many = list(range(-cids[-1] - 40, -cids[-1] + 40)) + list(range(-300, 1500, 3)) \
-            + list(range(len(entries) - cids[0] - 40, len(entries) - cids[0] + 40))
-        want = _vote_cell_by_cell(image, ctx, many)
-        assert len(want) > 150, len(want)
-        for stretch in (16, 0, 1 << 30):
-            monkeypatch.setattr(callgraph, "_STRETCH", stretch, raising=False)
-            got = callgraph.selector_targets(image, fr, many)
-            assert got == want and list(got) == list(want), stretch
-        monkeypatch.undo()
-        few = many[150:153]
-        assert callgraph.selector_targets(image, fr, few) == {
-            off: want[off] for off in few if off in want}
-        assert callgraph.selector_targets(image, fr, iter(many)) == want
-        assert callgraph.selector_targets(image, fr, many, extra) == \
-            _vote_cell_by_cell(image, ctx, many, extra)
-        # Three functions that are their selector's only one: few rows hold them.
-        reach = set().union(*[pcs for pcs in want.values() if len(pcs) == 1][:3])
-        narrowed = callgraph.selector_targets(image, fr, many, reach=reach)
-        assert narrowed and (lib == OBF or len(narrowed) < len(want))
-        assert all(want[off] == pcs for off, pcs in narrowed.items())
-        assert {off for off, pcs in want.items() if pcs & reach} <= set(narrowed)
-        # And the count: a name is asked for once for each function, not once for each
-        # class id at each offset.
-        Counted.asked = 0
-        counted = (entries, Counted(slot_name), cids, cidset, rows)
-        assert callgraph.selector_targets(image, fr, many, ctx=counted) == want
-        assert 0 < Counted.asked <= len(image.pcs), (Counted.asked, len(many) * len(cids))
 
 
 def test_xrefs_names_each_reference_the_way_functions_does():
@@ -926,8 +876,9 @@ def test_the_call_graph_read_off_words_is_the_one_the_full_decode_builds():
     # build_index decodes only the ranges that need operand text and reads every other
     # `bl` straight off the instruction words. That is only worth having if the graph is
     # the same one, so every field of the index, in order, is compared against the full
-    # sweep it replaced, with and without virtual sites. Making A64Words return nothing
-    # is how the full sweep is asked for: it is the path any non-arm64 image takes.
+    # sweep it replaced. Making A64Words return nothing is how the full sweep is asked
+    # for: it is the path any non-arm64 image takes. The calls through the dispatch table
+    # are compared with the rows in the tests below.
     _needs_capstone()
     from jadart import callgraph
     from jadart.disasm import load_instructions
@@ -935,20 +886,306 @@ def test_the_call_graph_read_off_words_is_the_one_the_full_decode_builds():
         if not os.path.exists(path):
             raise unittest.SkipTest(f"no fixture at {path}")
         image, fr, _hdr = load_instructions(path)
-        for virtual in (True, False):
-            fast = callgraph.build_index(image, fr, virtual=virtual)
-            real = callgraph.A64Words
-            callgraph.A64Words = lambda text: None
-            try:
-                full = callgraph.build_index(image, fr, virtual=virtual)
-            finally:
-                callgraph.A64Words = real
-            for name in vars(full):
-                a, b = getattr(fast, name), getattr(full, name)
-                if isinstance(a, dict):
-                    a, b = list(a.items()), list(b.items())
-                label = "obf" if path == OBF else "clean"
-                assert a == b, f"{label} virtual={virtual}: {name} differs"
+        fast = callgraph.build_index(image, fr, virtual=False)
+        real = callgraph.A64Words
+        callgraph.A64Words = lambda text: None
+        try:
+            full = callgraph.build_index(image, fr, virtual=False)
+        finally:
+            callgraph.A64Words = real
+        for name in vars(full):
+            a, b = getattr(fast, name), getattr(full, name)
+            if isinstance(a, dict):
+                a, b = list(a.items()), list(b.items())
+            label = "obf" if path == OBF else "clean"
+            assert a == b, f"{label}: {name} differs"
+
+
+def _table_call(*index, cid=0, load=0xF8600000 | 30 << 16 | 0x7800 | 21 << 5 | 30):
+    """An arm64 call through the dispatch table as words, with `index` making the index
+    in x30 out of the class id in x`cid`: ldur x1, [x2, #-1]; ubfx x<cid>, x1, #12, #20;
+    <index>; ldr x30, [x21, x30, lsl #3]; blr x30; ret."""
+    return [0xF8400000 | 0x1FF << 12 | 2 << 5 | 1,
+            0xD3400000 | 12 << 16 | 31 << 10 | 1 << 5 | cid, *index, load,
+            0xD63F03C0, 0xD65F03C0]
+
+
+def test_a_virtual_call_is_read_off_its_words_as_off_its_rows():
+    """A call through the dispatch table is read off the few words it is made of, and
+    decoded only where they are not as the compiler writes them. Each way the lifter
+    takes an offset is crafted here: an `add` or `sub` of an immediate, shifted or not,
+    and of a register a `movz`, a `movn`, an `orr` of a logical immediate or one of them
+    and a `movk` set, at both widths, and with the class id in x0 or in another
+    register. What no row gives an offset for is in no list and is said to be missing."""
+    _needs_capstone()
+    from helpers import _image_of
+    from jadart.callgraph import _a64_calls, a64_words
+    from jadart.disasm import disassemble_range
+    from jadart.expr import detect_dispatch
+
+    def ways(cid):
+        add, sub = (base | 17 << 16 | cid << 5 | 30 for base in (0x8B000000, 0xCB000000))
+
+        def imm(base, shift, v):
+            return base | shift << 22 | v << 10 | cid << 5 | 30
+        return {
+            0x123: [imm(0x91000000, 0, 0x123)], -7: [imm(0xD1000000, 0, 7)],
+            0x2000: [imm(0x91000000, 1, 2)], -0x1000: [imm(0xD1000000, 1, 1)],
+            0x30000: [0xD2800000 | 1 << 21 | 3 << 5 | 17, add],             # movz x17
+            -0x4D2: [0x52800000 | 0x4D2 << 5 | 17, sub],                    # movz w17
+            -6: [0x92800000 | 5 << 5 | 17, add],                            # movn x17
+            0x17D82: [0xD28FB051, 0xF2A00031, add],                         # movz, movk
+            -0x10235: [0x92800000 | 0x234 << 5 | 17, 0xF2BFFFD1, add],      # movn, movk
+            0xF0000000F: [0xB2000000 | 3 << 10 | 31 << 5 | 17, add],        # orr x17
+            0: [0xAA0003FE | cid << 16],                                    # mov x30
+            None: [0x8B000000 | 17 << 16 | 2 << 10 | cid << 5 | 30]}        # lsl #2
+    for cid in (0, 1):
+        for want, index in ways(cid).items():
+            image, cr = _image_of(_table_call(*index, cid=cid))
+            rows = detect_dispatch(disassemble_range(image, cr))
+            at = 4 * (len(index) + 3)
+            bad: list = []
+            assert [off for _r, off in rows.values()] == [want] and not bad, (cid, want)
+            assert _a64_calls(image, a64_words(image.text), bad) == {
+                0: [(at, want, None)]}, (cid, want)
+    # A load off the table that makes no call the rows show: ldr x3, [x21, x30, lsl #3].
+    words = _table_call(0x9100141E, load=0xF8600000 | 30 << 16 | 0x7800 | 21 << 5 | 3)
+    image, _cr = _image_of(words)
+    assert _a64_calls(image, a64_words(image.text), []) == {0: [(12, None, None)]}
+    # The same bytes across two instructions, as the numbers of a `movk` can be, are none.
+    image, _cr = _image_of([0xF2BE0011, 0xD503201F, 0x7ABEAAAA, 0xD503F87E])
+    assert _a64_calls(image, a64_words(image.text), []) == {}
+
+
+def test_every_virtual_call_of_the_fixtures_is_the_one_its_rows_make():
+    """The calls the graph has are all the ones the lifter reads in the rows, with the
+    offsets it reads. The lifter reads none for a call whose class id it does not see
+    loaded from an object: of each fixture the two calls that state it as a number."""
+    _needs_capstone()
+    from jadart.callgraph import build_index
+    from jadart.disasm import disassemble_range, load_instructions
+    from jadart.expr import arm64_release, detect_dispatch
+    for lib in (CLEAN, OBF):
+        image, fr, _hdr = load_instructions(lib)
+        idx = build_index(image, fr)
+        rows, blind = {}, set()
+        with arm64_release(image):
+            for cr in image.all_ranges:
+                if cr.pc_offset in idx.sites:
+                    got = detect_dispatch(disassemble_range(image, cr, cr.size))
+                    rows[cr.pc_offset] = {at: off for at, (_r, off) in got.items()}
+        for pc, sites in idx.sites.items():
+            sites = dict(sites)
+            assert sites.keys() == rows[pc].keys(), hex(pc)
+            for at, off in rows[pc].items():
+                assert off in (sites[at], None), (hex(at), off, sites[at])
+                if off is None:
+                    blind.add(at)
+        assert blind == set(idx.fixed) and len(blind) == 2 and not idx.unread, lib
+
+
+@pytest.mark.parametrize("lib, growable, length, element", [
+    (CLEAN, 0x29a8ec, 0x2c38b4, 0x2806d4), (CLEAN_X64, 0x1c76bc, 0x281d74, 0x2605e0)],
+    ids=["arm64", "x64"])
+def test_a_virtual_call_that_states_the_class_lands_on_one_function(
+        lib, growable, length, element):
+    """_HashSet.addAll has tested that what it is given is a growable list, and calls
+    `length` and `elementAt` of it with the class id as a number. Each of the two lands on
+    that class's function. They were in no list: the class id comes out of no object."""
+    _needs_capstone()
+    from jadart.callgraph import build_index, call_sites, callers_of
+    from jadart.disasm import load_instructions
+    image, fr, _hdr = load_instructions(lib)
+    caller, *to = (va - image.anchor_va for va in (growable, length, element))
+    idx = build_index(image, fr)
+    assert sorted(idx.fixed.values()) == sorted(to)
+    here = dict(idx.sites[caller])
+    for pc in to:
+        ((at, _pc),) = [(at, t) for at, t in idx.fixed.items() if t == pc]
+        found = callers_of(image, fr, [pc])[0][pc].virtual
+        assert found[0].sure and found[0].sites == {caller: [at]}
+        # The calls at the same offset that do not state a class are not sure.
+        assert [t.sure for t in found].count(True) == 1 < len(found)
+        assert found[0].imm == here[at] and at not in {
+            a for t in found[1:] for ats in t.sites.values() for a in ats}
+        assert call_sites(image, fr, {pc})[pc]["virtual"] == [(caller, at)]
+    # No other function at the offset is called there.
+    for at, imm in idx.sites[caller]:
+        others = idx.sel_targets[imm] - {idx.fixed.get(at)}
+        for pc in sorted(others)[:5] if at in idx.fixed else ():
+            (ats,) = [ats for ats in [idx.virtual_callers([pc])[pc].get(imm, {}).get(
+                caller, [])]]
+            assert at not in ats
+
+
+def test_a_stated_class_is_one_no_path_changes():
+    """A number in x0 is the class id of the call only where the rows run from it to the
+    call with no branch in, no call between and no other value put in x0."""
+    _needs_capstone()
+    from helpers import _image_of
+    from jadart.callgraph import _a64_calls, a64_words
+    mov, add, nop = 0xD28000A0, 0x9100141E, 0xD503201F      # mov x0, #5; add x30, x0, #5
+    for index, cid in (
+            ([mov, add], 5), ([mov, nop, nop, add], 5),
+            ([0xB4000043, mov, add], None),                 # cbz x3, to the add
+            ([mov, 0x94000000, add], None),                 # bl
+            ([mov, 0xB4000043, nop, add], None),            # cbz x3, to the add
+            ([mov, 0xAA0303E0, add], None),                 # mov x0, x3
+            ([mov, 0xF9400060, add], None),                 # ldr x0, [x3]
+            ([mov, *[nop] * 20, add], None)):               # further than is looked
+        image, _cr = _image_of(_table_call(*index))
+        ((_at, imm, got),) = _a64_calls(image, a64_words(image.text), [])[0]
+        assert (imm, got) == (5, cid), (index, got)
+
+
+def test_the_virtual_calls_of_x86_64_are_in_the_graph():
+    """`xrefs` ended with `no call sites found` for every override of an x86_64 build, and
+    `selectors -j` and `xrefs -j` gave numbers past 2^44 as the addresses of calls. Each
+    is now the address of a `call` through the table, in the function it is listed
+    under."""
+    _needs_capstone()
+    import json
+    from jadart.callgraph import build_index
+    from jadart.disasm import disassemble_range, load_instructions, va_of
+    image, fr, _hdr = load_instructions(CLEAN_X64)
+    idx = build_index(image, fr)
+    assert idx.virtual_sites == 3533 and len(idx.fixed) == 2 and not idx.unread
+    by_pc = {cr.pc_offset: cr for cr in image.all_ranges}
+    for pc, sites in list(idx.sites.items())[::9]:
+        rows = {at: (mn, op) for at, mn, op in disassemble_range(
+            image, by_pc[pc], by_pc[pc].size)}
+        for at, imm in sites:
+            mn, op = rows[at]
+            sign = "-" if imm < 0 else "+"
+            disp = f" {sign} " + (f"{abs(imm) * 8:#x}" if abs(imm) * 8 > 9
+                                  else str(abs(imm) * 8)) if imm else ""
+            assert mn == "call" and op.endswith(f" + rcx*8{disp}]"), (hex(at), imm, op)
+    called = {"StatefulElement.build"}
+    doc = json.loads(_fresh(["-j", "xrefs", CLEAN_X64, "function",
+                             "_FluBenchPageState.build"])[1])
+    (fn,) = doc["functions"]
+    assert {f"{c['class']}.{c['name']}" for c in fn["may_be_called_by"]} == called
+    (sel,) = fn["selectors"]
+    asked = json.loads(_fresh(["-j", "xrefs", CLEAN_X64, "function",
+                               sel["selector"]])[1])
+    (one,) = fn["may_be_called_by"]
+    assert [c["sites"] for c in asked["called_by"]] == [one["sites"]]
+    assert one["va"] < one["sites"][0] < one["va"] + one["size"]
+    assert va_of(image, 0) < one["sites"][0] < va_of(image, len(image.text))
+
+
+def test_what_the_snapshot_does_not_name_is_not_known_and_not_uncalled():
+    """An obfuscated build drops its Functions, and the vote still gave a number for
+    each. The dispatch table holds the code of 2,511 functions of this one that the
+    snapshot names no function for. Which calls may land on them is not known, and that
+    is what is said, with what the table proves: no more calls than these can. `-` is
+    for what the table shows no call to land on, and that is another answer."""
+    _needs_capstone()
+    import json
+    from unittest import mock
+    from jadart import dispatch as D
+    from jadart.callgraph import (
+        build_index, callers_in, callers_of, function_table, virtual_count)
+    from jadart.disasm import load_instructions, va_of
+    image, fr, hdr = load_instructions(OBF)
+    idx = build_index(image, fr)
+    assert len(idx.unknown) == 2511 and not idx.gap
+    entries, origin = D.table_entries(image, fr), D.origin_element(image)
+    live = [*D.placement(image, fr).live, *D.vm_classes(fr, image.epoch)]
+    asked = sorted(idx.unknown)[::170]
+    found, notes = callers_of(image, fr, asked)
+    assert not notes
+    lands = {imm: {image.pcs[entries[c + imm + origin] - 1] for c in live
+                   if 0 <= c + imm + origin < len(entries)
+                   and entries[c + imm + origin] is not None}
+             for imm in {imm for sites in idx.sites.values() for _at, imm in sites}}
+    for pc in asked:
+        r = found[pc]
+        calls = {(c, at) for c, sites in idx.sites.items() for at, imm in sites
+                 if (idx.fixed[at] == pc if at in idx.fixed else pc in lands[imm])}
+        assert r.unknown == "the snapshot has no name or class for it" and not r.virtual
+        assert r.at_most == (len(calls), len({c for c, _at in calls})) and calls
+    rows = {f.pc_offset: f for f in function_table(image, fr, hdr)[0]}
+    assert {virtual_count(rows[pc]) for pc in asked} == {"?"}
+    table = {image.pcs[ci - 1] for ci in entries if ci is not None}
+    for pc, f in rows.items():
+        assert (pc in table) or virtual_count(f) == "0", f.label
+    at = hex(va_of(image, asked[3]))
+    rc, text, _err = _fresh(["xrefs", OBF, "function", at])
+    assert rc == 0 and "no call sites found" not in text
+    assert ("// not known which virtual calls may land here: the snapshot has no name or "
+            "class for it\n") in text
+    assert "// at most {:,} virtual calls in {:,} functions can land here".format(
+        *found[asked[3]].at_most) in text
+    (fn,) = json.loads(_fresh(["-j", "xrefs", OBF, "function", at])[1])["functions"]
+    assert fn["virtual_callers_complete"] is False and fn["overloads"] is None
+    assert fn["at_most"] == dict(zip(("call_sites", "called_from"),
+                                     found[asked[3]].at_most))
+    text = _fresh(["functions", OBF, "--virtual", "-n", "3"])[1]
+    assert "// ? in vin: which virtual calls may land here is not known" in text
+    assert [ln.split()[4] for ln in text.splitlines() if ln[:2] == "0x"] == ["?"] * 3
+    (row,) = json.loads(_fresh(["-j", "functions", OBF, "-f", f"sub_{at}"])[1]
+                        )["functions"]
+    assert row["virtual_callers"] is row["overloads"] is None
+    assert row["virtual_callers_complete"] is False
+    # Where the work would be too much, as a crafted file can make it, the line is left
+    # out: it promises that no other call lands there.
+    place = D.placement(image, fr)
+    with mock.patch.object(D, "placement", return_value=place), \
+            mock.patch.object(place, "left", 0):
+        assert callers_in(image, fr, idx, asked[:1])[asked[0]].at_most is None
+
+
+def test_the_virtual_calls_of_a_machine_that_are_not_read_are_not_known():
+    """Those of arm32 are not read. A number of them would be made up, and none at all
+    would say that nothing calls the method: only code that is in no cell of the dispatch
+    table is known to have no virtual caller."""
+    from types import SimpleNamespace as NS
+    from unittest import mock
+    from jadart import callgraph, dispatch
+    image = NS(pcs=[0x100, 0x200, 0x300], arch=NS(name="arm"))
+    idx = callgraph.CallIndex()
+    with mock.patch.object(dispatch, "placement", return_value=NS(rows={0: [5], 2: [9]})):
+        callgraph._read_table(idx, image, NS(), None, {})
+        found = callgraph.callers_in(image, NS(), idx, image.pcs)
+    assert [found[pc].unsaid() for pc in image.pcs] == [
+        ["not known which virtual calls may land here: the virtual calls of arm are not "
+         "read"], [], found[0x100].unsaid()]
+
+
+def test_work_past_the_bound_is_said_and_gives_no_count(monkeypatch):
+    """The table and the classes of a file decide how much there is to work out. What is
+    past the bound is not worked out, and then nothing is known of any method."""
+    _needs_capstone()
+    from jadart import dispatch as D
+    monkeypatch.setattr(D, "_MAX_STEPS", 5000)
+    rc, text, _err = _fresh(["xrefs", CLEAN, "function", "_FluBenchPageState.build"])
+    assert rc == 0 and "// not known which virtual calls may land here: the dispatch " \
+        "table takes more work to read than any real one" in text
+    rows = _fresh(["functions", CLEAN, "-f", "createState"])[1].splitlines()
+    assert {ln.split()[4] for ln in rows if ln[:2] == "0x"} == {"?"}
+    assert "no virtual call is drawn: the dispatch table takes more work" in _fresh(
+        ["xrefs", CLEAN, "function", "benchCheckSecret", "--graph"])[1]
+
+
+def test_a_virtual_call_that_is_not_read_is_in_a_note(monkeypatch):
+    """No compiler this was tried with writes one. It may land on any method, so each
+    list of callers and each count says that there is one it does not have."""
+    _needs_capstone()
+    from jadart import callgraph
+    real = callgraph._a64_calls
+
+    def calls(image, words, bad):
+        out = real(image, words, bad)
+        pc = min(out)
+        return {**out, pc: [*out[pc], (pc + 8, None, None)]}
+    monkeypatch.setattr(callgraph, "_a64_calls", calls)
+    for argv in (["functions", CLEAN, "-f", "benchWithdraw"],
+                 ["xrefs", CLEAN, "function", "benchWithdraw"],
+                 ["xrefs", CLEAN, "function", "benchWithdraw", "--graph"]):
+        rc, text, _err = _fresh(argv)
+        assert rc == 0 and ("// 1 call through the dispatch table at an offset that is "
+                            "not read may land on any function in it: 0x") in text, argv
 
 
 def test_every_pool_load_width_is_read_off_the_word_and_a_store_is_not():
@@ -969,7 +1206,7 @@ def test_every_pool_load_width_is_read_off_the_word_and_a_store_is_not():
     def need_pool(w):
         text = struct.pack("<I", w)
         cr = CodeRange(pc_offset=0, size=4, owner_ref=-1)
-        return _read_words(A64Words(text), SimpleNamespace(text=text), cr, {16}, False).need_pool
+        return _read_words(A64Words(text), SimpleNamespace(text=text), cr, {16}).need_pool
 
     assert need_pool(ldr_x_hit), "a function entry goes to capstone"
     assert need_pool(ldr_w) and need_pool(ldr_q), "so does one read at any width"
@@ -1153,11 +1390,11 @@ def test_a_session_keeps_the_whole_call_graph_and_never_a_part(monkeypatch):
     target = next(pc for pc, nm in sorted(callgraph.range_names(image, fr).items())
                   if nm[0] == "benchWithdraw")
     callgraph.build_index(image, fr)
-    whole = set(tried)
+    whole, once = set(tried), sorted(tried)
     del tried[:]
     callgraph.build_index(image, fr, only={target})
     part = set(tried)
-    assert part < whole and len(whole) > 1000, (len(part), len(whole))
+    assert part < whole and len(whole) > 500, (len(part), len(whole))
 
     narrow = [["functions", CLEAN, "-f", "benchWithdraw"],
               ["-j", "functions", CLEAN, "-f", "benchWithdraw"],
@@ -1172,7 +1409,7 @@ def test_a_session_keeps_the_whole_call_graph_and_never_a_part(monkeypatch):
                 assert served.ask(argv) == fresh[tuple(argv)], argv
                 # the first question, wide or narrow, builds the whole graph and the
                 # rest are read off it
-                assert set(tried) == whole and len(tried) == len(whole), (i, argv)
+                assert sorted(tried) == once, (i, argv)
         finally:
             served.close()
 
@@ -1191,23 +1428,21 @@ def test_a_session_keeps_the_whole_call_graph_and_never_a_part(monkeypatch):
 
 
 def test_the_call_graph_reads_no_name_from_the_vm_snapshot():
-    """A guard, and it passes without the fix. The call graph finds a virtual site's
-    targets by the name most rows near its offset carry, and a pool slot's function by
-    the first function of that name. With the vm snapshot's names, which 1,073
-    functions share among a few strings, the 2,580 sites the clean fixture had when
-    this was measured came to 95,352 virtual edges where they had 15,536 (it has 3,331
-    sites and 22,509 edges since #404). The vote is not better for
-    more names, so the graph keeps reading the isolate snapshot's own until its edges
-    come from the table's rows (#364)."""
+    """A guard, and it passes without the fix. The call graph gives a pool slot to the
+    first function of its name. 1,073 functions of the clean fixture share a few strings
+    of the vm snapshot, `==` and `get:length` among them, so the graph reads the isolate
+    snapshot's own names for that (own_names). Where a virtual call may go is worked out
+    with every name: a function with no name is one the snapshot says nothing of."""
     _needs_capstone()
-    from jadart.callgraph import build_index
+    from jadart.callgraph import build_index, own_names
     from jadart.disasm import load_instructions
     image, fr, _ = load_instructions(CLEAN)
     idx = build_index(image, fr)
-    assert sum(len(s) for s in idx.sites.values()) == 3331
-    assert len(idx.sel_targets) == 331
-    assert sum(len(v) for v in idx.may_call.values()) == 22509
     assert sum(len(v) for v in idx.callees.values()) == 24849
+    assert sum(len(s) for s in idx.sites.values()) == 3372
+    assert len({imm for s in idx.sites.values() for _at, imm in s}) == 349
+    assert not idx.unknown
+    assert build_index(image, own_names(fr)).unknown
 
 
 # -- what a pool slot holds (held.py) -------------------------------------------------
@@ -1430,7 +1665,8 @@ def test_xrefs_graph_depth_one_lists_what_xrefs_and_functions_list():
     assert g["roots"] == [root] and g["depth"] == 1 and g["direction"] == "both"
     callers = {c["va"] for c in fx["called_by"] + fx["may_be_called_by"]}
     assert callers and {e["from"] for e in g["edges"] if e["to"] == root} == callers
-    out = [e for e in g["edges"] if e["from"] == root and e["kind"] != "virtual"]
+    out = [e for e in g["edges"] if e["from"] == root
+           and e["kind"] in ("direct", "pool")]
     assert len(out) == ff["callees"] == 6, out
     assert all(root in (e["from"], e["to"]) for e in g["edges"])
     depth = {n["va"]: n["depth"] for n in g["nodes"]}
@@ -1447,13 +1683,13 @@ def test_xrefs_graph_depth_and_direction():
         return {(e["from"], e["to"], e["kind"]) for e in g["edges"]}
     one = _graph_json("xrefs", CLEAN, "function", "benchRunAll", "--graph")
     two = _graph_json("xrefs", CLEAN, "function", "benchRunAll", "--graph",
-                      "--depth", "2")
+                      "--depth", "2", "-n", "0")
     assert edges(one) < edges(two)
     assert {n["va"] for n in one["nodes"]} < {n["va"] for n in two["nodes"]}
     up = _graph_json("xrefs", CLEAN, "function", "benchRunAll", "--graph",
-                     "--depth", "2", "--direction", "callers")
+                     "--depth", "2", "-n", "0", "--direction", "callers")
     down = _graph_json("xrefs", CLEAN, "function", "benchRunAll", "--graph",
-                       "--depth", "2", "--direction", "callees")
+                       "--depth", "2", "-n", "0", "--direction", "callees")
     assert edges(up) | edges(down) == edges(two)
     for g, back in ((up, True), (down, False)):
         d = {n["va"]: n["depth"] for n in g["nodes"]}
@@ -1466,22 +1702,27 @@ def test_xrefs_graph_depth_and_direction():
                    code=2)
 
 
-def test_xrefs_graph_three_edge_kinds_agree_with_the_whole_graph():
-    """A `bl` is `direct`, a function torn off the object pool is `pool`, and a dispatch
-    site is `virtual`; the graph around one function, built for it alone, holds the
-    edges the whole graph holds for it, the virtual ones it calls included."""
+def test_xrefs_graph_edge_kinds_agree_with_the_whole_graph():
+    """A `bl` is `direct`, a function torn off the object pool is `pool`, and a call
+    through the dispatch table is `virtual`, or `shared` where functions of more than one
+    name can be at its offset. The graph around one function, built for it alone, holds
+    the edges the whole graph holds for it, the virtual ones it calls included."""
     _needs_capstone()
     whole = _graph_json("xrefs", CLEAN, "function", "--graph", "--whole")
     assert whole["graph"] == "whole" and whole["cut"] is None
     kinds = {e["kind"] for e in whole["edges"]}
-    assert kinds == {"direct", "pool", "virtual"}, kinds
-    assert whole["virtual_edges"] == sum(e["kind"] == "virtual" for e in whole["edges"])
+    assert kinds == {"direct", "pool", "virtual", "shared"}, kinds
+    for key, kind in (("virtual_edges", "virtual"), ("shared_edges", "shared")):
+        assert whole[key] == sum(e["kind"] == kind for e in whole["edges"]) > 20000
     all_edges = {(e["from"], e["to"], e["kind"]) for e in whole["edges"]}
-    # build tears _run off the pool (0x1ee6a8); benchCheckSecret calls `skip` through the
-    # dispatch table.
+    # One pair has one edge of the two: a call at the function's own offset says more.
+    assert not any((a, b, "virtual") in all_edges for a, b, k in all_edges
+                   if k == "shared")
+    # build tears _run off the pool (0x1ee6a8), benchCheckSecret compares through the
+    # dispatch table, and benchRunAll prints at an offset `perform` and others share.
     for name, kind in (("0x1ee6a8", "pool"), ("benchCheckSecret", "virtual"),
-                       ("benchFetchToken", "direct")):
-        g = _graph_json("xrefs", CLEAN, "function", name, "--graph")
+                       ("benchFetchToken", "direct"), ("ListQueue.get:length", "shared")):
+        g = _graph_json("xrefs", CLEAN, "function", name, "--graph", "-n", "0")
         root, = g["roots"]
         mine = {(e["from"], e["to"], e["kind"]) for e in g["edges"]}
         assert mine == {e for e in all_edges if root in e[:2]}, name
@@ -1490,7 +1731,8 @@ def test_xrefs_graph_three_edge_kinds_agree_with_the_whole_graph():
 
 def test_xrefs_graph_dot_and_json_agree():
     """`--dot` and `-j` are one graph: the same node addresses, the same edges with the
-    same kinds, a virtual edge dashed, and every label the node's name."""
+    same kinds, a virtual edge dashed, a shared one dotted, and every label the node's
+    name."""
     _needs_capstone()
     argv = ("xrefs", CLEAN, "function", "benchRunAll", "--graph", "--depth", "2")
     g = _graph_json(*argv)
@@ -1500,8 +1742,9 @@ def test_xrefs_graph_dot_and_json_agree():
     assert sorted((a, b, at["class"]) for a, b, at in edges) == sorted(
         (f"0x{e['from']:x}", f"0x{e['to']:x}", e["kind"]) for e in g["edges"])
     assert any(at["class"] == "virtual" for _a, _b, at in edges)
+    style = {"pool": "bold", "virtual": "dashed", "shared": "dotted"}
     for _a, _b, at in edges:
-        assert (at.get("style") == "dashed") == (at["class"] == "virtual"), at
+        assert at.get("style") == style.get(at["class"]), at
     for n in g["nodes"]:
         assert n["name"] in nodes[f"0x{n['va']:x}"]["label"] or not n["name"]
 
@@ -1603,71 +1846,44 @@ def _graph_answers(image, fr, hdr, needle):
     rows, err, notes = callgraph.function_table(image, fr, hdr, only=only)
     kept = [vars(f) for f in rows if only(f)]
     pcs = [f["pc_offset"] for f in kept]
-    xr = {t: {"direct": [c.pc_offset for c in r["direct"]],
-              "virtual": [c.pc_offset for c in r["virtual"]],
-              "overloads": r["overloads"]}
-          for t, r in callgraph.callers_of(image, fr, pcs).items()}
     g = graph.call_graph(image, fr, pcs[:3], depth=1) if pcs else None
-    return kept, err, notes, xr, g
+    return kept, err, notes, callgraph.callers_of(image, fr, pcs), g
 
 
-def test_one_name_decodes_only_the_dispatch_sites_that_can_reach_it():
-    """After #380 and #388 a one-name `functions -f` still decoded every range with a
-    dispatch site, 7,247 of FluffyChat's 88,618, to learn which selector offsets the
-    image calls: 2.70 s against 1.00 s for `symbols -f` (#353). The offsets that can
-    reach a name are now settled off the table first and only the ranges that spell one
-    are decoded. Every field of every answer is compared, on both fixtures, against the
-    path it replaces (SETTLE_TESTS at 0 decodes every range, as before), for plain
-    functions, getters, names with many overloads and with virtual callers, a name that
-    is not there and the obfuscated forms; and fewer ranges are decoded."""
+def test_a_graph_for_one_name_answers_as_the_whole_one_does(monkeypatch):
+    """`functions -f NAME`, `xrefs function NAME` and the graph around it look up in the
+    dispatch table what is about the functions of that name and no more (#353). Every
+    field of every answer is compared with what the whole graph gives: for plain
+    functions, getters, names with many overloads and with virtual callers, names more
+    than one selector fits an offset with, a name that is not there, and functions of the
+    obfuscated build with a name and with none."""
     _needs_capstone()
-    from jadart import callgraph
+    from jadart import callgraph, graph
     from jadart.disasm import load_instructions
-    real = callgraph.disassemble_range
-    decoded = [0]
+    real, looked = callgraph._graph, []
+    targets = callgraph.targets_at
 
-    def counting(*a, **k):
-        decoded[0] += 1
-        return real(*a, **k)
-
-    cases = ((CLEAN, ("benchWithdraw", "get:buffer", "toString", "removeLast",
-                      "markNeedsLayout", "get:hashCode", "zzNoSuchName")),
-             (OBF, ("Ug", "_al@0150898", "get:offsetInBytes", "dyn:+", "get:hashCode",
-                    "zzNoSuchName")))
-    limit = callgraph.SETTLE_TESTS
-    callgraph.disassemble_range = counting
-    try:
-        fewer = _settle_cases(callgraph, load_instructions, decoded, cases, limit)
-    finally:
-        callgraph.disassemble_range = real
-        callgraph.SETTLE_TESTS = limit
-    # Every name but the ones whose graph never reaches a dispatch site decodes less.
-    assert fewer >= 9, fewer
-
-
-def _settle_cases(callgraph, load_instructions, decoded, cases, limit):
-    """The comparisons of the test above; returns how many names decoded less."""
-    fewer = 0
-    for lib, names in cases:
+    def counted(image, fr, imms, *a):
+        looked.append(len(imms))
+        return targets(image, fr, imms, *a)
+    monkeypatch.setattr(callgraph, "targets_at", counted)
+    for lib, names in (
+            (CLEAN, ("benchWithdraw", "get:buffer", "toString", "removeLast", "perform",
+                     "markNeedsLayout", "get:hashCode", "zzNoSuchName")),
+            (OBF, ("Ug", "_al@0150898", "get:offsetInBytes", "dyn:+", "sub_0xd66f0",
+                   "sub_0xd6d3", "zzNoSuchName"))):
         image, fr, hdr = load_instructions(lib)
+        whole = real(image, fr, None)
+        every = looked.pop()
         for nm in names:
-            decoded[0] = 0
-            new = _graph_answers(image, fr, hdr, nm)
-            n_new = decoded[0]
-            callgraph.SETTLE_TESTS = 0
-            decoded[0] = 0
-            try:
-                old = _graph_answers(image, fr, hdr, nm)
-            finally:
-                callgraph.SETTLE_TESTS = limit
-            n_old = decoded[0]
-            assert new[0] == old[0], (lib, nm, "functions rows")
-            assert new[1:3] == old[1:3], (lib, nm, "error and notes")
-            assert new[3] == old[3], (lib, nm, "xrefs function")
-            assert new[4] == old[4], (lib, nm, "call graph")
-            assert n_new <= n_old, (lib, nm, n_new, n_old)
-            fewer += n_new < n_old
-    return fewer
+            del looked[:]
+            part = _graph_answers(image, fr, hdr, nm)
+            assert max(looked, default=0) < every, (lib, nm, looked)
+            with monkeypatch.context() as m:
+                for module in (callgraph, graph):
+                    m.setattr(module, "_graph", lambda _i, _f, _only: whole)
+                assert part == _graph_answers(image, fr, hdr, nm), (lib, nm)
+            assert bool(part[0]) == (nm != "zzNoSuchName"), (lib, nm)
 
 
 def test_the_graph_reads_function_slots_without_labelling_the_pool():

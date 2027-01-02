@@ -456,6 +456,12 @@ def test_a_selector_a_static_and_a_pool_slot_are_asked_for_by_their_names(tmp_pa
     _ok(["rename", CLEAN, "sel_m0x4ca", "track", *mine])
     body = _ok(["lift", CLEAN, "0x261880", *mine])
     assert "  this.track^(t0, t1);\n" in body and "sel_m0x4ca" not in body
+    # And where the callers of a method are listed by the selector they call it through.
+    at = ["xrefs", CLEAN, "function", "0x280e2c", *mine]
+    assert ("  (track^ (sel_m0x4ca): one of 2 implementations of startTrackingPointer "
+            "the snapshot has there)\n") in _ok(at)
+    (sel,) = json.loads(_ok(["-j", *at]))["functions"][0]["selectors"]
+    assert (sel["selector"], sel["given"]) == ("sel_m0x4ca", "track^")
     for word, why in (("sel_0x4dee", "no call of this binary goes through"),
                       ("THR.field_0x78.field_0xad0", "no word of the table"),
                       ("THR.field_0x688.field_0x19", "no word of the table"),
@@ -947,7 +953,7 @@ def test_many_entries_are_checked_against_one_table_of_each_kind(monkeypatch):
     lifted = fields.lift_tables(image, fr, True)[0]
     obf, made = load_instructions(OBF), []
     tables = ((fields, "recover_fields"), (fields, "recover_statics"),
-              (callgraph, "_near_table_calls"), (disasm, "build_pool_map"),
+              (callgraph, "_calls_at"), (disasm, "build_pool_map"),
               (dispatch, "recover_selectors"))
     for module, name in tables:
         real = getattr(module, name)

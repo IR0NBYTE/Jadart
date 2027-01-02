@@ -110,12 +110,12 @@ $ grep benchDecodeFlag out/index.txt
 The columns are between tabs: the address, the file and the line where the function
 starts, how many lines it has there, its name, its bytes, how many functions call it
 directly, how many may call it through the dispatch table, how many it calls, what
-`behavior` lists it under, and its strings. `-` stands for none, `?` for what was not
-counted (the dispatch table column of an x86_64 build), and `no code` for a function
-without a body. A line has at most 240 characters of strings, and `+3` says that three
-more are in the body. A name of your own
-([see below](#names-and-comments-of-your-own-rename-note-notes)) stands before the one the
-binary has: `drain^ (BenchAccount.benchWithdraw)`.
+`behavior` lists it under, and its strings. `-` stands for none, `?` for a number that is
+not known, and `no code` for a function without a body. In the dispatch table column `2+`
+is for two and maybe more, as in the `vin` of [`functions`](#functions). A line has at
+most 240 characters of strings, and `+3` says that three more are in the body. A name of
+your own ([see below](#names-and-comments-of-your-own-rename-note-notes)) stands before
+the one the binary has: `drain^ (BenchAccount.benchWithdraw)`.
 
 ```
 awk -F'\t' '$9 ~ /network/' out/index.txt    # the functions `behavior` has under network
@@ -217,11 +217,18 @@ address           size  calls    in   vin  name
 0x1ee9dc            20      0     1     -  benchMakePair
 ```
 
-The table covers every code range, named or not. `in` is the number of direct callers
-and `vin` the number of virtual call sites that could reach the function. `-s` sorts,
-`-l` groups by library, `-v` adds the library, `--named` and `--anonymous` filter. After
-a `--sigs` pass, `--anonymous` is what no reference could name: the code written for
-this app.
+The table covers every code range, named or not. `in` is the number of direct callers.
+`vin` is the number of functions with a virtual call that may land on this one: `-` is
+none, `2+` two and maybe more, and `?` that the binary does not say. A line above the
+table explains the last two where they are in it, and
+[`xrefs`](#cross-references-and-the-call-graph) of the function says what is behind them.
+`-s` sorts, `-l` groups by library, `-v` adds the library, `--named` and `--anonymous`
+filter, and `--virtual` keeps what a virtual call may land on. After a `--sigs` pass,
+`--anonymous` is what no reference could name: the code written for this app.
+
+With `-j` `virtual_callers` is null for the `?`. `virtual_callers_shared` counts the
+functions whose call may be of a selector with another name, and
+`virtual_callers_complete` is false where there may be more.
 
 ### Finding a function by what it does
 
@@ -342,9 +349,10 @@ where there is something to say:
   that may reach up to four functions of its own package.
 - **loads, whole**: a string or a list that the body shows cut, and what it shows as
   `pool_0x1234`.
-- **virtual calls that may land here**: the selector, and the functions that call it.
-  Selectors can share an offset of the table. A call through a shared one may be of
-  another function, and the line says how many names share it.
+- **virtual calls that may land here**: the selector, and the functions that call it, as
+  [`xrefs`](#cross-references-and-the-call-graph) has them. Selectors can share an offset
+  of the table. A call through a shared one may be of another function, and the line says
+  how many names share it. Where there may be more, a line at the top says so.
 
 An answer has at most 8,000 characters. `--budget N` sets another bound, and `--budget 0`
 none. What tells most comes first, and no line is cut. What does not fit is counted at
@@ -420,9 +428,46 @@ $ jadart xrefs libapp.so function benchWithdraw
     0x1ee830       428 bytes  ::.benchRunAll
 ```
 
-For a function, virtual call sites are listed apart from direct ones, with the number
-of implementations of that selector. One implementation means the site can only land
-there; eighteen means the receiver's class decides at run time.
+The virtual calls that may land on a function are listed apart from the direct ones, for
+each offset of the dispatch table where the function can be:
+
+```
+$ jadart xrefs libapp.so function _FluBenchPageState.build
+// build  0x1ee3e4
+  1 virtual call in 1 function  (sel_0x4778: one of 48 implementations of build the snapshot has there)
+    0x280d70       88 bytes  StatefulElement.build
+```
+
+The class of the receiver decides at run time which of the 48 runs. The brackets can also
+say:
+
+- `an offset 2 names share, so they may be calls of another: get:length (19 functions),
+  perform (3 functions)`. Two selectors can have one offset, and a call does not say
+  which of them it is of.
+- `every one of them lands here`. The table holds no other code at this offset, or the
+  call states the class of its receiver.
+
+Where the list may be short, the output says so, and it never counts as none. What ties a
+function to its offsets is its name and its class, and an obfuscated build drops most:
+
+```
+$ jadart xrefs obfuscated.so function 0xb6b00
+// sub_0xb6b00  0xb6b00
+// not known which virtual calls may land here: the snapshot has no name or class for it
+// at most 12 virtual calls in 10 functions can land here
+```
+
+The last line counts the calls that find this code in the table for some class. No other
+can land on it. `more virtual calls may land here: a function with the same code may have
+lost its name` stands under a list that may be short: such functions are one body, and
+the snapshot may hold one of them. The virtual calls of a 32-bit ARM build are not read,
+and a line says that too.
+
+With `-j` each function has `selectors`, an entry for each offset with its `names`, how
+many `implementations` are there, and its calls. `shared` is true where a call may be of
+another name, and `lands_here` where it can land nowhere else. `may_be_called_by` has the
+functions with these calls and their `sites`. `virtual_callers_complete` is false where
+there may be more, and `not_known` says why and `at_most` how many.
 
 `xrefs FILE function sel_0x4def` lists the calls through a selector that has no name.
 
@@ -455,7 +500,10 @@ word is in the isolate group's table. `-j` gives `read_by` and `written_by` per 
 `--graph` prints the call graph around a function: `--depth N` levels (1 to 6),
 `--direction callers|callees|both`, `--dot` for Graphviz, `-j` for nodes and edges. It
 stops at 200 nodes unless `-n` says otherwise. `--whole` writes the graph of the whole
-binary.
+binary. An edge is `direct`, `pool` where the caller loads the function as a value,
+`virtual` for a call that may land there, or `shared` for one that may also be of a
+selector with another name. In DOT the last two are dashed and dotted. Notes say how many
+virtual calls have no edge, and how many functions may have more callers.
 
 ```
 jadart xrefs libapp.so function benchRunAll --graph --dot | dot -Tsvg > calls.svg
@@ -480,11 +528,11 @@ $ jadart selectors libapp.so sel_m0xe6c
     0x296acc       116 bytes  _DelayedData@5048458.perform  dart:async  for 1 class
     ...
 // 840 classes have a function at this offset; 94 of them run one listed here
-// 488 run one that fits another offset, so it is most likely not this call's
-// 258 run one nothing explains: another selector's, or this one's under a name that was dropped
+// 515 run one that fits another offset, so it is most likely not this call's
+// 231 run one nothing explains: another selector's, or this one's under a name that was dropped
 //   (of functions with the same code the snapshot may keep one). `-j` lists their code, and
 //   `--class NAME` says what an object of one class runs
-// 141 calls in 107 functions go through it; `jadart xrefs FILE function sel_m0xe6c` lists them
+// 142 calls in 108 functions go through it; `jadart xrefs FILE function sel_m0xe6c` lists them
 ```
 
 The call jumps to the cell of the dispatch table at the receiver's class id plus the
@@ -492,8 +540,12 @@ offset, so the filled cells of the classes that can have an instance are everyth
 can reach. Each is in one of the three counts:
 
 - **Listed**: a function that fits this offset, in the row of its own class or of one
-  under it. This is more than one call can reach. Two selectors can share an offset, and
-  the receiver's type rules out most classes, but the binary states neither.
+  under it. It fits where each definition of the method, this one and those it overrides
+  or that override it, has its code in the cells of the classes that inherit it. Where
+  there is no such offset the snapshot has dropped a definition, and then it is enough
+  that none of these cells is empty. This is more than one call can reach. Two selectors
+  can share an offset, and the receiver's type rules out most classes, but the binary
+  states neither.
 - **Fits another offset**: the table is packed, and most cells at an offset belong to
   other selectors. The function in the cell fits one other offset and no more. That is
   strong and not proof: two functions with the same code are one body, and the snapshot

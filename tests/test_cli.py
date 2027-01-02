@@ -1018,6 +1018,46 @@ def _ranges(name):
             for nm, cr in named_ranges(image, fr, name)]
 
 
+def test_a_word_of_two_dashes_is_a_name(monkeypatch):
+    """`lift FILE -- --` ended in an internal error on Python 3.9, whose argparse takes a
+    `--` from the words of each argument and not from the line once. A later one is made
+    to do so here. A name no function has is a miss, and a word is never dropped: without
+    its name `selectors` lists them all, and `hook` goes on with the names it has left."""
+    import argparse
+    from jadart.cli import build_parser
+    values = argparse.ArgumentParser._get_values
+
+    def taken(self, action, words):
+        words = list(words)
+        if action.nargs not in (argparse.PARSER, argparse.REMAINDER) and "--" in words:
+            words.remove("--")
+        return values(self, action, words)
+    monkeypatch.setattr(argparse.ArgumentParser, "_get_values", taken)
+    for argv, said in (
+            (["lift", CLEAN, "--", "--"], "no function named '--'"),
+            (["disasm", "--", CLEAN, "--"], "no function named '--'"),
+            (["decompile", CLEAN, "--", "--"], "no class named '--'"),
+            (["selectors", CLEAN, "--", "--"], "no selector named '--'"),
+            (["hook", CLEAN, "--", "--", "benchRunAll"], "no function named --")):
+        rc, out, err = _ask(*argv)
+        assert rc == 1 and not out and said in err, (argv, rc, out, err)
+    args, rest = build_parser().parse_known_args(["info", CLEAN, "--", "--", "x", "--"])
+    assert args.libapp == CLEAN and rest == ["--", "x", "--"]
+
+
+def test_a_name_of_thousands_of_parts_is_turned_down_at_once():
+    """`Class.name` is cut at each of its dots, and each cut was held against every
+    function: 5,000 parts took 15 s."""
+    import time
+    from jadart.disasm import load_instructions, named_ranges
+    image, fr, _hdr = load_instructions(CLEAN)
+    named_ranges(image, fr, "Nobody.here")      # the tables every lookup reads
+    began = time.process_time()
+    for name in (".".join("x" * 5000), "List." * 5000, "_State@1." * 5000):
+        assert named_ranges(image, fr, name) == []
+    assert time.process_time() - began < 3
+
+
 def test_a_function_is_found_by_class_and_name():
     """`xrefs` prints a caller as `Class.name`, and docs/usage.md says a function may be
     given that way. constructs.dart declares `benchWithdraw` in `BenchAccount` and
@@ -1358,8 +1398,15 @@ def test_the_selector_query_reads_every_fixture_kind():
     doc = json.loads(_ask("-j", "selectors", x64, "sel_0x276e")[1])
     (one,) = doc["matches"]
     assert one["selector_offset"] == 0x276e + 16 and one["call_sites"] == 247
+    # A site is an address of the binary, where the call is, and no row of a listing.
+    from jadart.disasm import load_instructions
+    image = load_instructions(x64)[0]
+    doc = json.loads(_ask("-j", "xrefs", x64, "function", "sel_0x276e")[1])
+    sites = [va - image.anchor_va for r in doc["called_by"] for va in r["sites"]]
+    assert len(set(sites)) == 247 and {image.text[at:at + 2] for at in sites} <= {
+        b"\xff\x94", b"\xff\x54"}
     rc, text, _err = _ask("selectors", OBF, "sel_m0xe6c")
-    assert rc == 0 and "136 calls in 103 functions go through it" in text
+    assert rc == 0 and "137 calls in 104 functions go through it" in text
 
 
 def test_a_selector_query_takes_names_from_a_signature_file(tmp_path):
@@ -1463,7 +1510,8 @@ def test_guard_a_virtual_call_gives_a_function_no_use():
     from jadart import disasm
     idx = C.CallIndex(callers={20: [10, 30]}, callees={10: [20], 30: [20]},
                       pool={(30, 20)}, pool_refs={20: [(40, 44)]},
-                      may_be_called_by={20: {50}}, may_call={50: {20}})
+                      sites={50: [(52, 7)]}, sel_targets={7: {20}})
+    assert idx.virtual_callers([20]) == {20: {7: {50: [52]}}}
     with mock.patch.object(C, "_graph", return_value=idx), \
             mock.patch.object(disasm, "build_pool_map",
                               return_value=NS(held=None, get=lambda off: None)), \

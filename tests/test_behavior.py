@@ -438,60 +438,54 @@ def test_behavior_lists_each_host_with_the_functions_that_load_it(monkeypatch):
 
 
 def test_behavior_gives_a_virtual_call_only_when_it_can_land_on_one_target():
-    # A virtual site is a call to the target only when every row of the dispatch table
-    # at its selector offset is that target. The graph's own set keeps the name that
-    # wins a vote, and a nameless row never votes: all 27 one-target offsets of the
-    # clean fixture also hold rows of other, nameless functions, so the receiver may
-    # land on any of them and none is reported (#447).
+    # A virtual site is a call to the target only when it can land nowhere else: the code
+    # states the class of the receiver, or every filled cell of the dispatch table at the
+    # site's offset is that target. One implementation in the snapshot is not enough: at
+    # each of the offsets of the clean fixture where it has one, other cells are filled,
+    # with code of functions that are not named or of other offsets (#447).
     _needs_capstone()
     from jadart.disasm import load_instructions
-    from jadart.dispatch import ORIGIN_ELEMENT_ARM64
-    from jadart import callgraph as cg
+    from jadart import callgraph as cg, dispatch
     image, fr, _hdr = load_instructions(CLEAN)
     pcs = {cr.pc_offset for cr in image.all_ranges}
     got = cg.call_sites(image, fr, pcs)
-    idx = cg._graph(image, fr, None, pcs)
-    entries, _n, cids, _s, _r = cg._selector_ctx(image, fr, None)
+    idx = cg._graph(image, fr, None)
+    entries, origin = dispatch.table_entries(image, fr), dispatch.ORIGIN_ELEMENT_ARM64
+    concrete = dispatch.placement(image, fr).live
 
     def rows(off):
-        sel = off + ORIGIN_ELEMENT_ARM64
-        return {image.pcs[entries[c + sel] - 1] for c in cids
-                if 0 <= c + sel < len(entries) and entries[c + sel] is not None
-                and 0 < entries[c + sel] <= len(image.pcs)}
+        return {image.pcs[entries[c + off + origin] - 1] for c in concrete
+                if 0 <= c + off + origin < len(entries)
+                and entries[c + off + origin] is not None}
 
-    voted = {off for off, t in idx.sel_targets.items() if len(t) == 1}
-    assert len(voted) == 27 and all(len(rows(off)) > 1 for off in voted)
+    one = {off for off, t in idx.sel_targets.items() if len(t) == 1}
+    assert len(one) > 40 and all(len(rows(off)) > 1 for off in one) and not idx.lone
+    stated = {}
     for t, s in got.items():
         for c, a in s["virtual"]:
-            offs = [off for x, off in idx.sites[c] if x == a]
-            assert offs and all(rows(off) == {t} for off in offs), (hex(t), hex(c))
-    assert not any(s["virtual"] for s in got.values())
+            assert idx.fixed[a] == t and a in dict(idx.sites[c]), (hex(t), hex(c))
+            stated[a] = t
+    assert stated == idx.fixed and len(stated) == 2
     # Every direct edge has its bl on arm64, and the bl is inside the caller.
     ranges = {cr.pc_offset: cr for cr in image.all_ranges}
     for t, s in got.items():
         for c, a in s["direct"]:
             assert a is not None and c <= a < c + ranges[c].size, (hex(t), hex(c), a)
 
-    # A crafted table, where the accepting path has something to accept. Both of C's
-    # sites have T as the graph's only target; at offset 8 every class's row is T, at
-    # offset 16 one class's row is a nameless U. Only the site at offset 8 is T's.
+    # A crafted graph, where the accepting path has something to accept. T is the only
+    # named target of both offsets. At offset 8 every cell is T, at offset 16 one is not.
     from types import SimpleNamespace as NS
     from unittest import mock
     C, T, U = 0x100, 0x200, 0x300
     fake = NS(all_ranges=[NS(pc_offset=p, size=16) for p in (C, T, U)],
               text=bytes(0x400), pcs=[C, T, U])
-    idx = NS(callers={}, pool=set(), pool_refs={}, may_be_called_by={T: [C]},
-             sites={C: [(0x104, 8), (0x108, 16)]}, sel_targets={8: {T}, 16: {T}})
-    table = [None] * (ORIGIN_ELEMENT_ARM64 + 32)
-    for cid, (at8, at16) in enumerate(((2, 2), (2, 3))):
-        table[ORIGIN_ELEMENT_ARM64 + 8 + cid] = at8
-        table[ORIGIN_ELEMENT_ARM64 + 16 + cid] = at16
+    idx = cg.CallIndex(sites={C: [(0x104, 8), (0x108, 16), (0x10c, 16)]},
+                       sel_targets={8: {T}, 16: {T}}, lone={8: T}, fixed={0x10c: U})
     with mock.patch.object(cg, "_graph", lambda *a: idx), \
-            mock.patch.object(cg, "_selector_ctx",
-                              lambda *a: (table, {}, [0, 1], {0, 1}, None)), \
             mock.patch.object(cg, "arch_name", lambda image: "arm64"):
-        crafted = cg.call_sites(fake, None, {T})
+        crafted = cg.call_sites(fake, None, {T, U})
     assert crafted[T]["virtual"] == [(C, 0x104)], crafted
+    assert crafted[U]["virtual"] == [(C, 0x10c)], crafted
 
 
 def test_behavior_reads_a_pool_load_by_the_slot_object_and_never_as_a_call():
@@ -515,7 +509,7 @@ def test_behavior_reads_a_pool_load_by_the_slot_object_and_never_as_a_call():
             imm = w & 0x03FFFFFF
             imm -= (imm & 0x02000000) << 1
             assert a + imm * 4 == t, (hex(t), hex(c), hex(a))
-    idx = cg._graph(image, fr, None, pcs)
+    idx = cg._graph(image, fr, pcs)
     slot_pc = cg._function_slot_pcs(image, fr, getattr(image, "arch", None))
     byobj = {(c, t) for t, loads in idx.pool_refs.items() for c, _a in loads}
     wrong = {(c, t) for c, t in idx.pool if (c, t) not in byobj}
