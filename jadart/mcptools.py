@@ -29,6 +29,7 @@ import shlex
 from typing import Callable, NamedTuple
 
 from .fill import printable
+from .pattern import READ_AS, alternatives
 
 #: The length of an answer unless the client says otherwise, and the most it may ask for.
 PAGE, MAX_PAGE = 8000, 100_000
@@ -101,13 +102,19 @@ def _must(said: Said) -> Said:
     return said
 
 
-def _rows(said: Said, shape, text: str) -> list:
-    """The lines of `said` whose name has `text` in it in any case, as (line, match)."""
-    want, out = text.lower(), []
+def _has(text: str, texts: list) -> bool:
+    """Whether one of `texts`, which are in lower case, is in `text` in any case."""
+    low = text.lower()
+    return any(t in low for t in texts)
+
+
+def _rows(said: Said, shape, texts: list) -> list:
+    """The lines of `said` whose name has one of `texts` in it, as (line, match)."""
+    out = []
     for line in said.text.split("\n"):
-        if want in line.lower():
+        if _has(line, texts):
             m = shape.match(line)
-            if m and want in m["name"].lower():
+            if m and _has(m["name"], texts):
                 out.append((line, m))
     return out
 
@@ -133,16 +140,16 @@ def _parts(name: str) -> tuple:
     return owner, last
 
 
-def _ranked(ask, rows: list, text: str) -> list:
+def _ranked(ask, rows: list, texts: list) -> list:
     """The lines of `rows`, the likeliest to be meant first: the app's own code, then the
     names that have the text in their last part (a search for a class finds every
     closure in it too), then the shorter, which hold less besides the text. What the
     compiler added to serve dynamic calls (`dyn:`) comes behind what it serves."""
-    own, want = _own(ask), text.lower()
+    own = _own(ask)
 
     def rank(row):
         _owner, last = _parts(row[1]["name"])
-        return not own(row), want not in last, last.startswith("dyn:"), len(last)
+        return not own(row), not _has(last, texts), last.startswith("dyn:"), len(last)
     return [line for line, _m in sorted(rows, key=rank)]
 
 
@@ -152,7 +159,7 @@ def _nearest(ask, name: str) -> str:
     if said.exit:
         return ""
     owner, last = _parts(name)
-    rows = _rows(said, _SYMBOL, last) if len(last) > 2 else []
+    rows = _rows(said, _SYMBOL, [last]) if len(last) > 2 else []
     if not rows:
         import difflib
         by_last: dict = {}
@@ -188,25 +195,29 @@ def overview(ask, a) -> Said:
                 f"overview of {ask.name}")
 
 
-def _functions(ask, text):
+def _functions(ask, texts):
     said = _must(ask("symbols", opts=["-v", "-n", "0"]))
-    return _ranked(ask, _rows(said, _SYMBOL, text), text)
+    return _ranked(ask, _rows(said, _SYMBOL, texts), texts)
 
 
-def _classes(ask, text):
-    return _ranked(ask, _rows(_must(ask("classes", opts=["-v"])), _CLASS, text), text)
+def _classes(ask, texts):
+    return _ranked(ask, _rows(_must(ask("classes", opts=["-v"])), _CLASS, texts), texts)
 
 
-def _uses(ask, text):
+def _uses(ask, texts):
     """The entries of `xrefs string`, each a line for the string or constant and one for
     each function that loads it, those the app's own code loads first."""
-    said = _must(ask("xrefs", "string", text, opts=["-i"]))
-    entries: list = []
-    for line in said.text.split("\n")[:-1] if said.exit == 0 else ():
-        if line.startswith(" "):
-            entries[-1].append(line)
-        else:
-            entries.append([line])
+    loads: dict = {}         # the line of a string or constant -> those of its functions
+    for text in texts:
+        said = _must(ask("xrefs", "string", text, opts=["-i"]))
+        if said.exit or said.text.startswith(f"// read as a {READ_AS}"):
+            continue                       # nothing has the text in it as it is
+        for line in said.text.split("\n")[:-1]:
+            if line.startswith(" "):
+                below.append(line)
+            else:                          # one with two of the texts in it is there once
+                below = loads[line] = []
+    entries = [[line, *below] for line, below in loads.items()]
     if len(entries) > 1:
         own, of = _own(ask), {}
         for line in ask("symbols", opts=["-v", "-n", "0"]).text.split("\n"):
@@ -219,16 +230,14 @@ def _uses(ask, text):
     return [line for entry in entries for line in entry]
 
 
-def _strings(ask, text):
-    want = text.lower()
+def _strings(ask, texts):
     return [s for s in _must(ask("strings", opts=["-p"])).text.split("\n")
-            if want in s.lower()]
+            if _has(s, texts)]
 
 
-def _libraries(ask, text):
-    want = text.lower()
+def _libraries(ask, texts):
     return [line for line in _must(ask("libraries")).text.split("\n")
-            if want in line.lower() and not line.startswith("//")]
+            if _has(line, texts) and not line.startswith("//")]
 
 
 #: kind -> (what its rows are, one and several, the function that finds them, how many
@@ -244,13 +253,29 @@ _KINDS = {
 
 
 def search(ask, a) -> Said:
-    """Where a word occurs: names, strings, libraries."""
-    text, kind = a["text"], a.get("kind")
-    line = f"search {text!r} in {ask.name}"
+    """Where a word occurs: names, strings, libraries. `login|auth` is looked for as it
+    is, and where that finds nothing as two words."""
+    text = a["text"]
     if not text.strip():
         raise Refused("search needs a word to look for")
+    said = _search(ask, text, [text], a.get("kind"))
+    others = alternatives(text)
+    if not said.exit or not others:
+        return said
+    either = _search(ask, text, others, a.get("kind"))
+    if either.exit:
+        return said
+    how = f"nothing has {text!r} in it as typed: {' or '.join(map(repr, others))}"
+    if either.part:
+        return either._replace(part=f"{either.part}, {how}")
+    return either._replace(text=f"{how}\n{either.text}")
+
+
+def _search(ask, text: str, texts: list, kind) -> Said:
+    """What has one of `texts` in it, of one kind or of each."""
+    texts, line = [t.lower() for t in texts], f"search {text!r} in {ask.name}"
     if kind:
-        rows = _KINDS[kind][3](ask, text)
+        rows = _KINDS[kind][3](ask, texts)
         if not rows:
             return Said(f"nothing of that kind has {text!r} in it\n", 1, line)
         # Indented as below: a string of the app stands there as it is, and none of them
@@ -260,7 +285,7 @@ def search(ask, a) -> Said:
     failed: dict = {}
     for k in _KINDS:
         try:
-            found[k] = _KINDS[k][3](ask, text)
+            found[k] = _KINDS[k][3](ask, texts)
         except Refused as e:          # one listing that this target has not got
             found[k], failed[k] = [], e
     if len(failed) == len(_KINDS):
@@ -296,8 +321,8 @@ def _counted(kind: str, rows: list) -> str:
 
 def _nothing(text: str) -> str:
     more = ""
-    if re.search(r"[|*\\^$\[\]]", text):
-        more = "The text is taken as it is typed, not as a pattern. "
+    if re.search(r"[*\\^$\[\]]", text):
+        more = "The text is taken as it is typed: of a pattern only a|b is read. "
     elif " " in text.strip():
         more = "Try one word of it. "
     return (f"{more}Nothing found says that the word is not in the binary, not that the "
@@ -554,9 +579,10 @@ TOOLS = [
     Tool("search", "Find a word",
          "Where a word occurs: in the names of functions and classes, in the strings and "
          "constants that code loads (with the functions that load them), in the other "
-         "strings, in library urls. Plain text, any case. Use it to get from a label, a "
-         "url, a key or a guess at a name to the code. The app's own code is listed "
-         "first. An address or a name from the answer goes to read_function.",
+         "strings, in library urls. Plain text, any case, and a|b for either of two. Use "
+         "it to get from a label, a url, a key or a guess at a name to the code. The "
+         "app's own code is listed first. An address or a name from the answer goes to "
+         "read_function.",
          {"text": {**_TEXT, "description": "a word or a part of one"},
           "kind": {"enum": list(_KINDS), "type": "string",
                    "description": "list everything of one kind instead of the first of "
@@ -676,7 +702,7 @@ COMMON = {
     "file": {**_TEXT, "description": "which app, as overview names them; not needed when "
                                      "the server has one"},
     "grep": {**_TEXT, "description": "only the lines with this text in them, any case, "
-                                     "each with its number"},
+                                     "each with its number; a|b for either"},
     "cursor": {**_TEXT, "description": "where to go on: the cursor a cut answer ends "
                                        "with, or a line number"},
     "max_chars": {"type": "integer", "description": "the longest answer wanted (default "

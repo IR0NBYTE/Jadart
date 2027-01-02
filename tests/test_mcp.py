@@ -757,12 +757,53 @@ def test_search_lists_each_kind_the_app_first(client):
     text, _wrong = client.call("search", text="http", kind="uses")
     assert "// pool_" in text and not _wrong
     # nothing found is an answer, and says what it does not mean
-    text, wrong = client.call("search", text="no|such")
-    assert not wrong and "not as a pattern" in text
+    text, wrong = client.call("search", text="no[sx]uch")
+    assert not wrong and "of a pattern only a|b is read" in text
     assert "not that the app does not" in text
     assert client.call("search", text="zzz", kind="classes") == (
         "$ search 'zzz' in libapp.so   [1 line]\nnothing of that kind has 'zzz' in it",
         False)
+
+
+def test_search_and_grep_find_either_of_two_texts(client):
+    """`a|b` is what a client types that is used to grep, and no name has it in it. What
+    has it as typed is still found alone."""
+    _needs_capstone()
+
+    def rows(kind, text):
+        said, wrong = client.call("search", text=text, kind=kind, max_chars=100_000)
+        assert not wrong, said
+        return said.split("\n")[0], _body(said).split("\n")
+    for kind, one, two in (("functions", "withdraw", "checksecret"),
+                           ("classes", "benchaccount", "flubenchapp"),
+                           ("uses", "flubench{", "overflow"),
+                           ("strings", "flubench{", "overflow"),
+                           ("libraries", "flubench", "equality")):
+        alone = rows(kind, one)[1], rows(kind, two)[1]
+        first, both = rows(kind, f"{one}|{two}")
+        assert set(both) == {*alone[0], *alone[1]}, kind
+        # A function stands under each string it loads, and each string is there once.
+        named = [x for x in both if kind != "uses" or x.startswith("  // pool_")]
+        assert len(named) == len(set(named)), kind
+        assert f"as typed: '{one}' or '{two}'" in first, first
+    text, wrong = client.call("search", text="withdraw|flubench{")
+    assert not wrong and text.split("\n")[1] == (
+        "nothing has 'withdraw|flubench{' in it as typed: 'withdraw' or 'flubench{'")
+    assert "BenchAccount.benchWithdraw " in text and "str_literal_compare" in text
+    # A name can have a | in it, and then it is that name alone.
+    first, found = rows("functions", "IterableExtensions|get")
+    assert "as typed" not in first and len(found) == 2
+    assert all(".IterableExtensions|get#" in x for x in found)
+
+    def body(**how):
+        said, wrong = client.call("read_function", function="benchWithdraw", **how)
+        assert not wrong, said
+        return said.split("\n")[0], _body(said).split("\n")
+    kept = [f"{n}: {x}" for n, x in enumerate(body()[1], 1) if "return true" in x]
+    first, found = body(grep="RETURN TRUE|nothing of it")
+    assert kept and found == kept
+    assert "with 'RETURN TRUE' or 'nothing of it' in, of" in first
+    assert body(grep="return true")[1] == kept
 
 
 def test_a_name_that_is_not_there_is_answered_with_the_nearest(client):

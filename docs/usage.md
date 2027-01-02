@@ -170,20 +170,39 @@ class BenchAccount {
 ```
 
 - `classes -f STR` filters by name and `-l URL` by library, and `-v` prints the library
-  of each class. A field whose name survived is listed with its offset, `distance;   //
-  @0x58 unboxed`, and a static with its word of the static field table,
-  `_current@5048458;   // static @0x6a0`.
+  of each class. `-l` takes any part of the url, such as a source file's name. A field
+  whose name survived is listed with its offset, `distance;   // @0x58 unboxed`, and a
+  static with its word of the static field table, `_current@5048458;   // static @0x6a0`.
 - `libraries` lists the libraries the app was built from. `--app` leaves the framework
   out, which is the quickest way to see what the app itself contains. `--packages`
   prints one line for each package, the app's own first: it is the one that declares
   `main`.
-- `strings -g PATTERN` lists the identifiers and literals that contain PATTERN, as
-  typed and not as a regular expression. `-p` prints them bare. Without `-g` it
-  prints an overview of the pool. A pattern no string contains is exit code 1.
+- `strings -g PATTERN` lists the identifiers and literals that contain PATTERN. `-p`
+  prints them bare. Without `-g` it prints an overview of the pool. A pattern no string
+  contains is exit code 1.
 - `constants` prints the constant lists in the object pool with their elements, and
   `constants @0xOFF` one of them.
 - `selectors` prints the virtual call offsets that have a name, and `selectors FILE
   SELECTOR` what a call through one can land on ([below](#what-a-virtual-call-can-reach)).
+
+### How a search reads its text
+
+As text first: `[]`, `get:` and `?` find what has them in it. Where nothing has the text
+in it as typed, it is read as a regular expression, and the answer says so:
+
+```
+$ jadart strings libapp.so -g 'Deposit|Withdraw'
+epoch objectheader-3.12 (dart 3.12.2); 356 clusters, 54145 objects; 9013 interned strings recovered
+
+grep 'Deposit|Withdraw': 1 hits, read as a regular expression: no string has it in it as typed
+  benchWithdraw
+```
+
+`strings -g`, `classes -f`, `libraries -g`, `functions -f` and `--uses`, `symbols -f` and
+`xrefs string` all read it so. With `-j` the document has `"read_as": "regular
+expression"` then, and not otherwise. `functions` and `symbols` do not tell upper from
+lower case. The others do unless `-i` is given, and a search that finds nothing says how
+much there is in another case.
 
 ## Functions
 
@@ -256,6 +275,11 @@ library both have a `TextStyle`. `decompile TextStyle` then prints neither, list
 with their libraries and ends with exit code 1. `-l URL` picks one by a part of its
 library url, as `classes -l` filters: `decompile libapp.so TextStyle -l dart:ui`. With
 `-j` the answer has the list under `matches` and the urls under `libraries`.
+
+`decompile` takes a source file too, by its url or by the end of its path: `decompile
+libapp.so constructs.dart` prints the classes and the top-level functions that `export`
+writes to `sources/flubench_corpus/constructs.dart`. Where several files end so, it lists
+their urls and ends with exit code 1.
 
 `lift -j` adds two lists to each function, taken from what the lifter resolved and not
 from the text:
@@ -440,8 +464,8 @@ jadart xrefs libapp.so function benchRunAll --graph --dot | dot -Tsvg > calls.sv
 ## What a virtual call can reach
 
 A body prints a virtual call whose selector has no name as `t1.sel_0x4def(a1)`.
-`selectors` takes that spelling, the whole call, or a recovered name, and lists the
-functions the call can land on, on arm64 and x86_64:
+`selectors` takes that spelling, its number alone (`0x4def`), the whole call, or a
+recovered name, and lists the functions the call can land on, on arm64 and x86_64:
 
 ```
 $ jadart selectors libapp.so sel_m0xe6c

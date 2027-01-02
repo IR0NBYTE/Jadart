@@ -891,6 +891,40 @@ def decompile_class(path, class_name: str, max_methods: int = None,
     return "\n".join(lines)
 
 
+def libraries_named(path, asked: str) -> list:
+    """The urls of the libraries `asked` names: one whole url, else those of the source
+    files whose path ends in it, `login.dart` or `lib/src/login.dart`."""
+    if not asked.endswith(".dart") and ":" not in asked:
+        return []                       # a class nobody has, and not a file
+    from .export import library_path
+    urls = sorted(recover_program(path).libraries())
+    if asked in urls:
+        return [asked]
+    # A package's url leaves out the `lib` its files are in.
+    ends = {"/" + end.replace("\\", "/").strip("/") for end in (
+        asked, asked.removeprefix("lib/"))}
+    return [url for url in urls if url.endswith(tuple(ends))
+            or ("/" + library_path(url)).endswith(tuple(ends))]
+
+
+def decompile_library(path, url: str, **how) -> str | None:
+    """Every class the library `url` declares as decompile_class prints it, in the order
+    of an export's file: `::`, which holds the top-level functions, then by name. `how`
+    is decompile_class's. None where it declares none."""
+    names = sorted(k.name for k in recover_program(path).libraries().get(url, ())
+                   if k.name and not k.name.startswith("<"))
+    parts = [decompile_class(path, name, library=url, **how) for name in names]
+    parts = [text for text in parts if text]
+    if not parts:
+        return None
+    # What stands over the first class is over each of them.
+    head = next(k for k, line in enumerate(parts[0].split("\n"))
+                if not line.startswith("//"))
+    top = parts[0].split("\n")[:head]
+    return "\n".join([*top, f"// lib: {url}", "", "\n\n".join(
+        "\n".join(text.split("\n")[head:]) for text in parts)])
+
+
 def _elsewhere(image, fr, ref) -> str:
     """What to print for a function with no Code of its own whose `code_index` names a
     body another function owns (disasm.shared_bodies), or whose Code is in a deferred
