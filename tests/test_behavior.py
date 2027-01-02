@@ -509,7 +509,7 @@ def test_behavior_reads_a_pool_load_by_the_slot_object_and_never_as_a_call():
             imm = w & 0x03FFFFFF
             imm -= (imm & 0x02000000) << 1
             assert a + imm * 4 == t, (hex(t), hex(c), hex(a))
-    idx = cg._graph(image, fr, None, pcs)
+    idx = cg._graph(image, fr, pcs)
     slot_pc = cg._function_slot_pcs(image, fr, getattr(image, "arch", None))
     byobj = {(c, t) for t, loads in idx.pool_refs.items() for c, _a in loads}
     wrong = {(c, t) for c, t in idx.pool if (c, t) not in byobj}
